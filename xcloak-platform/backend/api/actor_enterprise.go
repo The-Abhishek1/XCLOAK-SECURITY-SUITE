@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -51,11 +53,6 @@ func GetActorDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var total, highRisk, newThisMonth, activeInOrg, activeCampaigns int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM threat_actors WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM threat_actors WHERE tenant_id=$1 AND sophistication IN ('nation-state','high')`, tid).Scan(&highRisk)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM threat_actors WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL'30 days'`, tid).Scan(&newThisMonth)
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT actor_id) FROM actor_alert_tags WHERE tenant_id=$1 AND tagged_at > NOW()-INTERVAL'30 days'`, tid).Scan(&activeInOrg)
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT matched_technique) FROM actor_alert_tags WHERE tenant_id=$1 AND matched_technique != '' AND tagged_at > NOW()-INTERVAL'30 days'`, tid).Scan(&activeCampaigns)
 
 	// Industries targeted (aggregate across all actors)
 	type KV struct {
@@ -63,20 +60,6 @@ func GetActorDashboard(c *gin.Context) {
 		Count int    `json:"count"`
 	}
 	industries := []KV{}
-	sectorRows, _ := database.DB.Query(`
-		SELECT s, COUNT(*)::int FROM threat_actors, UNNEST(targeted_sectors) s
-		WHERE tenant_id=$1 GROUP BY s ORDER BY 2 DESC LIMIT 12`, tid)
-	if sectorRows != nil {
-		defer sectorRows.Close()
-		for sectorRows.Next() {
-			var r KV
-			sectorRows.Scan(&r.Key, &r.Count)
-			industries = append(industries, r)
-		}
-	}
-	if industries == nil {
-		industries = []KV{}
-	}
 
 	// Countries
 	type CountryKV struct {
@@ -84,20 +67,6 @@ func GetActorDashboard(c *gin.Context) {
 		Count   int    `json:"count"`
 	}
 	countries := []CountryKV{}
-	countryRows, _ := database.DB.Query(`
-		SELECT origin_country, COUNT(*)::int FROM threat_actors
-		WHERE tenant_id=$1 AND origin_country != '' GROUP BY 1 ORDER BY 2 DESC LIMIT 12`, tid)
-	if countryRows != nil {
-		defer countryRows.Close()
-		for countryRows.Next() {
-			var r CountryKV
-			countryRows.Scan(&r.Country, &r.Count)
-			countries = append(countries, r)
-		}
-	}
-	if countries == nil {
-		countries = []CountryKV{}
-	}
 
 	// Campaign timeline (monthly actor activity)
 	type MonthBucket struct {
@@ -105,21 +74,6 @@ func GetActorDashboard(c *gin.Context) {
 		Count int    `json:"count"`
 	}
 	timeline := []MonthBucket{}
-	tlRows, _ := database.DB.Query(`
-		SELECT TO_CHAR(DATE_TRUNC('month', tagged_at),'YYYY-MM'), COUNT(*)::int
-		FROM actor_alert_tags WHERE tenant_id=$1 AND tagged_at > NOW()-INTERVAL'12 months'
-		GROUP BY 1 ORDER BY 1`, tid)
-	if tlRows != nil {
-		defer tlRows.Close()
-		for tlRows.Next() {
-			var r MonthBucket
-			tlRows.Scan(&r.Month, &r.Count)
-			timeline = append(timeline, r)
-		}
-	}
-	if timeline == nil {
-		timeline = []MonthBucket{}
-	}
 
 	// Motivation breakdown
 	type MotivKV struct {
@@ -127,15 +81,72 @@ func GetActorDashboard(c *gin.Context) {
 		Count      int    `json:"count"`
 	}
 	motivations := []MotivKV{}
-	motivRows, _ := database.DB.Query(`
-		SELECT motivation, COUNT(*)::int FROM threat_actors WHERE tenant_id=$1 GROUP BY 1 ORDER BY 2 DESC`, tid)
-	if motivRows != nil {
-		defer motivRows.Close()
-		for motivRows.Next() {
-			var r MotivKV
-			motivRows.Scan(&r.Motivation, &r.Count)
-			motivations = append(motivations, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM threat_actors WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM threat_actors WHERE tenant_id=$1 AND sophistication IN ('nation-state','high')`, tid).Scan(&highRisk)
+		tx.QueryRow(`SELECT COUNT(*) FROM threat_actors WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL'30 days'`, tid).Scan(&newThisMonth)
+		tx.QueryRow(`SELECT COUNT(DISTINCT actor_id) FROM actor_alert_tags WHERE tenant_id=$1 AND tagged_at > NOW()-INTERVAL'30 days'`, tid).Scan(&activeInOrg)
+		tx.QueryRow(`SELECT COUNT(DISTINCT matched_technique) FROM actor_alert_tags WHERE tenant_id=$1 AND matched_technique != '' AND tagged_at > NOW()-INTERVAL'30 days'`, tid).Scan(&activeCampaigns)
+
+		sectorRows, _ := tx.Query(`
+			SELECT s, COUNT(*)::int FROM threat_actors, UNNEST(targeted_sectors) s
+			WHERE tenant_id=$1 GROUP BY s ORDER BY 2 DESC LIMIT 12`, tid)
+		if sectorRows != nil {
+			defer sectorRows.Close()
+			for sectorRows.Next() {
+				var r KV
+				sectorRows.Scan(&r.Key, &r.Count)
+				industries = append(industries, r)
+			}
 		}
+
+		countryRows, _ := tx.Query(`
+			SELECT origin_country, COUNT(*)::int FROM threat_actors
+			WHERE tenant_id=$1 AND origin_country != '' GROUP BY 1 ORDER BY 2 DESC LIMIT 12`, tid)
+		if countryRows != nil {
+			defer countryRows.Close()
+			for countryRows.Next() {
+				var r CountryKV
+				countryRows.Scan(&r.Country, &r.Count)
+				countries = append(countries, r)
+			}
+		}
+
+		tlRows, _ := tx.Query(`
+			SELECT TO_CHAR(DATE_TRUNC('month', tagged_at),'YYYY-MM'), COUNT(*)::int
+			FROM actor_alert_tags WHERE tenant_id=$1 AND tagged_at > NOW()-INTERVAL'12 months'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if tlRows != nil {
+			defer tlRows.Close()
+			for tlRows.Next() {
+				var r MonthBucket
+				tlRows.Scan(&r.Month, &r.Count)
+				timeline = append(timeline, r)
+			}
+		}
+
+		motivRows, _ := tx.Query(`
+			SELECT motivation, COUNT(*)::int FROM threat_actors WHERE tenant_id=$1 GROUP BY 1 ORDER BY 2 DESC`, tid)
+		if motivRows != nil {
+			defer motivRows.Close()
+			for motivRows.Next() {
+				var r MotivKV
+				motivRows.Scan(&r.Motivation, &r.Count)
+				motivations = append(motivations, r)
+			}
+		}
+		return nil
+	})
+
+	if industries == nil {
+		industries = []KV{}
+	}
+	if countries == nil {
+		countries = []CountryKV{}
+	}
+	if timeline == nil {
+		timeline = []MonthBucket{}
 	}
 	if motivations == nil {
 		motivations = []MotivKV{}
@@ -167,83 +178,91 @@ func GetActorAnalytics(c *gin.Context) {
 		AlertCount     int    `json:"alert_count"`
 	}
 	topActors := []TopActor{}
-	taRows, _ := database.DB.Query(`
-		SELECT ta.id, ta.name, ta.motivation, ta.sophistication,
-		       COUNT(aat.id)::int as alert_count
-		FROM threat_actors ta
-		LEFT JOIN actor_alert_tags aat ON aat.actor_id=ta.id AND aat.tenant_id=ta.tenant_id
-		    AND aat.tagged_at > NOW()-INTERVAL'30 days'
-		WHERE ta.tenant_id=$1
-		GROUP BY ta.id, ta.name, ta.motivation, ta.sophistication
-		ORDER BY alert_count DESC LIMIT 10`, tid)
-	if taRows != nil {
-		defer taRows.Close()
-		for taRows.Next() {
-			var r TopActor
-			taRows.Scan(&r.ID, &r.Name, &r.Motivation, &r.Sophistication, &r.AlertCount)
-			topActors = append(topActors, r)
-		}
-	}
-	if topActors == nil {
-		topActors = []TopActor{}
-	}
 
 	type TechKV struct {
 		Technique string `json:"technique"`
 		Count     int    `json:"count"`
 	}
 	topTechs := []TechKV{}
-	techRows, _ := database.DB.Query(`
-		SELECT matched_technique, COUNT(*)::int
-		FROM actor_alert_tags WHERE tenant_id=$1 AND matched_technique != ''
-		GROUP BY 1 ORDER BY 2 DESC LIMIT 10`, tid)
-	if techRows != nil {
-		defer techRows.Close()
-		for techRows.Next() {
-			var r TechKV
-			techRows.Scan(&r.Technique, &r.Count)
-			topTechs = append(topTechs, r)
-		}
-	}
-	if topTechs == nil {
-		topTechs = []TechKV{}
-	}
 
 	type SophKV struct {
 		Sophistication string `json:"sophistication"`
 		Count          int    `json:"count"`
 	}
 	sophBreakdown := []SophKV{}
-	sophRows, _ := database.DB.Query(`
-		SELECT sophistication, COUNT(*)::int FROM threat_actors WHERE tenant_id=$1 GROUP BY 1 ORDER BY 2 DESC`, tid)
-	if sophRows != nil {
-		defer sophRows.Close()
-		for sophRows.Next() {
-			var r SophKV
-			sophRows.Scan(&r.Sophistication, &r.Count)
-			sophBreakdown = append(sophBreakdown, r)
-		}
-	}
-	if sophBreakdown == nil {
-		sophBreakdown = []SophKV{}
-	}
 
 	type WeekBucket struct {
 		Week  string `json:"week"`
 		Count int    `json:"count"`
 	}
 	activityOverTime := []WeekBucket{}
-	wkRows, _ := database.DB.Query(`
-		SELECT TO_CHAR(DATE_TRUNC('week', tagged_at),'YYYY-MM-DD'), COUNT(*)::int
-		FROM actor_alert_tags WHERE tenant_id=$1 AND tagged_at > NOW()-INTERVAL'8 weeks'
-		GROUP BY 1 ORDER BY 1`, tid)
-	if wkRows != nil {
-		defer wkRows.Close()
-		for wkRows.Next() {
-			var r WeekBucket
-			wkRows.Scan(&r.Week, &r.Count)
-			activityOverTime = append(activityOverTime, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		taRows, _ := tx.Query(`
+			SELECT ta.id, ta.name, ta.motivation, ta.sophistication,
+			       COUNT(aat.id)::int as alert_count
+			FROM threat_actors ta
+			LEFT JOIN actor_alert_tags aat ON aat.actor_id=ta.id AND aat.tenant_id=ta.tenant_id
+			    AND aat.tagged_at > NOW()-INTERVAL'30 days'
+			WHERE ta.tenant_id=$1
+			GROUP BY ta.id, ta.name, ta.motivation, ta.sophistication
+			ORDER BY alert_count DESC LIMIT 10`, tid)
+		if taRows != nil {
+			defer taRows.Close()
+			for taRows.Next() {
+				var r TopActor
+				taRows.Scan(&r.ID, &r.Name, &r.Motivation, &r.Sophistication, &r.AlertCount)
+				topActors = append(topActors, r)
+			}
 		}
+
+		techRows, _ := tx.Query(`
+			SELECT matched_technique, COUNT(*)::int
+			FROM actor_alert_tags WHERE tenant_id=$1 AND matched_technique != ''
+			GROUP BY 1 ORDER BY 2 DESC LIMIT 10`, tid)
+		if techRows != nil {
+			defer techRows.Close()
+			for techRows.Next() {
+				var r TechKV
+				techRows.Scan(&r.Technique, &r.Count)
+				topTechs = append(topTechs, r)
+			}
+		}
+
+		sophRows, _ := tx.Query(`
+			SELECT sophistication, COUNT(*)::int FROM threat_actors WHERE tenant_id=$1 GROUP BY 1 ORDER BY 2 DESC`, tid)
+		if sophRows != nil {
+			defer sophRows.Close()
+			for sophRows.Next() {
+				var r SophKV
+				sophRows.Scan(&r.Sophistication, &r.Count)
+				sophBreakdown = append(sophBreakdown, r)
+			}
+		}
+
+		wkRows, _ := tx.Query(`
+			SELECT TO_CHAR(DATE_TRUNC('week', tagged_at),'YYYY-MM-DD'), COUNT(*)::int
+			FROM actor_alert_tags WHERE tenant_id=$1 AND tagged_at > NOW()-INTERVAL'8 weeks'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if wkRows != nil {
+			defer wkRows.Close()
+			for wkRows.Next() {
+				var r WeekBucket
+				wkRows.Scan(&r.Week, &r.Count)
+				activityOverTime = append(activityOverTime, r)
+			}
+		}
+		return nil
+	})
+
+	if topActors == nil {
+		topActors = []TopActor{}
+	}
+	if topTechs == nil {
+		topTechs = []TechKV{}
+	}
+	if sophBreakdown == nil {
+		sophBreakdown = []SophKV{}
 	}
 	if activityOverTime == nil {
 		activityOverTime = []WeekBucket{}
@@ -278,45 +297,48 @@ func PostActorAI(c *gin.Context) {
 		var name, motivation, sophistication, description, origin string
 		techniques := []string{}
 		sectors := []string{}
-		database.DB.QueryRow(`SELECT name, motivation, sophistication, COALESCE(description,''), COALESCE(origin_country,'') FROM threat_actors WHERE id=$1 AND tenant_id=$2`, body.ActorID, tid).
-			Scan(&name, &motivation, &sophistication, &description, &origin)
-
-		techRows, _ := database.DB.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2 LIMIT 20`, body.ActorID, tid)
-		if techRows != nil {
-			defer techRows.Close()
-			for techRows.Next() {
-				var t string
-				techRows.Scan(&t)
-				techniques = append(techniques, t)
-			}
-		}
-		sectorRows2, _ := database.DB.Query(`SELECT UNNEST(targeted_sectors) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, body.ActorID, tid)
-		if sectorRows2 != nil {
-			defer sectorRows2.Close()
-			for sectorRows2.Next() {
-				var s string
-				sectorRows2.Scan(&s)
-				sectors = append(sectors, s)
-			}
-		}
-
-		// Recent alerts
 		alertLines := []string{}
-		aRows, _ := database.DB.Query(`
-			SELECT a.rule_name, a.severity, aat.matched_technique, aat.confidence
-			FROM actor_alert_tags aat
-			JOIN alerts a ON a.id=aat.alert_id AND a.tenant_id=$1
-			WHERE aat.actor_id=$2 AND aat.tenant_id=$1
-			ORDER BY aat.tagged_at DESC LIMIT 5`, tid, body.ActorID)
-		if aRows != nil {
-			defer aRows.Close()
-			for aRows.Next() {
-				var rn, sev, tech string
-				var conf int
-				aRows.Scan(&rn, &sev, &tech, &conf)
-				alertLines = append(alertLines, fmt.Sprintf("[%s/%s] %s (conf:%d%%)", sev, tech, rn, conf))
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			tx.QueryRow(`SELECT name, motivation, sophistication, COALESCE(description,''), COALESCE(origin_country,'') FROM threat_actors WHERE id=$1 AND tenant_id=$2`, body.ActorID, tid).
+				Scan(&name, &motivation, &sophistication, &description, &origin)
+
+			techRows, _ := tx.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2 LIMIT 20`, body.ActorID, tid)
+			if techRows != nil {
+				defer techRows.Close()
+				for techRows.Next() {
+					var t string
+					techRows.Scan(&t)
+					techniques = append(techniques, t)
+				}
 			}
-		}
+			sectorRows2, _ := tx.Query(`SELECT UNNEST(targeted_sectors) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, body.ActorID, tid)
+			if sectorRows2 != nil {
+				defer sectorRows2.Close()
+				for sectorRows2.Next() {
+					var s string
+					sectorRows2.Scan(&s)
+					sectors = append(sectors, s)
+				}
+			}
+
+			// Recent alerts
+			aRows, _ := tx.Query(`
+				SELECT a.rule_name, a.severity, aat.matched_technique, aat.confidence
+				FROM actor_alert_tags aat
+				JOIN alerts a ON a.id=aat.alert_id AND a.tenant_id=$1
+				WHERE aat.actor_id=$2 AND aat.tenant_id=$1
+				ORDER BY aat.tagged_at DESC LIMIT 5`, tid, body.ActorID)
+			if aRows != nil {
+				defer aRows.Close()
+				for aRows.Next() {
+					var rn, sev, tech string
+					var conf int
+					aRows.Scan(&rn, &sev, &tech, &conf)
+					alertLines = append(alertLines, fmt.Sprintf("[%s/%s] %s (conf:%d%%)", sev, tech, rn, conf))
+				}
+			}
+			return nil
+		})
 
 		if name == "" {
 			name = body.ActorName
@@ -393,38 +415,43 @@ func GetActorDetail(c *gin.Context) {
 	actorID, _ := strconv.Atoi(c.Param("id"))
 
 	var actor models.ThreatActor
-	err := database.DB.QueryRow(`
-		SELECT id, tenant_id, name, COALESCE(aliases,'{}'), COALESCE(origin_country,''),
-		       COALESCE(motivation,''), COALESCE(sophistication,''), COALESCE(description,''),
-		       COALESCE(targeted_sectors,'{}'), COALESCE(mitre_techniques,'{}'),
-		       is_builtin, created_at, updated_at
-		FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).
-		Scan(&actor.ID, &actor.TenantID, &actor.Name, (*pqStringArray)(&actor.Aliases),
-			&actor.OriginCountry, &actor.Motivation, &actor.Sophistication,
-			&actor.Description, (*pqStringArray)(&actor.TargetedSectors),
-			(*pqStringArray)(&actor.MitreTechniques), &actor.IsBuiltin,
-			&actor.CreatedAt, &actor.UpdatedAt)
+	var alertCount int
+	var firstSeen, lastSeen *string
+	var iocCount int
+	var campaignCount int
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`
+			SELECT id, tenant_id, name, COALESCE(aliases,'{}'), COALESCE(origin_country,''),
+			       COALESCE(motivation,''), COALESCE(sophistication,''), COALESCE(description,''),
+			       COALESCE(targeted_sectors,'{}'), COALESCE(mitre_techniques,'{}'),
+			       is_builtin, created_at, updated_at
+			FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).
+			Scan(&actor.ID, &actor.TenantID, &actor.Name, (*pqStringArray)(&actor.Aliases),
+				&actor.OriginCountry, &actor.Motivation, &actor.Sophistication,
+				&actor.Description, (*pqStringArray)(&actor.TargetedSectors),
+				(*pqStringArray)(&actor.MitreTechniques), &actor.IsBuiltin,
+				&actor.CreatedAt, &actor.UpdatedAt); err != nil {
+			return err
+		}
+
+		tx.QueryRow(`
+			SELECT COUNT(*)::int, MIN(tagged_at)::text, MAX(tagged_at)::text
+			FROM actor_alert_tags WHERE actor_id=$1 AND tenant_id=$2`, actorID, tid).
+			Scan(&alertCount, &firstSeen, &lastSeen)
+
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND enabled=true AND description ILIKE '%'||$2||'%'`,
+			tid, actor.Name).Scan(&iocCount)
+
+		tx.QueryRow(`
+			SELECT COUNT(DISTINCT matched_technique) FROM actor_alert_tags
+			WHERE actor_id=$1 AND tenant_id=$2 AND matched_technique != ''`, actorID, tid).Scan(&campaignCount)
+		return nil
+	})
 	if err != nil {
 		c.JSON(404, gin.H{"error": "actor not found"})
 		return
 	}
-
-	var alertCount int
-	var firstSeen, lastSeen *string
-	database.DB.QueryRow(`
-		SELECT COUNT(*)::int, MIN(tagged_at)::text, MAX(tagged_at)::text
-		FROM actor_alert_tags WHERE actor_id=$1 AND tenant_id=$2`, actorID, tid).
-		Scan(&alertCount, &firstSeen, &lastSeen)
-
-	var iocCount int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND enabled=true AND description ILIKE '%'||$2||'%'`,
-		tid, actor.Name).Scan(&iocCount)
-
-	var campaignCount int
-	database.DB.QueryRow(`
-		SELECT COUNT(DISTINCT matched_technique) FROM actor_alert_tags
-		WHERE actor_id=$1 AND tenant_id=$2 AND matched_technique != ''`, actorID, tid).Scan(&campaignCount)
 
 	riskScore := actorRiskScore(actor.Sophistication, alertCount, iocCount, campaignCount)
 
@@ -501,52 +528,49 @@ func GetActorCampaigns(c *gin.Context) {
 	}
 
 	campaigns := []Campaign{}
-	rows, _ := database.DB.Query(`
-		SELECT aat.matched_technique,
-		       COUNT(aat.id)::int,
-		       MIN(aat.tagged_at)::text,
-		       MAX(aat.tagged_at)::text,
-		       AVG(aat.confidence)::int,
-		       CASE WHEN MAX(aat.tagged_at) > NOW()-INTERVAL'7 days' THEN 'active' ELSE 'dormant' END
-		FROM actor_alert_tags aat
-		WHERE aat.tenant_id=$1 AND aat.actor_id=$2 AND aat.matched_technique != ''
-		GROUP BY aat.matched_technique
-		ORDER BY MAX(aat.tagged_at) DESC`, tid, actorID)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r Campaign
-			rows.Scan(&r.Technique, &r.AlertCount, &r.FirstSeen, &r.LastSeen, &r.AvgConfidence, &r.Status)
-			campaigns = append(campaigns, r)
-		}
-	}
-	if campaigns == nil {
-		campaigns = []Campaign{}
-	}
-
-	// Also get alert severity breakdown
 	type SevCount struct {
 		Severity string `json:"severity"`
 		Count    int    `json:"count"`
 	}
 	sevBreakdown := []SevCount{}
-	sevRows, _ := database.DB.Query(`
-		SELECT a.severity, COUNT(*)::int
-		FROM actor_alert_tags aat
-		JOIN alerts a ON a.id=aat.alert_id AND a.tenant_id=$1
-		WHERE aat.actor_id=$2 AND aat.tenant_id=$1
-		GROUP BY a.severity ORDER BY 2 DESC`, tid, actorID)
-	if sevRows != nil {
-		defer sevRows.Close()
-		for sevRows.Next() {
-			var r SevCount
-			sevRows.Scan(&r.Severity, &r.Count)
-			sevBreakdown = append(sevBreakdown, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT aat.matched_technique,
+			       COUNT(aat.id)::int,
+			       MIN(aat.tagged_at)::text,
+			       MAX(aat.tagged_at)::text,
+			       AVG(aat.confidence)::int,
+			       CASE WHEN MAX(aat.tagged_at) > NOW()-INTERVAL'7 days' THEN 'active' ELSE 'dormant' END
+			FROM actor_alert_tags aat
+			WHERE aat.tenant_id=$1 AND aat.actor_id=$2 AND aat.matched_technique != ''
+			GROUP BY aat.matched_technique
+			ORDER BY MAX(aat.tagged_at) DESC`, tid, actorID)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r Campaign
+				rows.Scan(&r.Technique, &r.AlertCount, &r.FirstSeen, &r.LastSeen, &r.AvgConfidence, &r.Status)
+				campaigns = append(campaigns, r)
+			}
 		}
-	}
-	if sevBreakdown == nil {
-		sevBreakdown = []SevCount{}
-	}
+
+		sevRows, _ := tx.Query(`
+			SELECT a.severity, COUNT(*)::int
+			FROM actor_alert_tags aat
+			JOIN alerts a ON a.id=aat.alert_id AND a.tenant_id=$1
+			WHERE aat.actor_id=$2 AND aat.tenant_id=$1
+			GROUP BY a.severity ORDER BY 2 DESC`, tid, actorID)
+		if sevRows != nil {
+			defer sevRows.Close()
+			for sevRows.Next() {
+				var r SevCount
+				sevRows.Scan(&r.Severity, &r.Count)
+				sevBreakdown = append(sevBreakdown, r)
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"campaigns":       campaigns,
@@ -560,18 +584,6 @@ func GetActorMalware(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	actorID, _ := strconv.Atoi(c.Param("id"))
 
-	// Get actor's techniques
-	techRows, _ := database.DB.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
-	techniques := []string{}
-	if techRows != nil {
-		defer techRows.Close()
-		for techRows.Next() {
-			var t string
-			techRows.Scan(&t)
-			techniques = append(techniques, t)
-		}
-	}
-
 	type MalwareEntry struct {
 		Technique   string `json:"technique"`
 		MalwareType string `json:"malware_type"`
@@ -579,49 +591,61 @@ func GetActorMalware(c *gin.Context) {
 		AlertCount  int    `json:"alert_count"`
 		LastSeen    string `json:"last_seen"`
 	}
-
 	entries := []MalwareEntry{}
-	for _, tech := range techniques {
-		mtype := techniqueToMalwareType(tech)
-		cat := "unknown"
-		switch {
-		case strings.Contains(mtype, "Ransomware"):
-			cat = "ransomware"
-		case strings.Contains(mtype, "Downloader"):
-			cat = "downloader"
-		case strings.Contains(mtype, "Remote Access"):
-			cat = "rat"
-		case strings.Contains(mtype, "Dropper") || strings.Contains(mtype, "Script"):
-			cat = "loader"
-		case strings.Contains(mtype, "Wiper") || strings.Contains(mtype, "Anti-Forensics"):
-			cat = "wiper"
-		case strings.Contains(mtype, "Backdoor") || strings.Contains(mtype, "Persistence"):
-			cat = "backdoor"
-		case strings.Contains(mtype, "Credential"):
-			cat = "credential_stealer"
-		default:
-			cat = "other"
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Get actor's techniques
+		techRows, _ := tx.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
+		techniques := []string{}
+		if techRows != nil {
+			defer techRows.Close()
+			for techRows.Next() {
+				var t string
+				techRows.Scan(&t)
+				techniques = append(techniques, t)
+			}
 		}
 
-		var count int
-		var lastSeen string
-		database.DB.QueryRow(`
-			SELECT COUNT(*)::int, COALESCE(MAX(aat.tagged_at)::text,'')
-			FROM actor_alert_tags aat
-			WHERE aat.actor_id=$1 AND aat.tenant_id=$2 AND aat.matched_technique LIKE $3||'%'`,
-			actorID, tid, tech[:min(len(tech), 5)]).Scan(&count, &lastSeen)
+		for _, tech := range techniques {
+			mtype := techniqueToMalwareType(tech)
+			cat := "unknown"
+			switch {
+			case strings.Contains(mtype, "Ransomware"):
+				cat = "ransomware"
+			case strings.Contains(mtype, "Downloader"):
+				cat = "downloader"
+			case strings.Contains(mtype, "Remote Access"):
+				cat = "rat"
+			case strings.Contains(mtype, "Dropper") || strings.Contains(mtype, "Script"):
+				cat = "loader"
+			case strings.Contains(mtype, "Wiper") || strings.Contains(mtype, "Anti-Forensics"):
+				cat = "wiper"
+			case strings.Contains(mtype, "Backdoor") || strings.Contains(mtype, "Persistence"):
+				cat = "backdoor"
+			case strings.Contains(mtype, "Credential"):
+				cat = "credential_stealer"
+			default:
+				cat = "other"
+			}
 
-		entries = append(entries, MalwareEntry{
-			Technique:   tech,
-			MalwareType: mtype,
-			Category:    cat,
-			AlertCount:  count,
-			LastSeen:    lastSeen,
-		})
-	}
-	if entries == nil {
-		entries = []MalwareEntry{}
-	}
+			var count int
+			var lastSeen string
+			tx.QueryRow(`
+				SELECT COUNT(*)::int, COALESCE(MAX(aat.tagged_at)::text,'')
+				FROM actor_alert_tags aat
+				WHERE aat.actor_id=$1 AND aat.tenant_id=$2 AND aat.matched_technique LIKE $3||'%'`,
+				actorID, tid, tech[:min(len(tech), 5)]).Scan(&count, &lastSeen)
+
+			entries = append(entries, MalwareEntry{
+				Technique:   tech,
+				MalwareType: mtype,
+				Category:    cat,
+				AlertCount:  count,
+				LastSeen:    lastSeen,
+			})
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{"malware": entries})
 }
@@ -635,16 +659,19 @@ func GetActorInfrastructure(c *gin.Context) {
 	// Get actor name for matching IOCs by description
 	var actorName string
 	aliases := []string{}
-	database.DB.QueryRow(`SELECT name FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).Scan(&actorName)
-	aliasRows, _ := database.DB.Query(`SELECT UNNEST(aliases) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
-	if aliasRows != nil {
-		defer aliasRows.Close()
-		for aliasRows.Next() {
-			var a string
-			aliasRows.Scan(&a)
-			aliases = append(aliases, a)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT name FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).Scan(&actorName)
+		aliasRows, _ := tx.Query(`SELECT UNNEST(aliases) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
+		if aliasRows != nil {
+			defer aliasRows.Close()
+			for aliasRows.Next() {
+				var a string
+				aliasRows.Scan(&a)
+				aliases = append(aliases, a)
+			}
 		}
-	}
+		return nil
+	})
 
 	// Build ILIKE conditions for name + aliases
 	conditions := []string{}
@@ -678,18 +705,18 @@ func GetActorInfrastructure(c *gin.Context) {
 		SELECT id, indicator, type, severity, hit_count, COALESCE(last_seen::text,'')
 		FROM iocs WHERE tenant_id=$1 AND (%s)
 		ORDER BY hit_count DESC LIMIT 100`, whereClause)
-	rows, _ := database.DB.Query(query, args...)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r InfraIOC
-			rows.Scan(&r.ID, &r.Indicator, &r.Type, &r.Severity, &r.HitCount, &r.LastSeen)
-			infra = append(infra, r)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(query, args...)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r InfraIOC
+				rows.Scan(&r.ID, &r.Indicator, &r.Type, &r.Severity, &r.HitCount, &r.LastSeen)
+				infra = append(infra, r)
+			}
 		}
-	}
-	if infra == nil {
-		infra = []InfraIOC{}
-	}
+		return nil
+	})
 
 	// Group by type
 	grouped := map[string][]InfraIOC{}
@@ -712,53 +739,57 @@ func GetActorExposure(c *gin.Context) {
 
 	var actorName string
 	techniques := []string{}
-	database.DB.QueryRow(`SELECT name FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).Scan(&actorName)
-	techRows, _ := database.DB.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
-	if techRows != nil {
-		defer techRows.Close()
-		for techRows.Next() {
-			var t string
-			techRows.Scan(&t)
-			techniques = append(techniques, t)
-		}
-	}
-
-	// Alert count from actor_alert_tags
 	var alertCount int
-	database.DB.QueryRow(`SELECT COUNT(*)::int FROM actor_alert_tags WHERE actor_id=$1 AND tenant_id=$2`, actorID, tid).Scan(&alertCount)
-
 	var alertCount30d int
-	database.DB.QueryRow(`SELECT COUNT(*)::int FROM actor_alert_tags WHERE actor_id=$1 AND tenant_id=$2 AND tagged_at > NOW()-INTERVAL'30 days'`, actorID, tid).Scan(&alertCount30d)
-
-	// IOC count matching actor name
 	var iocCount int
-	if actorName != "" {
-		database.DB.QueryRow(`SELECT COUNT(*)::int FROM iocs WHERE tenant_id=$1 AND enabled=true AND description ILIKE '%'||$2||'%'`, tid, actorName).Scan(&iocCount)
-	}
-
-	// Incident count via clusters
 	var incidentCount int
-	database.DB.QueryRow(`
-		SELECT COUNT(DISTINCT ac.auto_incident_id)::int
-		FROM alert_clusters ac
-		JOIN alert_cluster_members acm ON acm.cluster_id=ac.id
-		JOIN actor_alert_tags aat ON aat.alert_id=acm.alert_id AND aat.actor_id=$1 AND aat.tenant_id=$2
-		WHERE ac.tenant_id=$2 AND ac.auto_incident_id IS NOT NULL`, actorID, tid).Scan(&incidentCount)
-
-	// Matching techniques from sigma_rules
 	var matchingTechCount int
-	if len(techniques) > 0 {
-		placeholders := make([]string, len(techniques))
-		args := []interface{}{tid}
-		for i, t := range techniques {
-			placeholders[i] = fmt.Sprintf("$%d", i+2)
-			args = append(args, t)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT name FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).Scan(&actorName)
+		techRows, _ := tx.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
+		if techRows != nil {
+			defer techRows.Close()
+			for techRows.Next() {
+				var t string
+				techRows.Scan(&t)
+				techniques = append(techniques, t)
+			}
 		}
-		database.DB.QueryRow(fmt.Sprintf(`
-			SELECT COUNT(DISTINCT mitre_technique)::int FROM sigma_rules
-			WHERE tenant_id=$1 AND enabled=true AND mitre_technique IN (%s)`,
-			strings.Join(placeholders, ",")), args...).Scan(&matchingTechCount)
-	}
+
+		// Alert count from actor_alert_tags
+		tx.QueryRow(`SELECT COUNT(*)::int FROM actor_alert_tags WHERE actor_id=$1 AND tenant_id=$2`, actorID, tid).Scan(&alertCount)
+
+		tx.QueryRow(`SELECT COUNT(*)::int FROM actor_alert_tags WHERE actor_id=$1 AND tenant_id=$2 AND tagged_at > NOW()-INTERVAL'30 days'`, actorID, tid).Scan(&alertCount30d)
+
+		// IOC count matching actor name
+		if actorName != "" {
+			tx.QueryRow(`SELECT COUNT(*)::int FROM iocs WHERE tenant_id=$1 AND enabled=true AND description ILIKE '%'||$2||'%'`, tid, actorName).Scan(&iocCount)
+		}
+
+		// Incident count via clusters
+		tx.QueryRow(`
+			SELECT COUNT(DISTINCT ac.auto_incident_id)::int
+			FROM alert_clusters ac
+			JOIN alert_cluster_members acm ON acm.cluster_id=ac.id
+			JOIN actor_alert_tags aat ON aat.alert_id=acm.alert_id AND aat.actor_id=$1 AND aat.tenant_id=$2
+			WHERE ac.tenant_id=$2 AND ac.auto_incident_id IS NOT NULL`, actorID, tid).Scan(&incidentCount)
+
+		// Matching techniques from sigma_rules
+		if len(techniques) > 0 {
+			placeholders := make([]string, len(techniques))
+			args := []interface{}{tid}
+			for i, t := range techniques {
+				placeholders[i] = fmt.Sprintf("$%d", i+2)
+				args = append(args, t)
+			}
+			tx.QueryRow(fmt.Sprintf(`
+				SELECT COUNT(DISTINCT mitre_technique)::int FROM sigma_rules
+				WHERE tenant_id=$1 AND enabled=true AND mitre_technique IN (%s)`,
+				strings.Join(placeholders, ",")), args...).Scan(&matchingTechCount)
+		}
+		return nil
+	})
 
 	// Exposure score
 	exposureScore := min(10, alertCount30d) * 7
@@ -779,27 +810,27 @@ func GetActorExposure(c *gin.Context) {
 		LastSeen  string `json:"last_seen"`
 	}
 	assets := []AssetEntry{}
-	assetRows, _ := database.DB.Query(`
-		SELECT COALESCE(ag.hostname, a.agent_id::text) as hostname,
-		       COUNT(aat.id)::int as cnt,
-		       MAX(aat.tagged_at)::text as last_seen
-		FROM actor_alert_tags aat
-		JOIN alerts a ON a.id=aat.alert_id AND a.tenant_id=$1
-		LEFT JOIN agents ag ON ag.id=a.agent_id AND ag.tenant_id=$1
-		WHERE aat.actor_id=$2 AND aat.tenant_id=$1
-		GROUP BY COALESCE(ag.hostname, a.agent_id::text)
-		ORDER BY cnt DESC LIMIT 5`, tid, actorID)
-	if assetRows != nil {
-		defer assetRows.Close()
-		for assetRows.Next() {
-			var r AssetEntry
-			assetRows.Scan(&r.Hostname, &r.AlertCount, &r.LastSeen)
-			assets = append(assets, r)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		assetRows, _ := tx.Query(`
+			SELECT COALESCE(ag.hostname, a.agent_id::text) as hostname,
+			       COUNT(aat.id)::int as cnt,
+			       MAX(aat.tagged_at)::text as last_seen
+			FROM actor_alert_tags aat
+			JOIN alerts a ON a.id=aat.alert_id AND a.tenant_id=$1
+			LEFT JOIN agents ag ON ag.id=a.agent_id AND ag.tenant_id=$1
+			WHERE aat.actor_id=$2 AND aat.tenant_id=$1
+			GROUP BY COALESCE(ag.hostname, a.agent_id::text)
+			ORDER BY cnt DESC LIMIT 5`, tid, actorID)
+		if assetRows != nil {
+			defer assetRows.Close()
+			for assetRows.Next() {
+				var r AssetEntry
+				assetRows.Scan(&r.Hostname, &r.AlertCount, &r.LastSeen)
+				assets = append(assets, r)
+			}
 		}
-	}
-	if assets == nil {
-		assets = []AssetEntry{}
-	}
+		return nil
+	})
 
 	// Recent matching alerts
 	type AlertEntry struct {
@@ -812,25 +843,25 @@ func GetActorExposure(c *gin.Context) {
 		TaggedAt         string `json:"tagged_at"`
 	}
 	recentAlerts := []AlertEntry{}
-	alertRows, _ := database.DB.Query(`
-		SELECT a.id, a.rule_name, a.severity, COALESCE(ag.hostname,''),
-		       aat.matched_technique, aat.confidence, aat.tagged_at::text
-		FROM actor_alert_tags aat
-		JOIN alerts a ON a.id=aat.alert_id AND a.tenant_id=$1
-		LEFT JOIN agents ag ON ag.id=a.agent_id AND ag.tenant_id=$1
-		WHERE aat.actor_id=$2 AND aat.tenant_id=$1
-		ORDER BY aat.tagged_at DESC LIMIT 10`, tid, actorID)
-	if alertRows != nil {
-		defer alertRows.Close()
-		for alertRows.Next() {
-			var r AlertEntry
-			alertRows.Scan(&r.ID, &r.RuleName, &r.Severity, &r.Hostname, &r.MatchedTechnique, &r.Confidence, &r.TaggedAt)
-			recentAlerts = append(recentAlerts, r)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		alertRows, _ := tx.Query(`
+			SELECT a.id, a.rule_name, a.severity, COALESCE(ag.hostname,''),
+			       aat.matched_technique, aat.confidence, aat.tagged_at::text
+			FROM actor_alert_tags aat
+			JOIN alerts a ON a.id=aat.alert_id AND a.tenant_id=$1
+			LEFT JOIN agents ag ON ag.id=a.agent_id AND ag.tenant_id=$1
+			WHERE aat.actor_id=$2 AND aat.tenant_id=$1
+			ORDER BY aat.tagged_at DESC LIMIT 10`, tid, actorID)
+		if alertRows != nil {
+			defer alertRows.Close()
+			for alertRows.Next() {
+				var r AlertEntry
+				alertRows.Scan(&r.ID, &r.RuleName, &r.Severity, &r.Hostname, &r.MatchedTechnique, &r.Confidence, &r.TaggedAt)
+				recentAlerts = append(recentAlerts, r)
+			}
 		}
-	}
-	if recentAlerts == nil {
-		recentAlerts = []AlertEntry{}
-	}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"actor_id":              actorID,
@@ -853,16 +884,6 @@ func GetActorDetectionCoverage(c *gin.Context) {
 	actorID, _ := strconv.Atoi(c.Param("id"))
 
 	techniques := []string{}
-	techRows, _ := database.DB.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
-	if techRows != nil {
-		defer techRows.Close()
-		for techRows.Next() {
-			var t string
-			techRows.Scan(&t)
-			techniques = append(techniques, t)
-		}
-	}
-
 	type TechCoverage struct {
 		Technique        string `json:"technique"`
 		SigmaTotal       int    `json:"sigma_total"`
@@ -870,45 +891,55 @@ func GetActorDetectionCoverage(c *gin.Context) {
 		CorrelationRules int    `json:"correlation_rules"`
 		Covered          bool   `json:"covered"`
 	}
-
 	coverage := []TechCoverage{}
 	coveredCount := 0
-	for _, tech := range techniques {
-		var sigTotal, sigEnabled, corrCount int
-		database.DB.QueryRow(`
-			SELECT COUNT(*)::int, COUNT(*) FILTER (WHERE enabled)::int
-			FROM sigma_rules WHERE tenant_id=$1 AND mitre_technique LIKE $2||'%'`,
-			tid, tech[:min(len(tech), 5)]).Scan(&sigTotal, &sigEnabled)
-		database.DB.QueryRow(`
-			SELECT COUNT(*)::int FROM correlation_rules WHERE tenant_id=$1 AND enabled=true AND name ILIKE '%'||$2||'%'`,
-			tid, tech).Scan(&corrCount)
+	var sigmaTotal, yaraTotal, corrTotal int
 
-		covered := sigEnabled > 0 || corrCount > 0
-		if covered {
-			coveredCount++
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		techRows, _ := tx.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
+		if techRows != nil {
+			defer techRows.Close()
+			for techRows.Next() {
+				var t string
+				techRows.Scan(&t)
+				techniques = append(techniques, t)
+			}
 		}
-		coverage = append(coverage, TechCoverage{
-			Technique:        tech,
-			SigmaTotal:       sigTotal,
-			SigmaEnabled:     sigEnabled,
-			CorrelationRules: corrCount,
-			Covered:          covered,
-		})
-	}
-	if coverage == nil {
-		coverage = []TechCoverage{}
-	}
+
+		for _, tech := range techniques {
+			var sigTotal, sigEnabled, corrCount int
+			tx.QueryRow(`
+				SELECT COUNT(*)::int, COUNT(*) FILTER (WHERE enabled)::int
+				FROM sigma_rules WHERE tenant_id=$1 AND mitre_technique LIKE $2||'%'`,
+				tid, tech[:min(len(tech), 5)]).Scan(&sigTotal, &sigEnabled)
+			tx.QueryRow(`
+				SELECT COUNT(*)::int FROM correlation_rules WHERE tenant_id=$1 AND enabled=true AND name ILIKE '%'||$2||'%'`,
+				tid, tech).Scan(&corrCount)
+
+			covered := sigEnabled > 0 || corrCount > 0
+			if covered {
+				coveredCount++
+			}
+			coverage = append(coverage, TechCoverage{
+				Technique:        tech,
+				SigmaTotal:       sigTotal,
+				SigmaEnabled:     sigEnabled,
+				CorrelationRules: corrCount,
+				Covered:          covered,
+			})
+		}
+
+		tx.QueryRow(`SELECT COUNT(*)::int FROM sigma_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&sigmaTotal)
+		tx.QueryRow(`SELECT COUNT(*)::int FROM yara_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&yaraTotal)
+		tx.QueryRow(`SELECT COUNT(*)::int FROM correlation_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&corrTotal)
+		return nil
+	})
 
 	total := len(techniques)
 	pct := 0
 	if total > 0 {
 		pct = (coveredCount * 100) / total
 	}
-
-	var sigmaTotal, yaraTotal, corrTotal int
-	database.DB.QueryRow(`SELECT COUNT(*)::int FROM sigma_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&sigmaTotal)
-	database.DB.QueryRow(`SELECT COUNT(*)::int FROM yara_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&yaraTotal)
-	database.DB.QueryRow(`SELECT COUNT(*)::int FROM correlation_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&corrTotal)
 
 	c.JSON(http.StatusOK, gin.H{
 		"techniques":         coverage,
@@ -928,7 +959,6 @@ func GetActorRelationships(c *gin.Context) {
 	actorID, _ := strconv.Atoi(c.Param("id"))
 
 	var actorName string
-	database.DB.QueryRow(`SELECT name FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).Scan(&actorName)
 
 	type GraphNode struct {
 		ID    string `json:"id"`
@@ -945,128 +975,133 @@ func GetActorRelationships(c *gin.Context) {
 	nodes := []GraphNode{}
 	edges := []GraphEdge{}
 
-	// Actor node
-	nodes = append(nodes, GraphNode{ID: fmt.Sprintf("actor_%d", actorID), Label: actorName, Type: "actor"})
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT name FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).Scan(&actorName)
 
-	// Campaign nodes from actor_alert_tags techniques
-	type CampaignNode struct {
-		Tech  string
-		Count int
-	}
-	campaigns := []CampaignNode{}
-	campRows, _ := database.DB.Query(`
-		SELECT matched_technique, COUNT(*)::int
-		FROM actor_alert_tags WHERE actor_id=$1 AND tenant_id=$2 AND matched_technique != ''
-		GROUP BY matched_technique ORDER BY 2 DESC LIMIT 6`, actorID, tid)
-	if campRows != nil {
-		defer campRows.Close()
-		for campRows.Next() {
-			var r CampaignNode
-			campRows.Scan(&r.Tech, &r.Count)
-			campaigns = append(campaigns, r)
-		}
-	}
-	for _, cp := range campaigns {
-		nid := "campaign_" + cp.Tech
-		nodes = append(nodes, GraphNode{ID: nid, Label: cp.Tech, Type: "campaign", Count: cp.Count})
-		edges = append(edges, GraphEdge{Source: fmt.Sprintf("actor_%d", actorID), Target: nid, Label: "uses"})
-	}
+		// Actor node
+		nodes = append(nodes, GraphNode{ID: fmt.Sprintf("actor_%d", actorID), Label: actorName, Type: "actor"})
 
-	// IOC nodes
-	type IOCNode struct {
-		ID        int
-		Indicator string
-		IocType   string
-	}
-	iocNodes := []IOCNode{}
-	iocRows, _ := database.DB.Query(`
-		SELECT id, indicator, type FROM iocs
-		WHERE tenant_id=$1 AND enabled=true AND description ILIKE '%'||$2||'%'
-		ORDER BY hit_count DESC LIMIT 5`, tid, actorName)
-	if iocRows != nil {
-		defer iocRows.Close()
-		for iocRows.Next() {
-			var r IOCNode
-			iocRows.Scan(&r.ID, &r.Indicator, &r.IocType)
-			iocNodes = append(iocNodes, r)
+		// Campaign nodes from actor_alert_tags techniques
+		type CampaignNode struct {
+			Tech  string
+			Count int
 		}
-	}
-	for _, ioc := range iocNodes {
-		nid := fmt.Sprintf("ioc_%d", ioc.ID)
-		label := ioc.Indicator
-		if len(label) > 20 {
-			label = label[:18] + "…"
+		campaigns := []CampaignNode{}
+		campRows, _ := tx.Query(`
+			SELECT matched_technique, COUNT(*)::int
+			FROM actor_alert_tags WHERE actor_id=$1 AND tenant_id=$2 AND matched_technique != ''
+			GROUP BY matched_technique ORDER BY 2 DESC LIMIT 6`, actorID, tid)
+		if campRows != nil {
+			defer campRows.Close()
+			for campRows.Next() {
+				var r CampaignNode
+				campRows.Scan(&r.Tech, &r.Count)
+				campaigns = append(campaigns, r)
+			}
 		}
-		nodes = append(nodes, GraphNode{ID: nid, Label: label, Type: "ioc"})
-		edges = append(edges, GraphEdge{Source: fmt.Sprintf("actor_%d", actorID), Target: nid, Label: "uses ioc"})
-	}
-
-	// Alert nodes (recent, distinct rule names)
-	type AlertNode struct {
-		ID       int
-		RuleName string
-	}
-	alertNodes := []AlertNode{}
-	alertNodeRows, _ := database.DB.Query(`
-		SELECT DISTINCT ON (a.rule_name) a.id, a.rule_name
-		FROM actor_alert_tags aat
-		JOIN alerts a ON a.id=aat.alert_id AND a.tenant_id=$1
-		WHERE aat.actor_id=$2 AND aat.tenant_id=$1
-		ORDER BY a.rule_name, aat.tagged_at DESC LIMIT 4`, tid, actorID)
-	if alertNodeRows != nil {
-		defer alertNodeRows.Close()
-		for alertNodeRows.Next() {
-			var r AlertNode
-			alertNodeRows.Scan(&r.ID, &r.RuleName)
-			alertNodes = append(alertNodes, r)
-		}
-	}
-	for _, al := range alertNodes {
-		nid := fmt.Sprintf("alert_%d", al.ID)
-		label := al.RuleName
-		if len(label) > 22 {
-			label = label[:20] + "…"
-		}
-		nodes = append(nodes, GraphNode{ID: nid, Label: label, Type: "alert"})
-		// Connect alerts to their campaign (technique)
 		for _, cp := range campaigns {
-			edges = append(edges, GraphEdge{Source: "campaign_" + cp.Tech, Target: nid, Label: "triggered"})
-			break // only first campaign
+			nid := "campaign_" + cp.Tech
+			nodes = append(nodes, GraphNode{ID: nid, Label: cp.Tech, Type: "campaign", Count: cp.Count})
+			edges = append(edges, GraphEdge{Source: fmt.Sprintf("actor_%d", actorID), Target: nid, Label: "uses"})
 		}
-	}
 
-	// Incident nodes
-	type IncNode struct {
-		ID    int
-		Title string
-	}
-	incNodes := []IncNode{}
-	incRows, _ := database.DB.Query(`
-		SELECT DISTINCT ac.auto_incident_id, COALESCE(i.title,'Incident #'||ac.auto_incident_id::text)
-		FROM alert_clusters ac
-		JOIN alert_cluster_members acm ON acm.cluster_id=ac.id
-		JOIN actor_alert_tags aat ON aat.alert_id=acm.alert_id AND aat.actor_id=$1 AND aat.tenant_id=$2
-		LEFT JOIN incidents i ON i.id=ac.auto_incident_id AND i.tenant_id=$2
-		WHERE ac.tenant_id=$2 AND ac.auto_incident_id IS NOT NULL
-		LIMIT 3`, actorID, tid)
-	if incRows != nil {
-		defer incRows.Close()
-		for incRows.Next() {
-			var r IncNode
-			incRows.Scan(&r.ID, &r.Title)
-			incNodes = append(incNodes, r)
+		// IOC nodes
+		type IOCNode struct {
+			ID        int
+			Indicator string
+			IocType   string
 		}
-	}
-	for _, inc := range incNodes {
-		nid := fmt.Sprintf("incident_%d", inc.ID)
-		label := inc.Title
-		if len(label) > 20 {
-			label = label[:18] + "…"
+		iocNodes := []IOCNode{}
+		iocRows, _ := tx.Query(`
+			SELECT id, indicator, type FROM iocs
+			WHERE tenant_id=$1 AND enabled=true AND description ILIKE '%'||$2||'%'
+			ORDER BY hit_count DESC LIMIT 5`, tid, actorName)
+		if iocRows != nil {
+			defer iocRows.Close()
+			for iocRows.Next() {
+				var r IOCNode
+				iocRows.Scan(&r.ID, &r.Indicator, &r.IocType)
+				iocNodes = append(iocNodes, r)
+			}
 		}
-		nodes = append(nodes, GraphNode{ID: nid, Label: label, Type: "incident"})
-		// Connect via actor
-		edges = append(edges, GraphEdge{Source: fmt.Sprintf("actor_%d", actorID), Target: nid, Label: "implicated"})
-	}
+		for _, ioc := range iocNodes {
+			nid := fmt.Sprintf("ioc_%d", ioc.ID)
+			label := ioc.Indicator
+			if len(label) > 20 {
+				label = label[:18] + "…"
+			}
+			nodes = append(nodes, GraphNode{ID: nid, Label: label, Type: "ioc"})
+			edges = append(edges, GraphEdge{Source: fmt.Sprintf("actor_%d", actorID), Target: nid, Label: "uses ioc"})
+		}
+
+		// Alert nodes (recent, distinct rule names)
+		type AlertNode struct {
+			ID       int
+			RuleName string
+		}
+		alertNodes := []AlertNode{}
+		alertNodeRows, _ := tx.Query(`
+			SELECT DISTINCT ON (a.rule_name) a.id, a.rule_name
+			FROM actor_alert_tags aat
+			JOIN alerts a ON a.id=aat.alert_id AND a.tenant_id=$1
+			WHERE aat.actor_id=$2 AND aat.tenant_id=$1
+			ORDER BY a.rule_name, aat.tagged_at DESC LIMIT 4`, tid, actorID)
+		if alertNodeRows != nil {
+			defer alertNodeRows.Close()
+			for alertNodeRows.Next() {
+				var r AlertNode
+				alertNodeRows.Scan(&r.ID, &r.RuleName)
+				alertNodes = append(alertNodes, r)
+			}
+		}
+		for _, al := range alertNodes {
+			nid := fmt.Sprintf("alert_%d", al.ID)
+			label := al.RuleName
+			if len(label) > 22 {
+				label = label[:20] + "…"
+			}
+			nodes = append(nodes, GraphNode{ID: nid, Label: label, Type: "alert"})
+			// Connect alerts to their campaign (technique)
+			for _, cp := range campaigns {
+				edges = append(edges, GraphEdge{Source: "campaign_" + cp.Tech, Target: nid, Label: "triggered"})
+				break // only first campaign
+			}
+		}
+
+		// Incident nodes
+		type IncNode struct {
+			ID    int
+			Title string
+		}
+		incNodes := []IncNode{}
+		incRows, _ := tx.Query(`
+			SELECT DISTINCT ac.auto_incident_id, COALESCE(i.title,'Incident #'||ac.auto_incident_id::text)
+			FROM alert_clusters ac
+			JOIN alert_cluster_members acm ON acm.cluster_id=ac.id
+			JOIN actor_alert_tags aat ON aat.alert_id=acm.alert_id AND aat.actor_id=$1 AND aat.tenant_id=$2
+			LEFT JOIN incidents i ON i.id=ac.auto_incident_id AND i.tenant_id=$2
+			WHERE ac.tenant_id=$2 AND ac.auto_incident_id IS NOT NULL
+			LIMIT 3`, actorID, tid)
+		if incRows != nil {
+			defer incRows.Close()
+			for incRows.Next() {
+				var r IncNode
+				incRows.Scan(&r.ID, &r.Title)
+				incNodes = append(incNodes, r)
+			}
+		}
+		for _, inc := range incNodes {
+			nid := fmt.Sprintf("incident_%d", inc.ID)
+			label := inc.Title
+			if len(label) > 20 {
+				label = label[:18] + "…"
+			}
+			nodes = append(nodes, GraphNode{ID: nid, Label: label, Type: "incident"})
+			// Connect via actor
+			edges = append(edges, GraphEdge{Source: fmt.Sprintf("actor_%d", actorID), Target: nid, Label: "implicated"})
+		}
+		return nil
+	})
 
 	if nodes == nil {
 		nodes = []GraphNode{}
@@ -1094,48 +1129,46 @@ func GetActorTimeline(c *gin.Context) {
 		TaggedAt         string `json:"tagged_at"`
 	}
 	events := []TimelineEntry{}
-	rows, _ := database.DB.Query(`
-		SELECT aat.id, a.rule_name, a.severity,
-		       COALESCE(ag.hostname,''), aat.matched_technique, aat.confidence,
-		       aat.tagged_at::text
-		FROM actor_alert_tags aat
-		JOIN alerts a ON a.id=aat.alert_id AND a.tenant_id=$1
-		LEFT JOIN agents ag ON ag.id=a.agent_id AND ag.tenant_id=$1
-		WHERE aat.actor_id=$2 AND aat.tenant_id=$1
-		ORDER BY aat.tagged_at DESC LIMIT 100`, tid, actorID)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r TimelineEntry
-			rows.Scan(&r.ID, &r.RuleName, &r.Severity, &r.Hostname, &r.MatchedTechnique, &r.Confidence, &r.TaggedAt)
-			events = append(events, r)
-		}
-	}
-	if events == nil {
-		events = []TimelineEntry{}
-	}
-
-	// Monthly summary for sparkline
 	type MonthBucket struct {
 		Month string `json:"month"`
 		Count int    `json:"count"`
 	}
 	monthly := []MonthBucket{}
-	mRows, _ := database.DB.Query(`
-		SELECT TO_CHAR(DATE_TRUNC('month', tagged_at),'YYYY-MM'), COUNT(*)::int
-		FROM actor_alert_tags WHERE actor_id=$1 AND tenant_id=$2 AND tagged_at > NOW()-INTERVAL'12 months'
-		GROUP BY 1 ORDER BY 1`, actorID, tid)
-	if mRows != nil {
-		defer mRows.Close()
-		for mRows.Next() {
-			var r MonthBucket
-			mRows.Scan(&r.Month, &r.Count)
-			monthly = append(monthly, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT aat.id, a.rule_name, a.severity,
+			       COALESCE(ag.hostname,''), aat.matched_technique, aat.confidence,
+			       aat.tagged_at::text
+			FROM actor_alert_tags aat
+			JOIN alerts a ON a.id=aat.alert_id AND a.tenant_id=$1
+			LEFT JOIN agents ag ON ag.id=a.agent_id AND ag.tenant_id=$1
+			WHERE aat.actor_id=$2 AND aat.tenant_id=$1
+			ORDER BY aat.tagged_at DESC LIMIT 100`, tid, actorID)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r TimelineEntry
+				rows.Scan(&r.ID, &r.RuleName, &r.Severity, &r.Hostname, &r.MatchedTechnique, &r.Confidence, &r.TaggedAt)
+				events = append(events, r)
+			}
 		}
-	}
-	if monthly == nil {
-		monthly = []MonthBucket{}
-	}
+
+		// Monthly summary for sparkline
+		mRows, _ := tx.Query(`
+			SELECT TO_CHAR(DATE_TRUNC('month', tagged_at),'YYYY-MM'), COUNT(*)::int
+			FROM actor_alert_tags WHERE actor_id=$1 AND tenant_id=$2 AND tagged_at > NOW()-INTERVAL'12 months'
+			GROUP BY 1 ORDER BY 1`, actorID, tid)
+		if mRows != nil {
+			defer mRows.Close()
+			for mRows.Next() {
+				var r MonthBucket
+				mRows.Scan(&r.Month, &r.Count)
+				monthly = append(monthly, r)
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{"events": events, "monthly": monthly})
 }
@@ -1148,16 +1181,19 @@ func GetActorIOCs(c *gin.Context) {
 
 	var actorName string
 	aliases := []string{}
-	database.DB.QueryRow(`SELECT name FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).Scan(&actorName)
-	alRows, _ := database.DB.Query(`SELECT UNNEST(aliases) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
-	if alRows != nil {
-		defer alRows.Close()
-		for alRows.Next() {
-			var a string
-			alRows.Scan(&a)
-			aliases = append(aliases, a)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT name FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).Scan(&actorName)
+		alRows, _ := tx.Query(`SELECT UNNEST(aliases) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
+		if alRows != nil {
+			defer alRows.Close()
+			for alRows.Next() {
+				var a string
+				alRows.Scan(&a)
+				aliases = append(aliases, a)
+			}
 		}
-	}
+		return nil
+	})
 
 	conditions := []string{}
 	var args []interface{}
@@ -1193,18 +1229,18 @@ func GetActorIOCs(c *gin.Context) {
 		       COALESCE(description,''), enabled
 		FROM iocs WHERE tenant_id=$1 AND (%s)
 		ORDER BY hit_count DESC, created_at DESC LIMIT 200`, whereClause)
-	rows, _ := database.DB.Query(query, args...)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r IOCEntry
-			rows.Scan(&r.ID, &r.Indicator, &r.Type, &r.Severity, &r.HitCount, &r.LastSeen, &r.Description, &r.Enabled)
-			iocs = append(iocs, r)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(query, args...)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r IOCEntry
+				rows.Scan(&r.ID, &r.Indicator, &r.Type, &r.Severity, &r.HitCount, &r.LastSeen, &r.Description, &r.Enabled)
+				iocs = append(iocs, r)
+			}
 		}
-	}
-	if iocs == nil {
-		iocs = []IOCEntry{}
-	}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{"iocs": iocs, "total": len(iocs)})
 }
@@ -1216,15 +1252,6 @@ func GetActorMITRE(c *gin.Context) {
 	actorID, _ := strconv.Atoi(c.Param("id"))
 
 	techniques := []string{}
-	techRows, _ := database.DB.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
-	if techRows != nil {
-		defer techRows.Close()
-		for techRows.Next() {
-			var t string
-			techRows.Scan(&t)
-			techniques = append(techniques, t)
-		}
-	}
 
 	// Tactic mapping heuristic based on common technique ID ranges
 	tacticFor := func(tech string) string {
@@ -1257,27 +1284,37 @@ func GetActorMITRE(c *gin.Context) {
 	}
 
 	entries := []TechEntry{}
-	for _, tech := range techniques {
-		var sigEnabled, sigTotal, alertCount int
-		database.DB.QueryRow(`
-			SELECT COUNT(*) FILTER (WHERE enabled)::int, COUNT(*)::int
-			FROM sigma_rules WHERE tenant_id=$1 AND mitre_technique LIKE $2||'%'`,
-			tid, tech[:min(len(tech), 5)]).Scan(&sigEnabled, &sigTotal)
-		database.DB.QueryRow(`
-			SELECT COUNT(*)::int FROM actor_alert_tags
-			WHERE actor_id=$1 AND tenant_id=$2 AND matched_technique LIKE $3||'%'`,
-			actorID, tid, tech[:min(len(tech), 5)]).Scan(&alertCount)
-		entries = append(entries, TechEntry{
-			Technique:    tech,
-			Tactic:       tacticFor(tech),
-			SigmaEnabled: sigEnabled,
-			SigmaTotal:   sigTotal,
-			AlertCount:   alertCount,
-		})
-	}
-	if entries == nil {
-		entries = []TechEntry{}
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		techRows, _ := tx.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
+		if techRows != nil {
+			defer techRows.Close()
+			for techRows.Next() {
+				var t string
+				techRows.Scan(&t)
+				techniques = append(techniques, t)
+			}
+		}
+
+		for _, tech := range techniques {
+			var sigEnabled, sigTotal, alertCount int
+			tx.QueryRow(`
+				SELECT COUNT(*) FILTER (WHERE enabled)::int, COUNT(*)::int
+				FROM sigma_rules WHERE tenant_id=$1 AND mitre_technique LIKE $2||'%'`,
+				tid, tech[:min(len(tech), 5)]).Scan(&sigEnabled, &sigTotal)
+			tx.QueryRow(`
+				SELECT COUNT(*)::int FROM actor_alert_tags
+				WHERE actor_id=$1 AND tenant_id=$2 AND matched_technique LIKE $3||'%'`,
+				actorID, tid, tech[:min(len(tech), 5)]).Scan(&alertCount)
+			entries = append(entries, TechEntry{
+				Technique:    tech,
+				Tactic:       tacticFor(tech),
+				SigmaEnabled: sigEnabled,
+				SigmaTotal:   sigTotal,
+				AlertCount:   alertCount,
+			})
+		}
+		return nil
+	})
 
 	// Tactic coverage summary
 	tacticMap := map[string]int{}
@@ -1311,30 +1348,33 @@ func PostActorHunt(c *gin.Context) {
 
 	var actorName string
 	techniques := []string{}
-	database.DB.QueryRow(`SELECT name FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).Scan(&actorName)
-	techRows, _ := database.DB.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
-	if techRows != nil {
-		defer techRows.Close()
-		for techRows.Next() {
-			var t string
-			techRows.Scan(&t)
-			techniques = append(techniques, t)
-		}
-	}
-
-	// IOCs attributed to this actor
 	iocList := []string{}
-	iocRows, _ := database.DB.Query(`
-		SELECT indicator FROM iocs WHERE tenant_id=$1 AND enabled=true AND description ILIKE '%'||$2||'%'
-		ORDER BY hit_count DESC LIMIT 20`, tid, actorName)
-	if iocRows != nil {
-		defer iocRows.Close()
-		for iocRows.Next() {
-			var ind string
-			iocRows.Scan(&ind)
-			iocList = append(iocList, ind)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT name FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).Scan(&actorName)
+		techRows, _ := tx.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid)
+		if techRows != nil {
+			defer techRows.Close()
+			for techRows.Next() {
+				var t string
+				techRows.Scan(&t)
+				techniques = append(techniques, t)
+			}
 		}
-	}
+
+		// IOCs attributed to this actor
+		iocRows, _ := tx.Query(`
+			SELECT indicator FROM iocs WHERE tenant_id=$1 AND enabled=true AND description ILIKE '%'||$2||'%'
+			ORDER BY hit_count DESC LIMIT 20`, tid, actorName)
+		if iocRows != nil {
+			defer iocRows.Close()
+			for iocRows.Next() {
+				var ind string
+				iocRows.Scan(&ind)
+				iocList = append(iocList, ind)
+			}
+		}
+		return nil
+	})
 
 	result := gin.H{
 		"actor_name": actorName,
@@ -1378,7 +1418,9 @@ func PostActorResponse(c *gin.Context) {
 	}
 
 	var actorName string
-	database.DB.QueryRow(`SELECT name FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).Scan(&actorName)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT name FROM threat_actors WHERE id=$1 AND tenant_id=$2`, actorID, tid).Scan(&actorName)
+	})
 
 	switch body.Action {
 	case "block_iocs":
@@ -1393,45 +1435,51 @@ func PostActorResponse(c *gin.Context) {
 		// action, the IOC list's own enable toggle) treats as "actively
 		// enforced" — ensure it for every IOC attributed to this actor
 		// instead of writing to a table that was never real.
-		result, _ := database.DB.Exec(`
-			UPDATE iocs SET enabled=true
-			WHERE tenant_id=$1 AND enabled=false AND description ILIKE '%'||$2||'%'`,
-			tid, actorName)
 		var affected int64
-		if result != nil {
-			affected, _ = result.RowsAffected()
-		}
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			result, _ := tx.Exec(`
+				UPDATE iocs SET enabled=true
+				WHERE tenant_id=$1 AND enabled=false AND description ILIKE '%'||$2||'%'`,
+				tid, actorName)
+			if result != nil {
+				affected, _ = result.RowsAffected()
+			}
+			return nil
+		})
 		c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("Enabled blocking for %d previously-disabled IOCs attributed to %s", affected, actorName)})
 
 	case "create_sigma":
 		// Create a sigma rule for actor's primary technique
 		var primaryTech string
-		database.DB.QueryRow(`
-			SELECT matched_technique FROM actor_alert_tags
-			WHERE actor_id=$1 AND tenant_id=$2 AND matched_technique != ''
-			GROUP BY matched_technique ORDER BY COUNT(*) DESC LIMIT 1`, actorID, tid).Scan(&primaryTech)
-		if primaryTech == "" && actorID > 0 {
-			techRows2, _ := database.DB.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2 LIMIT 1`, actorID, tid)
-			if techRows2 != nil {
-				defer techRows2.Close()
-				if techRows2.Next() {
-					techRows2.Scan(&primaryTech)
+		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			tx.QueryRow(`
+				SELECT matched_technique FROM actor_alert_tags
+				WHERE actor_id=$1 AND tenant_id=$2 AND matched_technique != ''
+				GROUP BY matched_technique ORDER BY COUNT(*) DESC LIMIT 1`, actorID, tid).Scan(&primaryTech)
+			if primaryTech == "" && actorID > 0 {
+				techRows2, _ := tx.Query(`SELECT UNNEST(mitre_techniques) FROM threat_actors WHERE id=$1 AND tenant_id=$2 LIMIT 1`, actorID, tid)
+				if techRows2 != nil {
+					defer techRows2.Close()
+					if techRows2.Next() {
+						techRows2.Scan(&primaryTech)
+					}
 				}
 			}
-		}
-		// `sigma_rules` has no `updated_at` column (confirmed via `\d
-		// sigma_rules`) and `keywords` is `jsonb`, not an array type — this
-		// INSERT always failed outright (500) on every click, on both
-		// counts. Fixed to match the real schema and the JSON encoding
-		// `repositories.CreateSigmaRule` already uses for this column.
-		keywordsJSON, _ := json.Marshal([]string{actorName})
-		_, err := database.DB.Exec(`
-			INSERT INTO sigma_rules (tenant_id, title, severity, mitre_technique, keywords, enabled, created_at)
-			VALUES ($1, $2, 'high', $3, $4, true, NOW())`,
-			tid,
-			fmt.Sprintf("Hunt: %s Technique %s", actorName, primaryTech),
-			primaryTech,
-			keywordsJSON)
+			// `sigma_rules` has no `updated_at` column (confirmed via `\d
+			// sigma_rules`) and `keywords` is `jsonb`, not an array type — this
+			// INSERT always failed outright (500) on every click, on both
+			// counts. Fixed to match the real schema and the JSON encoding
+			// `repositories.CreateSigmaRule` already uses for this column.
+			keywordsJSON, _ := json.Marshal([]string{actorName})
+			_, err := tx.Exec(`
+				INSERT INTO sigma_rules (tenant_id, title, severity, mitre_technique, keywords, enabled, created_at)
+				VALUES ($1, $2, 'high', $3, $4, true, NOW())`,
+				tid,
+				fmt.Sprintf("Hunt: %s Technique %s", actorName, primaryTech),
+				primaryTech,
+				keywordsJSON)
+			return err
+		})
 		if err != nil {
 			c.JSON(500, gin.H{"error": err.Error()})
 			return
@@ -1459,15 +1507,18 @@ func UpdateThreatActor(c *gin.Context) {
 		return
 	}
 
-	_, err := database.DB.Exec(`
-		UPDATE threat_actors SET
-		  name=$1, aliases=$2, origin_country=$3, motivation=$4,
-		  sophistication=$5, description=$6, targeted_sectors=$7,
-		  mitre_techniques=$8, updated_at=NOW()
-		WHERE id=$9 AND tenant_id=$10`,
-		body.Name, body.Aliases, body.OriginCountry, body.Motivation,
-		body.Sophistication, body.Description, body.TargetedSectors,
-		body.MitreTechniques, actorID, tid)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			UPDATE threat_actors SET
+			  name=$1, aliases=$2, origin_country=$3, motivation=$4,
+			  sophistication=$5, description=$6, targeted_sectors=$7,
+			  mitre_techniques=$8, updated_at=NOW()
+			WHERE id=$9 AND tenant_id=$10`,
+			body.Name, body.Aliases, body.OriginCountry, body.Motivation,
+			body.Sophistication, body.Description, body.TargetedSectors,
+			body.MitreTechniques, actorID, tid)
+		return err
+	})
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return

@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -55,11 +57,25 @@ var steDesktopPlatforms = []string{"windows", "linux", "macos"}
 // same "dispatch to whatever agent triggered/was targeted, regardless of
 // platform" gap.
 func isDesktopCapableAgent(agentID int) bool {
-	var category string
-	err := database.DB.QueryRow(
-		`SELECT platform_category FROM agents WHERE id=$1`, agentID,
-	).Scan(&category)
+	// No tenant context is available from the caller (playbook_engine.go
+	// passes only alert.AgentID), so the agent's owning tenant is
+	// discovered by trying each active tenant's RLS scope in turn.
+	tenantIDs, err := repositories.GetActiveTenantIDs()
 	if err != nil {
+		return false
+	}
+	var category string
+	found := false
+	for _, tid := range tenantIDs {
+		werr := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT platform_category FROM agents WHERE id=$1`, agentID).Scan(&category)
+		})
+		if werr == nil {
+			found = true
+			break
+		}
+	}
+	if !found {
 		return false
 	}
 	for _, p := range steDesktopPlatforms {
@@ -76,34 +92,37 @@ func isDesktopCapableAgent(agentID int) bool {
 // fabricating a dispatched execution.
 func ResolveSTETargetAgents(tid int, targetType, targetIDs string) []int {
 	agentIDs := []int{}
-	switch targetType {
-	case "all", "":
-		rows, err := database.DB.Query(
-			`SELECT id FROM agents WHERE tenant_id=$1 AND platform_category = ANY($2)`,
-			tid, pq.Array(steDesktopPlatforms))
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var id int
-				if rows.Scan(&id) == nil {
-					agentIDs = append(agentIDs, id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		switch targetType {
+		case "all", "":
+			rows, err := tx.Query(
+				`SELECT id FROM agents WHERE tenant_id=$1 AND platform_category = ANY($2)`,
+				tid, pq.Array(steDesktopPlatforms))
+			if err == nil {
+				defer rows.Close()
+				for rows.Next() {
+					var id int
+					if rows.Scan(&id) == nil {
+						agentIDs = append(agentIDs, id)
+					}
+				}
+			}
+		default:
+			var hostnames []string
+			if json.Unmarshal([]byte(targetIDs), &hostnames) == nil {
+				for _, h := range hostnames {
+					var id int
+					if tx.QueryRow(
+						`SELECT id FROM agents WHERE tenant_id=$1 AND (hostname=$2 OR ip_address=$2) AND platform_category = ANY($3)`,
+						tid, h, pq.Array(steDesktopPlatforms),
+					).Scan(&id) == nil {
+						agentIDs = append(agentIDs, id)
+					}
 				}
 			}
 		}
-	default:
-		var hostnames []string
-		if json.Unmarshal([]byte(targetIDs), &hostnames) == nil {
-			for _, h := range hostnames {
-				var id int
-				if database.DB.QueryRow(
-					`SELECT id FROM agents WHERE tenant_id=$1 AND (hostname=$2 OR ip_address=$2) AND platform_category = ANY($3)`,
-					tid, h, pq.Array(steDesktopPlatforms),
-				).Scan(&id) == nil {
-					agentIDs = append(agentIDs, id)
-				}
-			}
-		}
-	}
+		return nil
+	})
 	return agentIDs
 }
 
@@ -141,7 +160,9 @@ func DispatchSTETask(tid int, taskType, scheduleConfig, targetType, targetIDs st
 			continue
 		}
 		var atID int
-		database.DB.QueryRow(`SELECT id FROM agent_tasks WHERE agent_id=$1 AND task_type=$2 ORDER BY id DESC LIMIT 1`, agentID, taskType).Scan(&atID)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT id FROM agent_tasks WHERE agent_id=$1 AND task_type=$2 ORDER BY id DESC LIMIT 1`, agentID, taskType).Scan(&atID)
+		})
 		if atID != 0 {
 			agentTaskIDs = append(agentTaskIDs, atID)
 		}
@@ -156,13 +177,19 @@ func DispatchSTETask(tid int, taskType, scheduleConfig, targetType, targetIDs st
 }
 
 func steTaskAudit(tid int, taskID, taskName, action, actor, details string) {
-	database.DB.Exec(`INSERT INTO ste_audit (tenant_id,task_id,task_name,action,actor,details) VALUES ($1,$2,$3,$4,$5,$6)`,
-		tid, taskID, taskName, action, actor, details)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO ste_audit (tenant_id,task_id,task_name,action,actor,details) VALUES ($1,$2,$3,$4,$5,$6)`,
+			tid, taskID, taskName, action, actor, details)
+		return err
+	})
 }
 
 func steTaskNotify(tid int, taskID, taskName, eventType, message, severity string) {
-	database.DB.Exec(`INSERT INTO ste_notifications (tenant_id,task_id,task_name,event_type,message,severity) VALUES ($1,$2,$3,$4,$5,$6)`,
-		tid, taskID, taskName, eventType, message, severity)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO ste_notifications (tenant_id,task_id,task_name,event_type,message,severity) VALUES ($1,$2,$3,$4,$5,$6)`,
+			tid, taskID, taskName, eventType, message, severity)
+		return err
+	})
 }
 
 // ExecuteSTETaskNow dispatches a real execution for a task (bypassing the
@@ -172,8 +199,10 @@ func steTaskNotify(tid int, taskID, taskName, eventType, message, severity strin
 // approved or due task actually runs instead of just flipping a status flag.
 func ExecuteSTETaskNow(tid int, dbID, taskID, name, trigger, actor string) (execID string, status string, err error) {
 	var taskType, scheduleConfig, targetType, targetIDs string
-	err = database.DB.QueryRow(`SELECT task_type,schedule_config,target_type,target_ids FROM ste_tasks WHERE tenant_id=$1 AND id=$2`, tid, dbID).
-		Scan(&taskType, &scheduleConfig, &targetType, &targetIDs)
+	err = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT task_type,schedule_config,target_type,target_ids FROM ste_tasks WHERE tenant_id=$1 AND id=$2`, tid, dbID).
+			Scan(&taskType, &scheduleConfig, &targetType, &targetIDs)
+	})
 	if err != nil {
 		return "", "", fmt.Errorf("task not found")
 	}
@@ -187,20 +216,30 @@ func ExecuteSTETaskNow(tid int, dbID, taskID, name, trigger, actor string) (exec
 	if execStatus == "pending_agent_approval" {
 		execStatus = "running"
 	}
-	dbErr := database.DB.QueryRow(`INSERT INTO ste_executions
-		(tenant_id,execution_id,task_id,task_name,status,trigger,executed_by,target_count,error_message,agent_task_ids)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-		tid, execID, taskID, name, execStatus, trigger, actor, len(agentTaskIDs), failReason, string(agentTaskIDsJSON)).Scan(&eid)
+	dbErr := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`INSERT INTO ste_executions
+			(tenant_id,execution_id,task_id,task_name,status,trigger,executed_by,target_count,error_message,agent_task_ids)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+			tid, execID, taskID, name, execStatus, trigger, actor, len(agentTaskIDs), failReason, string(agentTaskIDsJSON)).Scan(&eid); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE ste_tasks SET run_count=run_count+1, last_run_at=NOW(), updated_at=NOW() WHERE tenant_id=$1 AND id=$2`, tid, dbID)
+		return err
+	})
 	if dbErr != nil {
 		return "", "", dbErr
 	}
 
-	database.DB.Exec(`UPDATE ste_tasks SET run_count=run_count+1, last_run_at=NOW(), updated_at=NOW() WHERE tenant_id=$1 AND id=$2`, tid, dbID)
 	steTaskAudit(tid, taskID, name, "executed", actor, fmt.Sprintf("trigger=%s targets=%d", trigger, len(agentTaskIDs)))
 
 	if dispatchStatus == "failed" {
-		database.DB.Exec(`UPDATE ste_executions SET status='failed',end_time=NOW() WHERE id=$1`, eid)
-		database.DB.Exec(`UPDATE ste_tasks SET failure_count=failure_count+1 WHERE id=$1`, dbID)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`UPDATE ste_executions SET status='failed',end_time=NOW() WHERE id=$1`, eid); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`UPDATE ste_tasks SET failure_count=failure_count+1 WHERE id=$1`, dbID)
+			return err
+		})
 		steTaskNotify(tid, taskID, name, "task_failed", fmt.Sprintf("Task '%s' failed to dispatch: %s", name, failReason), "critical")
 		return execID, "failed", nil
 	}
@@ -220,11 +259,6 @@ func SyncSTEExecutions(tid int, ids []int) {
 	if len(ids) == 0 {
 		return
 	}
-	rows, err := database.DB.Query(`SELECT id,execution_id,task_id,task_name,agent_task_ids,start_time FROM ste_executions WHERE tenant_id=$1 AND status='running' AND id = ANY($2)`,
-		tid, pqIntArrayLiteral(ids))
-	if err != nil || rows == nil {
-		return
-	}
 	type pending struct {
 		id                       int
 		execID, taskID, taskName string
@@ -232,52 +266,64 @@ func SyncSTEExecutions(tid int, ids []int) {
 		startTime                time.Time
 	}
 	list := []pending{}
-	for rows.Next() {
-		var p pending
-		var atJSON string
-		if rows.Scan(&p.id, &p.execID, &p.taskID, &p.taskName, &atJSON, &p.startTime) == nil {
-			json.Unmarshal([]byte(atJSON), &p.agentTaskIDs)
-			list = append(list, p)
-		}
-	}
-	rows.Close()
 
-	for _, p := range list {
-		if len(p.agentTaskIDs) == 0 {
-			continue
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,execution_id,task_id,task_name,agent_task_ids,start_time FROM ste_executions WHERE tenant_id=$1 AND status='running' AND id = ANY($2)`,
+			tid, pqIntArrayLiteral(ids))
+		if err != nil {
+			return err
 		}
-		allDone, anyFailed := true, false
-		for _, atID := range p.agentTaskIDs {
-			var st string
-			database.DB.QueryRow(`SELECT status FROM agent_tasks WHERE id=$1`, atID).Scan(&st)
-			if st != "completed" && st != "failed" && st != "expired" && st != "rejected" {
-				allDone = false
+		for rows.Next() {
+			var p pending
+			var atJSON string
+			if rows.Scan(&p.id, &p.execID, &p.taskID, &p.taskName, &atJSON, &p.startTime) == nil {
+				json.Unmarshal([]byte(atJSON), &p.agentTaskIDs)
+				list = append(list, p)
 			}
-			if st == "failed" || st == "expired" || st == "rejected" {
-				anyFailed = true
+		}
+		rows.Close()
+
+		for _, p := range list {
+			if len(p.agentTaskIDs) == 0 {
+				continue
+			}
+			allDone, anyFailed := true, false
+			for _, atID := range p.agentTaskIDs {
+				var st string
+				tx.QueryRow(`SELECT status FROM agent_tasks WHERE id=$1`, atID).Scan(&st)
+				if st != "completed" && st != "failed" && st != "expired" && st != "rejected" {
+					allDone = false
+				}
+				if st == "failed" || st == "expired" || st == "rejected" {
+					anyFailed = true
+				}
+			}
+			if !allDone {
+				continue
+			}
+			finalStatus := "completed"
+			if anyFailed {
+				finalStatus = "failed"
+			}
+			dur := int(time.Since(p.startTime).Milliseconds())
+			exitCode := 0
+			if anyFailed {
+				exitCode = 1
+			}
+			tx.Exec(`UPDATE ste_executions SET status=$1,end_time=NOW(),duration=$2,exit_code=$3 WHERE id=$4 AND status='running'`,
+				finalStatus, dur, exitCode, p.id)
+			if finalStatus == "completed" {
+				tx.Exec(`UPDATE ste_tasks SET success_count=success_count+1 WHERE tenant_id=$1 AND task_id=$2`, tid, p.taskID)
+				steTaskNotify(tid, p.taskID, p.taskName, "task_completed", fmt.Sprintf("Task '%s' completed successfully", p.taskName), "info")
+			} else {
+				tx.Exec(`UPDATE ste_tasks SET failure_count=failure_count+1 WHERE tenant_id=$1 AND task_id=$2`, tid, p.taskID)
+				steTaskNotify(tid, p.taskID, p.taskName, "task_failed", fmt.Sprintf("Task '%s' failed", p.taskName), "critical")
 			}
 		}
-		if !allDone {
-			continue
-		}
-		finalStatus := "completed"
-		if anyFailed {
-			finalStatus = "failed"
-		}
-		dur := int(time.Since(p.startTime).Milliseconds())
-		exitCode := 0
-		if anyFailed {
-			exitCode = 1
-		}
-		database.DB.Exec(`UPDATE ste_executions SET status=$1,end_time=NOW(),duration=$2,exit_code=$3 WHERE id=$4 AND status='running'`,
-			finalStatus, dur, exitCode, p.id)
-		if finalStatus == "completed" {
-			database.DB.Exec(`UPDATE ste_tasks SET success_count=success_count+1 WHERE tenant_id=$1 AND task_id=$2`, tid, p.taskID)
-			steTaskNotify(tid, p.taskID, p.taskName, "task_completed", fmt.Sprintf("Task '%s' completed successfully", p.taskName), "info")
-		} else {
-			database.DB.Exec(`UPDATE ste_tasks SET failure_count=failure_count+1 WHERE tenant_id=$1 AND task_id=$2`, tid, p.taskID)
-			steTaskNotify(tid, p.taskID, p.taskName, "task_failed", fmt.Sprintf("Task '%s' failed", p.taskName), "critical")
-		}
+		return nil
+	})
+	if err != nil {
+		return
 	}
 }
 
@@ -289,31 +335,29 @@ func SyncSTEExecutions(tid int, ids []int) {
 // callers anywhere in the codebase — every "running" execution stayed
 // "running" forever regardless of real agent completion.
 func SyncAllRunningSTEExecutions() {
-	rows, err := database.DB.Query(`SELECT DISTINCT tenant_id FROM ste_executions WHERE status='running'`)
+	tenantIDs, err := repositories.GetActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	tenantIDs := []int{}
-	for rows.Next() {
-		var t int
-		if rows.Scan(&t) == nil {
-			tenantIDs = append(tenantIDs, t)
-		}
-	}
-	rows.Close()
 	for _, tid := range tenantIDs {
-		idRows, err := database.DB.Query(`SELECT id FROM ste_executions WHERE tenant_id=$1 AND status='running'`, tid)
-		if err != nil {
+		ids := []int{}
+		werr := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			idRows, err := tx.Query(`SELECT id FROM ste_executions WHERE tenant_id=$1 AND status='running'`, tid)
+			if err != nil {
+				return err
+			}
+			defer idRows.Close()
+			for idRows.Next() {
+				var id int
+				if idRows.Scan(&id) == nil {
+					ids = append(ids, id)
+				}
+			}
+			return nil
+		})
+		if werr != nil {
 			continue
 		}
-		ids := []int{}
-		for idRows.Next() {
-			var id int
-			if idRows.Scan(&id) == nil {
-				ids = append(ids, id)
-			}
-		}
-		idRows.Close()
 		SyncSTEExecutions(tid, ids)
 	}
 }
@@ -354,32 +398,45 @@ func NextSTERunTime(scheduleType, cronExpr string) *time.Time {
 // advances last_run_at/next_run_at so each schedule actually recurs.
 // one_time disables itself after its single run.
 func RunDueSTETasks() {
-	rows, err := database.DB.Query(`
-		SELECT id, tenant_id, task_id, name, schedule_type, cron_expr
-		FROM ste_tasks
-		WHERE enabled=TRUE AND next_run_at IS NOT NULL AND next_run_at <= NOW()`)
-	if err != nil {
-		return
-	}
 	type dueTask struct {
 		id, tenantID            int
 		taskID, name, schedType string
 		cronExpr                *string
 	}
 	due := []dueTask{}
-	for rows.Next() {
-		var d dueTask
-		if rows.Scan(&d.id, &d.tenantID, &d.taskID, &d.name, &d.schedType, &d.cronExpr) == nil {
-			due = append(due, d)
-		}
+
+	tenantIDs, err := repositories.GetActiveTenantIDs()
+	if err != nil {
+		return
 	}
-	rows.Close()
+	for _, tid := range tenantIDs {
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			rows, err := tx.Query(`
+				SELECT id, tenant_id, task_id, name, schedule_type, cron_expr
+				FROM ste_tasks
+				WHERE tenant_id=$1 AND enabled=TRUE AND next_run_at IS NOT NULL AND next_run_at <= NOW()`, tid)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var d dueTask
+				if rows.Scan(&d.id, &d.tenantID, &d.taskID, &d.name, &d.schedType, &d.cronExpr) == nil {
+					due = append(due, d)
+				}
+			}
+			return nil
+		})
+	}
 
 	for _, d := range due {
 		ExecuteSTETaskNow(d.tenantID, strconv.Itoa(d.id), d.taskID, d.name, "scheduled", "scheduler")
 
 		if d.schedType == "one_time" {
-			database.DB.Exec(`UPDATE ste_tasks SET next_run_at=NULL, enabled=FALSE WHERE id=$1`, d.id)
+			database.WithTenantTx(context.Background(), d.tenantID, func(tx *sql.Tx) error {
+				_, err := tx.Exec(`UPDATE ste_tasks SET next_run_at=NULL, enabled=FALSE WHERE id=$1`, d.id)
+				return err
+			})
 			continue
 		}
 		cron := ""
@@ -387,7 +444,10 @@ func RunDueSTETasks() {
 			cron = *d.cronExpr
 		}
 		next := NextSTERunTime(d.schedType, cron)
-		database.DB.Exec(`UPDATE ste_tasks SET next_run_at=$1 WHERE id=$2`, next, d.id)
+		database.WithTenantTx(context.Background(), d.tenantID, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE ste_tasks SET next_run_at=$1 WHERE id=$2`, next, d.id)
+			return err
+		})
 	}
 }
 

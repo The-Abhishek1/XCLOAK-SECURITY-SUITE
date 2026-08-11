@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -158,37 +160,27 @@ func createFWETables() {
 }
 
 func fweAudit(tid int, action, objType, objID, objName, actor, details string) {
-	database.DB.Exec(`INSERT INTO fwe_audit (tenant_id,action,object_type,object_id,object_name,actor,details)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)`, tid, action, objType, objID, objName, actor, details)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(`INSERT INTO fwe_audit (tenant_id,action,object_type,object_id,object_name,actor,details)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)`, tid, action, objType, objID, objName, actor, details)
+		return nil
+	})
 }
 
 func fweNotify(tid int, eventType, title, message, severity, ruleID, srcIP string) {
-	database.DB.Exec(`INSERT INTO fwe_notifications (tenant_id,event_type,title,message,severity,rule_id,src_ip)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)`, tid, eventType, title, message, severity, ruleID, srcIP)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(`INSERT INTO fwe_notifications (tenant_id,event_type,title,message,severity,rule_id,src_ip)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)`, tid, eventType, title, message, severity, ruleID, srcIP)
+		return nil
+	})
 }
 
 // GET /api/fwe/dashboard
 func GetFWEDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
-	countRules := func(where string, args ...any) int {
-		var n int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM firewall_rules WHERE tenant_id=$1`+where, append([]any{tid}, args...)...).Scan(&n)
-		return n
-	}
-	countThreats := func(where string, args ...any) int {
-		var n int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM fwe_threats WHERE tenant_id=$1`+where, append([]any{tid}, args...)...).Scan(&n)
-		return n
-	}
-	var pendingApprovals, unreadNotif int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM fwe_approvals WHERE tenant_id=$1 AND status='pending'`, tid).Scan(&pendingApprovals)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM fwe_notifications WHERE tenant_id=$1 AND read=FALSE`, tid).Scan(&unreadNotif)
-
-	// fwe_connections has no real writer — active_connections is computed
-	// from endpoint_connections instead (see GetFWEConnections).
-	var activeConns int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM endpoint_connections WHERE tenant_id=$1 AND state='ESTABLISHED'`, tid).Scan(&activeConns)
+	var pendingApprovals, unreadNotif, activeConns int
+	var totalRules, activeRules, disabledRules, threatBlocks, threats24hCount, portScan, bruteForce, c2 int
 
 	type topIP struct {
 		IP    string `json:"ip"`
@@ -196,34 +188,64 @@ func GetFWEDashboard(c *gin.Context) {
 	}
 	topSrc := []topIP{}
 	topDst := []topIP{}
-	srcRows, _ := database.DB.Query(`SELECT src_ip, COUNT(*) as c FROM fwe_threats WHERE tenant_id=$1 GROUP BY src_ip ORDER BY c DESC LIMIT 5`, tid)
-	if srcRows != nil {
-		for srcRows.Next() {
-			var t topIP
-			srcRows.Scan(&t.IP, &t.Count)
-			topSrc = append(topSrc, t)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		countRules := func(where string, args ...any) int {
+			var n int
+			tx.QueryRow(`SELECT COUNT(*) FROM firewall_rules WHERE tenant_id=$1`+where, append([]any{tid}, args...)...).Scan(&n)
+			return n
 		}
-		srcRows.Close()
-	}
-	dstRows, _ := database.DB.Query(`SELECT dst_ip, COUNT(*) as c FROM fwe_threats WHERE tenant_id=$1 AND dst_ip IS NOT NULL GROUP BY dst_ip ORDER BY c DESC LIMIT 5`, tid)
-	if dstRows != nil {
-		for dstRows.Next() {
-			var t topIP
-			dstRows.Scan(&t.IP, &t.Count)
-			topDst = append(topDst, t)
+		countThreats := func(where string, args ...any) int {
+			var n int
+			tx.QueryRow(`SELECT COUNT(*) FROM fwe_threats WHERE tenant_id=$1`+where, append([]any{tid}, args...)...).Scan(&n)
+			return n
 		}
-		dstRows.Close()
-	}
+		tx.QueryRow(`SELECT COUNT(*) FROM fwe_approvals WHERE tenant_id=$1 AND status='pending'`, tid).Scan(&pendingApprovals)
+		tx.QueryRow(`SELECT COUNT(*) FROM fwe_notifications WHERE tenant_id=$1 AND read=FALSE`, tid).Scan(&unreadNotif)
+
+		// fwe_connections has no real writer — active_connections is computed
+		// from endpoint_connections instead (see GetFWEConnections).
+		tx.QueryRow(`SELECT COUNT(*) FROM endpoint_connections WHERE tenant_id=$1 AND state='ESTABLISHED'`, tid).Scan(&activeConns)
+
+		srcRows, _ := tx.Query(`SELECT src_ip, COUNT(*) as c FROM fwe_threats WHERE tenant_id=$1 GROUP BY src_ip ORDER BY c DESC LIMIT 5`, tid)
+		if srcRows != nil {
+			for srcRows.Next() {
+				var t topIP
+				srcRows.Scan(&t.IP, &t.Count)
+				topSrc = append(topSrc, t)
+			}
+			srcRows.Close()
+		}
+		dstRows, _ := tx.Query(`SELECT dst_ip, COUNT(*) as c FROM fwe_threats WHERE tenant_id=$1 AND dst_ip IS NOT NULL GROUP BY dst_ip ORDER BY c DESC LIMIT 5`, tid)
+		if dstRows != nil {
+			for dstRows.Next() {
+				var t topIP
+				dstRows.Scan(&t.IP, &t.Count)
+				topDst = append(topDst, t)
+			}
+			dstRows.Close()
+		}
+
+		activeRules = countRules(` AND enabled=TRUE`)
+		totalRules = countRules(``)
+		disabledRules = countRules(` AND enabled=FALSE`)
+		threatBlocks = countThreats(` AND action_taken='blocked'`)
+		threats24hCount = countThreats(` AND created_at > NOW()-INTERVAL '24 hours'`)
+		portScan = countThreats(` AND threat_type='port_scan'`)
+		bruteForce = countThreats(` AND threat_type='brute_force'`)
+		c2 = countThreats(` AND threat_type='c2_traffic'`)
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
-		"active_rules":         countRules(` AND enabled=TRUE`),
-		"total_rules":          countRules(``),
-		"disabled_rules":       countRules(` AND enabled=FALSE`),
-		"threat_blocks":        countThreats(` AND action_taken='blocked'`),
-		"threats_24h":          countThreats(` AND created_at > NOW()-INTERVAL '24 hours'`),
-		"port_scan_blocks":     countThreats(` AND threat_type='port_scan'`),
-		"brute_force_blocks":   countThreats(` AND threat_type='brute_force'`),
-		"c2_blocks":            countThreats(` AND threat_type='c2_traffic'`),
+		"active_rules":         activeRules,
+		"total_rules":          totalRules,
+		"disabled_rules":       disabledRules,
+		"threat_blocks":        threatBlocks,
+		"threats_24h":          threats24hCount,
+		"port_scan_blocks":     portScan,
+		"brute_force_blocks":   bruteForce,
+		"c2_blocks":            c2,
 		"active_connections":   activeConns,
 		"pending_approvals":    pendingApprovals,
 		"unread_notifications": unreadNotif,
@@ -237,14 +259,14 @@ func GetFWEDashboard(c *gin.Context) {
 // GET /api/fwe/policies
 func GetFWEPolicies(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id,policy_id,name,description,status,priority,rule_count,owner,version,tags,created_by,created_at,updated_at
+	out := []map[string]any{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id,policy_id,name,description,status,priority,rule_count,owner,version,tags,created_by,created_at,updated_at
 		FROM fwe_policies WHERE tenant_id=$1 ORDER BY priority ASC`, tid)
 	if err != nil {
-		c.JSON(http.StatusOK, []any{})
-		return
+		return err
 	}
 	defer rows.Close()
-	out := []map[string]any{}
 	for rows.Next() {
 		var id, priority, ruleCount int
 		var polID, name, status, owner, version, tags, createdBy string
@@ -262,6 +284,8 @@ func GetFWEPolicies(c *gin.Context) {
 		}
 		out = append(out, p)
 	}
+	return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -289,9 +313,11 @@ func PostFWEPolicy(c *gin.Context) {
 	}
 	polID := fmt.Sprintf("POL-%06d", rand.Intn(999999))
 	var id int
-	err := database.DB.QueryRow(`INSERT INTO fwe_policies (tenant_id,policy_id,name,description,status,priority,owner,tags,created_by)
-		VALUES ($1,$2,$3,$4,'active',$5,$6,$7,$8) RETURNING id`,
-		tid, polID, b.Name, b.Description, b.Priority, b.Owner, b.Tags, actor).Scan(&id)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO fwe_policies (tenant_id,policy_id,name,description,status,priority,owner,tags,created_by)
+			VALUES ($1,$2,$3,$4,'active',$5,$6,$7,$8) RETURNING id`,
+			tid, polID, b.Name, b.Description, b.Priority, b.Owner, b.Tags, actor).Scan(&id)
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -307,14 +333,17 @@ func PatchFWEPolicy(c *gin.Context) {
 	id := c.Param("id")
 	var b map[string]any
 	c.ShouldBindJSON(&b)
-	database.DB.Exec(`UPDATE fwe_policies SET name=COALESCE(NULLIF($3,''),name),
-		description=COALESCE(NULLIF($4,''),description),
-		status=COALESCE(NULLIF($5,''),status),
-		owner=COALESCE(NULLIF($6,''),owner),
-		updated_at=NOW() WHERE tenant_id=$1 AND id=$2`,
-		tid, id, b["name"], b["description"], b["status"], b["owner"])
 	var polID, name string
-	database.DB.QueryRow(`SELECT policy_id, name FROM fwe_policies WHERE id=$1`, id).Scan(&polID, &name)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(`UPDATE fwe_policies SET name=COALESCE(NULLIF($3,''),name),
+			description=COALESCE(NULLIF($4,''),description),
+			status=COALESCE(NULLIF($5,''),status),
+			owner=COALESCE(NULLIF($6,''),owner),
+			updated_at=NOW() WHERE tenant_id=$1 AND id=$2`,
+			tid, id, b["name"], b["description"], b["status"], b["owner"])
+		tx.QueryRow(`SELECT policy_id, name FROM fwe_policies WHERE id=$1`, id).Scan(&polID, &name)
+		return nil
+	})
 	fweAudit(tid, "policy_modified", "policy", polID, name, actor, "")
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -325,8 +354,11 @@ func DeleteFWEPolicy(c *gin.Context) {
 	actor := usernameFromContext(c)
 	id := c.Param("id")
 	var polID, name string
-	database.DB.QueryRow(`SELECT policy_id, name FROM fwe_policies WHERE id=$1`, id).Scan(&polID, &name)
-	database.DB.Exec(`DELETE FROM fwe_policies WHERE tenant_id=$1 AND id=$2`, tid, id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT policy_id, name FROM fwe_policies WHERE id=$1`, id).Scan(&polID, &name)
+		tx.Exec(`DELETE FROM fwe_policies WHERE tenant_id=$1 AND id=$2`, tid, id)
+		return nil
+	})
 	fweAudit(tid, "policy_deleted", "policy", polID, name, actor, "")
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -336,14 +368,14 @@ func DeleteFWEPolicy(c *gin.Context) {
 // GET /api/fwe/zones
 func GetFWEZones(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id,name,zone_type,description,interfaces,cidr_ranges,trust_level,enabled,created_at
+	out := []map[string]any{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id,name,zone_type,description,interfaces,cidr_ranges,trust_level,enabled,created_at
 		FROM fwe_zones WHERE tenant_id=$1 ORDER BY name ASC`, tid)
 	if err != nil {
-		c.JSON(http.StatusOK, []any{})
-		return
+		return err
 	}
 	defer rows.Close()
-	out := []map[string]any{}
 	for rows.Next() {
 		var id int
 		var name, zoneType, trustLevel, ifaces, cidrs string
@@ -361,6 +393,8 @@ func GetFWEZones(c *gin.Context) {
 		}
 		out = append(out, z)
 	}
+	return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -394,9 +428,11 @@ func PostFWEZone(c *gin.Context) {
 		b.CidrRanges = "[]"
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO fwe_zones (tenant_id,name,zone_type,description,interfaces,cidr_ranges,trust_level)
-		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-		tid, b.Name, b.ZoneType, b.Description, b.Interfaces, b.CidrRanges, b.TrustLevel).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO fwe_zones (tenant_id,name,zone_type,description,interfaces,cidr_ranges,trust_level)
+			VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+			tid, b.Name, b.ZoneType, b.Description, b.Interfaces, b.CidrRanges, b.TrustLevel).Scan(&id)
+	})
 	fweAudit(tid, "zone_created", "zone", "", b.Name, actor, "")
 	c.JSON(http.StatusCreated, gin.H{"id": id})
 }
@@ -406,15 +442,15 @@ func PostFWEZone(c *gin.Context) {
 // GET /api/fwe/nat
 func GetFWENAT(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id,nat_id,name,nat_type,description,src_ip,dst_ip,translated_ip,
+	out := []map[string]any{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id,nat_id,name,nat_type,description,src_ip,dst_ip,translated_ip,
 		src_port,dst_port,translated_port,protocol,interface,enabled,hit_count,created_at
 		FROM fwe_nat WHERE tenant_id=$1 ORDER BY created_at DESC`, tid)
 	if err != nil {
-		c.JSON(http.StatusOK, []any{})
-		return
+		return err
 	}
 	defer rows.Close()
-	out := []map[string]any{}
 	for rows.Next() {
 		var id, hitCount int
 		var natID, name, natType, protocol string
@@ -438,6 +474,8 @@ func GetFWENAT(c *gin.Context) {
 		}
 		out = append(out, n)
 	}
+	return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -471,10 +509,12 @@ func PostFWENAT(c *gin.Context) {
 	}
 	natID := fmt.Sprintf("NAT-%06d", rand.Intn(999999))
 	var id int
-	database.DB.QueryRow(`INSERT INTO fwe_nat (tenant_id,nat_id,name,nat_type,description,src_ip,dst_ip,translated_ip,src_port,dst_port,translated_port,protocol,interface,created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-		tid, natID, b.Name, b.NatType, b.Description, b.SrcIP, b.DstIP, b.TranslatedIP,
-		b.SrcPort, b.DstPort, b.TranslatedPort, b.Protocol, b.Interface, actor).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO fwe_nat (tenant_id,nat_id,name,nat_type,description,src_ip,dst_ip,translated_ip,src_port,dst_port,translated_port,protocol,interface,created_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+			tid, natID, b.Name, b.NatType, b.Description, b.SrcIP, b.DstIP, b.TranslatedIP,
+			b.SrcPort, b.DstPort, b.TranslatedPort, b.Protocol, b.Interface, actor).Scan(&id)
+	})
 	fweAudit(tid, "nat_created", "nat", natID, b.Name, actor, fmt.Sprintf("Type: %s", b.NatType))
 	c.JSON(http.StatusCreated, gin.H{"id": id, "nat_id": natID})
 }
@@ -485,8 +525,11 @@ func DeleteFWENAT(c *gin.Context) {
 	actor := usernameFromContext(c)
 	id := c.Param("id")
 	var natID, name string
-	database.DB.QueryRow(`SELECT nat_id, name FROM fwe_nat WHERE id=$1`, id).Scan(&natID, &name)
-	database.DB.Exec(`DELETE FROM fwe_nat WHERE tenant_id=$1 AND id=$2`, tid, id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT nat_id, name FROM fwe_nat WHERE id=$1`, id).Scan(&natID, &name)
+		tx.Exec(`DELETE FROM fwe_nat WHERE tenant_id=$1 AND id=$2`, tid, id)
+		return nil
+	})
 	fweAudit(tid, "nat_deleted", "nat", natID, name, actor, "")
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -518,13 +561,13 @@ func GetFWEThreats(c *gin.Context) {
 	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d`, i)
 	args = append(args, limit)
 
-	rows, err := database.DB.Query(q, args...)
+	out := []map[string]any{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(q, args...)
 	if err != nil {
-		c.JSON(http.StatusOK, []any{})
-		return
+		return err
 	}
 	defer rows.Close()
-	out := []map[string]any{}
 	for rows.Next() {
 		var id, confidence int
 		var srcPort, dstPort *int
@@ -551,6 +594,8 @@ func GetFWEThreats(c *gin.Context) {
 		}
 		out = append(out, t)
 	}
+	return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -569,18 +614,18 @@ func GetFWEThreats(c *gin.Context) {
 // and are intentionally omitted rather than fabricated.
 func GetFWEConnections(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT ec.id, ec.local_address, ec.remote_address, ec.protocol, ec.state,
+	out := []map[string]any{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT ec.id, ec.local_address, ec.remote_address, ec.protocol, ec.state,
 		COALESCE(ec.process_name,''), ec.collected_at, a.hostname
 		FROM endpoint_connections ec
 		JOIN agents a ON a.id = ec.agent_id
 		WHERE ec.tenant_id=$1
 		ORDER BY ec.collected_at DESC LIMIT 200`, tid)
 	if err != nil {
-		c.JSON(http.StatusOK, []any{})
-		return
+		return err
 	}
 	defer rows.Close()
-	out := []map[string]any{}
 	for rows.Next() {
 		var id int
 		var localAddr, remoteAddr, protocol, state, procName, hostname string
@@ -594,6 +639,8 @@ func GetFWEConnections(c *gin.Context) {
 			"agent_hostname": hostname, "last_seen": collectedAt.Format(time.RFC3339),
 		})
 	}
+	return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -633,8 +680,10 @@ func PostFWEBlock(c *gin.Context) {
 		expiresAt = &t
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO fwe_blocked (tenant_id,block_type,value,reason,blocked_by,expires_at)
-		VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, tid, b.BlockType, b.Value, b.Reason, actor, expiresAt).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO fwe_blocked (tenant_id,block_type,value,reason,blocked_by,expires_at)
+			VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, tid, b.BlockType, b.Value, b.Reason, actor, expiresAt).Scan(&id)
+	})
 	fweAudit(tid, "block_added", b.BlockType, "", b.Value, actor, b.Reason)
 	fweNotify(tid, "block_added", fmt.Sprintf("%s blocked", b.BlockType), fmt.Sprintf("%s '%s' blocked by %s", b.BlockType, b.Value, actor), "warning", "", b.Value)
 	c.JSON(http.StatusCreated, gin.H{"id": id, "ok": true})
@@ -644,7 +693,8 @@ func PostFWEBlock(c *gin.Context) {
 func GetFWEBlocked(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	out := []map[string]any{}
-	rows, err := database.DB.Query(`SELECT id,block_type,value,reason,blocked_by,expires_at,active,created_at
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id,block_type,value,reason,blocked_by,expires_at,active,created_at
 		FROM fwe_blocked WHERE tenant_id=$1 AND active=TRUE ORDER BY created_at DESC`, tid)
 	if err == nil {
 		defer rows.Close()
@@ -674,7 +724,7 @@ func GetFWEBlocked(c *gin.Context) {
 	// services.autoBlockIOC) that fwe_blocked's manual-block-only view
 	// never surfaced — real automatic blocks triggered by IOC matches,
 	// distinct from the manual blocks added via PostFWEBlock above.
-	iocRows, err := database.DB.Query(`SELECT b.id, i.type, b.indicator, i.severity, b.blocked_at
+	iocRows, err := tx.Query(`SELECT b.id, i.type, b.indicator, i.severity, b.blocked_at
 		FROM ioc_firewall_blocks b JOIN iocs i ON i.id = b.ioc_id
 		WHERE b.tenant_id=$1 ORDER BY b.blocked_at DESC LIMIT 100`, tid)
 	if err == nil {
@@ -691,6 +741,8 @@ func GetFWEBlocked(c *gin.Context) {
 			})
 		}
 	}
+	return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -708,13 +760,13 @@ func GetFWEApprovals(c *gin.Context) {
 		args = append(args, status)
 	}
 	q += ` ORDER BY created_at DESC LIMIT 100`
-	rows, err := database.DB.Query(q, args...)
+	out := []map[string]any{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(q, args...)
 	if err != nil {
-		c.JSON(http.StatusOK, []any{})
-		return
+		return err
 	}
 	defer rows.Close()
-	out := []map[string]any{}
 	for rows.Next() {
 		var id int
 		var changeType, desc, requester, status2, priority string
@@ -740,6 +792,8 @@ func GetFWEApprovals(c *gin.Context) {
 		}
 		out = append(out, a)
 	}
+	return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -763,9 +817,11 @@ func PostFWEApproval(c *gin.Context) {
 		b.Priority = "medium"
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO fwe_approvals (tenant_id,change_type,description,requester,status,priority,policy,payload,expires_at)
-		VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,NOW()+INTERVAL '24 hours') RETURNING id`,
-		tid, b.ChangeType, b.Description, actor, b.Priority, b.Policy, b.Payload).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO fwe_approvals (tenant_id,change_type,description,requester,status,priority,policy,payload,expires_at)
+			VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,NOW()+INTERVAL '24 hours') RETURNING id`,
+			tid, b.ChangeType, b.Description, actor, b.Priority, b.Policy, b.Payload).Scan(&id)
+	})
 	fweAudit(tid, "approval_requested", "approval", "", b.Description, actor, fmt.Sprintf("Type: %s", b.ChangeType))
 	fweNotify(tid, "approval_required", "Approval Required", fmt.Sprintf("Firewall change '%s' requires approval", b.Description), "warning", "", "")
 	c.JSON(http.StatusCreated, gin.H{"id": id})
@@ -785,10 +841,13 @@ func PostFWEApprovalDecide(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "decision must be approved or rejected"})
 		return
 	}
-	database.DB.Exec(`UPDATE fwe_approvals SET status=$1,approver=$2,decision_note=$3,decided_at=NOW() WHERE tenant_id=$4 AND id=$5`,
-		b.Decision, actor, b.Note, tid, id)
 	var desc string
-	database.DB.QueryRow(`SELECT description FROM fwe_approvals WHERE id=$1`, id).Scan(&desc)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(`UPDATE fwe_approvals SET status=$1,approver=$2,decision_note=$3,decided_at=NOW() WHERE tenant_id=$4 AND id=$5`,
+			b.Decision, actor, b.Note, tid, id)
+		tx.QueryRow(`SELECT description FROM fwe_approvals WHERE id=$1`, id).Scan(&desc)
+		return nil
+	})
 	fweAudit(tid, "approval_"+b.Decision, "approval", id, desc, actor, b.Note)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -798,14 +857,14 @@ func PostFWEApprovalDecide(c *gin.Context) {
 // GET /api/fwe/notifications
 func GetFWENotifications(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id,event_type,title,message,severity,rule_id,src_ip,read,created_at
+	out := []map[string]any{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id,event_type,title,message,severity,rule_id,src_ip,read,created_at
 		FROM fwe_notifications WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, tid)
 	if err != nil {
-		c.JSON(http.StatusOK, []any{})
-		return
+		return err
 	}
 	defer rows.Close()
-	out := []map[string]any{}
 	for rows.Next() {
 		var id int
 		var eventType, title, message, severity string
@@ -825,13 +884,18 @@ func GetFWENotifications(c *gin.Context) {
 		}
 		out = append(out, n)
 	}
+	return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
 // PATCH /api/fwe/notifications/read
 func PatchFWENotificationsRead(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	database.DB.Exec(`UPDATE fwe_notifications SET read=TRUE WHERE tenant_id=$1`, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(`UPDATE fwe_notifications SET read=TRUE WHERE tenant_id=$1`, tid)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -845,49 +909,53 @@ func GetFWEAnalytics(c *gin.Context) {
 		ThreatType string `json:"threat_type"`
 		Count      int    `json:"count"`
 	}
-	trows, _ := database.DB.Query(`SELECT threat_type, COUNT(*) as c FROM fwe_threats WHERE tenant_id=$1 GROUP BY threat_type ORDER BY c DESC`, tid)
-	threatStats := []threatStat{}
-	if trows != nil {
-		for trows.Next() {
-			var ts threatStat
-			trows.Scan(&ts.ThreatType, &ts.Count)
-			threatStats = append(threatStats, ts)
-		}
-		trows.Close()
-	}
-
 	type protoStat struct {
 		Protocol string `json:"protocol"`
 		Count    int    `json:"count"`
 	}
-	prows, _ := database.DB.Query(`SELECT protocol, COUNT(*) as c FROM endpoint_connections WHERE tenant_id=$1 AND protocol IS NOT NULL GROUP BY protocol ORDER BY c DESC LIMIT 8`, tid)
-	protoStats := []protoStat{}
-	if prows != nil {
-		for prows.Next() {
-			var ps protoStat
-			prows.Scan(&ps.Protocol, &ps.Count)
-			protoStats = append(protoStats, ps)
-		}
-		prows.Close()
-	}
-
 	type topIP struct {
 		IP    string `json:"ip"`
 		Count int    `json:"count"`
 	}
-	irows, _ := database.DB.Query(`SELECT src_ip, COUNT(*) as c FROM fwe_threats WHERE tenant_id=$1 AND src_ip IS NOT NULL GROUP BY src_ip ORDER BY c DESC LIMIT 10`, tid)
+	threatStats := []threatStat{}
+	protoStats := []protoStat{}
 	topBlockedIPs := []topIP{}
-	if irows != nil {
-		for irows.Next() {
-			var ti topIP
-			irows.Scan(&ti.IP, &ti.Count)
-			topBlockedIPs = append(topBlockedIPs, ti)
-		}
-		irows.Close()
-	}
-
 	var totalThreats, last24h int
-	database.DB.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE created_at > NOW()-INTERVAL '24 hours') FROM fwe_threats WHERE tenant_id=$1`, tid).Scan(&totalThreats, &last24h)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		trows, _ := tx.Query(`SELECT threat_type, COUNT(*) as c FROM fwe_threats WHERE tenant_id=$1 GROUP BY threat_type ORDER BY c DESC`, tid)
+		if trows != nil {
+			for trows.Next() {
+				var ts threatStat
+				trows.Scan(&ts.ThreatType, &ts.Count)
+				threatStats = append(threatStats, ts)
+			}
+			trows.Close()
+		}
+
+		prows, _ := tx.Query(`SELECT protocol, COUNT(*) as c FROM endpoint_connections WHERE tenant_id=$1 AND protocol IS NOT NULL GROUP BY protocol ORDER BY c DESC LIMIT 8`, tid)
+		if prows != nil {
+			for prows.Next() {
+				var ps protoStat
+				prows.Scan(&ps.Protocol, &ps.Count)
+				protoStats = append(protoStats, ps)
+			}
+			prows.Close()
+		}
+
+		irows, _ := tx.Query(`SELECT src_ip, COUNT(*) as c FROM fwe_threats WHERE tenant_id=$1 AND src_ip IS NOT NULL GROUP BY src_ip ORDER BY c DESC LIMIT 10`, tid)
+		if irows != nil {
+			for irows.Next() {
+				var ti topIP
+				irows.Scan(&ti.IP, &ti.Count)
+				topBlockedIPs = append(topBlockedIPs, ti)
+			}
+			irows.Close()
+		}
+
+		tx.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE created_at > NOW()-INTERVAL '24 hours') FROM fwe_threats WHERE tenant_id=$1`, tid).Scan(&totalThreats, &last24h)
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"total_threats":   totalThreats,
@@ -903,14 +971,14 @@ func GetFWEAnalytics(c *gin.Context) {
 // GET /api/fwe/audit
 func GetFWEAudit(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id,action,object_type,object_id,object_name,actor,details,ip_address,created_at
+	out := []map[string]any{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id,action,object_type,object_id,object_name,actor,details,ip_address,created_at
 		FROM fwe_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 200`, tid)
 	if err != nil {
-		c.JSON(http.StatusOK, []any{})
-		return
+		return err
 	}
 	defer rows.Close()
-	out := []map[string]any{}
 	for rows.Next() {
 		var id int
 		var action, actor string
@@ -927,6 +995,8 @@ func GetFWEAudit(c *gin.Context) {
 		}
 		out = append(out, a)
 	}
+	return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -943,7 +1013,9 @@ func PostFWEAI(c *gin.Context) {
 
 	// ── Gather real firewall context for this tenant ────────────────────────
 	var ctx strings.Builder
-	ruleRows, _ := database.DB.Query(`SELECT id, name, source_ip, destination_ip, protocol, port_range, action, priority
+	var activeConns, totalRules int
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	ruleRows, _ := tx.Query(`SELECT id, name, source_ip, destination_ip, protocol, port_range, action, priority
 		FROM firewall_rules WHERE tenant_id=$1 AND enabled=TRUE ORDER BY priority ASC LIMIT 30`, tid)
 	if ruleRows != nil {
 		ctx.WriteString("Active firewall rules (ordered by priority):\n")
@@ -958,7 +1030,7 @@ func PostFWEAI(c *gin.Context) {
 		ruleRows.Close()
 	}
 
-	threatRows, _ := database.DB.Query(`SELECT threat_type, src_ip, dst_ip, protocol, dst_port, severity, action_taken, COUNT(*) as hits
+	threatRows, _ := tx.Query(`SELECT threat_type, src_ip, dst_ip, protocol, dst_port, severity, action_taken, COUNT(*) as hits
 		FROM fwe_threats WHERE tenant_id=$1 GROUP BY threat_type, src_ip, dst_ip, protocol, dst_port, severity, action_taken
 		ORDER BY hits DESC LIMIT 15`, tid)
 	if threatRows != nil {
@@ -980,9 +1052,10 @@ func PostFWEAI(c *gin.Context) {
 		threatRows.Close()
 	}
 
-	var activeConns, totalRules int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM endpoint_connections WHERE tenant_id=$1 AND state='ESTABLISHED'`, tid).Scan(&activeConns)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM firewall_rules WHERE tenant_id=$1`, tid).Scan(&totalRules)
+	tx.QueryRow(`SELECT COUNT(*) FROM endpoint_connections WHERE tenant_id=$1 AND state='ESTABLISHED'`, tid).Scan(&activeConns)
+	tx.QueryRow(`SELECT COUNT(*) FROM firewall_rules WHERE tenant_id=$1`, tid).Scan(&totalRules)
+	return nil
+	})
 	fmt.Fprintf(&ctx, "\nActive established connections: %d\nTotal configured rules: %d\n", activeConns, totalRules)
 
 	if b.Context != "" {
@@ -1035,8 +1108,6 @@ func strOrDefault(s *string, def string) string {
 // POST /api/fwe/validate
 func PostFWEValidate(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	rules, _ := database.DB.Query(`SELECT id,name,source_ip,destination_ip,protocol,port_range,action,enabled,priority
-		FROM firewall_rules WHERE tenant_id=$1 AND enabled=TRUE ORDER BY priority ASC`, tid)
 
 	type issue struct {
 		Type    string `json:"type"`
@@ -1053,6 +1124,9 @@ func PostFWEValidate(c *gin.Context) {
 		action              string
 	}
 	allRules := []rule{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rules, _ := tx.Query(`SELECT id,name,source_ip,destination_ip,protocol,port_range,action,enabled,priority
+		FROM firewall_rules WHERE tenant_id=$1 AND enabled=TRUE ORDER BY priority ASC`, tid)
 	if rules != nil {
 		for rules.Next() {
 			var r rule
@@ -1071,6 +1145,8 @@ func PostFWEValidate(c *gin.Context) {
 		}
 		rules.Close()
 	}
+	return nil
+	})
 
 	// Simple duplicate/shadow detection
 	seen := map[string]int{}
@@ -1112,17 +1188,21 @@ func PostFWEReport(c *gin.Context) {
 		title = "Firewall Report"
 	}
 
-	row := func(q string) int {
-		var n int
-		database.DB.QueryRow(q, tid).Scan(&n)
-		return n
-	}
-	totalRules := row(`SELECT COUNT(*) FROM firewall_rules WHERE tenant_id=$1`)
-	activeRules := row(`SELECT COUNT(*) FROM firewall_rules WHERE tenant_id=$1 AND enabled=TRUE`)
-	totalThreats := row(`SELECT COUNT(*) FROM fwe_threats WHERE tenant_id=$1`)
-	threats24h := row(`SELECT COUNT(*) FROM fwe_threats WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL '24 hours'`)
-	pendingApprovals := row(`SELECT COUNT(*) FROM fwe_approvals WHERE tenant_id=$1 AND status='pending'`)
-	iocBlocks := row(`SELECT COUNT(*) FROM ioc_firewall_blocks WHERE tenant_id=$1`)
+	var totalRules, activeRules, totalThreats, threats24h, pendingApprovals, iocBlocks int
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		row := func(q string) int {
+			var n int
+			tx.QueryRow(q, tid).Scan(&n)
+			return n
+		}
+		totalRules = row(`SELECT COUNT(*) FROM firewall_rules WHERE tenant_id=$1`)
+		activeRules = row(`SELECT COUNT(*) FROM firewall_rules WHERE tenant_id=$1 AND enabled=TRUE`)
+		totalThreats = row(`SELECT COUNT(*) FROM fwe_threats WHERE tenant_id=$1`)
+		threats24h = row(`SELECT COUNT(*) FROM fwe_threats WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL '24 hours'`)
+		pendingApprovals = row(`SELECT COUNT(*) FROM fwe_approvals WHERE tenant_id=$1 AND status='pending'`)
+		iocBlocks = row(`SELECT COUNT(*) FROM ioc_firewall_blocks WHERE tenant_id=$1`)
+		return nil
+	})
 
 	// This used to return zero real numbers at all — not even a fabricated
 	// snapshot, just a generic "X report generated successfully" string,

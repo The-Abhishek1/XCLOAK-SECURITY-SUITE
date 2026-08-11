@@ -26,6 +26,8 @@ package services
 // Runs every 5 minutes. Alert dedup TTL: 30 minutes per (agentID, mechanism, subject).
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -70,26 +72,23 @@ func StartPersistenceScheduler() {
 }
 
 func runPersistenceDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectScheduledTasks(tid)
-			detectNewServices(tid)
-			detectRegistryPersistence(tid)
-			detectLinuxPersistence(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectScheduledTasks(tid)
+		detectNewServices(tid)
+		detectRegistryPersistence(tid)
+		detectLinuxPersistence(tid)
 	}
 }
 
 // ── 1. Scheduled task creation (EventID 4698/4702) ────────────────────────────
 
 func detectScheduledTasks(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'user'         AS username,
 		       el.parsed_fields->>'service_name' AS task_name,
@@ -101,7 +100,7 @@ func detectScheduledTasks(tenantID int) {
 		LIMIT 500
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -147,12 +146,15 @@ func detectScheduledTasks(tenantID int) {
 			Fingerprint:    fmt.Sprintf("persist-task-%d-%s", agentID, subject),
 		})
 	}
+	return nil
+	})
 }
 
 // ── 2. New Windows service (EventID 7045) ─────────────────────────────────────
 
 func detectNewServices(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'service_name' AS svc_name,
 		       el.parsed_fields->>'service_type' AS svc_type,
@@ -164,7 +166,7 @@ func detectNewServices(tenantID int) {
 		LIMIT 500
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -205,12 +207,15 @@ func detectNewServices(tenantID int) {
 			Fingerprint:    fmt.Sprintf("persist-svc-%d-%s", agentID, svcName),
 		})
 	}
+	return nil
+	})
 }
 
 // ── 3. Registry Run key persistence (EventID 4657 / Sysmon 13) ───────────────
 
 func detectRegistryPersistence(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(el.parsed_fields->>'registry_key') AS reg_key,
 		       el.parsed_fields->>'registry_value'       AS reg_val,
@@ -224,7 +229,7 @@ func detectRegistryPersistence(tenantID int) {
 		LIMIT 1000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -267,6 +272,8 @@ func detectRegistryPersistence(tenantID int) {
 			Fingerprint:    fmt.Sprintf("persist-reg-%d-%s", agentID, regKey[:min(20, len(regKey))]),
 		})
 	}
+	return nil
+	})
 }
 
 // ── 4. Linux persistence — cron, systemd, init, profile ────────────────────
@@ -294,7 +301,8 @@ var linuxPersistPats = []linuxPersistPat{
 }
 
 func detectLinuxPersistence(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id, el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
@@ -303,7 +311,7 @@ func detectLinuxPersistence(tenantID int) {
 		LIMIT 5000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -342,6 +350,8 @@ func detectLinuxPersistence(tenantID int) {
 			break
 		}
 	}
+	return nil
+	})
 }
 
 func min(a, b int) int {

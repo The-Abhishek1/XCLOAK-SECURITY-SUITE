@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"regexp"
@@ -45,9 +47,12 @@ func AnalyzeTenant(tenantID int) {
 	// Each run is a full recompute of the last 7 days; without this, the same
 	// auth.log lines would be re-inserted every 30 minutes.
 	windowStart := time.Now().Add(-analysisWindow)
-	database.DB.Exec(
-		`DELETE FROM ueba_events WHERE tenant_id=$1 AND detected_at >= $2`,
-		tenantID, windowStart)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			`DELETE FROM ueba_events WHERE tenant_id=$1 AND detected_at >= $2`,
+			tenantID, windowStart)
+		return err
+	})
 
 	events := analyzeEndpointLogs(tenantID)
 	platformEvents := analyzePlatformAuditLogs(tenantID)
@@ -63,18 +68,25 @@ func AnalyzeTenant(tenantID int) {
 
 func analyzeEndpointLogs(tenantID int) []models.UEBAEvent {
 	cutoff := time.Now().Add(-7 * 24 * time.Hour)
-	rows, err := database.DB.Query(`
-		SELECT l.id, l.agent_id, l.log_message, l.collected_at
-		FROM endpoint_logs l
-		WHERE l.tenant_id=$1 AND l.log_source='auth.log' AND l.collected_at > $2
-		ORDER BY l.collected_at ASC
-		LIMIT 50000`, tenantID, cutoff)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-
 	events := []models.UEBAEvent{}
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT l.id, l.agent_id, l.log_message, l.collected_at
+			FROM endpoint_logs l
+			WHERE l.tenant_id=$1 AND l.log_source='auth.log' AND l.collected_at > $2
+			ORDER BY l.collected_at ASC
+			LIMIT 50000`, tenantID, cutoff)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		analyzeEndpointLogRows(rows, tenantID, &events)
+		return nil
+	})
+	return events
+}
+
+func analyzeEndpointLogRows(rows *sql.Rows, tenantID int, events *[]models.UEBAEvent) {
 	for rows.Next() {
 		var id, agentID int
 		var msg string
@@ -89,7 +101,7 @@ func analyzeEndpointLogs(tenantID int) []models.UEBAEvent {
 
 		if m := reFailedPassword.FindStringSubmatch(stripped); len(m) >= 3 {
 			sev := "low"
-			events = append(events, models.UEBAEvent{
+			*events = append(*events, models.UEBAEvent{
 				TenantID: tenantID, Username: m[1], EventType: "failed_login",
 				Severity: sev, Description: fmt.Sprintf("Failed login from %s", m[2]),
 				SourceIP: m[2], AgentID: agentRef, RawLog: uebaSnip(msg, 300), DetectedAt: ts,
@@ -99,7 +111,7 @@ func analyzeEndpointLogs(tenantID int) []models.UEBAEvent {
 			if isOffHours(ts) {
 				sev = "medium"
 			}
-			events = append(events, models.UEBAEvent{
+			*events = append(*events, models.UEBAEvent{
 				TenantID: tenantID, Username: m[1], EventType: "login",
 				Severity: sev, Description: fmt.Sprintf("Login from %s%s", m[2], offHoursSuffix(ts)),
 				SourceIP: m[2], AgentID: agentRef, RawLog: uebaSnip(msg, 300), DetectedAt: ts,
@@ -109,70 +121,72 @@ func analyzeEndpointLogs(tenantID int) []models.UEBAEvent {
 			if strings.Contains(m[2], "/bin/bash") || strings.Contains(m[2], "/bin/sh") {
 				sev = "high"
 			}
-			events = append(events, models.UEBAEvent{
+			*events = append(*events, models.UEBAEvent{
 				TenantID: tenantID, Username: m[1], EventType: "sudo",
 				Severity: sev, Description: fmt.Sprintf("Sudo command: %s", m[2]),
 				AgentID: agentRef, RawLog: uebaSnip(msg, 300), DetectedAt: ts,
 			})
 		} else if rePrivEsc.MatchString(stripped) {
-			events = append(events, models.UEBAEvent{
+			*events = append(*events, models.UEBAEvent{
 				TenantID: tenantID, Username: "unknown", EventType: "priv_escalation",
 				Severity: "high", Description: "Potential privilege escalation: " + uebaSnip(stripped, 100),
 				AgentID: agentRef, RawLog: uebaSnip(msg, 300), DetectedAt: ts,
 			})
 		} else if m := reSessionOpened.FindStringSubmatch(stripped); len(m) >= 2 && isOffHours(ts) {
-			events = append(events, models.UEBAEvent{
+			*events = append(*events, models.UEBAEvent{
 				TenantID: tenantID, Username: m[1], EventType: "off_hours_login",
 				Severity: "medium", Description: "Session opened outside business hours",
 				AgentID: agentRef, RawLog: uebaSnip(msg, 300), DetectedAt: ts,
 			})
 		}
 	}
-	return events
 }
 
 func analyzePlatformAuditLogs(tenantID int) []models.UEBAEvent {
 	cutoff := time.Now().Add(-7 * 24 * time.Hour)
-	rows, err := database.DB.Query(`
-		SELECT action, details, username, created_at
-		FROM audit_logs
-		WHERE tenant_id=$1 AND created_at > $2
-		ORDER BY created_at ASC
-		LIMIT 20000`, tenantID, cutoff)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-
 	events := []models.UEBAEvent{}
 	failCounts := map[string]int{}
 
-	for rows.Next() {
-		var action, details, username string
-		var ts time.Time
-		rows.Scan(&action, &details, &username, &ts)
-		if username == "" {
-			continue
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT action, details, username, created_at
+			FROM audit_logs
+			WHERE tenant_id=$1 AND created_at > $2
+			ORDER BY created_at ASC
+			LIMIT 20000`, tenantID, cutoff)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
 
-		switch action {
-		case "LOGIN_FAILED":
-			failCounts[username]++
-			if failCounts[username] >= 5 {
+		for rows.Next() {
+			var action, details, username string
+			var ts time.Time
+			rows.Scan(&action, &details, &username, &ts)
+			if username == "" {
+				continue
+			}
+
+			switch action {
+			case "LOGIN_FAILED":
+				failCounts[username]++
+				if failCounts[username] >= 5 {
+					events = append(events, models.UEBAEvent{
+						TenantID: tenantID, Username: username, EventType: "brute_force",
+						Severity: "high", Description: fmt.Sprintf("Platform brute-force: %d failed logins", failCounts[username]),
+						DetectedAt: ts,
+					})
+				}
+			case "ROLE_CHANGE", "INVITE_USER":
 				events = append(events, models.UEBAEvent{
-					TenantID: tenantID, Username: username, EventType: "brute_force",
-					Severity: "high", Description: fmt.Sprintf("Platform brute-force: %d failed logins", failCounts[username]),
+					TenantID: tenantID, Username: username, EventType: "priv_change",
+					Severity: "medium", Description: fmt.Sprintf("Platform privilege action: %s — %s", action, uebaSnip(details, 80)),
 					DetectedAt: ts,
 				})
 			}
-		case "ROLE_CHANGE", "INVITE_USER":
-			events = append(events, models.UEBAEvent{
-				TenantID: tenantID, Username: username, EventType: "priv_change",
-				Severity: "medium", Description: fmt.Sprintf("Platform privilege action: %s — %s", action, uebaSnip(details, 80)),
-				DetectedAt: ts,
-			})
 		}
-	}
+		return nil
+	})
 	return events
 }
 

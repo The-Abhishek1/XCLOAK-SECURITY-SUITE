@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -68,43 +70,49 @@ func createVQTables() {
 func GetVQDashboard(c *gin.Context) {
 	createVQTables()
 	tid := tenantIDFromContext(c)
-	row := database.DB.QueryRow(`SELECT
-		COUNT(*) FILTER (WHERE status != 'closed'),
-		COUNT(*) FILTER (WHERE status = 'unassigned'),
-		COUNT(*) FILTER (WHERE status = 'assigned'),
-		COUNT(*) FILTER (WHERE status = 'in_progress'),
-		COUNT(*) FILTER (WHERE status = 'awaiting_verification'),
-		COUNT(*) FILTER (WHERE status = 'verified'),
-		COUNT(*) FILTER (WHERE status = 'closed'),
-		COUNT(*) FILTER (WHERE due_date < NOW() AND status NOT IN ('closed','verified'))
-		FROM vq_items WHERE tenant_id=$1`, tid)
 	var total, unassigned, assigned, inProgress, awaitingVerify, verified, closed, overdue int
-	_ = row.Scan(&total, &unassigned, &assigned, &inProgress, &awaitingVerify, &verified, &closed, &overdue)
-	slaCompliance := 100.0
-	if total > 0 {
-		slaCompliance = float64(total-overdue) / float64(total) * 100
-	}
 	var mttr float64
-	database.DB.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (closed_at-created_at))/86400),0) FROM vq_items WHERE tenant_id=$1 AND status='closed' AND closed_at IS NOT NULL`, tid).Scan(&mttr)
-
 	type teamRow struct {
 		Team    string `json:"team"`
 		Total   int    `json:"total"`
 		Overdue int    `json:"overdue"`
 	}
 	teamBreakdown := []teamRow{}
-	tRows, _ := database.DB.Query(`
-		SELECT COALESCE(NULLIF(assigned_team,''),'Unassigned'), COUNT(*),
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		row := tx.QueryRow(`SELECT
+			COUNT(*) FILTER (WHERE status != 'closed'),
+			COUNT(*) FILTER (WHERE status = 'unassigned'),
+			COUNT(*) FILTER (WHERE status = 'assigned'),
+			COUNT(*) FILTER (WHERE status = 'in_progress'),
+			COUNT(*) FILTER (WHERE status = 'awaiting_verification'),
+			COUNT(*) FILTER (WHERE status = 'verified'),
+			COUNT(*) FILTER (WHERE status = 'closed'),
 			COUNT(*) FILTER (WHERE due_date < NOW() AND status NOT IN ('closed','verified'))
-		FROM vq_items WHERE tenant_id=$1 AND status != 'closed' GROUP BY 1 ORDER BY COUNT(*) DESC`, tid)
-	if tRows != nil {
-		defer tRows.Close()
-		for tRows.Next() {
-			var r teamRow
-			if tRows.Scan(&r.Team, &r.Total, &r.Overdue) == nil {
-				teamBreakdown = append(teamBreakdown, r)
+			FROM vq_items WHERE tenant_id=$1`, tid)
+		_ = row.Scan(&total, &unassigned, &assigned, &inProgress, &awaitingVerify, &verified, &closed, &overdue)
+
+		tx.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (closed_at-created_at))/86400),0) FROM vq_items WHERE tenant_id=$1 AND status='closed' AND closed_at IS NOT NULL`, tid).Scan(&mttr)
+
+		tRows, _ := tx.Query(`
+			SELECT COALESCE(NULLIF(assigned_team,''),'Unassigned'), COUNT(*),
+				COUNT(*) FILTER (WHERE due_date < NOW() AND status NOT IN ('closed','verified'))
+			FROM vq_items WHERE tenant_id=$1 AND status != 'closed' GROUP BY 1 ORDER BY COUNT(*) DESC`, tid)
+		if tRows != nil {
+			defer tRows.Close()
+			for tRows.Next() {
+				var r teamRow
+				if tRows.Scan(&r.Team, &r.Total, &r.Overdue) == nil {
+					teamBreakdown = append(teamBreakdown, r)
+				}
 			}
 		}
+		return nil
+	})
+
+	slaCompliance := 100.0
+	if total > 0 {
+		slaCompliance = float64(total-overdue) / float64(total) * 100
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -157,12 +165,7 @@ func GetVQQueue(c *gin.Context) {
 	}
 	q := fmt.Sprintf("SELECT id,queue_id,cve_id,asset_name,asset_ip,asset_owner,business_unit,priority,risk_score,status,assigned_team,assigned_to,due_date,sla_hours,remediation_action,blocker_type,notes,created_at,updated_at FROM vq_items WHERE %s ORDER BY risk_score DESC LIMIT $%d", strings.Join(where, " AND "), idx)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
+
 	type Item struct {
 		ID                int        `json:"id"`
 		QueueID           string     `json:"queue_id"`
@@ -185,11 +188,24 @@ func GetVQQueue(c *gin.Context) {
 		UpdatedAt         time.Time  `json:"updated_at"`
 	}
 	items := []Item{}
-	for rows.Next() {
-		var it Item
-		if err := rows.Scan(&it.ID, &it.QueueID, &it.CVEID, &it.AssetName, &it.AssetIP, &it.AssetOwner, &it.BusinessUnit, &it.Priority, &it.RiskScore, &it.Status, &it.AssignedTeam, &it.AssignedTo, &it.DueDate, &it.SLAHours, &it.RemediationAction, &it.BlockerType, &it.Notes, &it.CreatedAt, &it.UpdatedAt); err == nil {
-			items = append(items, it)
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var it Item
+			if err := rows.Scan(&it.ID, &it.QueueID, &it.CVEID, &it.AssetName, &it.AssetIP, &it.AssetOwner, &it.BusinessUnit, &it.Priority, &it.RiskScore, &it.Status, &it.AssignedTeam, &it.AssignedTo, &it.DueDate, &it.SLAHours, &it.RemediationAction, &it.BlockerType, &it.Notes, &it.CreatedAt, &it.UpdatedAt); err == nil {
+				items = append(items, it)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if items == nil {
 		items = []Item{}
@@ -202,7 +218,6 @@ func GetVQItem(c *gin.Context) {
 	createVQTables()
 	tid := tenantIDFromContext(c)
 	id := c.Param("id")
-	row := database.DB.QueryRow(`SELECT id,queue_id,cve_id,asset_name,asset_ip,asset_owner,business_unit,priority,risk_score,status,assigned_team,assigned_to,due_date,sla_hours,remediation_action,blocker_type,blocker_notes,notes,verified_at,closed_at,created_at,updated_at FROM vq_items WHERE id=$1 AND tenant_id=$2`, id, tid)
 	var it struct {
 		ID                int        `json:"id"`
 		QueueID           string     `json:"queue_id"`
@@ -227,7 +242,11 @@ func GetVQItem(c *gin.Context) {
 		CreatedAt         time.Time  `json:"created_at"`
 		UpdatedAt         time.Time  `json:"updated_at"`
 	}
-	if err := row.Scan(&it.ID, &it.QueueID, &it.CVEID, &it.AssetName, &it.AssetIP, &it.AssetOwner, &it.BusinessUnit, &it.Priority, &it.RiskScore, &it.Status, &it.AssignedTeam, &it.AssignedTo, &it.DueDate, &it.SLAHours, &it.RemediationAction, &it.BlockerType, &it.BlockerNotes, &it.Notes, &it.VerifiedAt, &it.ClosedAt, &it.CreatedAt, &it.UpdatedAt); err != nil {
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		row := tx.QueryRow(`SELECT id,queue_id,cve_id,asset_name,asset_ip,asset_owner,business_unit,priority,risk_score,status,assigned_team,assigned_to,due_date,sla_hours,remediation_action,blocker_type,blocker_notes,notes,verified_at,closed_at,created_at,updated_at FROM vq_items WHERE id=$1 AND tenant_id=$2`, id, tid)
+		return row.Scan(&it.ID, &it.QueueID, &it.CVEID, &it.AssetName, &it.AssetIP, &it.AssetOwner, &it.BusinessUnit, &it.Priority, &it.RiskScore, &it.Status, &it.AssignedTeam, &it.AssignedTo, &it.DueDate, &it.SLAHours, &it.RemediationAction, &it.BlockerType, &it.BlockerNotes, &it.Notes, &it.VerifiedAt, &it.ClosedAt, &it.CreatedAt, &it.UpdatedAt)
+	})
+	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
 	}
@@ -245,7 +264,10 @@ func PostVQAssign(c *gin.Context) {
 		Notes        string `json:"notes"`
 	}
 	_ = c.ShouldBindJSON(&body)
-	_, err := database.DB.Exec(`UPDATE vq_items SET assigned_team=$1, assigned_to=$2, status='assigned', notes=COALESCE(NULLIF($3,''), notes), updated_at=NOW() WHERE id=$4 AND tenant_id=$5`, body.AssignedTeam, body.AssignedTo, body.Notes, id, tid)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE vq_items SET assigned_team=$1, assigned_to=$2, status='assigned', notes=COALESCE(NULLIF($3,''), notes), updated_at=NOW() WHERE id=$4 AND tenant_id=$5`, body.AssignedTeam, body.AssignedTo, body.Notes, id, tid)
+		return err
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -271,11 +293,17 @@ func PostVQAction(c *gin.Context) {
 	case "block":
 		status = "blocked"
 	case "close":
-		database.DB.Exec(`UPDATE vq_items SET status='closed', closed_at=NOW(), remediation_action=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Action, id, tid)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE vq_items SET status='closed', closed_at=NOW(), remediation_action=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Action, id, tid)
+			return err
+		})
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 		return
 	}
-	_, err := database.DB.Exec(`UPDATE vq_items SET status=$1, remediation_action=COALESCE(NULLIF($2,''), remediation_action), blocker_type=COALESCE(NULLIF($3,''), blocker_type), notes=COALESCE(NULLIF($4,''), notes), updated_at=NOW() WHERE id=$5 AND tenant_id=$6`, status, body.Action, body.Blocker, body.Notes, id, tid)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE vq_items SET status=$1, remediation_action=COALESCE(NULLIF($2,''), remediation_action), blocker_type=COALESCE(NULLIF($3,''), blocker_type), notes=COALESCE(NULLIF($4,''), notes), updated_at=NOW() WHERE id=$5 AND tenant_id=$6`, status, body.Action, body.Blocker, body.Notes, id, tid)
+		return err
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -293,11 +321,14 @@ func PostVQVerify(c *gin.Context) {
 		Notes string `json:"notes"`
 	}
 	_ = c.ShouldBindJSON(&body)
-	if body.Pass {
-		database.DB.Exec(`UPDATE vq_items SET status='verified', verified_at=NOW(), notes=COALESCE(NULLIF($1,''), notes), updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Notes, id, tid)
-	} else {
-		database.DB.Exec(`UPDATE vq_items SET status='in_progress', notes=COALESCE(NULLIF($1,''), notes), updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Notes, id, tid)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		if body.Pass {
+			tx.Exec(`UPDATE vq_items SET status='verified', verified_at=NOW(), notes=COALESCE(NULLIF($1,''), notes), updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Notes, id, tid)
+		} else {
+			tx.Exec(`UPDATE vq_items SET status='in_progress', notes=COALESCE(NULLIF($1,''), notes), updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Notes, id, tid)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "pass": body.Pass})
 }
 
@@ -317,18 +348,21 @@ func PostVQBulk(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no ids"})
 		return
 	}
-	for _, id := range body.IDs {
-		switch body.Action {
-		case "assign":
-			database.DB.Exec(`UPDATE vq_items SET assigned_team=$1, status='assigned', updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.AssignedTeam, id, tid)
-		case "set_priority":
-			database.DB.Exec(`UPDATE vq_items SET priority=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Priority, id, tid)
-		case "close":
-			database.DB.Exec(`UPDATE vq_items SET status='closed', closed_at=NOW(), updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
-		case "trigger_patch":
-			database.DB.Exec(`UPDATE vq_items SET remediation_action='apply_patch', status='in_progress', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		for _, id := range body.IDs {
+			switch body.Action {
+			case "assign":
+				tx.Exec(`UPDATE vq_items SET assigned_team=$1, status='assigned', updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.AssignedTeam, id, tid)
+			case "set_priority":
+				tx.Exec(`UPDATE vq_items SET priority=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Priority, id, tid)
+			case "close":
+				tx.Exec(`UPDATE vq_items SET status='closed', closed_at=NOW(), updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
+			case "trigger_patch":
+				tx.Exec(`UPDATE vq_items SET remediation_action='apply_patch', status='in_progress', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
+			}
 		}
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "affected": len(body.IDs)})
 }
 
@@ -336,12 +370,6 @@ func PostVQBulk(c *gin.Context) {
 func GetVQExceptions(c *gin.Context) {
 	createVQTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id,vq_item_id,cve_id,exception_type,reason,compensating_control,approver,expiration_date,review_schedule,status,created_by,created_at FROM vq_exceptions WHERE tenant_id=$1 ORDER BY created_at DESC`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Ex struct {
 		ID                  int        `json:"id"`
 		VQItemID            *int       `json:"vq_item_id"`
@@ -357,11 +385,23 @@ func GetVQExceptions(c *gin.Context) {
 		CreatedAt           time.Time  `json:"created_at"`
 	}
 	exs := []Ex{}
-	for rows.Next() {
-		var e Ex
-		if err := rows.Scan(&e.ID, &e.VQItemID, &e.CVEID, &e.ExceptionType, &e.Reason, &e.CompensatingControl, &e.Approver, &e.ExpirationDate, &e.ReviewSchedule, &e.Status, &e.CreatedBy, &e.CreatedAt); err == nil {
-			exs = append(exs, e)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,vq_item_id,cve_id,exception_type,reason,compensating_control,approver,expiration_date,review_schedule,status,created_by,created_at FROM vq_exceptions WHERE tenant_id=$1 ORDER BY created_at DESC`, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var e Ex
+			if err := rows.Scan(&e.ID, &e.VQItemID, &e.CVEID, &e.ExceptionType, &e.Reason, &e.CompensatingControl, &e.Approver, &e.ExpirationDate, &e.ReviewSchedule, &e.Status, &e.CreatedBy, &e.CreatedAt); err == nil {
+				exs = append(exs, e)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if exs == nil {
 		exs = []Ex{}
@@ -387,7 +427,9 @@ func PostVQException(c *gin.Context) {
 		return
 	}
 	var id int
-	_ = database.DB.QueryRow(`INSERT INTO vq_exceptions (tenant_id,vq_item_id,cve_id,exception_type,reason,compensating_control,review_schedule,status,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8) RETURNING id`, tid, body.VQItemID, body.CVEID, body.ExceptionType, body.Reason, body.CompensatingControl, body.ReviewSchedule, user).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO vq_exceptions (tenant_id,vq_item_id,cve_id,exception_type,reason,compensating_control,review_schedule,status,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8) RETURNING id`, tid, body.VQItemID, body.CVEID, body.ExceptionType, body.Reason, body.CompensatingControl, body.ReviewSchedule, user).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
@@ -401,7 +443,10 @@ func PatchVQException(c *gin.Context) {
 		Status string `json:"status"`
 	}
 	_ = c.ShouldBindJSON(&body)
-	database.DB.Exec(`UPDATE vq_exceptions SET status=$1, approver=$2 WHERE id=$3 AND tenant_id=$4`, body.Status, user, eid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE vq_exceptions SET status=$1, approver=$2 WHERE id=$3 AND tenant_id=$4`, body.Status, user, eid, tid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -410,7 +455,10 @@ func DeleteVQException(c *gin.Context) {
 	createVQTables()
 	tid := tenantIDFromContext(c)
 	eid := c.Param("eid")
-	database.DB.Exec(`DELETE FROM vq_exceptions WHERE id=$1 AND tenant_id=$2`, eid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM vq_exceptions WHERE id=$1 AND tenant_id=$2`, eid, tid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -419,12 +467,6 @@ func GetVQDependencies(c *gin.Context) {
 	createVQTables()
 	tid := tenantIDFromContext(c)
 	id := c.Param("id")
-	rows, err := database.DB.Query(`SELECT id,blocker_type,notes,status,created_at FROM vq_dependencies WHERE vq_item_id=$1 AND tenant_id=$2 ORDER BY created_at DESC`, id, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Dep struct {
 		ID          int       `json:"id"`
 		BlockerType string    `json:"blocker_type"`
@@ -433,11 +475,23 @@ func GetVQDependencies(c *gin.Context) {
 		CreatedAt   time.Time `json:"created_at"`
 	}
 	deps := []Dep{}
-	for rows.Next() {
-		var d Dep
-		if err := rows.Scan(&d.ID, &d.BlockerType, &d.Notes, &d.Status, &d.CreatedAt); err == nil {
-			deps = append(deps, d)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,blocker_type,notes,status,created_at FROM vq_dependencies WHERE vq_item_id=$1 AND tenant_id=$2 ORDER BY created_at DESC`, id, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var d Dep
+			if err := rows.Scan(&d.ID, &d.BlockerType, &d.Notes, &d.Status, &d.CreatedAt); err == nil {
+				deps = append(deps, d)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if deps == nil {
 		deps = []Dep{}
@@ -456,8 +510,11 @@ func PostVQDependency(c *gin.Context) {
 	}
 	_ = c.ShouldBindJSON(&body)
 	var did int
-	_ = database.DB.QueryRow(`INSERT INTO vq_dependencies (tenant_id,vq_item_id,blocker_type,notes) VALUES ($1,$2,$3,$4) RETURNING id`, tid, id, body.BlockerType, body.Notes).Scan(&did)
-	database.DB.Exec(`UPDATE vq_items SET blocker_type=$1, blocker_notes=$2, status='blocked', updated_at=NOW() WHERE id=$3 AND tenant_id=$4`, body.BlockerType, body.Notes, id, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_ = tx.QueryRow(`INSERT INTO vq_dependencies (tenant_id,vq_item_id,blocker_type,notes) VALUES ($1,$2,$3,$4) RETURNING id`, tid, id, body.BlockerType, body.Notes).Scan(&did)
+		tx.Exec(`UPDATE vq_items SET blocker_type=$1, blocker_notes=$2, status='blocked', updated_at=NOW() WHERE id=$3 AND tenant_id=$4`, body.BlockerType, body.Notes, id, tid)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"id": did, "ok": true})
 }
 
@@ -539,22 +596,9 @@ func vqRiskIfDelayed(priority string) string {
 func GetVQAnalytics(c *gin.Context) {
 	createVQTables()
 	tid := tenantIDFromContext(c)
-	row := database.DB.QueryRow(`SELECT COUNT(*), AVG(EXTRACT(EPOCH FROM (closed_at - created_at))/86400) FROM vq_items WHERE tenant_id=$1 AND status='closed' AND closed_at IS NOT NULL`, tid)
 	var closedCount int
 	var avgDays *float64
-	_ = row.Scan(&closedCount, &avgDays)
-	mttr := 0.0
-	if avgDays != nil {
-		mttr = *avgDays
-	}
-
 	var total, overdueCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND due_date < NOW() AND status NOT IN ('closed','verified')`, tid).Scan(&overdueCount)
-	slaCompliance := 100.0
-	if total > 0 {
-		slaCompliance = float64(total-overdueCount) / float64(total) * 100
-	}
 
 	type teamPerfRow struct {
 		Team     string  `json:"team"`
@@ -564,22 +608,6 @@ func GetVQAnalytics(c *gin.Context) {
 		AvgDays  float64 `json:"avg_days"`
 	}
 	teamPerf := []teamPerfRow{}
-	tRows, _ := database.DB.Query(`
-		SELECT COALESCE(NULLIF(assigned_team,''),'Unassigned'),
-			COUNT(*),
-			COUNT(*) FILTER (WHERE status='closed'),
-			COUNT(*) FILTER (WHERE due_date < NOW() AND status NOT IN ('closed','verified')),
-			COALESCE(AVG(EXTRACT(EPOCH FROM (closed_at-created_at))/86400) FILTER (WHERE status='closed' AND closed_at IS NOT NULL),0)
-		FROM vq_items WHERE tenant_id=$1 AND status != 'unassigned' GROUP BY 1 ORDER BY COUNT(*) DESC`, tid)
-	if tRows != nil {
-		defer tRows.Close()
-		for tRows.Next() {
-			var r teamPerfRow
-			if tRows.Scan(&r.Team, &r.Assigned, &r.Closed, &r.Overdue, &r.AvgDays) == nil {
-				teamPerf = append(teamPerf, r)
-			}
-		}
-	}
 
 	type trendRow struct {
 		Week   string `json:"week"`
@@ -587,15 +615,6 @@ func GetVQAnalytics(c *gin.Context) {
 		Closed int    `json:"closed"`
 	}
 	trend := []trendRow{}
-	for i := 3; i >= 0; i-- {
-		weekStart := time.Now().AddDate(0, 0, -7*(i+1))
-		weekEnd := time.Now().AddDate(0, 0, -7*i)
-		_, isoWeek := weekEnd.ISOWeek()
-		var opened, closedInWeek int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND created_at>=$2 AND created_at<$3`, tid, weekStart, weekEnd).Scan(&opened)
-		database.DB.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND closed_at>=$2 AND closed_at<$3`, tid, weekStart, weekEnd).Scan(&closedInWeek)
-		trend = append(trend, trendRow{Week: fmt.Sprintf("W%d", isoWeek), Opened: opened, Closed: closedInWeek})
-	}
 
 	type delayedRow struct {
 		Asset        string `json:"asset"`
@@ -603,20 +622,66 @@ func GetVQAnalytics(c *gin.Context) {
 		AssignedTeam string `json:"assigned_team"`
 	}
 	topDelayed := []delayedRow{}
-	dRows, _ := database.DB.Query(`
-		SELECT asset_name, EXTRACT(EPOCH FROM (NOW()-due_date))/86400, COALESCE(NULLIF(assigned_team,''),'Unassigned')
-		FROM vq_items WHERE tenant_id=$1 AND due_date < NOW() AND status NOT IN ('closed','verified')
-		ORDER BY due_date ASC LIMIT 5`, tid)
-	if dRows != nil {
-		defer dRows.Close()
-		for dRows.Next() {
-			var r delayedRow
-			var days float64
-			if dRows.Scan(&r.Asset, &days, &r.AssignedTeam) == nil {
-				r.OverdueDays = int(days)
-				topDelayed = append(topDelayed, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		row := tx.QueryRow(`SELECT COUNT(*), AVG(EXTRACT(EPOCH FROM (closed_at - created_at))/86400) FROM vq_items WHERE tenant_id=$1 AND status='closed' AND closed_at IS NOT NULL`, tid)
+		_ = row.Scan(&closedCount, &avgDays)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND due_date < NOW() AND status NOT IN ('closed','verified')`, tid).Scan(&overdueCount)
+
+		tRows, _ := tx.Query(`
+			SELECT COALESCE(NULLIF(assigned_team,''),'Unassigned'),
+				COUNT(*),
+				COUNT(*) FILTER (WHERE status='closed'),
+				COUNT(*) FILTER (WHERE due_date < NOW() AND status NOT IN ('closed','verified')),
+				COALESCE(AVG(EXTRACT(EPOCH FROM (closed_at-created_at))/86400) FILTER (WHERE status='closed' AND closed_at IS NOT NULL),0)
+			FROM vq_items WHERE tenant_id=$1 AND status != 'unassigned' GROUP BY 1 ORDER BY COUNT(*) DESC`, tid)
+		if tRows != nil {
+			defer tRows.Close()
+			for tRows.Next() {
+				var r teamPerfRow
+				if tRows.Scan(&r.Team, &r.Assigned, &r.Closed, &r.Overdue, &r.AvgDays) == nil {
+					teamPerf = append(teamPerf, r)
+				}
 			}
 		}
+
+		for i := 3; i >= 0; i-- {
+			weekStart := time.Now().AddDate(0, 0, -7*(i+1))
+			weekEnd := time.Now().AddDate(0, 0, -7*i)
+			_, isoWeek := weekEnd.ISOWeek()
+			var opened, closedInWeek int
+			tx.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND created_at>=$2 AND created_at<$3`, tid, weekStart, weekEnd).Scan(&opened)
+			tx.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND closed_at>=$2 AND closed_at<$3`, tid, weekStart, weekEnd).Scan(&closedInWeek)
+			trend = append(trend, trendRow{Week: fmt.Sprintf("W%d", isoWeek), Opened: opened, Closed: closedInWeek})
+		}
+
+		dRows, _ := tx.Query(`
+			SELECT asset_name, EXTRACT(EPOCH FROM (NOW()-due_date))/86400, COALESCE(NULLIF(assigned_team,''),'Unassigned')
+			FROM vq_items WHERE tenant_id=$1 AND due_date < NOW() AND status NOT IN ('closed','verified')
+			ORDER BY due_date ASC LIMIT 5`, tid)
+		if dRows != nil {
+			defer dRows.Close()
+			for dRows.Next() {
+				var r delayedRow
+				var days float64
+				if dRows.Scan(&r.Asset, &days, &r.AssignedTeam) == nil {
+					r.OverdueDays = int(days)
+					topDelayed = append(topDelayed, r)
+				}
+			}
+		}
+		return nil
+	})
+
+	mttr := 0.0
+	if avgDays != nil {
+		mttr = *avgDays
+	}
+	slaCompliance := 100.0
+	if total > 0 {
+		slaCompliance = float64(total-overdueCount) / float64(total) * 100
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -635,16 +700,19 @@ func GetVQSLA(c *gin.Context) {
 	createVQTables()
 	tid := tenantIDFromContext(c)
 	currentCompliance := gin.H{}
-	for _, p := range []string{"critical", "high", "medium", "low"} {
-		var total, onTime int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND priority=$2`, tid, p).Scan(&total)
-		database.DB.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND priority=$2 AND (status IN ('closed','verified') OR due_date >= NOW())`, tid, p).Scan(&onTime)
-		compliance := 100.0
-		if total > 0 {
-			compliance = float64(onTime) / float64(total) * 100
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		for _, p := range []string{"critical", "high", "medium", "low"} {
+			var total, onTime int
+			tx.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND priority=$2`, tid, p).Scan(&total)
+			tx.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND priority=$2 AND (status IN ('closed','verified') OR due_date >= NOW())`, tid, p).Scan(&onTime)
+			compliance := 100.0
+			if total > 0 {
+				compliance = float64(onTime) / float64(total) * 100
+			}
+			currentCompliance[p] = compliance
 		}
-		currentCompliance[p] = compliance
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"policies": []interface{}{
 			map[string]interface{}{"priority": "critical", "time_to_assign_h": 2, "time_to_start_h": 4, "time_to_patch_h": 24, "time_to_verify_h": 48, "time_to_close_h": 72},
@@ -678,16 +746,6 @@ func PostVQReport(c *gin.Context) {
 
 	var totalActive, overdue, closedThisPeriod int
 	var slaCompliance, mttr float64
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND status != 'closed'`, tid).Scan(&totalActive)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND due_date < NOW() AND status NOT IN ('closed','verified')`, tid).Scan(&overdue)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND status='closed' AND closed_at > NOW()-INTERVAL '30 days'`, tid).Scan(&closedThisPeriod)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (closed_at-created_at))/86400),0) FROM vq_items WHERE tenant_id=$1 AND status='closed' AND closed_at IS NOT NULL`, tid).Scan(&mttr)
-	if total := totalActive + closedThisPeriod; total > 0 {
-		slaCompliance = float64(total-overdue) / float64(total) * 100
-	} else {
-		slaCompliance = 100
-	}
-
 	type overdueRow struct {
 		QueueID     string `json:"queue_id"`
 		CVE         string `json:"cve"`
@@ -696,19 +754,34 @@ func PostVQReport(c *gin.Context) {
 		DaysOverdue int    `json:"days_overdue"`
 	}
 	overdueItems := []overdueRow{}
-	oRows, _ := database.DB.Query(`
-		SELECT queue_id, cve_id, asset_name, COALESCE(NULLIF(assigned_team,''),'Unassigned'), EXTRACT(EPOCH FROM (NOW()-due_date))/86400
-		FROM vq_items WHERE tenant_id=$1 AND due_date < NOW() AND status NOT IN ('closed','verified') ORDER BY due_date ASC LIMIT 10`, tid)
-	if oRows != nil {
-		defer oRows.Close()
-		for oRows.Next() {
-			var r overdueRow
-			var days float64
-			if oRows.Scan(&r.QueueID, &r.CVE, &r.Asset, &r.Team, &days) == nil {
-				r.DaysOverdue = int(days)
-				overdueItems = append(overdueItems, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND status != 'closed'`, tid).Scan(&totalActive)
+		tx.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND due_date < NOW() AND status NOT IN ('closed','verified')`, tid).Scan(&overdue)
+		tx.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=$1 AND status='closed' AND closed_at > NOW()-INTERVAL '30 days'`, tid).Scan(&closedThisPeriod)
+		tx.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (closed_at-created_at))/86400),0) FROM vq_items WHERE tenant_id=$1 AND status='closed' AND closed_at IS NOT NULL`, tid).Scan(&mttr)
+
+		oRows, _ := tx.Query(`
+			SELECT queue_id, cve_id, asset_name, COALESCE(NULLIF(assigned_team,''),'Unassigned'), EXTRACT(EPOCH FROM (NOW()-due_date))/86400
+			FROM vq_items WHERE tenant_id=$1 AND due_date < NOW() AND status NOT IN ('closed','verified') ORDER BY due_date ASC LIMIT 10`, tid)
+		if oRows != nil {
+			defer oRows.Close()
+			for oRows.Next() {
+				var r overdueRow
+				var days float64
+				if oRows.Scan(&r.QueueID, &r.CVE, &r.Asset, &r.Team, &days) == nil {
+					r.DaysOverdue = int(days)
+					overdueItems = append(overdueItems, r)
+				}
 			}
 		}
+		return nil
+	})
+
+	if total := totalActive + closedThisPeriod; total > 0 {
+		slaCompliance = float64(total-overdue) / float64(total) * 100
+	} else {
+		slaCompliance = 100
 	}
 
 	prompt := fmt.Sprintf(`You are a vulnerability remediation reporting assistant. Write a %s based on these REAL metrics: %d active remediation tasks, %d overdue, %d closed in the last 30 days, %.1f%% SLA compliance, %.1f-day average time to remediate. Overdue items: %v. Respond as a JSON object with fields: executive_summary (2-3 sentences grounded only in these numbers, no invented history or comparisons), recommendations (a JSON array of up to 4 short actionable strings based only on the real data given — if there isn't enough data, say so instead of inventing findings).`,

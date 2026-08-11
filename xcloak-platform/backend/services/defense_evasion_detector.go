@@ -41,6 +41,8 @@ package services
 // Runs every 5 minutes. Dedup TTL: 30 minutes.
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -135,22 +137,19 @@ func StartDefenseEvasionScheduler() {
 }
 
 func runDefenseEvasionDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectEvasionSigs(tid)
-			detectEvasionEventIDs(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectEvasionSigs(tid)
+		detectEvasionEventIDs(tid)
 	}
 }
 
 func detectEvasionSigs(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(coalesce(el.parsed_fields->>'command_line', el.log_message)) AS cmdline,
 		       coalesce(el.parsed_fields->>'user','') AS user,
@@ -171,7 +170,7 @@ func detectEvasionSigs(tenantID int) {
 		LIMIT 2000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -214,10 +213,13 @@ func detectEvasionSigs(tenantID int) {
 			break
 		}
 	}
+	return nil
+	})
 }
 
 func detectEvasionEventIDs(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'event_id' AS eid,
 		       coalesce(el.parsed_fields->>'user','') AS user,
@@ -229,7 +231,7 @@ func detectEvasionEventIDs(tenantID int) {
 		LIMIT 100
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -261,4 +263,6 @@ func detectEvasionEventIDs(tenantID int) {
 			Fingerprint:    fmt.Sprintf("evade-eid-%s-%d", eid, tenantID),
 		})
 	}
+	return nil
+	})
 }

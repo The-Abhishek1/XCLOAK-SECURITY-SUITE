@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -154,34 +155,37 @@ func GetVMDashboard(c *gin.Context) {
 		PatchSLA          float64 `json:"patch_sla_compliance"`
 	}
 	var s Stats
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1`, tid).Scan(&s.Total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&s.Critical)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='high'`, tid).Scan(&s.High)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='medium'`, tid).Scan(&s.Medium)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='low'`, tid).Scan(&s.Low)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND exploit_available=true`, tid).Scan(&s.Exploitable)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND actively_exploited=true`, tid).Scan(&s.ActivelyExploited)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='patched'`, tid).Scan(&s.Patched)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND kev_listed=true`, tid).Scan(&s.KEVFindings)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM vm_findings WHERE tenant_id=$1 AND status='open'`, tid).Scan(&s.RiskScore)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (patched_at-detected_at))/86400),0) FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at IS NOT NULL`, tid).Scan(&s.MTTR)
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT asset_id) FROM vm_findings WHERE tenant_id=$1 AND status='open'`, tid).Scan(&s.AssetsAffected)
-	// "Overdue" and patch-SLA compliance both use the same per-severity SLA
-	// windows: critical=7d, high=30d, medium=90d, low=180d.
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='open' AND
-			((severity='critical' AND detected_at < NOW()-INTERVAL '7 days') OR
-			 (severity='high' AND detected_at < NOW()-INTERVAL '30 days') OR
-			 (severity='medium' AND detected_at < NOW()-INTERVAL '90 days') OR
-			 (severity='low' AND detected_at < NOW()-INTERVAL '180 days'))`, tid).Scan(&s.Overdue)
-	database.DB.QueryRow(`
-		SELECT CASE WHEN COUNT(*) > 0 THEN 100.0 * COUNT(*) FILTER (WHERE
-			(severity='critical' AND patched_at <= detected_at+INTERVAL '7 days') OR
-			(severity='high' AND patched_at <= detected_at+INTERVAL '30 days') OR
-			(severity='medium' AND patched_at <= detected_at+INTERVAL '90 days') OR
-			(severity='low' AND patched_at <= detected_at+INTERVAL '180 days')
-		) / COUNT(*) ELSE 100.0 END
-		FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at IS NOT NULL`, tid).Scan(&s.PatchSLA)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1`, tid).Scan(&s.Total)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&s.Critical)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='high'`, tid).Scan(&s.High)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='medium'`, tid).Scan(&s.Medium)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='low'`, tid).Scan(&s.Low)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND exploit_available=true`, tid).Scan(&s.Exploitable)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND actively_exploited=true`, tid).Scan(&s.ActivelyExploited)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='patched'`, tid).Scan(&s.Patched)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND kev_listed=true`, tid).Scan(&s.KEVFindings)
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM vm_findings WHERE tenant_id=$1 AND status='open'`, tid).Scan(&s.RiskScore)
+		tx.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (patched_at-detected_at))/86400),0) FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at IS NOT NULL`, tid).Scan(&s.MTTR)
+		tx.QueryRow(`SELECT COUNT(DISTINCT asset_id) FROM vm_findings WHERE tenant_id=$1 AND status='open'`, tid).Scan(&s.AssetsAffected)
+		// "Overdue" and patch-SLA compliance both use the same per-severity SLA
+		// windows: critical=7d, high=30d, medium=90d, low=180d.
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='open' AND
+				((severity='critical' AND detected_at < NOW()-INTERVAL '7 days') OR
+				 (severity='high' AND detected_at < NOW()-INTERVAL '30 days') OR
+				 (severity='medium' AND detected_at < NOW()-INTERVAL '90 days') OR
+				 (severity='low' AND detected_at < NOW()-INTERVAL '180 days'))`, tid).Scan(&s.Overdue)
+		tx.QueryRow(`
+			SELECT CASE WHEN COUNT(*) > 0 THEN 100.0 * COUNT(*) FILTER (WHERE
+				(severity='critical' AND patched_at <= detected_at+INTERVAL '7 days') OR
+				(severity='high' AND patched_at <= detected_at+INTERVAL '30 days') OR
+				(severity='medium' AND patched_at <= detected_at+INTERVAL '90 days') OR
+				(severity='low' AND patched_at <= detected_at+INTERVAL '180 days')
+			) / COUNT(*) ELSE 100.0 END
+			FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at IS NOT NULL`, tid).Scan(&s.PatchSLA)
+		return nil
+	})
 	c.JSON(http.StatusOK, s)
 }
 
@@ -217,7 +221,6 @@ func GetVMInventory(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY kev_listed DESC, actively_exploited DESC, cvss_score DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, _ := database.DB.Query(q, args...)
 	type Finding struct {
 		ID                int     `json:"id"`
 		CVEID             string  `json:"cve_id"`
@@ -243,7 +246,11 @@ func GetVMInventory(c *gin.Context) {
 		PublishedAt       *string `json:"published_at"`
 	}
 	list := []Finding{}
-	if rows != nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var f Finding
@@ -251,7 +258,8 @@ func GetVMInventory(c *gin.Context) {
 				list = append(list, f)
 			}
 		}
-	}
+		return nil
+	})
 	if list == nil {
 		list = []Finding{}
 	}
@@ -300,9 +308,11 @@ func GetVMFinding(c *gin.Context) {
 		PatchedAt         *string `json:"patched_at"`
 		VerifiedAt        *string `json:"verified_at"`
 	}
-	err := database.DB.QueryRow(`SELECT id,cve_id,cvss_score,cvss_vector,epss_score,epss_percentile,kev_listed,kev_date_added,severity,description,vendor,product,affected_versions,fixed_version,patch_available,patch_url,actively_exploited,exploit_available,exploit_maturity,malware_families,threat_actors,cisa_advisory,status,asset_id,asset_name,asset_ip,internet_facing,asset_criticality,risk_score,scan_type,detected_at,published_at,patch_released_at,patched_at,verified_at
-		FROM vm_findings WHERE id=$1 AND tenant_id=$2`, fid, tid).Scan(
-		&f.ID, &f.CVEID, &f.CVSSScore, &f.CVSSVector, &f.EPSSScore, &f.EPSSPercentile, &f.KEVListed, &f.KEVDateAdded, &f.Severity, &f.Description, &f.Vendor, &f.Product, &f.AffectedVersions, &f.FixedVersion, &f.PatchAvailable, &f.PatchURL, &f.ActivelyExploited, &f.ExploitAvailable, &f.ExploitMaturity, &f.MalwareFamilies, &f.ThreatActors, &f.CISAAdvisory, &f.Status, &f.AssetID, &f.AssetName, &f.AssetIP, &f.InternetFacing, &f.AssetCriticality, &f.RiskScore, &f.ScanType, &f.DetectedAt, &f.PublishedAt, &f.PatchReleasedAt, &f.PatchedAt, &f.VerifiedAt)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT id,cve_id,cvss_score,cvss_vector,epss_score,epss_percentile,kev_listed,kev_date_added,severity,description,vendor,product,affected_versions,fixed_version,patch_available,patch_url,actively_exploited,exploit_available,exploit_maturity,malware_families,threat_actors,cisa_advisory,status,asset_id,asset_name,asset_ip,internet_facing,asset_criticality,risk_score,scan_type,detected_at,published_at,patch_released_at,patched_at,verified_at
+			FROM vm_findings WHERE id=$1 AND tenant_id=$2`, fid, tid).Scan(
+			&f.ID, &f.CVEID, &f.CVSSScore, &f.CVSSVector, &f.EPSSScore, &f.EPSSPercentile, &f.KEVListed, &f.KEVDateAdded, &f.Severity, &f.Description, &f.Vendor, &f.Product, &f.AffectedVersions, &f.FixedVersion, &f.PatchAvailable, &f.PatchURL, &f.ActivelyExploited, &f.ExploitAvailable, &f.ExploitMaturity, &f.MalwareFamilies, &f.ThreatActors, &f.CISAAdvisory, &f.Status, &f.AssetID, &f.AssetName, &f.AssetIP, &f.InternetFacing, &f.AssetCriticality, &f.RiskScore, &f.ScanType, &f.DetectedAt, &f.PublishedAt, &f.PatchReleasedAt, &f.PatchedAt, &f.VerifiedAt)
+	})
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
@@ -324,16 +334,23 @@ func PostVMFindingAction(c *gin.Context) {
 	var res sql.Result
 	var err error
 	switch body.Action {
-	case "mark_patched":
-		res, err = database.DB.Exec(`UPDATE vm_findings SET status='patched', patched_at=NOW(), updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, fid, tid)
-	case "accept_risk":
-		// Was previously WHERE id=$2 AND tenant_id=$3 with only 2 args bound
-		// (fid, tid) — $3 was never bound, so this always errored and the
-		// error was silently discarded, meaning "Accept Risk" never
-		// actually updated anything despite returning {"ok": true}.
-		res, err = database.DB.Exec(`UPDATE vm_findings SET status='accepted', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, fid, tid)
-	case "defer":
-		res, err = database.DB.Exec(`UPDATE vm_findings SET status='deferred', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, fid, tid)
+	case "mark_patched", "accept_risk", "defer":
+		err = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			var txErr error
+			switch body.Action {
+			case "mark_patched":
+				res, txErr = tx.Exec(`UPDATE vm_findings SET status='patched', patched_at=NOW(), updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, fid, tid)
+			case "accept_risk":
+				// Was previously WHERE id=$2 AND tenant_id=$3 with only 2 args bound
+				// (fid, tid) — $3 was never bound, so this always errored and the
+				// error was silently discarded, meaning "Accept Risk" never
+				// actually updated anything despite returning {"ok": true}.
+				res, txErr = tx.Exec(`UPDATE vm_findings SET status='accepted', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, fid, tid)
+			case "defer":
+				res, txErr = tx.Exec(`UPDATE vm_findings SET status='deferred', updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, fid, tid)
+			}
+			return txErr
+		})
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unrecognized action"})
 		return
@@ -355,7 +372,10 @@ func PostVMVerify(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	fid, _ := strconv.Atoi(c.Param("id"))
 	now := time.Now()
-	database.DB.Exec(`UPDATE vm_findings SET verified_at=$1, status='verified', updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, now, fid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE vm_findings SET verified_at=$1, status='verified', updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, now, fid, tid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "verified_at": now})
 }
 
@@ -363,7 +383,6 @@ func PostVMVerify(c *gin.Context) {
 func GetVMAssets(c *gin.Context) {
 	createVMTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id,hostname,ip_address,os,os_version,owner,business_unit,internet_facing,risk_score,criticality,asset_value,network_zone,vuln_count,critical_count,high_count,last_scanned_at,created_at FROM vm_assets WHERE tenant_id=$1 ORDER BY risk_score DESC, critical_count DESC`, tid)
 	type Asset struct {
 		ID             int     `json:"id"`
 		Hostname       string  `json:"hostname"`
@@ -384,7 +403,11 @@ func GetVMAssets(c *gin.Context) {
 		CreatedAt      string  `json:"created_at"`
 	}
 	list := []Asset{}
-	if rows != nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,hostname,ip_address,os,os_version,owner,business_unit,internet_facing,risk_score,criticality,asset_value,network_zone,vuln_count,critical_count,high_count,last_scanned_at,created_at FROM vm_assets WHERE tenant_id=$1 ORDER BY risk_score DESC, critical_count DESC`, tid)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var a Asset
@@ -392,7 +415,8 @@ func GetVMAssets(c *gin.Context) {
 				list = append(list, a)
 			}
 		}
-	}
+		return nil
+	})
 	if list == nil {
 		list = []Asset{}
 	}
@@ -426,9 +450,11 @@ func GetVMAsset(c *gin.Context) {
 		HighCount           int     `json:"high_count"`
 		LastScannedAt       *string `json:"last_scanned_at"`
 	}
-	err := database.DB.QueryRow(`SELECT id,hostname,ip_address,os,os_version,owner,business_unit,internet_facing,risk_score,criticality,asset_value,network_zone,installed_software,running_services,open_ports,business_application,vuln_count,critical_count,high_count,last_scanned_at
-		FROM vm_assets WHERE id=$1 AND tenant_id=$2`, aid, tid).Scan(
-		&a.ID, &a.Hostname, &a.IPAddress, &a.OS, &a.OSVersion, &a.Owner, &a.BusinessUnit, &a.InternetFacing, &a.RiskScore, &a.Criticality, &a.AssetValue, &a.NetworkZone, &a.InstalledSoftware, &a.RunningServices, &a.OpenPorts, &a.BusinessApplication, &a.VulnCount, &a.CriticalCount, &a.HighCount, &a.LastScannedAt)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT id,hostname,ip_address,os,os_version,owner,business_unit,internet_facing,risk_score,criticality,asset_value,network_zone,installed_software,running_services,open_ports,business_application,vuln_count,critical_count,high_count,last_scanned_at
+			FROM vm_assets WHERE id=$1 AND tenant_id=$2`, aid, tid).Scan(
+			&a.ID, &a.Hostname, &a.IPAddress, &a.OS, &a.OSVersion, &a.Owner, &a.BusinessUnit, &a.InternetFacing, &a.RiskScore, &a.Criticality, &a.AssetValue, &a.NetworkZone, &a.InstalledSoftware, &a.RunningServices, &a.OpenPorts, &a.BusinessApplication, &a.VulnCount, &a.CriticalCount, &a.HighCount, &a.LastScannedAt)
+	})
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
@@ -463,8 +489,6 @@ func GetVMAttackSurface(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var internetExposed int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_assets WHERE tenant_id=$1 AND internet_facing=true`, tid).Scan(&internetExposed)
-
 	type svcRow struct {
 		Service           string `json:"service"`
 		Port              int    `json:"port"`
@@ -473,37 +497,8 @@ func GetVMAttackSurface(c *gin.Context) {
 		Notes             string `json:"notes,omitempty"`
 		VulnerableVersion bool   `json:"vulnerable_version,omitempty"`
 	}
-	portAssets := map[string]int{}
 	openPortsTotal := 0
-	rows, _ := database.DB.Query(`SELECT open_ports FROM vm_assets WHERE tenant_id=$1 AND internet_facing=true AND open_ports != ''`, tid)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var raw string
-			if rows.Scan(&raw) != nil {
-				continue
-			}
-			for _, p := range strings.Split(raw, ",") {
-				p = strings.TrimSpace(p)
-				if p == "" {
-					continue
-				}
-				portAssets[p]++
-				openPortsTotal++
-			}
-		}
-	}
 	exposedServices := []svcRow{}
-	for port, count := range portAssets {
-		portNum, _ := strconv.Atoi(port)
-		svc := svcRow{Service: port, Port: portNum, Assets: count}
-		if wk, ok := wellKnownPorts[port]; ok {
-			svc.Service = wk.service
-			svc.Risk = wk.risk
-			svc.Notes = wk.notes
-		}
-		exposedServices = append(exposedServices, svc)
-	}
 
 	type fwRow struct {
 		Rule           string `json:"rule"`
@@ -511,31 +506,67 @@ func GetVMAttackSurface(c *gin.Context) {
 		Recommendation string `json:"recommendation"`
 	}
 	firewallExposure := []fwRow{}
-	fRows, _ := database.DB.Query(`
-		SELECT name, source_ip, destination_ip, port, protocol FROM firewall_rules
-		WHERE tenant_id=$1 AND enabled=true AND action='allow' AND source_ip IN ('any','0.0.0.0/0','*','ANY')
-		ORDER BY port LIMIT 20`, tid)
-	if fRows != nil {
-		defer fRows.Close()
-		for fRows.Next() {
-			var name, srcIP, dstIP, protocol string
-			var port int
-			if fRows.Scan(&name, &srcIP, &dstIP, &port, &protocol) != nil {
-				continue
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_assets WHERE tenant_id=$1 AND internet_facing=true`, tid).Scan(&internetExposed)
+
+		portAssets := map[string]int{}
+		rows, _ := tx.Query(`SELECT open_ports FROM vm_assets WHERE tenant_id=$1 AND internet_facing=true AND open_ports != ''`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var raw string
+				if rows.Scan(&raw) != nil {
+					continue
+				}
+				for _, p := range strings.Split(raw, ",") {
+					p = strings.TrimSpace(p)
+					if p == "" {
+						continue
+					}
+					portAssets[p]++
+					openPortsTotal++
+				}
 			}
-			portStr := strconv.Itoa(port)
-			risk, rec := "low", "Review — confirm this is intentional external access"
-			if wk, ok := wellKnownPorts[portStr]; ok && wk.risk != "" {
-				risk = wk.risk
-				rec = wk.notes
-			}
-			firewallExposure = append(firewallExposure, fwRow{
-				Rule:           fmt.Sprintf("ALLOW %s → %s:%d (%s)", srcIP, dstIP, port, protocol),
-				Risk:           risk,
-				Recommendation: rec,
-			})
 		}
-	}
+		for port, count := range portAssets {
+			portNum, _ := strconv.Atoi(port)
+			svc := svcRow{Service: port, Port: portNum, Assets: count}
+			if wk, ok := wellKnownPorts[port]; ok {
+				svc.Service = wk.service
+				svc.Risk = wk.risk
+				svc.Notes = wk.notes
+			}
+			exposedServices = append(exposedServices, svc)
+		}
+
+		fRows, _ := tx.Query(`
+			SELECT name, source_ip, destination_ip, port, protocol FROM firewall_rules
+			WHERE tenant_id=$1 AND enabled=true AND action='allow' AND source_ip IN ('any','0.0.0.0/0','*','ANY')
+			ORDER BY port LIMIT 20`, tid)
+		if fRows != nil {
+			defer fRows.Close()
+			for fRows.Next() {
+				var name, srcIP, dstIP, protocol string
+				var port int
+				if fRows.Scan(&name, &srcIP, &dstIP, &port, &protocol) != nil {
+					continue
+				}
+				portStr := strconv.Itoa(port)
+				risk, rec := "low", "Review — confirm this is intentional external access"
+				if wk, ok := wellKnownPorts[portStr]; ok && wk.risk != "" {
+					risk = wk.risk
+					rec = wk.notes
+				}
+				firewallExposure = append(firewallExposure, fwRow{
+					Rule:           fmt.Sprintf("ALLOW %s → %s:%d (%s)", srcIP, dstIP, port, protocol),
+					Risk:           risk,
+					Recommendation: rec,
+				})
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"internet_exposed_assets": internetExposed,
@@ -609,16 +640,6 @@ func GetVMThreatIntel(c *gin.Context) {
 		Notes     string `json:"notes"`
 	}
 	kevCatalog := []kevRow{}
-	kRows, _ := database.DB.Query(`SELECT DISTINCT ON (cve_id) cve_id, vendor, product, kev_date_added, description FROM vm_findings WHERE tenant_id=$1 AND kev_listed=true ORDER BY cve_id LIMIT 20`, tid)
-	if kRows != nil {
-		defer kRows.Close()
-		for kRows.Next() {
-			var r kevRow
-			if kRows.Scan(&r.CVE, &r.Vendor, &r.Product, &r.DateAdded, &r.Notes) == nil {
-				kevCatalog = append(kevCatalog, r)
-			}
-		}
-	}
 
 	type exploitRow struct {
 		CVE         string `json:"cve"`
@@ -626,48 +647,65 @@ func GetVMThreatIntel(c *gin.Context) {
 		Malware     string `json:"malware,omitempty"`
 	}
 	activeExploitation := []exploitRow{}
-	eRows, _ := database.DB.Query(`SELECT DISTINCT ON (cve_id) cve_id, threat_actors, malware_families FROM vm_findings WHERE tenant_id=$1 AND actively_exploited=true ORDER BY cve_id LIMIT 20`, tid)
-	if eRows != nil {
-		defer eRows.Close()
-		for eRows.Next() {
-			var r exploitRow
-			if eRows.Scan(&r.CVE, &r.ThreatActor, &r.Malware) == nil {
-				activeExploitation = append(activeExploitation, r)
-			}
-		}
-	}
 
 	type maturityRow struct {
 		CVE      string `json:"cve"`
 		Maturity string `json:"maturity"`
 	}
 	exploitAvailability := []maturityRow{}
-	mRows, _ := database.DB.Query(`SELECT DISTINCT ON (cve_id) cve_id, exploit_maturity FROM vm_findings WHERE tenant_id=$1 AND exploit_available=true AND exploit_maturity != 'none' ORDER BY cve_id LIMIT 20`, tid)
-	if mRows != nil {
-		defer mRows.Close()
-		for mRows.Next() {
-			var r maturityRow
-			if mRows.Scan(&r.CVE, &r.Maturity) == nil {
-				exploitAvailability = append(exploitAvailability, r)
-			}
-		}
-	}
 
 	type actorRow struct {
 		Name  string `json:"name"`
 		Count int    `json:"count"`
 	}
 	threatActors := []actorRow{}
-	aRows, _ := database.DB.Query(`SELECT threat_actors, COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND threat_actors != '' GROUP BY threat_actors ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if aRows != nil {
-		defer aRows.Close()
-		for aRows.Next() {
-			var r actorRow
-			if aRows.Scan(&r.Name, &r.Count) == nil {
-				threatActors = append(threatActors, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		kRows, _ := tx.Query(`SELECT DISTINCT ON (cve_id) cve_id, vendor, product, kev_date_added, description FROM vm_findings WHERE tenant_id=$1 AND kev_listed=true ORDER BY cve_id LIMIT 20`, tid)
+		if kRows != nil {
+			defer kRows.Close()
+			for kRows.Next() {
+				var r kevRow
+				if kRows.Scan(&r.CVE, &r.Vendor, &r.Product, &r.DateAdded, &r.Notes) == nil {
+					kevCatalog = append(kevCatalog, r)
+				}
 			}
 		}
-	}
+
+		eRows, _ := tx.Query(`SELECT DISTINCT ON (cve_id) cve_id, threat_actors, malware_families FROM vm_findings WHERE tenant_id=$1 AND actively_exploited=true ORDER BY cve_id LIMIT 20`, tid)
+		if eRows != nil {
+			defer eRows.Close()
+			for eRows.Next() {
+				var r exploitRow
+				if eRows.Scan(&r.CVE, &r.ThreatActor, &r.Malware) == nil {
+					activeExploitation = append(activeExploitation, r)
+				}
+			}
+		}
+
+		mRows, _ := tx.Query(`SELECT DISTINCT ON (cve_id) cve_id, exploit_maturity FROM vm_findings WHERE tenant_id=$1 AND exploit_available=true AND exploit_maturity != 'none' ORDER BY cve_id LIMIT 20`, tid)
+		if mRows != nil {
+			defer mRows.Close()
+			for mRows.Next() {
+				var r maturityRow
+				if mRows.Scan(&r.CVE, &r.Maturity) == nil {
+					exploitAvailability = append(exploitAvailability, r)
+				}
+			}
+		}
+
+		aRows, _ := tx.Query(`SELECT threat_actors, COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND threat_actors != '' GROUP BY threat_actors ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if aRows != nil {
+			defer aRows.Close()
+			for aRows.Next() {
+				var r actorRow
+				if aRows.Scan(&r.Name, &r.Count) == nil {
+					threatActors = append(threatActors, r)
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"kev_catalog":          kevCatalog,
@@ -681,7 +719,6 @@ func GetVMThreatIntel(c *gin.Context) {
 func GetVMPatches(c *gin.Context) {
 	createVMTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id,cve_id,asset_name,patch_status,patch_version,restart_required,estimated_downtime,assigned_to,scheduled_at,installed_at,failed_at,failure_reason,rollback_available,created_at FROM vm_patches WHERE tenant_id=$1 ORDER BY created_at DESC`, tid)
 	type Patch struct {
 		ID                int     `json:"id"`
 		CVEID             string  `json:"cve_id"`
@@ -699,18 +736,19 @@ func GetVMPatches(c *gin.Context) {
 		CreatedAt         string  `json:"created_at"`
 	}
 	list := []Patch{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var p Patch
-			if rows.Scan(&p.ID, &p.CVEID, &p.AssetName, &p.PatchStatus, &p.PatchVersion, &p.RestartRequired, &p.EstimatedDowntime, &p.AssignedTo, &p.ScheduledAt, &p.InstalledAt, &p.FailedAt, &p.FailureReason, &p.RollbackAvailable, &p.CreatedAt) == nil {
-				list = append(list, p)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id,cve_id,asset_name,patch_status,patch_version,restart_required,estimated_downtime,assigned_to,scheduled_at,installed_at,failed_at,failure_reason,rollback_available,created_at FROM vm_patches WHERE tenant_id=$1 ORDER BY created_at DESC`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var p Patch
+				if rows.Scan(&p.ID, &p.CVEID, &p.AssetName, &p.PatchStatus, &p.PatchVersion, &p.RestartRequired, &p.EstimatedDowntime, &p.AssignedTo, &p.ScheduledAt, &p.InstalledAt, &p.FailedAt, &p.FailureReason, &p.RollbackAvailable, &p.CreatedAt) == nil {
+					list = append(list, p)
+				}
 			}
 		}
-	}
-	if list == nil {
-		list = []Patch{}
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, list)
 }
 
@@ -724,16 +762,19 @@ func PostVMPatchAction(c *gin.Context) {
 		Notes  string `json:"notes"`
 	}
 	c.ShouldBindJSON(&body)
-	switch body.Action {
-	case "install":
-		database.DB.Exec(`UPDATE vm_patches SET patch_status='installed', installed_at=NOW() WHERE id=$1 AND tenant_id=$2`, pid, tid)
-	case "fail":
-		database.DB.Exec(`UPDATE vm_patches SET patch_status='failed', failed_at=NOW(), failure_reason=$1 WHERE id=$2 AND tenant_id=$3`, body.Notes, pid, tid)
-	case "defer":
-		database.DB.Exec(`UPDATE vm_patches SET patch_status='deferred' WHERE id=$1 AND tenant_id=$2`, pid, tid)
-	case "rollback":
-		database.DB.Exec(`UPDATE vm_patches SET patch_status='pending', installed_at=NULL WHERE id=$1 AND tenant_id=$2`, pid, tid)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		switch body.Action {
+		case "install":
+			tx.Exec(`UPDATE vm_patches SET patch_status='installed', installed_at=NOW() WHERE id=$1 AND tenant_id=$2`, pid, tid)
+		case "fail":
+			tx.Exec(`UPDATE vm_patches SET patch_status='failed', failed_at=NOW(), failure_reason=$1 WHERE id=$2 AND tenant_id=$3`, body.Notes, pid, tid)
+		case "defer":
+			tx.Exec(`UPDATE vm_patches SET patch_status='deferred' WHERE id=$1 AND tenant_id=$2`, pid, tid)
+		case "rollback":
+			tx.Exec(`UPDATE vm_patches SET patch_status='pending', installed_at=NULL WHERE id=$1 AND tenant_id=$2`, pid, tid)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -849,20 +890,6 @@ func GetVMAnalytics(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var total, critical, high, patched, kev int
 	var mttr, patchSLA float64
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&critical)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='high'`, tid).Scan(&high)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='patched'`, tid).Scan(&patched)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND kev_listed=true`, tid).Scan(&kev)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (patched_at-detected_at))/86400),0) FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at IS NOT NULL`, tid).Scan(&mttr)
-	database.DB.QueryRow(`
-		SELECT CASE WHEN COUNT(*) > 0 THEN 100.0 * COUNT(*) FILTER (WHERE
-			(severity='critical' AND patched_at <= detected_at+INTERVAL '7 days') OR
-			(severity='high' AND patched_at <= detected_at+INTERVAL '30 days') OR
-			(severity='medium' AND patched_at <= detected_at+INTERVAL '90 days') OR
-			(severity='low' AND patched_at <= detected_at+INTERVAL '180 days')
-		) / COUNT(*) ELSE 100.0 END
-		FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at IS NOT NULL`, tid).Scan(&patchSLA)
 
 	type assetRow struct {
 		Asset     string  `json:"asset"`
@@ -871,16 +898,6 @@ func GetVMAnalytics(c *gin.Context) {
 		RiskScore float64 `json:"risk_score"`
 	}
 	topAssets := []assetRow{}
-	aRows, _ := database.DB.Query(`SELECT hostname, vuln_count, critical_count, risk_score FROM vm_assets WHERE tenant_id=$1 AND vuln_count>0 ORDER BY risk_score DESC LIMIT 5`, tid)
-	if aRows != nil {
-		defer aRows.Close()
-		for aRows.Next() {
-			var r assetRow
-			if aRows.Scan(&r.Asset, &r.VulnCount, &r.Critical, &r.RiskScore) == nil {
-				topAssets = append(topAssets, r)
-			}
-		}
-	}
 
 	type cveRow struct {
 		CVE            string  `json:"cve"`
@@ -890,18 +907,6 @@ func GetVMAnalytics(c *gin.Context) {
 		AffectedAssets int     `json:"affected_assets"`
 	}
 	topCVEs := []cveRow{}
-	cRows, _ := database.DB.Query(`
-		SELECT cve_id, MAX(cvss_score), MAX(epss_score), BOOL_OR(kev_listed), COUNT(DISTINCT asset_id)
-		FROM vm_findings WHERE tenant_id=$1 GROUP BY cve_id ORDER BY MAX(cvss_score) DESC LIMIT 5`, tid)
-	if cRows != nil {
-		defer cRows.Close()
-		for cRows.Next() {
-			var r cveRow
-			if cRows.Scan(&r.CVE, &r.CVSS, &r.EPSS, &r.KEV, &r.AffectedAssets) == nil {
-				topCVEs = append(topCVEs, r)
-			}
-		}
-	}
 
 	type trendRow struct {
 		Week     string `json:"week"`
@@ -910,16 +915,6 @@ func GetVMAnalytics(c *gin.Context) {
 		Medium   int    `json:"medium"`
 	}
 	trend := []trendRow{}
-	for i := 3; i >= 0; i-- {
-		weekStart := time.Now().AddDate(0, 0, -7*(i+1))
-		weekEnd := time.Now().AddDate(0, 0, -7*i)
-		var r trendRow
-		r.Week = weekEnd.Format("01-02")
-		database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='critical' AND detected_at>=$2 AND detected_at<$3`, tid, weekStart, weekEnd).Scan(&r.Critical)
-		database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='high' AND detected_at>=$2 AND detected_at<$3`, tid, weekStart, weekEnd).Scan(&r.High)
-		database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='medium' AND detected_at>=$2 AND detected_at<$3`, tid, weekStart, weekEnd).Scan(&r.Medium)
-		trend = append(trend, r)
-	}
 
 	type slaRow struct {
 		Severity  string  `json:"severity"`
@@ -928,19 +923,73 @@ func GetVMAnalytics(c *gin.Context) {
 		OnTimePct float64 `json:"on_time_pct"`
 	}
 	slaBreakdown := []slaRow{}
-	for _, sev := range []struct {
-		name string
-		days int
-	}{{"critical", 7}, {"high", 30}, {"medium", 90}, {"low", 180}} {
-		var r slaRow
-		r.Severity = sev.name
-		r.SLADays = sev.days
-		database.DB.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (patched_at-detected_at))/86400),0) FROM vm_findings WHERE tenant_id=$1 AND severity=$2 AND status='patched' AND patched_at IS NOT NULL`, tid, sev.name).Scan(&r.AvgDays)
-		database.DB.QueryRow(`
-			SELECT CASE WHEN COUNT(*) > 0 THEN 100.0 * COUNT(*) FILTER (WHERE patched_at <= detected_at+($3||' days')::interval) / COUNT(*) ELSE 100.0 END
-			FROM vm_findings WHERE tenant_id=$1 AND severity=$2 AND status='patched' AND patched_at IS NOT NULL`, tid, sev.name, sev.days).Scan(&r.OnTimePct)
-		slaBreakdown = append(slaBreakdown, r)
-	}
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&critical)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='high'`, tid).Scan(&high)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='patched'`, tid).Scan(&patched)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND kev_listed=true`, tid).Scan(&kev)
+		tx.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (patched_at-detected_at))/86400),0) FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at IS NOT NULL`, tid).Scan(&mttr)
+		tx.QueryRow(`
+			SELECT CASE WHEN COUNT(*) > 0 THEN 100.0 * COUNT(*) FILTER (WHERE
+				(severity='critical' AND patched_at <= detected_at+INTERVAL '7 days') OR
+				(severity='high' AND patched_at <= detected_at+INTERVAL '30 days') OR
+				(severity='medium' AND patched_at <= detected_at+INTERVAL '90 days') OR
+				(severity='low' AND patched_at <= detected_at+INTERVAL '180 days')
+			) / COUNT(*) ELSE 100.0 END
+			FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at IS NOT NULL`, tid).Scan(&patchSLA)
+
+		aRows, _ := tx.Query(`SELECT hostname, vuln_count, critical_count, risk_score FROM vm_assets WHERE tenant_id=$1 AND vuln_count>0 ORDER BY risk_score DESC LIMIT 5`, tid)
+		if aRows != nil {
+			defer aRows.Close()
+			for aRows.Next() {
+				var r assetRow
+				if aRows.Scan(&r.Asset, &r.VulnCount, &r.Critical, &r.RiskScore) == nil {
+					topAssets = append(topAssets, r)
+				}
+			}
+		}
+
+		cRows, _ := tx.Query(`
+			SELECT cve_id, MAX(cvss_score), MAX(epss_score), BOOL_OR(kev_listed), COUNT(DISTINCT asset_id)
+			FROM vm_findings WHERE tenant_id=$1 GROUP BY cve_id ORDER BY MAX(cvss_score) DESC LIMIT 5`, tid)
+		if cRows != nil {
+			defer cRows.Close()
+			for cRows.Next() {
+				var r cveRow
+				if cRows.Scan(&r.CVE, &r.CVSS, &r.EPSS, &r.KEV, &r.AffectedAssets) == nil {
+					topCVEs = append(topCVEs, r)
+				}
+			}
+		}
+
+		for i := 3; i >= 0; i-- {
+			weekStart := time.Now().AddDate(0, 0, -7*(i+1))
+			weekEnd := time.Now().AddDate(0, 0, -7*i)
+			var r trendRow
+			r.Week = weekEnd.Format("01-02")
+			tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='critical' AND detected_at>=$2 AND detected_at<$3`, tid, weekStart, weekEnd).Scan(&r.Critical)
+			tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='high' AND detected_at>=$2 AND detected_at<$3`, tid, weekStart, weekEnd).Scan(&r.High)
+			tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND severity='medium' AND detected_at>=$2 AND detected_at<$3`, tid, weekStart, weekEnd).Scan(&r.Medium)
+			trend = append(trend, r)
+		}
+
+		for _, sev := range []struct {
+			name string
+			days int
+		}{{"critical", 7}, {"high", 30}, {"medium", 90}, {"low", 180}} {
+			var r slaRow
+			r.Severity = sev.name
+			r.SLADays = sev.days
+			tx.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (patched_at-detected_at))/86400),0) FROM vm_findings WHERE tenant_id=$1 AND severity=$2 AND status='patched' AND patched_at IS NOT NULL`, tid, sev.name).Scan(&r.AvgDays)
+			tx.QueryRow(`
+				SELECT CASE WHEN COUNT(*) > 0 THEN 100.0 * COUNT(*) FILTER (WHERE patched_at <= detected_at+($3||' days')::interval) / COUNT(*) ELSE 100.0 END
+				FROM vm_findings WHERE tenant_id=$1 AND severity=$2 AND status='patched' AND patched_at IS NOT NULL`, tid, sev.name, sev.days).Scan(&r.OnTimePct)
+			slaBreakdown = append(slaBreakdown, r)
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"total": total, "critical": critical, "high": high, "patched": patched, "kev": kev,
@@ -957,7 +1006,6 @@ func GetVMAnalytics(c *gin.Context) {
 func GetVMScans(c *gin.Context) {
 	createVMTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id,name,scan_type,target,profile,status,schedule,started_at,finished_at,findings_count,created_by,created_at FROM vm_scans WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
 	type Scan struct {
 		ID            int     `json:"id"`
 		Name          string  `json:"name"`
@@ -973,18 +1021,19 @@ func GetVMScans(c *gin.Context) {
 		CreatedAt     string  `json:"created_at"`
 	}
 	list := []Scan{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var s Scan
-			if rows.Scan(&s.ID, &s.Name, &s.ScanType, &s.Target, &s.Profile, &s.Status, &s.Schedule, &s.StartedAt, &s.FinishedAt, &s.FindingsCount, &s.CreatedBy, &s.CreatedAt) == nil {
-				list = append(list, s)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id,name,scan_type,target,profile,status,schedule,started_at,finished_at,findings_count,created_by,created_at FROM vm_scans WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var s Scan
+				if rows.Scan(&s.ID, &s.Name, &s.ScanType, &s.Target, &s.Profile, &s.Status, &s.Schedule, &s.StartedAt, &s.FinishedAt, &s.FindingsCount, &s.CreatedBy, &s.CreatedAt) == nil {
+					list = append(list, s)
+				}
 			}
 		}
-	}
-	if list == nil {
-		list = []Scan{}
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, list)
 }
 
@@ -1005,8 +1054,10 @@ func PostVMScan(c *gin.Context) {
 		body.Profile = "full"
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO vm_scans (tenant_id,name,scan_type,target,profile,schedule,status,created_by) VALUES($1,$2,$3,$4,$5,$6,'running',$7) RETURNING id`,
-		tid, body.Name, body.ScanType, body.Target, body.Profile, body.Schedule, creator).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO vm_scans (tenant_id,name,scan_type,target,profile,schedule,status,created_by) VALUES($1,$2,$3,$4,$5,$6,'running',$7) RETURNING id`,
+			tid, body.Name, body.ScanType, body.Target, body.Profile, body.Schedule, creator).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true, "status": "running"})
 }
 
@@ -1014,7 +1065,6 @@ func PostVMScan(c *gin.Context) {
 func GetVMExceptions(c *gin.Context) {
 	createVMTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id,cve_id,exception_type,reason,compensating_control,approved_by,status,expires_at,created_by,created_at FROM vm_exceptions WHERE tenant_id=$1 ORDER BY created_at DESC`, tid)
 	type Exception struct {
 		ID                  int     `json:"id"`
 		CVEID               string  `json:"cve_id"`
@@ -1028,18 +1078,19 @@ func GetVMExceptions(c *gin.Context) {
 		CreatedAt           string  `json:"created_at"`
 	}
 	list := []Exception{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e Exception
-			if rows.Scan(&e.ID, &e.CVEID, &e.ExceptionType, &e.Reason, &e.CompensatingControl, &e.ApprovedBy, &e.Status, &e.ExpiresAt, &e.CreatedBy, &e.CreatedAt) == nil {
-				list = append(list, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id,cve_id,exception_type,reason,compensating_control,approved_by,status,expires_at,created_by,created_at FROM vm_exceptions WHERE tenant_id=$1 ORDER BY created_at DESC`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e Exception
+				if rows.Scan(&e.ID, &e.CVEID, &e.ExceptionType, &e.Reason, &e.CompensatingControl, &e.ApprovedBy, &e.Status, &e.ExpiresAt, &e.CreatedBy, &e.CreatedAt) == nil {
+					list = append(list, e)
+				}
 			}
 		}
-	}
-	if list == nil {
-		list = []Exception{}
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, list)
 }
 
@@ -1068,8 +1119,10 @@ func PostVMException(c *gin.Context) {
 		expiresAt = nil
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO vm_exceptions (tenant_id,cve_id,finding_id,asset_id,exception_type,reason,compensating_control,status,expires_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9) RETURNING id`,
-		tid, body.CVEID, body.FindingID, body.AssetID, body.ExceptionType, body.Reason, body.CompensatingControl, expiresAt, creator).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO vm_exceptions (tenant_id,cve_id,finding_id,asset_id,exception_type,reason,compensating_control,status,expires_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9) RETURNING id`,
+			tid, body.CVEID, body.FindingID, body.AssetID, body.ExceptionType, body.Reason, body.CompensatingControl, expiresAt, creator).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
@@ -1092,7 +1145,10 @@ func PatchVMException(c *gin.Context) {
 	}
 	if len(fields) > 0 {
 		vals = append(vals, eid, tid)
-		database.DB.Exec(fmt.Sprintf(`UPDATE vm_exceptions SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(fields, ","), i, i+1), vals...)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(fmt.Sprintf(`UPDATE vm_exceptions SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(fields, ","), i, i+1), vals...)
+			return err
+		})
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -1102,7 +1158,10 @@ func DeleteVMException(c *gin.Context) {
 	createVMTables()
 	tid := tenantIDFromContext(c)
 	eid, _ := strconv.Atoi(c.Param("eid"))
-	database.DB.Exec(`DELETE FROM vm_exceptions WHERE id=$1 AND tenant_id=$2`, eid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM vm_exceptions WHERE id=$1 AND tenant_id=$2`, eid, tid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -1195,26 +1254,6 @@ func PostVMReport(c *gin.Context) {
 
 	var total, critical, high, patchedThisPeriod, kevFindings, overdue, assetsAffected int
 	var slaCompliance, mttr float64
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='open'`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='open' AND severity='critical'`, tid).Scan(&critical)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='open' AND severity='high'`, tid).Scan(&high)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at > NOW()-INTERVAL '30 days'`, tid).Scan(&patchedThisPeriod)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='open' AND kev_listed=true`, tid).Scan(&kevFindings)
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT asset_id) FROM vm_findings WHERE tenant_id=$1 AND status='open'`, tid).Scan(&assetsAffected)
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='open' AND
-			((severity='critical' AND detected_at < NOW()-INTERVAL '7 days') OR
-			 (severity='high' AND detected_at < NOW()-INTERVAL '30 days') OR
-			 (severity='medium' AND detected_at < NOW()-INTERVAL '90 days'))`, tid).Scan(&overdue)
-	database.DB.QueryRow(`
-		SELECT CASE WHEN COUNT(*) > 0 THEN 100.0 * COUNT(*) FILTER (WHERE
-			(severity='critical' AND patched_at <= detected_at+INTERVAL '7 days') OR
-			(severity='high' AND patched_at <= detected_at+INTERVAL '30 days') OR
-			(severity='medium' AND patched_at <= detected_at+INTERVAL '90 days') OR
-			(severity='low' AND patched_at <= detected_at+INTERVAL '180 days')
-		) / COUNT(*) ELSE 100.0 END
-		FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at IS NOT NULL`, tid).Scan(&slaCompliance)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (patched_at-detected_at))/86400),0) FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at IS NOT NULL`, tid).Scan(&mttr)
 
 	type riskRow struct {
 		Rank     int     `json:"rank"`
@@ -1226,23 +1265,48 @@ func PostVMReport(c *gin.Context) {
 		DaysOpen int     `json:"days_open"`
 	}
 	topRisks := []riskRow{}
-	rRows, _ := database.DB.Query(`
-		SELECT cve_id, asset_name, cvss_score, kev_listed, status, EXTRACT(EPOCH FROM (NOW()-detected_at))/86400
-		FROM vm_findings WHERE tenant_id=$1 AND status='open' ORDER BY kev_listed DESC, cvss_score DESC LIMIT 5`, tid)
-	if rRows != nil {
-		defer rRows.Close()
-		rank := 1
-		for rRows.Next() {
-			var r riskRow
-			var daysOpen float64
-			if rRows.Scan(&r.CVE, &r.Asset, &r.CVSS, &r.KEV, &r.Status, &daysOpen) == nil {
-				r.Rank = rank
-				r.DaysOpen = int(daysOpen)
-				topRisks = append(topRisks, r)
-				rank++
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='open'`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='open' AND severity='critical'`, tid).Scan(&critical)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='open' AND severity='high'`, tid).Scan(&high)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at > NOW()-INTERVAL '30 days'`, tid).Scan(&patchedThisPeriod)
+		tx.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='open' AND kev_listed=true`, tid).Scan(&kevFindings)
+		tx.QueryRow(`SELECT COUNT(DISTINCT asset_id) FROM vm_findings WHERE tenant_id=$1 AND status='open'`, tid).Scan(&assetsAffected)
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM vm_findings WHERE tenant_id=$1 AND status='open' AND
+				((severity='critical' AND detected_at < NOW()-INTERVAL '7 days') OR
+				 (severity='high' AND detected_at < NOW()-INTERVAL '30 days') OR
+				 (severity='medium' AND detected_at < NOW()-INTERVAL '90 days'))`, tid).Scan(&overdue)
+		tx.QueryRow(`
+			SELECT CASE WHEN COUNT(*) > 0 THEN 100.0 * COUNT(*) FILTER (WHERE
+				(severity='critical' AND patched_at <= detected_at+INTERVAL '7 days') OR
+				(severity='high' AND patched_at <= detected_at+INTERVAL '30 days') OR
+				(severity='medium' AND patched_at <= detected_at+INTERVAL '90 days') OR
+				(severity='low' AND patched_at <= detected_at+INTERVAL '180 days')
+			) / COUNT(*) ELSE 100.0 END
+			FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at IS NOT NULL`, tid).Scan(&slaCompliance)
+		tx.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (patched_at-detected_at))/86400),0) FROM vm_findings WHERE tenant_id=$1 AND status='patched' AND patched_at IS NOT NULL`, tid).Scan(&mttr)
+
+		rRows, _ := tx.Query(`
+			SELECT cve_id, asset_name, cvss_score, kev_listed, status, EXTRACT(EPOCH FROM (NOW()-detected_at))/86400
+			FROM vm_findings WHERE tenant_id=$1 AND status='open' ORDER BY kev_listed DESC, cvss_score DESC LIMIT 5`, tid)
+		if rRows != nil {
+			defer rRows.Close()
+			rank := 1
+			for rRows.Next() {
+				var r riskRow
+				var daysOpen float64
+				if rRows.Scan(&r.CVE, &r.Asset, &r.CVSS, &r.KEV, &r.Status, &daysOpen) == nil {
+					r.Rank = rank
+					r.DaysOpen = int(daysOpen)
+					topRisks = append(topRisks, r)
+					rank++
+				}
 			}
 		}
-	}
+		return nil
+	})
 
 	prompt := fmt.Sprintf(`You are a vulnerability management reporting assistant. Write a %s report based on these REAL metrics: %d open findings (%d critical, %d high), %d assets affected, %d KEV-listed findings, %d overdue past SLA, %.1f%% patch SLA compliance, %.1f-day average time to patch, %d findings patched in the last 30 days. Top open risks: %v. Respond as a JSON object with fields: executive_summary (2-3 sentences grounded only in these numbers, no invented CVEs or incidents), recommendations (a JSON array of up to 5 short actionable strings based only on the real data given).`,
 		body.ReportType, total, critical, high, assetsAffected, kevFindings, overdue, slaCompliance, mttr, patchedThisPeriod, topRisks)

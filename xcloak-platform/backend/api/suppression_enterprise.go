@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -53,62 +55,68 @@ func createSupTables() {
 }
 
 func supAudit(tid int, ruleID int, ruleName, action, actor, details string) {
-	database.DB.Exec(`INSERT INTO sup_audit (tenant_id,rule_id,rule_name,action,actor,details) VALUES ($1,$2,$3,$4,$5,$6)`, tid, ruleID, ruleName, action, actor, details)
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO sup_audit (tenant_id,rule_id,rule_name,action,actor,details) VALUES ($1,$2,$3,$4,$5,$6)`, tid, ruleID, ruleName, action, actor, details)
+		return err
+	})
 }
 
 // GET /api/sup/dashboard
 func GetSupDashboard(c *gin.Context) {
 	createSupTables()
 	tid := tenantIDFromContext(c)
-	row := database.DB.QueryRow(`SELECT
-		COUNT(*) FILTER (WHERE status='active'),
-		COUNT(*) FILTER (WHERE status='active' AND expires_at IS NOT NULL AND expires_at BETWEEN NOW() AND NOW() + INTERVAL '7 days'),
-		COALESCE(SUM(total_suppressed) FILTER (WHERE status='active'), 0)
-		FROM sup_rules WHERE tenant_id=$1`, tid)
 	var activeRules, expiringRules int
 	var totalSuppressed int64
-	_ = row.Scan(&activeRules, &expiringRules, &totalSuppressed)
-
 	// Top suppressed detections — real data from sup_rules, only rules that
 	// have actually suppressed something (total_suppressed is incremented
 	// nowhere automatically today, so this is honestly empty until rules
 	// accrue real matches).
 	topSuppressed := []interface{}{}
-	tRows, err := database.DB.Query(`SELECT rule_name, COALESCE(description,''), total_suppressed FROM sup_rules WHERE tenant_id=$1 AND total_suppressed>0 ORDER BY total_suppressed DESC LIMIT 5`, tid)
-	if err == nil {
-		defer tRows.Close()
-		for tRows.Next() {
-			var ruleName, desc string
-			var count int
-			if tRows.Scan(&ruleName, &desc, &count) == nil {
-				detection := ruleName
-				if desc != "" {
-					detection = desc
+	// Analysts creating rules — real GROUP BY on sup_rules.
+	analystsCreating := []interface{}{}
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		row := tx.QueryRow(`SELECT
+			COUNT(*) FILTER (WHERE status='active'),
+			COUNT(*) FILTER (WHERE status='active' AND expires_at IS NOT NULL AND expires_at BETWEEN NOW() AND NOW() + INTERVAL '7 days'),
+			COALESCE(SUM(total_suppressed) FILTER (WHERE status='active'), 0)
+			FROM sup_rules WHERE tenant_id=$1`, tid)
+		_ = row.Scan(&activeRules, &expiringRules, &totalSuppressed)
+
+		tRows, err := tx.Query(`SELECT rule_name, COALESCE(description,''), total_suppressed FROM sup_rules WHERE tenant_id=$1 AND total_suppressed>0 ORDER BY total_suppressed DESC LIMIT 5`, tid)
+		if err == nil {
+			defer tRows.Close()
+			for tRows.Next() {
+				var ruleName, desc string
+				var count int
+				if tRows.Scan(&ruleName, &desc, &count) == nil {
+					detection := ruleName
+					if desc != "" {
+						detection = desc
+					}
+					topSuppressed = append(topSuppressed, map[string]interface{}{"detection": detection, "count": count, "rule": ruleName})
 				}
-				topSuppressed = append(topSuppressed, map[string]interface{}{"detection": detection, "count": count, "rule": ruleName})
 			}
 		}
-	}
+
+		aRows, err := tx.Query(`SELECT COALESCE(created_by,'unknown'), COUNT(*), COALESCE(SUM(total_suppressed),0) FROM sup_rules WHERE tenant_id=$1 GROUP BY created_by ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if err == nil {
+			defer aRows.Close()
+			for aRows.Next() {
+				var analyst string
+				var rulesCreated int
+				var suppressed int64
+				if aRows.Scan(&analyst, &rulesCreated, &suppressed) == nil {
+					analystsCreating = append(analystsCreating, map[string]interface{}{"analyst": analyst, "rules_created": rulesCreated, "suppressed": suppressed})
+				}
+			}
+		}
+		return nil
+	})
 
 	// Suppression trend — no per-day suppression-event table exists, so
 	// there is no honest way to build a real daily series. Return empty
 	// rather than fabricate numbers.
 	suppressionTrend := []interface{}{}
-
-	// Analysts creating rules — real GROUP BY on sup_rules.
-	analystsCreating := []interface{}{}
-	aRows, err := database.DB.Query(`SELECT COALESCE(created_by,'unknown'), COUNT(*), COALESCE(SUM(total_suppressed),0) FROM sup_rules WHERE tenant_id=$1 GROUP BY created_by ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if err == nil {
-		defer aRows.Close()
-		for aRows.Next() {
-			var analyst string
-			var rulesCreated int
-			var suppressed int64
-			if aRows.Scan(&analyst, &rulesCreated, &suppressed) == nil {
-				analystsCreating = append(analystsCreating, map[string]interface{}{"analyst": analyst, "rules_created": rulesCreated, "suppressed": suppressed})
-			}
-		}
-	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"active_rules":            activeRules,
@@ -144,12 +152,6 @@ func GetSupRules(c *gin.Context) {
 	}
 	q := fmt.Sprintf("SELECT id,rule_name,description,status,owner,priority,suppression_type,scope,scope_value,time_type,expires_at,conditions,exceptions,approval_status,approved_by,total_suppressed,last_triggered_at,created_by,created_at,updated_at FROM sup_rules WHERE %s ORDER BY created_at DESC LIMIT $%d", strings.Join(where, " AND "), idx)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Rule struct {
 		ID              int        `json:"id"`
 		RuleName        string     `json:"rule_name"`
@@ -173,11 +175,23 @@ func GetSupRules(c *gin.Context) {
 		UpdatedAt       time.Time  `json:"updated_at"`
 	}
 	rules := []Rule{}
-	for rows.Next() {
-		var r Rule
-		if err := rows.Scan(&r.ID, &r.RuleName, &r.Description, &r.Status, &r.Owner, &r.Priority, &r.SuppressionType, &r.Scope, &r.ScopeValue, &r.TimeType, &r.ExpiresAt, &r.Conditions, &r.Exceptions, &r.ApprovalStatus, &r.ApprovedBy, &r.TotalSuppressed, &r.LastTriggeredAt, &r.CreatedBy, &r.CreatedAt, &r.UpdatedAt); err == nil {
-			rules = append(rules, r)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var r Rule
+			if err := rows.Scan(&r.ID, &r.RuleName, &r.Description, &r.Status, &r.Owner, &r.Priority, &r.SuppressionType, &r.Scope, &r.ScopeValue, &r.TimeType, &r.ExpiresAt, &r.Conditions, &r.Exceptions, &r.ApprovalStatus, &r.ApprovedBy, &r.TotalSuppressed, &r.LastTriggeredAt, &r.CreatedBy, &r.CreatedAt, &r.UpdatedAt); err == nil {
+				rules = append(rules, r)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if rules == nil {
 		rules = []Rule{}
@@ -221,8 +235,10 @@ func PostSupRule(c *gin.Context) {
 		approvalStatus = "pending"
 	}
 	var id int
-	_ = database.DB.QueryRow(`INSERT INTO sup_rules (tenant_id,rule_name,description,status,owner,priority,suppression_type,scope,scope_value,time_type,conditions,exceptions,approval_status,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-		tid, body.RuleName, body.Description, status, user, body.Priority, body.SuppressionType, body.Scope, body.ScopeValue, body.TimeType, body.Conditions, body.Exceptions, approvalStatus, user).Scan(&id)
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO sup_rules (tenant_id,rule_name,description,status,owner,priority,suppression_type,scope,scope_value,time_type,conditions,exceptions,approval_status,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+			tid, body.RuleName, body.Description, status, user, body.Priority, body.SuppressionType, body.Scope, body.ScopeValue, body.TimeType, body.Conditions, body.Exceptions, approvalStatus, user).Scan(&id)
+	})
 	supAudit(tid, id, body.RuleName, "created", user, "Rule created in draft status")
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true, "approval_required": approvalStatus == "pending"})
 }
@@ -244,21 +260,28 @@ func PatchSupRule(c *gin.Context) {
 	_ = c.ShouldBindJSON(&body)
 	ruleIDInt, _ := strconv.Atoi(id)
 	var ruleNamePtr *string
-	_ = database.DB.QueryRow(`SELECT rule_name FROM sup_rules WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&ruleNamePtr)
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_ = tx.QueryRow(`SELECT rule_name FROM sup_rules WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&ruleNamePtr)
+		if body.Status != "" {
+			tx.Exec(`UPDATE sup_rules SET status=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Status, id, tid)
+		}
+		if body.Conditions != "" {
+			tx.Exec(`UPDATE sup_rules SET conditions=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Conditions, id, tid)
+		}
+		if body.Exceptions != "" {
+			tx.Exec(`UPDATE sup_rules SET exceptions=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Exceptions, id, tid)
+		}
+		return nil
+	})
 	ruleName := ""
 	if ruleNamePtr != nil {
 		ruleName = *ruleNamePtr
 	}
 	if body.Status != "" {
-		database.DB.Exec(`UPDATE sup_rules SET status=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Status, id, tid)
 		supAudit(tid, ruleIDInt, ruleName, body.Status, user, fmt.Sprintf("Status changed to %s", body.Status))
 	}
 	if body.Conditions != "" {
-		database.DB.Exec(`UPDATE sup_rules SET conditions=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Conditions, id, tid)
 		supAudit(tid, ruleIDInt, ruleName, "modified", user, "Conditions updated")
-	}
-	if body.Exceptions != "" {
-		database.DB.Exec(`UPDATE sup_rules SET exceptions=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Exceptions, id, tid)
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -271,8 +294,11 @@ func DeleteSupRule(c *gin.Context) {
 	ruleIDInt, _ := strconv.Atoi(id)
 	user := usernameFromContext(c)
 	var ruleName string
-	_ = database.DB.QueryRow(`SELECT rule_name FROM sup_rules WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&ruleName)
-	database.DB.Exec(`DELETE FROM sup_rules WHERE id=$1 AND tenant_id=$2`, id, tid)
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_ = tx.QueryRow(`SELECT rule_name FROM sup_rules WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&ruleName)
+		tx.Exec(`DELETE FROM sup_rules WHERE id=$1 AND tenant_id=$2`, id, tid)
+		return nil
+	})
 	supAudit(tid, ruleIDInt, ruleName, "deleted", user, "Rule permanently deleted")
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -290,16 +316,22 @@ func PostSupApprove(c *gin.Context) {
 	_ = c.ShouldBindJSON(&body)
 	var ruleIDInt int
 	var ruleNamePtr *string
-	_ = database.DB.QueryRow(`SELECT id, rule_name FROM sup_rules WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&ruleIDInt, &ruleNamePtr)
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_ = tx.QueryRow(`SELECT id, rule_name FROM sup_rules WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&ruleIDInt, &ruleNamePtr)
+		if body.Decision == "approve" {
+			tx.Exec(`UPDATE sup_rules SET approval_status='approved', approved_by=$1, approved_at=NOW(), status='active', updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, user, id, tid)
+		} else {
+			tx.Exec(`UPDATE sup_rules SET approval_status='rejected', approved_by=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, user, id, tid)
+		}
+		return nil
+	})
 	ruleName := ""
 	if ruleNamePtr != nil {
 		ruleName = *ruleNamePtr
 	}
 	if body.Decision == "approve" {
-		database.DB.Exec(`UPDATE sup_rules SET approval_status='approved', approved_by=$1, approved_at=NOW(), status='active', updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, user, id, tid)
 		supAudit(tid, ruleIDInt, ruleName, "approved", user, "Rule approved and activated")
 	} else {
-		database.DB.Exec(`UPDATE sup_rules SET approval_status='rejected', approved_by=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, user, id, tid)
 		supAudit(tid, ruleIDInt, ruleName, "rejected", user, body.Notes)
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -380,39 +412,42 @@ func PostSupPreview(c *gin.Context) {
 	whereSQL := strings.Join(where, " AND ")
 
 	var historicalMatches int
-	_ = database.DB.QueryRow(fmt.Sprintf(`SELECT COUNT(*) FROM alerts a JOIN agents ag ON ag.id=a.agent_id WHERE %s`, whereSQL), args...).Scan(&historicalMatches)
-
 	impactedAssets := []interface{}{}
-	iaRows, err := database.DB.Query(fmt.Sprintf(`SELECT ag.hostname, COUNT(*), MAX(a.created_at) FROM alerts a JOIN agents ag ON ag.id=a.agent_id WHERE %s GROUP BY ag.hostname ORDER BY COUNT(*) DESC LIMIT 10`, whereSQL), args...)
-	if err == nil {
-		defer iaRows.Close()
-		for iaRows.Next() {
-			var hostname string
-			var count int
-			var lastMatch time.Time
-			if iaRows.Scan(&hostname, &count, &lastMatch) == nil {
-				impactedAssets = append(impactedAssets, map[string]interface{}{"hostname": hostname, "alert_count": count, "last_match": lastMatch.Format(time.RFC3339)})
-			}
-		}
-	}
-
 	sampleMatches := []interface{}{}
-	smRows, err := database.DB.Query(fmt.Sprintf(`SELECT a.id, a.rule_name, ag.hostname, a.created_at, a.severity FROM alerts a JOIN agents ag ON ag.id=a.agent_id WHERE %s ORDER BY a.created_at DESC LIMIT 5`, whereSQL), args...)
-	if err == nil {
-		defer smRows.Close()
-		for smRows.Next() {
-			var id int
-			var ruleName, hostname, severity string
-			var ts time.Time
-			if smRows.Scan(&id, &ruleName, &hostname, &ts, &severity) == nil {
-				sampleMatches = append(sampleMatches, map[string]interface{}{"alert_id": fmt.Sprintf("ALT-%d", id), "detection": ruleName, "asset": hostname, "timestamp": ts.Format(time.RFC3339), "severity": severity})
-			}
-		}
-	}
-
 	// Confirmed incidents correlated with matching alerts (by fingerprint).
 	var incidentCount int
-	_ = database.DB.QueryRow(fmt.Sprintf(`SELECT COUNT(DISTINCT i.id) FROM incidents i JOIN alerts a ON a.fingerprint=i.fingerprint JOIN agents ag ON ag.id=a.agent_id WHERE %s`, whereSQL), args...).Scan(&incidentCount)
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_ = tx.QueryRow(fmt.Sprintf(`SELECT COUNT(*) FROM alerts a JOIN agents ag ON ag.id=a.agent_id WHERE %s`, whereSQL), args...).Scan(&historicalMatches)
+
+		iaRows, err := tx.Query(fmt.Sprintf(`SELECT ag.hostname, COUNT(*), MAX(a.created_at) FROM alerts a JOIN agents ag ON ag.id=a.agent_id WHERE %s GROUP BY ag.hostname ORDER BY COUNT(*) DESC LIMIT 10`, whereSQL), args...)
+		if err == nil {
+			defer iaRows.Close()
+			for iaRows.Next() {
+				var hostname string
+				var count int
+				var lastMatch time.Time
+				if iaRows.Scan(&hostname, &count, &lastMatch) == nil {
+					impactedAssets = append(impactedAssets, map[string]interface{}{"hostname": hostname, "alert_count": count, "last_match": lastMatch.Format(time.RFC3339)})
+				}
+			}
+		}
+
+		smRows, err := tx.Query(fmt.Sprintf(`SELECT a.id, a.rule_name, ag.hostname, a.created_at, a.severity FROM alerts a JOIN agents ag ON ag.id=a.agent_id WHERE %s ORDER BY a.created_at DESC LIMIT 5`, whereSQL), args...)
+		if err == nil {
+			defer smRows.Close()
+			for smRows.Next() {
+				var id int
+				var ruleName, hostname, severity string
+				var ts time.Time
+				if smRows.Scan(&id, &ruleName, &hostname, &ts, &severity) == nil {
+					sampleMatches = append(sampleMatches, map[string]interface{}{"alert_id": fmt.Sprintf("ALT-%d", id), "detection": ruleName, "asset": hostname, "timestamp": ts.Format(time.RFC3339), "severity": severity})
+				}
+			}
+		}
+
+		_ = tx.QueryRow(fmt.Sprintf(`SELECT COUNT(DISTINCT i.id) FROM incidents i JOIN alerts a ON a.fingerprint=i.fingerprint JOIN agents ag ON ag.id=a.agent_id WHERE %s`, whereSQL), args...).Scan(&incidentCount)
+		return nil
+	})
 
 	alertsPerDayBefore := float64(historicalMatches) / 30.0
 	riskAssessment := "low"
@@ -536,12 +571,6 @@ func GetSupAudit(c *gin.Context) {
 	createSupTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 100)
-	rows, err := database.DB.Query(`SELECT id,rule_id,rule_name,action,actor,details,created_at FROM sup_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Entry struct {
 		ID        int       `json:"id"`
 		RuleID    *int      `json:"rule_id"`
@@ -552,11 +581,23 @@ func GetSupAudit(c *gin.Context) {
 		CreatedAt time.Time `json:"created_at"`
 	}
 	entries := []Entry{}
-	for rows.Next() {
-		var e Entry
-		if err := rows.Scan(&e.ID, &e.RuleID, &e.RuleName, &e.Action, &e.Actor, &e.Details, &e.CreatedAt); err == nil {
-			entries = append(entries, e)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,rule_id,rule_name,action,actor,details,created_at FROM sup_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var e Entry
+			if err := rows.Scan(&e.ID, &e.RuleID, &e.RuleName, &e.Action, &e.Actor, &e.Details, &e.CreatedAt); err == nil {
+				entries = append(entries, e)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if entries == nil {
 		entries = []Entry{}
@@ -568,25 +609,28 @@ func GetSupAudit(c *gin.Context) {
 func GetSupAnalytics(c *gin.Context) {
 	createSupTables()
 	tid := tenantIDFromContext(c)
-	row := database.DB.QueryRow(`SELECT COUNT(*) FILTER (WHERE status='active'), COALESCE(SUM(total_suppressed),0) FROM sup_rules WHERE tenant_id=$1`, tid)
 	var activeRules int
 	var totalSuppressed int64
-	_ = row.Scan(&activeRules, &totalSuppressed)
-
 	// Most suppressed rules — real data (only rules that have actually
 	// suppressed something).
 	mostSuppressed := []interface{}{}
-	msRows, err := database.DB.Query(`SELECT rule_name, total_suppressed, scope, COALESCE(owner,'') FROM sup_rules WHERE tenant_id=$1 AND total_suppressed>0 ORDER BY total_suppressed DESC LIMIT 5`, tid)
-	if err == nil {
-		defer msRows.Close()
-		for msRows.Next() {
-			var ruleName, scope, owner string
-			var suppressed int
-			if msRows.Scan(&ruleName, &suppressed, &scope, &owner) == nil {
-				mostSuppressed = append(mostSuppressed, map[string]interface{}{"rule_name": ruleName, "suppressed": suppressed, "scope": scope, "owner": owner})
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		row := tx.QueryRow(`SELECT COUNT(*) FILTER (WHERE status='active'), COALESCE(SUM(total_suppressed),0) FROM sup_rules WHERE tenant_id=$1`, tid)
+		_ = row.Scan(&activeRules, &totalSuppressed)
+
+		msRows, err := tx.Query(`SELECT rule_name, total_suppressed, scope, COALESCE(owner,'') FROM sup_rules WHERE tenant_id=$1 AND total_suppressed>0 ORDER BY total_suppressed DESC LIMIT 5`, tid)
+		if err == nil {
+			defer msRows.Close()
+			for msRows.Next() {
+				var ruleName, scope, owner string
+				var suppressed int
+				if msRows.Scan(&ruleName, &suppressed, &scope, &owner) == nil {
+					mostSuppressed = append(mostSuppressed, map[string]interface{}{"rule_name": ruleName, "suppressed": suppressed, "scope": scope, "owner": owner})
+				}
 			}
 		}
-	}
+		return nil
+	})
 
 	// avg_suppression_per_rule and incident correlation are computed from
 	// real sup_rules data. There is no per-detection "total before
@@ -645,13 +689,15 @@ func PostSupReport(c *gin.Context) {
 
 	var activeRules, pendingApproval, criticalNoApproval, expiringSoon int
 	var totalSuppressed int64
-	_ = database.DB.QueryRow(`SELECT
-		COUNT(*) FILTER (WHERE status='active'),
-		COUNT(*) FILTER (WHERE approval_status='pending'),
-		COUNT(*) FILTER (WHERE priority='critical' AND approval_status NOT IN ('approved','not_required')),
-		COUNT(*) FILTER (WHERE status='active' AND expires_at IS NOT NULL AND expires_at BETWEEN NOW() AND NOW() + INTERVAL '7 days'),
-		COALESCE(SUM(total_suppressed) FILTER (WHERE status='active'), 0)
-		FROM sup_rules WHERE tenant_id=$1`, tid).Scan(&activeRules, &pendingApproval, &criticalNoApproval, &expiringSoon, &totalSuppressed)
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT
+			COUNT(*) FILTER (WHERE status='active'),
+			COUNT(*) FILTER (WHERE approval_status='pending'),
+			COUNT(*) FILTER (WHERE priority='critical' AND approval_status NOT IN ('approved','not_required')),
+			COUNT(*) FILTER (WHERE status='active' AND expires_at IS NOT NULL AND expires_at BETWEEN NOW() AND NOW() + INTERVAL '7 days'),
+			COALESCE(SUM(total_suppressed) FILTER (WHERE status='active'), 0)
+			FROM sup_rules WHERE tenant_id=$1`, tid).Scan(&activeRules, &pendingApproval, &criticalNoApproval, &expiringSoon, &totalSuppressed)
+	})
 
 	analystHours := float64(totalSuppressed) * 0.05
 

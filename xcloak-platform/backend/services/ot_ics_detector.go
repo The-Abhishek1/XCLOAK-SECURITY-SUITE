@@ -47,6 +47,8 @@ package services
 // Runs every 5 minutes. Dedup TTL: 30 minutes.
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"net"
@@ -138,19 +140,15 @@ func StartOTICSScheduler() {
 }
 
 func runOTICSDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectICSProtocolAccess(tid)
-			detectICSPortScan(tid)
-			detectOTSoftware(tid)
-			detectOTKeywords(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectICSProtocolAccess(tid)
+		detectICSPortScan(tid)
+		detectOTSoftware(tid)
+		detectOTKeywords(tid)
 	}
 }
 
@@ -161,8 +159,9 @@ func detectICSProtocolAccess(tenantID int) {
 		portList = append(portList, p)
 	}
 
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	for port, proto := range icsPorts {
-		rows, err := database.DB.Query(`
+		rows, err := tx.Query(`
 			SELECT el.agent_id,
 			       coalesce(el.parsed_fields->>'src_ip','') AS src_ip,
 			       coalesce(el.parsed_fields->>'dst_ip','') AS dst_ip,
@@ -225,11 +224,14 @@ func detectICSProtocolAccess(tenantID int) {
 		}
 		rows.Close()
 	}
+	return nil
+	})
 }
 
 // detectICSPortScan — a single IP hitting multiple ICS ports in 5 min.
 func detectICSPortScan(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'src_ip' AS src_ip,
 		       COUNT(DISTINCT el.parsed_fields->>'dst_port') AS port_count,
@@ -243,7 +245,7 @@ func detectICSPortScan(tenantID int) {
 		HAVING COUNT(DISTINCT el.parsed_fields->>'dst_port') >= 3
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -272,12 +274,15 @@ func detectICSPortScan(tenantID int) {
 			Fingerprint:    fmt.Sprintf("ot-scan-%d-%s", tenantID, srcIP),
 		})
 	}
+	return nil
+	})
 }
 
 // detectOTSoftware — SCADA/PLC engineering software running from unusual accounts or hosts.
 func detectOTSoftware(tenantID int) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	for _, sw := range otSoftwareSigs {
-		rows, err := database.DB.Query(`
+		rows, err := tx.Query(`
 			SELECT el.agent_id,
 			       coalesce(el.parsed_fields->>'user','') AS user,
 			       coalesce(el.parsed_fields->>'src_ip','') AS src_ip,
@@ -318,11 +323,14 @@ func detectOTSoftware(tenantID int) {
 		}
 		rows.Close()
 	}
+	return nil
+	})
 }
 
 // detectOTKeywords — keyword-based OT-specific attack patterns in log messages.
 func detectOTKeywords(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(el.log_message) AS msg,
 		       coalesce(el.parsed_fields->>'user','') AS user,
@@ -345,7 +353,7 @@ func detectOTKeywords(tenantID int) {
 		LIMIT 1000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -388,4 +396,6 @@ func detectOTKeywords(tenantID int) {
 			break
 		}
 	}
+	return nil
+	})
 }

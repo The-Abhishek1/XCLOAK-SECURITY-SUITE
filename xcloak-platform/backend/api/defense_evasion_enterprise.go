@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -60,13 +62,16 @@ func GetDEDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var totalAlerts, activeAttempts, disabledControls, tamperEvents, amsiBypasses, highRiskHosts int
 	var coverage float64
-	database.DB.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND status='open'`, tid).Scan(&totalAlerts)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '24h'`, tid).Scan(&activeAttempts)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status!='active'`, tid).Scan(&disabledControls)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM de_tamper WHERE tenant_id=$1`, tid).Scan(&tamperEvents)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND technique='AMSI Bypass'`, tid).Scan(&amsiBypasses)
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT hostname) FROM de_events WHERE tenant_id=$1`, tid).Scan(&highRiskHosts)
-	database.DB.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(21,0),0) FROM (SELECT DISTINCT mitre_id FROM de_events WHERE tenant_id=$1) t`, tid).Scan(&coverage)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND status='open'`, tid).Scan(&totalAlerts)
+		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '24h'`, tid).Scan(&activeAttempts)
+		tx.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status!='active'`, tid).Scan(&disabledControls)
+		tx.QueryRow(`SELECT COUNT(*) FROM de_tamper WHERE tenant_id=$1`, tid).Scan(&tamperEvents)
+		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND technique='AMSI Bypass'`, tid).Scan(&amsiBypasses)
+		tx.QueryRow(`SELECT COUNT(DISTINCT hostname) FROM de_events WHERE tenant_id=$1`, tid).Scan(&highRiskHosts)
+		tx.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(21,0),0) FROM (SELECT DISTINCT mitre_id FROM de_events WHERE tenant_id=$1) t`, tid).Scan(&coverage)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"defense_evasion_alerts":     totalAlerts,
 		"active_evasion_attempts":    activeAttempts,
@@ -87,8 +92,6 @@ func GetDEControls(c *gin.Context) {
 	createDefenseEvasionTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 100)
-	rows, _ := database.DB.Query(`SELECT id, hostname, control_name, control_type, status, last_check, version, tampered, created_at
-		FROM de_controls WHERE tenant_id=$1 ORDER BY tampered DESC, created_at DESC LIMIT $2`, tid, limit)
 	type Control struct {
 		ID          int    `json:"id"`
 		Hostname    string `json:"hostname"`
@@ -101,22 +104,27 @@ func GetDEControls(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	controls := []Control{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var ctrl Control
-			if rows.Scan(&ctrl.ID, &ctrl.Hostname, &ctrl.ControlName, &ctrl.ControlType, &ctrl.Status, &ctrl.LastCheck, &ctrl.Version, &ctrl.Tampered, &ctrl.CreatedAt) == nil {
-				controls = append(controls, ctrl)
+	var active, degraded, disabled int
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, hostname, control_name, control_type, status, last_check, version, tampered, created_at
+			FROM de_controls WHERE tenant_id=$1 ORDER BY tampered DESC, created_at DESC LIMIT $2`, tid, limit)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var ctrl Control
+				if rows.Scan(&ctrl.ID, &ctrl.Hostname, &ctrl.ControlName, &ctrl.ControlType, &ctrl.Status, &ctrl.LastCheck, &ctrl.Version, &ctrl.Tampered, &ctrl.CreatedAt) == nil {
+					controls = append(controls, ctrl)
+				}
 			}
 		}
-	}
+		tx.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status='active'`, tid).Scan(&active)
+		tx.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status='degraded'`, tid).Scan(&degraded)
+		tx.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status='disabled'`, tid).Scan(&disabled)
+		return nil
+	})
 	if controls == nil {
 		controls = []Control{}
 	}
-	var active, degraded, disabled int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status='active'`, tid).Scan(&active)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status='degraded'`, tid).Scan(&degraded)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status='disabled'`, tid).Scan(&disabled)
 	c.JSON(http.StatusOK, gin.H{"controls": controls, "active": active, "degraded": degraded, "disabled": disabled})
 }
 
@@ -125,8 +133,6 @@ func GetDETamper(c *gin.Context) {
 	createDefenseEvasionTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, _ := database.DB.Query(`SELECT id, hostname, target, action, actor_pid, actor_name, severity, mitre_id, status, created_at
-		FROM de_tamper WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
 	type TamperEvent struct {
 		ID        int    `json:"id"`
 		Hostname  string `json:"hostname"`
@@ -140,15 +146,20 @@ func GetDETamper(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 	}
 	events := []TamperEvent{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e TamperEvent
-			if rows.Scan(&e.ID, &e.Hostname, &e.Target, &e.Action, &e.ActorPID, &e.ActorName, &e.Severity, &e.MitreID, &e.Status, &e.CreatedAt) == nil {
-				events = append(events, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, hostname, target, action, actor_pid, actor_name, severity, mitre_id, status, created_at
+			FROM de_tamper WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e TamperEvent
+				if rows.Scan(&e.ID, &e.Hostname, &e.Target, &e.Action, &e.ActorPID, &e.ActorName, &e.Severity, &e.MitreID, &e.Status, &e.CreatedAt) == nil {
+					events = append(events, e)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if events == nil {
 		events = []TamperEvent{}
 	}
@@ -160,8 +171,6 @@ func GetDELogEvasion(c *gin.Context) {
 	createDefenseEvasionTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, _ := database.DB.Query(`SELECT id, hostname, technique, mitre_id, severity, status, description, process_name, cmdline, user_name, created_at
-		FROM de_events WHERE tenant_id=$1 AND category='log_evasion' ORDER BY created_at DESC LIMIT $2`, tid, limit)
 	type Event struct {
 		ID          int    `json:"id"`
 		Hostname    string `json:"hostname"`
@@ -176,15 +185,20 @@ func GetDELogEvasion(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	events := []Event{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e Event
-			if rows.Scan(&e.ID, &e.Hostname, &e.Technique, &e.MitreID, &e.Severity, &e.Status, &e.Description, &e.ProcessName, &e.CmdLine, &e.UserName, &e.CreatedAt) == nil {
-				events = append(events, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, hostname, technique, mitre_id, severity, status, description, process_name, cmdline, user_name, created_at
+			FROM de_events WHERE tenant_id=$1 AND category='log_evasion' ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e Event
+				if rows.Scan(&e.ID, &e.Hostname, &e.Technique, &e.MitreID, &e.Severity, &e.Status, &e.Description, &e.ProcessName, &e.CmdLine, &e.UserName, &e.CreatedAt) == nil {
+					events = append(events, e)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if events == nil {
 		events = []Event{}
 	}
@@ -207,7 +221,6 @@ func GetDEEvasionEvents(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, _ := database.DB.Query(q, args...)
 	type Event struct {
 		ID          int    `json:"id"`
 		Hostname    string `json:"hostname"`
@@ -223,15 +236,19 @@ func GetDEEvasionEvents(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	events := []Event{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e Event
-			if rows.Scan(&e.ID, &e.Hostname, &e.Category, &e.Technique, &e.MitreID, &e.Severity, &e.Status, &e.Description, &e.ProcessName, &e.CmdLine, &e.UserName, &e.CreatedAt) == nil {
-				events = append(events, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(q, args...)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e Event
+				if rows.Scan(&e.ID, &e.Hostname, &e.Category, &e.Technique, &e.MitreID, &e.Severity, &e.Status, &e.Description, &e.ProcessName, &e.CmdLine, &e.UserName, &e.CreatedAt) == nil {
+					events = append(events, e)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if events == nil {
 		events = []Event{}
 	}
@@ -242,23 +259,26 @@ func GetDEEvasionEvents(c *gin.Context) {
 func GetDEBehavioral(c *gin.Context) {
 	createDefenseEvasionTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`
-		SELECT id, technique, process_name, cmdline, severity, mitre_id, hostname, description
-		FROM de_events WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
 	detections := []map[string]interface{}{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id int
-			var technique, process, cmdline, severity, mitre, hostname, desc string
-			if rows.Scan(&id, &technique, &process, &cmdline, &severity, &mitre, &hostname, &desc) == nil {
-				detections = append(detections, map[string]interface{}{
-					"id": id, "rule": technique, "process": process, "cmdline": cmdline,
-					"severity": severity, "mitre": mitre, "hostname": hostname, "description": desc,
-				})
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, technique, process_name, cmdline, severity, mitre_id, hostname, description
+			FROM de_events WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id int
+				var technique, process, cmdline, severity, mitre, hostname, desc string
+				if rows.Scan(&id, &technique, &process, &cmdline, &severity, &mitre, &hostname, &desc) == nil {
+					detections = append(detections, map[string]interface{}{
+						"id": id, "rule": technique, "process": process, "cmdline": cmdline,
+						"severity": severity, "mitre": mitre, "hostname": hostname, "description": desc,
+					})
+				}
 			}
 		}
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"detections": detections,
 	})
@@ -268,8 +288,6 @@ func GetDEBehavioral(c *gin.Context) {
 func GetDECorrelation(c *gin.Context) {
 	createDefenseEvasionTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id, incident_id, title, techniques, severity, status, hostname, created_at
-		FROM de_correlations WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 20`, tid)
 	type Incident struct {
 		ID         int    `json:"id"`
 		IncidentID string `json:"incident_id"`
@@ -281,15 +299,20 @@ func GetDECorrelation(c *gin.Context) {
 		CreatedAt  string `json:"created_at"`
 	}
 	incidents := []Incident{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var inc Incident
-			if rows.Scan(&inc.ID, &inc.IncidentID, &inc.Title, &inc.Techniques, &inc.Severity, &inc.Status, &inc.Hostname, &inc.CreatedAt) == nil {
-				incidents = append(incidents, inc)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, incident_id, title, techniques, severity, status, hostname, created_at
+			FROM de_correlations WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 20`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var inc Incident
+				if rows.Scan(&inc.ID, &inc.IncidentID, &inc.Title, &inc.Techniques, &inc.Severity, &inc.Status, &inc.Hostname, &inc.CreatedAt) == nil {
+					incidents = append(incidents, inc)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if incidents == nil {
 		incidents = []Incident{}
 	}
@@ -302,17 +325,20 @@ func GetDEMITRE(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	counts := map[string]int{}
-	rows, _ := database.DB.Query(`SELECT mitre_id, COUNT(*) FROM de_events WHERE tenant_id=$1 GROUP BY mitre_id`, tid)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			var n int
-			if rows.Scan(&id, &n) == nil {
-				counts[id] = n
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT mitre_id, COUNT(*) FROM de_events WHERE tenant_id=$1 GROUP BY mitre_id`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id string
+				var n int
+				if rows.Scan(&id, &n) == nil {
+					counts[id] = n
+				}
 			}
 		}
-	}
+		return nil
+	})
 
 	type subTech struct{ id, name string }
 	type tech struct {
@@ -369,19 +395,22 @@ func GetDEThreatIntel(c *gin.Context) {
 		Severity  string `json:"severity"`
 	}
 	techniques := []techRow{}
-	rows, _ := database.DB.Query(`
-		SELECT technique, COUNT(*), MODE() WITHIN GROUP (ORDER BY severity)
-		FROM de_events WHERE tenant_id=$1 AND technique != ''
-		GROUP BY technique ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r techRow
-			if rows.Scan(&r.Technique, &r.Count, &r.Severity) == nil {
-				techniques = append(techniques, r)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT technique, COUNT(*), MODE() WITHIN GROUP (ORDER BY severity)
+			FROM de_events WHERE tenant_id=$1 AND technique != ''
+			GROUP BY technique ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r techRow
+				if rows.Scan(&r.Technique, &r.Count, &r.Severity) == nil {
+					techniques = append(techniques, r)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"observed_techniques": techniques,
 	})
@@ -392,8 +421,6 @@ func GetDETimeline(c *gin.Context) {
 	createDefenseEvasionTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, _ := database.DB.Query(`SELECT id, hostname, technique, mitre_id, severity, status, description, process_name, cmdline, created_at
-		FROM de_events WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
 	type TLEvent struct {
 		ID          int    `json:"id"`
 		Hostname    string `json:"hostname"`
@@ -407,15 +434,20 @@ func GetDETimeline(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	events := []TLEvent{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e TLEvent
-			if rows.Scan(&e.ID, &e.Hostname, &e.Technique, &e.MitreID, &e.Severity, &e.Status, &e.Description, &e.ProcessName, &e.CmdLine, &e.CreatedAt) == nil {
-				events = append(events, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, hostname, technique, mitre_id, severity, status, description, process_name, cmdline, created_at
+			FROM de_events WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e TLEvent
+				if rows.Scan(&e.ID, &e.Hostname, &e.Technique, &e.MitreID, &e.Severity, &e.Status, &e.Description, &e.ProcessName, &e.CmdLine, &e.CreatedAt) == nil {
+					events = append(events, e)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if events == nil {
 		events = []TLEvent{}
 	}
@@ -431,75 +463,80 @@ func GetDEAnalytics(c *gin.Context) {
 		Count int    `json:"count"`
 	}
 	trend := []TrendPoint{}
-	for i := 13; i >= 0; i-- {
-		d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
-		var cnt int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt)
-		trend = append(trend, TrendPoint{Date: d, Count: cnt})
-	}
 	type techRow struct {
 		Technique string `json:"technique"`
 		Count     int    `json:"count"`
 		Severity  string `json:"severity"`
 	}
 	topTechniques := []techRow{}
-	techRows, _ := database.DB.Query(`
-		SELECT technique, COUNT(*), MODE() WITHIN GROUP (ORDER BY severity)
-		FROM de_events WHERE tenant_id=$1 AND technique != ''
-		GROUP BY technique ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if techRows != nil {
-		defer techRows.Close()
-		for techRows.Next() {
-			var r techRow
-			if techRows.Scan(&r.Technique, &r.Count, &r.Severity) == nil {
-				topTechniques = append(topTechniques, r)
-			}
-		}
-	}
-
 	type hostRow struct {
 		Hostname   string `json:"hostname"`
 		EventCount int    `json:"event_count"`
 		Risk       int    `json:"risk"`
 	}
 	targetedEndpoints := []hostRow{}
-	hostRows, _ := database.DB.Query(`
-		SELECT hostname, COUNT(*), COUNT(*) FILTER (WHERE severity='critical')*100/GREATEST(COUNT(*),1)
-		FROM de_events WHERE tenant_id=$1 AND hostname != ''
-		GROUP BY hostname ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if hostRows != nil {
-		defer hostRows.Close()
-		for hostRows.Next() {
-			var r hostRow
-			if hostRows.Scan(&r.Hostname, &r.EventCount, &r.Risk) == nil {
-				targetedEndpoints = append(targetedEndpoints, r)
-			}
-		}
-	}
-
 	type controlRow struct {
 		Control  string `json:"control"`
 		Status   string `json:"status"`
 		Coverage int    `json:"coverage"`
 	}
 	controlStatus := []controlRow{}
-	ctrlRows, _ := database.DB.Query(`
-		SELECT control_name, MODE() WITHIN GROUP (ORDER BY status),
-			COUNT(*) FILTER (WHERE status='active')*100/GREATEST(COUNT(*),1)
-		FROM de_controls WHERE tenant_id=$1
-		GROUP BY control_name ORDER BY control_name LIMIT 20`, tid)
-	if ctrlRows != nil {
-		defer ctrlRows.Close()
-		for ctrlRows.Next() {
-			var r controlRow
-			if ctrlRows.Scan(&r.Control, &r.Status, &r.Coverage) == nil {
-				controlStatus = append(controlStatus, r)
+	var mitreCoverage float64
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		for i := 13; i >= 0; i-- {
+			d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
+			var cnt int
+			tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt)
+			trend = append(trend, TrendPoint{Date: d, Count: cnt})
+		}
+
+		techRows, _ := tx.Query(`
+			SELECT technique, COUNT(*), MODE() WITHIN GROUP (ORDER BY severity)
+			FROM de_events WHERE tenant_id=$1 AND technique != ''
+			GROUP BY technique ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if techRows != nil {
+			defer techRows.Close()
+			for techRows.Next() {
+				var r techRow
+				if techRows.Scan(&r.Technique, &r.Count, &r.Severity) == nil {
+					topTechniques = append(topTechniques, r)
+				}
 			}
 		}
-	}
 
-	var mitreCoverage float64
-	database.DB.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(21,0),0) FROM (SELECT DISTINCT mitre_id FROM de_events WHERE tenant_id=$1) t`, tid).Scan(&mitreCoverage)
+		hostRows, _ := tx.Query(`
+			SELECT hostname, COUNT(*), COUNT(*) FILTER (WHERE severity='critical')*100/GREATEST(COUNT(*),1)
+			FROM de_events WHERE tenant_id=$1 AND hostname != ''
+			GROUP BY hostname ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if hostRows != nil {
+			defer hostRows.Close()
+			for hostRows.Next() {
+				var r hostRow
+				if hostRows.Scan(&r.Hostname, &r.EventCount, &r.Risk) == nil {
+					targetedEndpoints = append(targetedEndpoints, r)
+				}
+			}
+		}
+
+		ctrlRows, _ := tx.Query(`
+			SELECT control_name, MODE() WITHIN GROUP (ORDER BY status),
+				COUNT(*) FILTER (WHERE status='active')*100/GREATEST(COUNT(*),1)
+			FROM de_controls WHERE tenant_id=$1
+			GROUP BY control_name ORDER BY control_name LIMIT 20`, tid)
+		if ctrlRows != nil {
+			defer ctrlRows.Close()
+			for ctrlRows.Next() {
+				var r controlRow
+				if ctrlRows.Scan(&r.Control, &r.Status, &r.Coverage) == nil {
+					controlStatus = append(controlStatus, r)
+				}
+			}
+		}
+
+		tx.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(21,0),0) FROM (SELECT DISTINCT mitre_id FROM de_events WHERE tenant_id=$1) t`, tid).Scan(&mitreCoverage)
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"evasion_trend":           trend,
@@ -565,7 +602,9 @@ func PostDEResponse(c *gin.Context) {
 			return 0, fmt.Errorf("hostname required to resolve which agent to dispatch to")
 		}
 		var agentID int
-		err := database.DB.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, hostname).Scan(&agentID)
+		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, hostname).Scan(&agentID)
+		})
 		if err != nil {
 			return 0, fmt.Errorf("no agent found with hostname '%s'", hostname)
 		}
@@ -582,8 +621,15 @@ func PostDEResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "hostname required"})
 			return
 		}
-		res, _ := database.DB.Exec(`UPDATE de_controls SET status='active', tampered=false WHERE tenant_id=$1 AND hostname=$2`, tid, body.Hostname)
-		if n, _ := res.RowsAffected(); n == 0 {
+		var n int64
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE de_controls SET status='active', tampered=false WHERE tenant_id=$1 AND hostname=$2`, tid, body.Hostname)
+			if err == nil {
+				n, _ = res.RowsAffected()
+			}
+			return err
+		})
+		if n == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no security controls found for this hostname"})
 			return
 		}
@@ -593,8 +639,15 @@ func PostDEResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "hostname required"})
 			return
 		}
-		res, _ := database.DB.Exec(`UPDATE de_controls SET status='active', tampered=false WHERE tenant_id=$1 AND hostname=$2 AND control_name ILIKE '%defender%'`, tid, body.Hostname)
-		if n, _ := res.RowsAffected(); n == 0 {
+		var n int64
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE de_controls SET status='active', tampered=false WHERE tenant_id=$1 AND hostname=$2 AND control_name ILIKE '%defender%'`, tid, body.Hostname)
+			if err == nil {
+				n, _ = res.RowsAffected()
+			}
+			return err
+		})
+		if n == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no Defender control found for this hostname"})
 			return
 		}
@@ -604,8 +657,15 @@ func PostDEResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "hostname required"})
 			return
 		}
-		res, _ := database.DB.Exec(`UPDATE de_controls SET status='active', tampered=false WHERE tenant_id=$1 AND hostname=$2 AND control_name ILIKE '%firewall%'`, tid, body.Hostname)
-		if n, _ := res.RowsAffected(); n == 0 {
+		var n int64
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE de_controls SET status='active', tampered=false WHERE tenant_id=$1 AND hostname=$2 AND control_name ILIKE '%firewall%'`, tid, body.Hostname)
+			if err == nil {
+				n, _ = res.RowsAffected()
+			}
+			return err
+		})
+		if n == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no firewall control found for this hostname"})
 			return
 		}
@@ -639,12 +699,14 @@ func PostDEResponse(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "hostname": body.Hostname, "target": body.Target, "message": fmt.Sprintf("kill_process(pid=%d) queued for agent %d, pending approval", pid, agentID)})
 	case "create_incident":
 		var incidentID int
-		if err := database.DB.QueryRow(`
-			INSERT INTO incidents (tenant_id, title, description, severity, status)
-			VALUES ($1,$2,$3,'high','open') RETURNING id`,
-			tid, "Defense Evasion Escalation: "+body.Hostname,
-			fmt.Sprintf("Escalated from Defense Evasion. Target: %s, Reason: %s", body.Target, body.Reason),
-		).Scan(&incidentID); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`
+				INSERT INTO incidents (tenant_id, title, description, severity, status)
+				VALUES ($1,$2,$3,'high','open') RETURNING id`,
+				tid, "Defense Evasion Escalation: "+body.Hostname,
+				fmt.Sprintf("Escalated from Defense Evasion. Target: %s, Reason: %s", body.Target, body.Reason),
+			).Scan(&incidentID)
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -665,9 +727,12 @@ func PostDEReport(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&body)
 	var totalEvents, tamperEvents, disabledControls int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1`, tid).Scan(&totalEvents)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM de_tamper WHERE tenant_id=$1`, tid).Scan(&tamperEvents)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status!='active'`, tid).Scan(&disabledControls)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1`, tid).Scan(&totalEvents)
+		tx.QueryRow(`SELECT COUNT(*) FROM de_tamper WHERE tenant_id=$1`, tid).Scan(&tamperEvents)
+		tx.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status!='active'`, tid).Scan(&disabledControls)
+		return nil
+	})
 	prompt := fmt.Sprintf(`Generate an executive defense evasion security report.
 Stats: %d evasion events, %d tamper events, %d disabled/degraded security controls.
 Report type: %s

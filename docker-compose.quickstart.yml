@@ -60,8 +60,8 @@ services:
       # Database — direct connection (no PgBouncer in quickstart)
       DB_HOST: postgres
       DB_PORT: "5432"
-      DB_USER: xcloak
-      DB_PASSWORD: xcloak-dev
+      DB_USER: xcloak_app
+      DB_PASSWORD: xcloak-app-dev
       DB_NAME: ngfw
       # Redis
       REDIS_ADDR: redis:6379

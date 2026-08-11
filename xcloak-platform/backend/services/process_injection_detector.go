@@ -45,6 +45,8 @@ package services
 // Runs every 5 minutes. Dedup TTL: 15 minutes per (tenant, technique, source).
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -67,29 +69,26 @@ func StartProcessInjectionScheduler() {
 }
 
 func runProcessInjectionDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectCreateRemoteThread(tid)
-			detectLSASSAccess(tid)
-			detectProcessHollowing(tid)
-			detectReflectiveDLL(tid)
-			detectProcessMasquerade(tid)
-			detectSAMDump(tid)
-			detectNTDSDump(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectCreateRemoteThread(tid)
+		detectLSASSAccess(tid)
+		detectProcessHollowing(tid)
+		detectReflectiveDLL(tid)
+		detectProcessMasquerade(tid)
+		detectSAMDump(tid)
+		detectNTDSDump(tid)
 	}
 }
 
 // detectCreateRemoteThread — Sysmon EventID 8 (CreateRemoteThread).
 // Any process creating a remote thread in another is highly suspicious.
 func detectCreateRemoteThread(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       coalesce(el.parsed_fields->>'user','') AS user,
 		       coalesce(el.parsed_fields->>'src_ip','') AS src_ip,
@@ -103,7 +102,7 @@ func detectCreateRemoteThread(tenantID int) {
 		LIMIT 100
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -127,6 +126,8 @@ func detectCreateRemoteThread(tenantID int) {
 		log.Printf("[Inject] %s", m)
 		createInjAlert(agentID, tenantID, "critical", "Process Injection — CreateRemoteThread (T1055.003)", m, "T1055.003", "Thread Execution Hijacking")
 	}
+	return nil
+	})
 }
 
 // detectLSASSAccess — Sysmon EventID 10 with lsass.exe as target.
@@ -137,8 +138,9 @@ func detectCreateRemoteThread(tenantID int) {
 //   0x1fffff (all access)
 func detectLSASSAccess(tenantID int) {
 	credDumpMasks := []string{"0x1010", "0x1410", "0x143a", "0x40", "0x1fffff", "0x1f3fff", "0xffff"}
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	for _, mask := range credDumpMasks {
-		rows, err := database.DB.Query(`
+		rows, err := tx.Query(`
 			SELECT el.agent_id,
 			       coalesce(el.parsed_fields->>'user','') AS user,
 			       el.log_message
@@ -175,11 +177,14 @@ func detectLSASSAccess(tenantID int) {
 		}
 		rows.Close()
 	}
+	return nil
+	})
 }
 
 // detectProcessHollowing — Sysmon EventID 25 (ProcessTampering).
 func detectProcessHollowing(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       coalesce(el.parsed_fields->>'user','') AS user,
 		       el.log_message
@@ -190,7 +195,7 @@ func detectProcessHollowing(tenantID int) {
 		LIMIT 50
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -209,12 +214,15 @@ func detectProcessHollowing(tenantID int) {
 		log.Printf("[Inject] %s", m)
 		createInjAlert(agentID, tenantID, "critical", "Process Hollowing Detected (T1055.012)", m, "T1055.012", "Process Hollowing")
 	}
+	return nil
+	})
 }
 
 // detectReflectiveDLL — Sysmon EventID 7 (ImageLoad): unsigned DLL from user-writable path.
 func detectReflectiveDLL(tenantID int) {
 	suspiciousPaths := []string{`\temp\`, `\tmp\`, `\appdata\`, `\users\public\`, `\programdata\`, `\desktop\`}
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       coalesce(el.parsed_fields->>'user','') AS user,
 		       el.log_message
@@ -230,7 +238,7 @@ func detectReflectiveDLL(tenantID int) {
 		LIMIT 200
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -255,6 +263,8 @@ func detectReflectiveDLL(tenantID int) {
 			}
 		}
 	}
+	return nil
+	})
 }
 
 // detectProcessMasquerade — system binary running from wrong path.
@@ -272,7 +282,8 @@ var masqueradeBinaries = map[string]string{
 }
 
 func detectProcessMasquerade(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       coalesce(el.parsed_fields->>'user','') AS user,
 		       lower(el.parsed_fields->>'image') AS image,
@@ -285,7 +296,7 @@ func detectProcessMasquerade(tenantID int) {
 		LIMIT 2000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -313,11 +324,14 @@ func detectProcessMasquerade(tenantID int) {
 			break
 		}
 	}
+	return nil
+	})
 }
 
 // detectSAMDump — reg save/copy of SAM or SYSTEM hive.
 func detectSAMDump(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       coalesce(el.parsed_fields->>'user','') AS user,
 		       el.log_message
@@ -335,7 +349,7 @@ func detectSAMDump(tenantID int) {
 		LIMIT 50
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -353,11 +367,14 @@ func detectSAMDump(tenantID int) {
 		log.Printf("[Inject] %s", m)
 		createInjAlert(agentID, tenantID, "critical", "SAM Credential Dump — Registry Hive (T1003.002)", m, "T1003.002", "Security Account Manager")
 	}
+	return nil
+	})
 }
 
 // detectNTDSDump — ntdsutil, VSS shadow copy accessing NTDS.dit.
 func detectNTDSDump(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       coalesce(el.parsed_fields->>'user','') AS user,
 		       el.log_message
@@ -372,7 +389,7 @@ func detectNTDSDump(tenantID int) {
 		LIMIT 50
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -390,6 +407,8 @@ func detectNTDSDump(tenantID int) {
 		log.Printf("[Inject] %s", m)
 		createInjAlert(agentID, tenantID, "critical", "NTDS.dit Dump — Full AD Credential Extract (T1003.003)", m, "T1003.003", "NTDS")
 	}
+	return nil
+	})
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────

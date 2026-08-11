@@ -19,6 +19,8 @@ package services
 // to keep alert latency low without hammering the DB.
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -41,16 +43,12 @@ func StartJA3Scheduler() {
 }
 
 func runJA3All() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		if rows.Scan(&id) == nil {
-			DetectJA3ForTenant(id)
-		}
+	for _, id := range tenantIDs {
+		DetectJA3ForTenant(id)
 	}
 }
 
@@ -66,48 +64,51 @@ func DetectJA3ForTenant(tenantID int) {
 
 	hits := []hit{}
 
-	// Query 1: parsed_fields->>'ja3_hash'
-	pfRows, err := database.DB.Query(`
-		SELECT el.agent_id, el.parsed_fields->>'ja3_hash' AS ja3, el.log_message
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id
-		WHERE a.tenant_id = $1
-		  AND el.collected_at > NOW() - INTERVAL '10 minutes'
-		  AND el.parsed_fields->>'ja3_hash' IS NOT NULL
-		  AND el.parsed_fields->>'ja3_hash' != ''
-	`, tenantID)
-	if err == nil {
-		defer pfRows.Close()
-		for pfRows.Next() {
-			var h hit
-			if pfRows.Scan(&h.agentID, &h.ja3Hash, &h.logMessage) == nil {
-				hits = append(hits, h)
-			}
-		}
-	}
-
-	// Query 2: Regex extraction from raw log_message (Zeek text, Palo Alto syslog).
-	rawRows, err := database.DB.Query(`
-		SELECT el.agent_id, el.log_message
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id
-		WHERE a.tenant_id = $1
-		  AND el.collected_at > NOW() - INTERVAL '10 minutes'
-		  AND (el.parsed_fields->>'ja3_hash' IS NULL OR el.parsed_fields->>'ja3_hash' = '')
-		  AND el.log_message ~* 'ja3s?(?:hash)?[=:]'
-	`, tenantID)
-	if err == nil {
-		defer rawRows.Close()
-		for rawRows.Next() {
-			var agentID int
-			var logMsg string
-			if rawRows.Scan(&agentID, &logMsg) == nil {
-				if h := ExtractJA3FromMessage(logMsg); h != "" {
-					hits = append(hits, hit{agentID: agentID, ja3Hash: h, logMessage: logMsg})
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		// Query 1: parsed_fields->>'ja3_hash'
+		pfRows, err := tx.Query(`
+			SELECT el.agent_id, el.parsed_fields->>'ja3_hash' AS ja3, el.log_message
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id
+			WHERE a.tenant_id = $1
+			  AND el.collected_at > NOW() - INTERVAL '10 minutes'
+			  AND el.parsed_fields->>'ja3_hash' IS NOT NULL
+			  AND el.parsed_fields->>'ja3_hash' != ''
+		`, tenantID)
+		if err == nil {
+			for pfRows.Next() {
+				var h hit
+				if pfRows.Scan(&h.agentID, &h.ja3Hash, &h.logMessage) == nil {
+					hits = append(hits, h)
 				}
 			}
+			pfRows.Close()
 		}
-	}
+
+		// Query 2: Regex extraction from raw log_message (Zeek text, Palo Alto syslog).
+		rawRows, err := tx.Query(`
+			SELECT el.agent_id, el.log_message
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id
+			WHERE a.tenant_id = $1
+			  AND el.collected_at > NOW() - INTERVAL '10 minutes'
+			  AND (el.parsed_fields->>'ja3_hash' IS NULL OR el.parsed_fields->>'ja3_hash' = '')
+			  AND el.log_message ~* 'ja3s?(?:hash)?[=:]'
+		`, tenantID)
+		if err == nil {
+			for rawRows.Next() {
+				var agentID int
+				var logMsg string
+				if rawRows.Scan(&agentID, &logMsg) == nil {
+					if h := ExtractJA3FromMessage(logMsg); h != "" {
+						hits = append(hits, hit{agentID: agentID, ja3Hash: h, logMessage: logMsg})
+					}
+				}
+			}
+			rawRows.Close()
+		}
+		return nil
+	})
 
 	if len(hits) == 0 {
 		return
@@ -132,15 +133,17 @@ func DetectJA3ForTenant(tenantID int) {
 // matchJA3Blocklist checks a single hash against platform-wide + tenant rules.
 func matchJA3Blocklist(agentID, tenantID int, hash, logMessage string) {
 	var threatName, severity, description string
-	err := database.DB.QueryRow(`
-		SELECT threat_name, severity, COALESCE(description,'')
-		FROM ja3_fingerprints
-		WHERE hash = $1
-		  AND enabled = TRUE
-		  AND (tenant_id = $2 OR tenant_id IS NULL)
-		ORDER BY tenant_id DESC NULLS LAST  -- tenant-specific rows take precedence
-		LIMIT 1
-	`, strings.ToLower(hash), tenantID).Scan(&threatName, &severity, &description)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT threat_name, severity, COALESCE(description,'')
+			FROM ja3_fingerprints
+			WHERE hash = $1
+			  AND enabled = TRUE
+			  AND (tenant_id = $2 OR tenant_id IS NULL)
+			ORDER BY tenant_id DESC NULLS LAST  -- tenant-specific rows take precedence
+			LIMIT 1
+		`, strings.ToLower(hash), tenantID).Scan(&threatName, &severity, &description)
+	})
 	if err != nil {
 		return // no match
 	}
@@ -153,11 +156,13 @@ func matchJA3Blocklist(agentID, tenantID int, hash, logMessage string) {
 
 	// Dedup: don't re-fire the same JA3 alert for the same agent within 1 hour.
 	var existing int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM alerts
-		WHERE agent_id = $1 AND fingerprint = $2
-		  AND created_at > NOW() - INTERVAL '1 hour'
-	`, agentID, fingerprint).Scan(&existing)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT COUNT(*) FROM alerts
+			WHERE agent_id = $1 AND fingerprint = $2
+			  AND created_at > NOW() - INTERVAL '1 hour'
+		`, agentID, fingerprint).Scan(&existing)
+	})
 	if existing > 0 {
 		return
 	}

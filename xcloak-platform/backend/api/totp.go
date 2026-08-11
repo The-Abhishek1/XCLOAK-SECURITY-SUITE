@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strings"
@@ -171,13 +172,18 @@ func CompleteTOTPLogin(c *gin.Context) {
 		return
 	}
 
-	// Get TOTP secret and the authoritative role from the DB.
+	// Get TOTP secret and the authoritative role from the DB. The tenant is
+	// already known at this point (from the temp token), unlike the initial
+	// username lookup in Login — so this runs inside a tenant-scoped
+	// transaction rather than needing an RLS bypass.
 	var storedSecret string
 	var dbRole string
 	var isPlatformAdmin bool
-	database.DB.QueryRow(
-		`SELECT COALESCE(totp_secret,''), role, is_platform_admin FROM users WHERE id=$1`, userID,
-	).Scan(&storedSecret, &dbRole, &isPlatformAdmin)
+	database.WithTenantTx(c.Request.Context(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`SELECT COALESCE(totp_secret,''), role, is_platform_admin FROM users WHERE id=$1`, userID,
+		).Scan(&storedSecret, &dbRole, &isPlatformAdmin)
+	})
 
 	secret, err := services.DecryptTOTPSecret(storedSecret)
 	if err != nil {

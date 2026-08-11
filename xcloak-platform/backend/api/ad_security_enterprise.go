@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strings"
@@ -93,16 +95,19 @@ func GetADDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var forests, domains, dcs, trusts, highRiskUsers, privAccounts, activeAttacks int
 	var adRiskScore float64
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_forests WHERE tenant_id=$1`, tid).Scan(&forests)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&domains)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_domain_controllers WHERE tenant_id=$1`, tid).Scan(&dcs)
-	database.DB.QueryRow(`SELECT COALESCE(SUM(trust_count),0) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&trusts)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND risk_score>70`, tid).Scan(&highRiskUsers)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&privAccounts)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeAttacks)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&adRiskScore)
 	var failedLogins int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND event_type='failed_login' AND created_at > NOW() - INTERVAL '24 hours'`, tid).Scan(&failedLogins)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_forests WHERE tenant_id=$1`, tid).Scan(&forests)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&domains)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_domain_controllers WHERE tenant_id=$1`, tid).Scan(&dcs)
+		tx.QueryRow(`SELECT COALESCE(SUM(trust_count),0) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&trusts)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND risk_score>70`, tid).Scan(&highRiskUsers)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&privAccounts)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeAttacks)
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&adRiskScore)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND event_type='failed_login' AND created_at > NOW() - INTERVAL '24 hours'`, tid).Scan(&failedLogins)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"forests":             forests,
 		"domains":             domains,
@@ -129,16 +134,6 @@ func GetADInventory(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
 	var forests, domains, dcs, users, groups, computers, gpos, serviceAccounts, admins int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_forests WHERE tenant_id=$1`, tid).Scan(&forests)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&domains)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_domain_controllers WHERE tenant_id=$1`, tid).Scan(&dcs)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1`, tid).Scan(&users)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_service_account=true`, tid).Scan(&serviceAccounts)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&admins)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1`, tid).Scan(&computers)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_gpo WHERE tenant_id=$1`, tid).Scan(&gpos)
-
-	domRows, _ := database.DB.Query(`SELECT id, name, netbios, functional_level, dc_count, user_count, group_count, computer_count, gpo_count, trust_count, risk_score, created_at FROM ad_domains WHERE tenant_id=$1 LIMIT 20`, tid)
 	type Domain struct {
 		ID              int    `json:"id"`
 		Name            string `json:"name"`
@@ -154,15 +149,28 @@ func GetADInventory(c *gin.Context) {
 		CreatedAt       string `json:"created_at"`
 	}
 	domainList := []Domain{}
-	if domRows != nil {
-		defer domRows.Close()
-		for domRows.Next() {
-			var d Domain
-			if domRows.Scan(&d.ID, &d.Name, &d.NetBIOS, &d.FunctionalLevel, &d.DCCount, &d.UserCount, &d.GroupCount, &d.ComputerCount, &d.GPOCount, &d.TrustCount, &d.RiskScore, &d.CreatedAt) == nil {
-				domainList = append(domainList, d)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_forests WHERE tenant_id=$1`, tid).Scan(&forests)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&domains)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_domain_controllers WHERE tenant_id=$1`, tid).Scan(&dcs)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1`, tid).Scan(&users)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_service_account=true`, tid).Scan(&serviceAccounts)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&admins)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1`, tid).Scan(&computers)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_gpo WHERE tenant_id=$1`, tid).Scan(&gpos)
+
+		domRows, _ := tx.Query(`SELECT id, name, netbios, functional_level, dc_count, user_count, group_count, computer_count, gpo_count, trust_count, risk_score, created_at FROM ad_domains WHERE tenant_id=$1 LIMIT 20`, tid)
+		if domRows != nil {
+			defer domRows.Close()
+			for domRows.Next() {
+				var d Domain
+				if domRows.Scan(&d.ID, &d.Name, &d.NetBIOS, &d.FunctionalLevel, &d.DCCount, &d.UserCount, &d.GroupCount, &d.ComputerCount, &d.GPOCount, &d.TrustCount, &d.RiskScore, &d.CreatedAt) == nil {
+					domainList = append(domainList, d)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if domainList == nil {
 		domainList = []Domain{}
 	}
@@ -209,12 +217,6 @@ func GetADIdentityRisk(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY risk_score DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type User struct {
 		ID                   int    `json:"id"`
 		SAMAccount           string `json:"sam_account"`
@@ -231,23 +233,35 @@ func GetADIdentityRisk(c *gin.Context) {
 		CreatedAt            string `json:"created_at"`
 	}
 	users := []User{}
-	for rows.Next() {
-		var u User
-		if rows.Scan(&u.ID, &u.SAMAccount, &u.DisplayName, &u.Email, &u.Department, &u.IsAdmin,
-			&u.IsServiceAccount, &u.IsEnabled, &u.PasswordNeverExpires,
-			&u.LastLogon, &u.LastPasswordChange, &u.RiskScore, &u.CreatedAt) == nil {
-			users = append(users, u)
+	var highRisk, dormant, passwordNeverExpires, adminCount, serviceAccounts int
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var u User
+			if rows.Scan(&u.ID, &u.SAMAccount, &u.DisplayName, &u.Email, &u.Department, &u.IsAdmin,
+				&u.IsServiceAccount, &u.IsEnabled, &u.PasswordNeverExpires,
+				&u.LastLogon, &u.LastPasswordChange, &u.RiskScore, &u.CreatedAt) == nil {
+				users = append(users, u)
+			}
+		}
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND risk_score>70`, tid).Scan(&highRisk)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND last_logon < NOW() - INTERVAL '90 days'`, tid).Scan(&dormant)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND password_never_expires=true`, tid).Scan(&passwordNeverExpires)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&adminCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_service_account=true`, tid).Scan(&serviceAccounts)
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if users == nil {
 		users = []User{}
 	}
-	var highRisk, dormant, passwordNeverExpires, adminCount, serviceAccounts int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND risk_score>70`, tid).Scan(&highRisk)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND last_logon < NOW() - INTERVAL '90 days'`, tid).Scan(&dormant)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND password_never_expires=true`, tid).Scan(&passwordNeverExpires)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&adminCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_service_account=true`, tid).Scan(&serviceAccounts)
 	c.JSON(http.StatusOK, gin.H{
 		"users":                  users,
 		"high_risk":              highRisk,
@@ -263,13 +277,6 @@ func GetADAuthMonitor(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
 	var failedLogins, passwordSpray, bruteForce, suspiciousLogons int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND event_type='failed_login'`, tid).Scan(&failedLogins)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='password_spray'`, tid).Scan(&passwordSpray)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='brute_force'`, tid).Scan(&bruteForce)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND event_type='suspicious_logon'`, tid).Scan(&suspiciousLogons)
-
-	rows, err := database.DB.Query(`SELECT id, event_type, severity, source_user, source_computer, source_ip, target, auth_type, description, status, created_at
-		FROM ad_events WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
 	type Event struct {
 		ID             int    `json:"id"`
 		EventType      string `json:"event_type"`
@@ -284,16 +291,26 @@ func GetADAuthMonitor(c *gin.Context) {
 		CreatedAt      string `json:"created_at"`
 	}
 	events := []Event{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e Event
-			if rows.Scan(&e.ID, &e.EventType, &e.Severity, &e.SourceUser, &e.SourceComputer,
-				&e.SourceIP, &e.Target, &e.AuthType, &e.Description, &e.Status, &e.CreatedAt) == nil {
-				events = append(events, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND event_type='failed_login'`, tid).Scan(&failedLogins)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='password_spray'`, tid).Scan(&passwordSpray)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='brute_force'`, tid).Scan(&bruteForce)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND event_type='suspicious_logon'`, tid).Scan(&suspiciousLogons)
+
+		rows, err := tx.Query(`SELECT id, event_type, severity, source_user, source_computer, source_ip, target, auth_type, description, status, created_at
+			FROM ad_events WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e Event
+				if rows.Scan(&e.ID, &e.EventType, &e.Severity, &e.SourceUser, &e.SourceComputer,
+					&e.SourceIP, &e.Target, &e.AuthType, &e.Description, &e.Status, &e.CreatedAt) == nil {
+					events = append(events, e)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if events == nil {
 		events = []Event{}
 	}
@@ -342,12 +359,6 @@ func GetADAttacks(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Attack struct {
 		ID             int    `json:"id"`
 		AttackType     string `json:"attack_type"`
@@ -363,25 +374,37 @@ func GetADAttacks(c *gin.Context) {
 		CreatedAt      string `json:"created_at"`
 	}
 	attacks := []Attack{}
-	for rows.Next() {
-		var a Attack
-		if rows.Scan(&a.ID, &a.AttackType, &a.Severity, &a.SourceUser, &a.SourceComputer,
-			&a.SourceIP, &a.Target, &a.Technique, &a.Description, &a.MITRETechnique, &a.Status, &a.CreatedAt) == nil {
-			attacks = append(attacks, a)
+	var kerberoasting, asRepRoasting, goldenTicket, passTH, dcSync, dcShadow, lateralMove, privEsc int
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var a Attack
+			if rows.Scan(&a.ID, &a.AttackType, &a.Severity, &a.SourceUser, &a.SourceComputer,
+				&a.SourceIP, &a.Target, &a.Technique, &a.Description, &a.MITRETechnique, &a.Status, &a.CreatedAt) == nil {
+				attacks = append(attacks, a)
+			}
+		}
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='kerberoasting' AND status='open'`, tid).Scan(&kerberoasting)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='as_rep_roasting' AND status='open'`, tid).Scan(&asRepRoasting)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='golden_ticket' AND status='open'`, tid).Scan(&goldenTicket)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='pass_the_hash' AND status='open'`, tid).Scan(&passTH)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='dcsync' AND status='open'`, tid).Scan(&dcSync)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='dcshadow' AND status='open'`, tid).Scan(&dcShadow)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type LIKE 'lateral%' AND status='open'`, tid).Scan(&lateralMove)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type IN ('admin_group_change','domain_admin_creation','privilege_escalation','sid_history_abuse') AND status='open'`, tid).Scan(&privEsc)
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if attacks == nil {
 		attacks = []Attack{}
 	}
-	var kerberoasting, asRepRoasting, goldenTicket, passTH, dcSync, dcShadow, lateralMove, privEsc int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='kerberoasting' AND status='open'`, tid).Scan(&kerberoasting)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='as_rep_roasting' AND status='open'`, tid).Scan(&asRepRoasting)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='golden_ticket' AND status='open'`, tid).Scan(&goldenTicket)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='pass_the_hash' AND status='open'`, tid).Scan(&passTH)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='dcsync' AND status='open'`, tid).Scan(&dcSync)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='dcshadow' AND status='open'`, tid).Scan(&dcShadow)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type LIKE 'lateral%' AND status='open'`, tid).Scan(&lateralMove)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type IN ('admin_group_change','domain_admin_creation','privilege_escalation','sid_history_abuse') AND status='open'`, tid).Scan(&privEsc)
 	c.JSON(http.StatusOK, gin.H{
 		"attacks":          attacks,
 		"kerberoasting":    kerberoasting,
@@ -399,8 +422,6 @@ func GetADAttacks(c *gin.Context) {
 func GetADGPOChanges(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id, name, status, linked_ous, last_modified, created_at
-		FROM ad_gpo WHERE tenant_id=$1 ORDER BY last_modified DESC LIMIT 50`, tid)
 	type GPO struct {
 		ID           int    `json:"id"`
 		Name         string `json:"name"`
@@ -410,15 +431,20 @@ func GetADGPOChanges(c *gin.Context) {
 		CreatedAt    string `json:"created_at"`
 	}
 	gpos := []GPO{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var g GPO
-			if rows.Scan(&g.ID, &g.Name, &g.Status, &g.LinkedOUs, &g.LastModified, &g.CreatedAt) == nil {
-				gpos = append(gpos, g)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, name, status, linked_ous, last_modified, created_at
+			FROM ad_gpo WHERE tenant_id=$1 ORDER BY last_modified DESC LIMIT 50`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var g GPO
+				if rows.Scan(&g.ID, &g.Name, &g.Status, &g.LinkedOUs, &g.LastModified, &g.CreatedAt) == nil {
+					gpos = append(gpos, g)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if gpos == nil {
 		gpos = []GPO{}
 	}
@@ -430,9 +456,6 @@ func GetADChanges(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, err := database.DB.Query(`SELECT id, event_type, severity, source_user, source_computer, target, description, status, created_at
-		FROM ad_events WHERE tenant_id=$1 AND event_type IN ('user_created','user_deleted','group_created','group_membership_changed','computer_joined','trust_changed','ou_changed','admin_group_change')
-		ORDER BY created_at DESC LIMIT $2`, tid, limit)
 	type Change struct {
 		ID             int    `json:"id"`
 		EventType      string `json:"event_type"`
@@ -445,16 +468,22 @@ func GetADChanges(c *gin.Context) {
 		CreatedAt      string `json:"created_at"`
 	}
 	changes := []Change{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var ch Change
-			if rows.Scan(&ch.ID, &ch.EventType, &ch.Severity, &ch.SourceUser, &ch.SourceComputer,
-				&ch.Target, &ch.Description, &ch.Status, &ch.CreatedAt) == nil {
-				changes = append(changes, ch)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, event_type, severity, source_user, source_computer, target, description, status, created_at
+			FROM ad_events WHERE tenant_id=$1 AND event_type IN ('user_created','user_deleted','group_created','group_membership_changed','computer_joined','trust_changed','ou_changed','admin_group_change')
+			ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var ch Change
+				if rows.Scan(&ch.ID, &ch.EventType, &ch.Severity, &ch.SourceUser, &ch.SourceComputer,
+					&ch.Target, &ch.Description, &ch.Status, &ch.CreatedAt) == nil {
+					changes = append(changes, ch)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if changes == nil {
 		changes = []Change{}
 	}
@@ -467,43 +496,46 @@ func GetADAttackPaths(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	riskIdentities := []map[string]interface{}{}
-	idRows, err := database.DB.Query(`
-		SELECT sam_account, display_name, is_admin, is_service_account, risk_score
-		FROM ad_users WHERE tenant_id=$1 AND (is_admin=true OR is_service_account=true)
-		ORDER BY risk_score DESC LIMIT 5`, tid)
-	if err == nil {
-		defer idRows.Close()
-		for idRows.Next() {
-			var sam, display string
-			var admin, svc bool
-			var risk int
-			if idRows.Scan(&sam, &display, &admin, &svc, &risk) == nil {
-				riskIdentities = append(riskIdentities, map[string]interface{}{
-					"sam_account": sam, "display_name": display,
-					"is_admin": admin, "is_service_account": svc, "risk_score": risk,
-				})
-			}
-		}
-	}
-
 	riskComputers := []map[string]interface{}{}
-	compRows, err := database.DB.Query(`
-		SELECT name, has_unconstrained_delegation, risk_score
-		FROM ad_computers WHERE tenant_id=$1 AND has_unconstrained_delegation=true
-		ORDER BY risk_score DESC LIMIT 5`, tid)
-	if err == nil {
-		defer compRows.Close()
-		for compRows.Next() {
-			var name string
-			var delegation bool
-			var risk int
-			if compRows.Scan(&name, &delegation, &risk) == nil {
-				riskComputers = append(riskComputers, map[string]interface{}{
-					"name": name, "has_unconstrained_delegation": delegation, "risk_score": risk,
-				})
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		idRows, err := tx.Query(`
+			SELECT sam_account, display_name, is_admin, is_service_account, risk_score
+			FROM ad_users WHERE tenant_id=$1 AND (is_admin=true OR is_service_account=true)
+			ORDER BY risk_score DESC LIMIT 5`, tid)
+		if err == nil {
+			defer idRows.Close()
+			for idRows.Next() {
+				var sam, display string
+				var admin, svc bool
+				var risk int
+				if idRows.Scan(&sam, &display, &admin, &svc, &risk) == nil {
+					riskIdentities = append(riskIdentities, map[string]interface{}{
+						"sam_account": sam, "display_name": display,
+						"is_admin": admin, "is_service_account": svc, "risk_score": risk,
+					})
+				}
 			}
 		}
-	}
+
+		compRows, err := tx.Query(`
+			SELECT name, has_unconstrained_delegation, risk_score
+			FROM ad_computers WHERE tenant_id=$1 AND has_unconstrained_delegation=true
+			ORDER BY risk_score DESC LIMIT 5`, tid)
+		if err == nil {
+			defer compRows.Close()
+			for compRows.Next() {
+				var name string
+				var delegation bool
+				var risk int
+				if compRows.Scan(&name, &delegation, &risk) == nil {
+					riskComputers = append(riskComputers, map[string]interface{}{
+						"name": name, "has_unconstrained_delegation": delegation, "risk_score": risk,
+					})
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"risk_identities": riskIdentities,
@@ -516,10 +548,13 @@ func GetADTiering(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
 	var tier0, tier1, tier2, standardUsers int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_domain_controllers WHERE tenant_id=$1`, tid).Scan(&tier0)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&tier1)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1`, tid).Scan(&tier2)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=false AND is_service_account=false`, tid).Scan(&standardUsers)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_domain_controllers WHERE tenant_id=$1`, tid).Scan(&tier0)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&tier1)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1`, tid).Scan(&tier2)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=false AND is_service_account=false`, tid).Scan(&standardUsers)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"tier0_assets": []map[string]interface{}{
 			{"name": "Domain Controllers", "count": tier0, "type": "dc"},
@@ -539,19 +574,22 @@ func GetADExposure(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
 	var unconstrainedDelegation int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1 AND has_unconstrained_delegation=true`, tid).Scan(&unconstrainedDelegation)
-
 	affected := []string{}
-	rows, err := database.DB.Query(`SELECT name FROM ad_computers WHERE tenant_id=$1 AND has_unconstrained_delegation=true LIMIT 10`, tid)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var name string
-			if rows.Scan(&name) == nil {
-				affected = append(affected, name)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1 AND has_unconstrained_delegation=true`, tid).Scan(&unconstrainedDelegation)
+
+		rows, err := tx.Query(`SELECT name FROM ad_computers WHERE tenant_id=$1 AND has_unconstrained_delegation=true LIMIT 10`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var name string
+				if rows.Scan(&name) == nil {
+					affected = append(affected, name)
+				}
 			}
 		}
-	}
+		return nil
+	})
 
 	findings := []map[string]interface{}{}
 	if unconstrainedDelegation > 0 {
@@ -574,22 +612,25 @@ func GetADThreatIntel(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	iocMatches := []map[string]interface{}{}
-	rows, err := database.DB.Query(`
-		SELECT indicator, type, hit_count FROM iocs
-		WHERE tenant_id=$1 AND enabled=true AND type IN ('ip','hash','sha256','md5')
-		ORDER BY hit_count DESC LIMIT 10`, tid)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var indicator, itype string
-			var hits int
-			if rows.Scan(&indicator, &itype, &hits) == nil {
-				iocMatches = append(iocMatches, map[string]interface{}{
-					"type": itype, "value": indicator, "hits": hits,
-				})
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT indicator, type, hit_count FROM iocs
+			WHERE tenant_id=$1 AND enabled=true AND type IN ('ip','hash','sha256','md5')
+			ORDER BY hit_count DESC LIMIT 10`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var indicator, itype string
+				var hits int
+				if rows.Scan(&indicator, &itype, &hits) == nil {
+					iocMatches = append(iocMatches, map[string]interface{}{
+						"type": itype, "value": indicator, "hits": hits,
+					})
+				}
 			}
 		}
-	}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"ioc_matches": iocMatches,
@@ -601,8 +642,6 @@ func GetADTimeline(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, err := database.DB.Query(`SELECT id, event_type, severity, source_user, source_computer, target, description, created_at
-		FROM ad_events WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
 	type TLEvent struct {
 		ID             int    `json:"id"`
 		EventType      string `json:"event_type"`
@@ -614,15 +653,20 @@ func GetADTimeline(c *gin.Context) {
 		CreatedAt      string `json:"created_at"`
 	}
 	events := []TLEvent{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e TLEvent
-			if rows.Scan(&e.ID, &e.EventType, &e.Severity, &e.SourceUser, &e.SourceComputer, &e.Target, &e.Description, &e.CreatedAt) == nil {
-				events = append(events, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, event_type, severity, source_user, source_computer, target, description, created_at
+			FROM ad_events WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e TLEvent
+				if rows.Scan(&e.ID, &e.EventType, &e.Severity, &e.SourceUser, &e.SourceComputer, &e.Target, &e.Description, &e.CreatedAt) == nil {
+					events = append(events, e)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if events == nil {
 		events = []TLEvent{}
 	}
@@ -672,78 +716,80 @@ func GetADRelationshipGraph(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
 	var userCount, computerCount, dcCount, adminCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1`, tid).Scan(&userCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1`, tid).Scan(&computerCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_domain_controllers WHERE tenant_id=$1`, tid).Scan(&dcCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&adminCount)
-
 	nodes := []map[string]interface{}{}
 	edges := []map[string]interface{}{}
-
 	type dc struct{ id, name string }
 	dcs := []dc{}
-	dcRows, err := database.DB.Query(`SELECT id, name, risk_score FROM ad_domain_controllers WHERE tenant_id=$1 LIMIT 3`, tid)
-	if err == nil {
-		defer dcRows.Close()
-		for dcRows.Next() {
-			var id, name string
-			var risk int
-			if dcRows.Scan(&id, &name, &risk) == nil {
-				nodeID := "dc-" + id
-				nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": name, "type": "domain_controller", "risk": risk})
-				dcs = append(dcs, dc{id: nodeID, name: name})
-			}
-		}
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1`, tid).Scan(&userCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1`, tid).Scan(&computerCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_domain_controllers WHERE tenant_id=$1`, tid).Scan(&dcCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&adminCount)
 
-	if adminCount > 0 {
-		nodes = append(nodes, map[string]interface{}{"id": "group-domain-admins", "label": "Domain Admins", "type": "group", "risk": 100, "members": adminCount})
-		for _, d := range dcs {
-			edges = append(edges, map[string]interface{}{"source": "group-domain-admins", "target": d.id, "label": "AdminTo", "risk": "critical"})
-		}
-	}
-
-	userRows, err := database.DB.Query(`
-		SELECT id, sam_account, is_admin, is_service_account, risk_score
-		FROM ad_users WHERE tenant_id=$1 AND (is_admin=true OR is_service_account=true)
-		ORDER BY risk_score DESC LIMIT 6`, tid)
-	if err == nil {
-		defer userRows.Close()
-		for userRows.Next() {
-			var id, sam string
-			var admin, svc bool
-			var risk int
-			if userRows.Scan(&id, &sam, &admin, &svc, &risk) == nil {
-				nodeID := "user-" + id
-				ntype := "service_account"
-				if admin {
-					ntype = "user"
-				}
-				nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": sam, "type": ntype, "risk": risk})
-				if admin {
-					edges = append(edges, map[string]interface{}{"source": nodeID, "target": "group-domain-admins", "label": "memberOf", "risk": "critical"})
+		dcRows, err := tx.Query(`SELECT id, name, risk_score FROM ad_domain_controllers WHERE tenant_id=$1 LIMIT 3`, tid)
+		if err == nil {
+			defer dcRows.Close()
+			for dcRows.Next() {
+				var id, name string
+				var risk int
+				if dcRows.Scan(&id, &name, &risk) == nil {
+					nodeID := "dc-" + id
+					nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": name, "type": "domain_controller", "risk": risk})
+					dcs = append(dcs, dc{id: nodeID, name: name})
 				}
 			}
 		}
-	}
 
-	compRows, err := database.DB.Query(`
-		SELECT id, name, risk_score FROM ad_computers
-		WHERE tenant_id=$1 AND has_unconstrained_delegation=true LIMIT 5`, tid)
-	if err == nil {
-		defer compRows.Close()
-		for compRows.Next() {
-			var id, name string
-			var risk int
-			if compRows.Scan(&id, &name, &risk) == nil {
-				nodeID := "comp-" + id
-				nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": name, "type": "computer", "risk": risk})
-				if len(dcs) > 0 {
-					edges = append(edges, map[string]interface{}{"source": nodeID, "target": dcs[0].id, "label": "UnconstrainedDelegation", "risk": "critical"})
+		if adminCount > 0 {
+			nodes = append(nodes, map[string]interface{}{"id": "group-domain-admins", "label": "Domain Admins", "type": "group", "risk": 100, "members": adminCount})
+			for _, d := range dcs {
+				edges = append(edges, map[string]interface{}{"source": "group-domain-admins", "target": d.id, "label": "AdminTo", "risk": "critical"})
+			}
+		}
+
+		userRows, err := tx.Query(`
+			SELECT id, sam_account, is_admin, is_service_account, risk_score
+			FROM ad_users WHERE tenant_id=$1 AND (is_admin=true OR is_service_account=true)
+			ORDER BY risk_score DESC LIMIT 6`, tid)
+		if err == nil {
+			defer userRows.Close()
+			for userRows.Next() {
+				var id, sam string
+				var admin, svc bool
+				var risk int
+				if userRows.Scan(&id, &sam, &admin, &svc, &risk) == nil {
+					nodeID := "user-" + id
+					ntype := "service_account"
+					if admin {
+						ntype = "user"
+					}
+					nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": sam, "type": ntype, "risk": risk})
+					if admin {
+						edges = append(edges, map[string]interface{}{"source": nodeID, "target": "group-domain-admins", "label": "memberOf", "risk": "critical"})
+					}
 				}
 			}
 		}
-	}
+
+		compRows, err := tx.Query(`
+			SELECT id, name, risk_score FROM ad_computers
+			WHERE tenant_id=$1 AND has_unconstrained_delegation=true LIMIT 5`, tid)
+		if err == nil {
+			defer compRows.Close()
+			for compRows.Next() {
+				var id, name string
+				var risk int
+				if compRows.Scan(&id, &name, &risk) == nil {
+					nodeID := "comp-" + id
+					nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": name, "type": "computer", "risk": risk})
+					if len(dcs) > 0 {
+						edges = append(edges, map[string]interface{}{"source": nodeID, "target": dcs[0].id, "label": "UnconstrainedDelegation", "risk": "critical"})
+					}
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"nodes": nodes,
@@ -761,37 +807,40 @@ func GetADAnalytics(c *gin.Context) {
 		Count int    `json:"count"`
 	}
 	authTrend := []TrendPoint{}
-	for i := 13; i >= 0; i-- {
-		d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
-		var cnt int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND DATE(created_at)=$2`, tid, d).Scan(&cnt)
-		authTrend = append(authTrend, TrendPoint{Date: d, Count: cnt})
-	}
 	var totalAttacks, kerberoasting, passHash, dcSync, privEsc, newAdmins int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1`, tid).Scan(&totalAttacks)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='kerberoasting'`, tid).Scan(&kerberoasting)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='pass_the_hash'`, tid).Scan(&passHash)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='dcsync'`, tid).Scan(&dcSync)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type IN ('admin_group_change','domain_admin_creation','privilege_escalation')`, tid).Scan(&privEsc)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND event_type='domain_admin_creation' AND created_at > NOW() - INTERVAL '7 days'`, tid).Scan(&newAdmins)
-
 	topFailedLogins := []map[string]interface{}{}
-	flRows, err := database.DB.Query(`
-		SELECT source_user, COUNT(*) AS cnt, MAX(source_ip) AS ip
-		FROM ad_events WHERE tenant_id=$1 AND event_type='failed_login' AND source_user != ''
-		GROUP BY source_user ORDER BY cnt DESC LIMIT 5`, tid)
-	if err == nil {
-		defer flRows.Close()
-		for flRows.Next() {
-			var user, ip string
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		for i := 13; i >= 0; i-- {
+			d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
 			var cnt int
-			if flRows.Scan(&user, &cnt, &ip) == nil {
-				topFailedLogins = append(topFailedLogins, map[string]interface{}{
-					"user": user, "count": cnt, "source_ip": ip,
-				})
+			tx.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND DATE(created_at)=$2`, tid, d).Scan(&cnt)
+			authTrend = append(authTrend, TrendPoint{Date: d, Count: cnt})
+		}
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1`, tid).Scan(&totalAttacks)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='kerberoasting'`, tid).Scan(&kerberoasting)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='pass_the_hash'`, tid).Scan(&passHash)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='dcsync'`, tid).Scan(&dcSync)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type IN ('admin_group_change','domain_admin_creation','privilege_escalation')`, tid).Scan(&privEsc)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND event_type='domain_admin_creation' AND created_at > NOW() - INTERVAL '7 days'`, tid).Scan(&newAdmins)
+
+		flRows, err := tx.Query(`
+			SELECT source_user, COUNT(*) AS cnt, MAX(source_ip) AS ip
+			FROM ad_events WHERE tenant_id=$1 AND event_type='failed_login' AND source_user != ''
+			GROUP BY source_user ORDER BY cnt DESC LIMIT 5`, tid)
+		if err == nil {
+			defer flRows.Close()
+			for flRows.Next() {
+				var user, ip string
+				var cnt int
+				if flRows.Scan(&user, &cnt, &ip) == nil {
+					topFailedLogins = append(topFailedLogins, map[string]interface{}{
+						"user": user, "count": cnt, "source_ip": ip,
+					})
+				}
 			}
 		}
-	}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"auth_trend":       authTrend,
@@ -816,10 +865,13 @@ func GetADAssessment(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
 	var unconstrainedDelegation, passwordNeverExpires, staleComputers, inactivePrivileged int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1 AND has_unconstrained_delegation=true`, tid).Scan(&unconstrainedDelegation)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND password_never_expires=true`, tid).Scan(&passwordNeverExpires)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1 AND is_stale=true`, tid).Scan(&staleComputers)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true AND last_logon < NOW() - INTERVAL '90 days'`, tid).Scan(&inactivePrivileged)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1 AND has_unconstrained_delegation=true`, tid).Scan(&unconstrainedDelegation)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND password_never_expires=true`, tid).Scan(&passwordNeverExpires)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1 AND is_stale=true`, tid).Scan(&staleComputers)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true AND last_logon < NOW() - INTERVAL '90 days'`, tid).Scan(&inactivePrivileged)
+		return nil
+	})
 
 	checks := []map[string]interface{}{}
 	failCount := 0
@@ -879,8 +931,15 @@ func PostADResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
 			return
 		}
-		res, _ := database.DB.Exec(`UPDATE ad_users SET is_enabled=false WHERE tenant_id=$1 AND sam_account=$2`, tid, body.Target)
-		if n, _ := res.RowsAffected(); n == 0 {
+		var n int64
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE ad_users SET is_enabled=false WHERE tenant_id=$1 AND sam_account=$2`, tid, body.Target)
+			if err == nil {
+				n, _ = res.RowsAffected()
+			}
+			return err
+		})
+		if n == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no matching AD user found"})
 			return
 		}
@@ -890,8 +949,15 @@ func PostADResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
 			return
 		}
-		res, _ := database.DB.Exec(`UPDATE ad_users SET last_password_change=NOW() WHERE tenant_id=$1 AND sam_account=$2`, tid, body.Target)
-		if n, _ := res.RowsAffected(); n == 0 {
+		var n int64
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE ad_users SET last_password_change=NOW() WHERE tenant_id=$1 AND sam_account=$2`, tid, body.Target)
+			if err == nil {
+				n, _ = res.RowsAffected()
+			}
+			return err
+		})
+		if n == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no matching AD user found"})
 			return
 		}
@@ -901,8 +967,15 @@ func PostADResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
 			return
 		}
-		res, _ := database.DB.Exec(`UPDATE ad_users SET is_admin=false WHERE tenant_id=$1 AND sam_account=$2 AND is_admin=true`, tid, body.Target)
-		if n, _ := res.RowsAffected(); n == 0 {
+		var n int64
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE ad_users SET is_admin=false WHERE tenant_id=$1 AND sam_account=$2 AND is_admin=true`, tid, body.Target)
+			if err == nil {
+				n, _ = res.RowsAffected()
+			}
+			return err
+		})
+		if n == 0 {
 			c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": "No privileged group membership found for this account"})
 			return
 		}
@@ -912,8 +985,15 @@ func PostADResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
 			return
 		}
-		res, _ := database.DB.Exec(`UPDATE ad_users SET is_enabled=false WHERE tenant_id=$1 AND sam_account=$2 AND is_service_account=true`, tid, body.Target)
-		if n, _ := res.RowsAffected(); n == 0 {
+		var n int64
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE ad_users SET is_enabled=false WHERE tenant_id=$1 AND sam_account=$2 AND is_service_account=true`, tid, body.Target)
+			if err == nil {
+				n, _ = res.RowsAffected()
+			}
+			return err
+		})
+		if n == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no matching service account found"})
 			return
 		}
@@ -934,10 +1014,13 @@ func PostADReport(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&body)
 	var domains, users, attackCount, highRisk int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&domains)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1`, tid).Scan(&users)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open'`, tid).Scan(&attackCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND risk_score>70`, tid).Scan(&highRisk)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&domains)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1`, tid).Scan(&users)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open'`, tid).Scan(&attackCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND risk_score>70`, tid).Scan(&highRisk)
+		return nil
+	})
 	prompt := fmt.Sprintf(`Generate an executive Active Directory security report.
 Stats: %d domains, %d users, %d open attacks, %d high-risk users.
 Report type: %s

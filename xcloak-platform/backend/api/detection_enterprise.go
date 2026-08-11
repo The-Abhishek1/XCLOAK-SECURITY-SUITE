@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strings"
@@ -29,36 +31,39 @@ func GetDetectionOverview(c *gin.Context) {
 		suppressionRules                                             int
 	)
 
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&activeSigma)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND enabled=false`, tid).Scan(&disabledSigma)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1`, tid).Scan(&totalSigma)
-
-	database.DB.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&activeYara)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE tenant_id=$1 AND enabled=false`, tid).Scan(&disabledYara)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE tenant_id=$1`, tid).Scan(&totalYara)
-
-	database.DB.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&activeIOC)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1`, tid).Scan(&totalIOC)
-
-	database.DB.QueryRow(`SELECT COUNT(*) FROM correlation_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&activeCorrelation)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM correlation_rules WHERE tenant_id=$1`, tid).Scan(&totalCorrelation)
-
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT rule_id) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=$2`, tid, since).Scan(&sigmaTriggered24h)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=$2`, tid, since).Scan(&yaraTriggered24h)
-	// There is no `ioc_blocks` table anywhere in this schema — this query
-	// always errored and silently left iocBlocked24h at 0. Individual IOC
-	// hits are tracked on the iocs row itself (repositories.RecordIOCHit
-	// bumps hit_count/last_seen), so count IOCs actually seen in the window.
-	database.DB.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND enabled=true AND last_seen>=$2`, tid, since).Scan(&iocBlocked24h)
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT rule_id) FROM correlation_matches WHERE tenant_id=$1 AND matched_at>=$2`, tid, since).Scan(&correlationTriggered24h)
-
-	database.DB.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND created_at>=$2`, tid, since).Scan(&totalAlerts24h)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND created_at>=$2 AND severity='critical'`, tid, since).Scan(&criticalAlerts24h)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM suppression_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&suppressionRules)
-
-	// MITRE coverage: distinct technique count from sigma rules with a technique set
 	var mitreCoveredTechniques int
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT mitre_technique) FROM sigma_rules WHERE tenant_id=$1 AND mitre_technique!='' AND enabled=true`, tid).Scan(&mitreCoveredTechniques)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&activeSigma)
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND enabled=false`, tid).Scan(&disabledSigma)
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1`, tid).Scan(&totalSigma)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&activeYara)
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE tenant_id=$1 AND enabled=false`, tid).Scan(&disabledYara)
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE tenant_id=$1`, tid).Scan(&totalYara)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&activeIOC)
+		tx.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1`, tid).Scan(&totalIOC)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM correlation_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&activeCorrelation)
+		tx.QueryRow(`SELECT COUNT(*) FROM correlation_rules WHERE tenant_id=$1`, tid).Scan(&totalCorrelation)
+
+		tx.QueryRow(`SELECT COUNT(DISTINCT rule_id) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=$2`, tid, since).Scan(&sigmaTriggered24h)
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=$2`, tid, since).Scan(&yaraTriggered24h)
+		// There is no `ioc_blocks` table anywhere in this schema — this query
+		// always errored and silently left iocBlocked24h at 0. Individual IOC
+		// hits are tracked on the iocs row itself (repositories.RecordIOCHit
+		// bumps hit_count/last_seen), so count IOCs actually seen in the window.
+		tx.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND enabled=true AND last_seen>=$2`, tid, since).Scan(&iocBlocked24h)
+		tx.QueryRow(`SELECT COUNT(DISTINCT rule_id) FROM correlation_matches WHERE tenant_id=$1 AND matched_at>=$2`, tid, since).Scan(&correlationTriggered24h)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND created_at>=$2`, tid, since).Scan(&totalAlerts24h)
+		tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND created_at>=$2 AND severity='critical'`, tid, since).Scan(&criticalAlerts24h)
+		tx.QueryRow(`SELECT COUNT(*) FROM suppression_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&suppressionRules)
+
+		// MITRE coverage: distinct technique count from sigma rules with a technique set
+		tx.QueryRow(`SELECT COUNT(DISTINCT mitre_technique) FROM sigma_rules WHERE tenant_id=$1 AND mitre_technique!='' AND enabled=true`, tid).Scan(&mitreCoveredTechniques)
+		return nil
+	})
 
 	// Total rule count across all types
 	totalRules := totalSigma + totalYara + totalIOC + totalCorrelation
@@ -111,73 +116,79 @@ func GetDetectionTrends(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	hours := parseHours(c, 24)
 
-	rows, err := database.DB.Query(`
-		SELECT date_trunc('hour', matched_at) AS hour, COUNT(*) AS hits
-		FROM sigma_rule_hits
-		WHERE tenant_id=$1 AND matched_at>=NOW()-($2 * INTERVAL '1 hour')
-		GROUP BY hour ORDER BY hour`, tid, hours)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"sigma": []interface{}{}})
-		return
-	}
-	defer rows.Close()
-
 	type HourBucket struct {
 		Hour string `json:"hour"`
 		Hits int    `json:"hits"`
 	}
 	sigma := []HourBucket{}
-	for rows.Next() {
-		var b HourBucket
-		var t time.Time
-		if err := rows.Scan(&t, &b.Hits); err == nil {
-			b.Hour = t.Format(time.RFC3339)
-			sigma = append(sigma, b)
+	yara := []HourBucket{}
+	alerts := []HourBucket{}
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT date_trunc('hour', matched_at) AS hour, COUNT(*) AS hits
+			FROM sigma_rule_hits
+			WHERE tenant_id=$1 AND matched_at>=NOW()-($2 * INTERVAL '1 hour')
+			GROUP BY hour ORDER BY hour`, tid, hours)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var b HourBucket
+			var t time.Time
+			if err := rows.Scan(&t, &b.Hits); err == nil {
+				b.Hour = t.Format(time.RFC3339)
+				sigma = append(sigma, b)
+			}
+		}
+
+		// YARA match trend
+		yRows, _ := tx.Query(`
+			SELECT date_trunc('hour', created_at) AS hour, COUNT(*) AS hits
+			FROM yara_matches
+			WHERE tenant_id=$1 AND created_at>=NOW()-($2 * INTERVAL '1 hour')
+			GROUP BY hour ORDER BY hour`, tid, hours)
+		if yRows != nil {
+			defer yRows.Close()
+			for yRows.Next() {
+				var b HourBucket
+				var t time.Time
+				if err := yRows.Scan(&t, &b.Hits); err == nil {
+					b.Hour = t.Format(time.RFC3339)
+					yara = append(yara, b)
+				}
+			}
+		}
+
+		// Alert trend
+		aRows, _ := tx.Query(`
+			SELECT date_trunc('hour', created_at) AS hour, COUNT(*) AS hits
+			FROM alerts
+			WHERE tenant_id=$1 AND created_at>=NOW()-($2 * INTERVAL '1 hour')
+			GROUP BY hour ORDER BY hour`, tid, hours)
+		if aRows != nil {
+			defer aRows.Close()
+			for aRows.Next() {
+				var b HourBucket
+				var t time.Time
+				if err := aRows.Scan(&t, &b.Hits); err == nil {
+					b.Hour = t.Format(time.RFC3339)
+					alerts = append(alerts, b)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"sigma": []interface{}{}})
+		return
 	}
 	if sigma == nil {
 		sigma = []HourBucket{}
 	}
-
-	// YARA match trend
-	yRows, _ := database.DB.Query(`
-		SELECT date_trunc('hour', created_at) AS hour, COUNT(*) AS hits
-		FROM yara_matches
-		WHERE tenant_id=$1 AND created_at>=NOW()-($2 * INTERVAL '1 hour')
-		GROUP BY hour ORDER BY hour`, tid, hours)
-	yara := []HourBucket{}
-	if yRows != nil {
-		defer yRows.Close()
-		for yRows.Next() {
-			var b HourBucket
-			var t time.Time
-			if err := yRows.Scan(&t, &b.Hits); err == nil {
-				b.Hour = t.Format(time.RFC3339)
-				yara = append(yara, b)
-			}
-		}
-	}
 	if yara == nil {
 		yara = []HourBucket{}
-	}
-
-	// Alert trend
-	aRows, _ := database.DB.Query(`
-		SELECT date_trunc('hour', created_at) AS hour, COUNT(*) AS hits
-		FROM alerts
-		WHERE tenant_id=$1 AND created_at>=NOW()-($2 * INTERVAL '1 hour')
-		GROUP BY hour ORDER BY hour`, tid, hours)
-	alerts := []HourBucket{}
-	if aRows != nil {
-		defer aRows.Close()
-		for aRows.Next() {
-			var b HourBucket
-			var t time.Time
-			if err := aRows.Scan(&t, &b.Hits); err == nil {
-				b.Hour = t.Format(time.RFC3339)
-				alerts = append(alerts, b)
-			}
-		}
 	}
 	if alerts == nil {
 		alerts = []HourBucket{}
@@ -190,37 +201,68 @@ func GetDetectionTrends(c *gin.Context) {
 func GetDetectionCoverage(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
-	// Per-tactic coverage
-	rows, err := database.DB.Query(`
-		SELECT mitre_tactic, mitre_technique, COUNT(*) AS rule_count,
-		       SUM(CASE WHEN enabled THEN 1 ELSE 0 END) AS active_count
-		FROM sigma_rules
-		WHERE tenant_id=$1 AND mitre_tactic!=''
-		GROUP BY mitre_tactic, mitre_technique
-		ORDER BY mitre_tactic, rule_count DESC`, tid)
+	type TechCoverage struct {
+		Tactic      string `json:"tactic"`
+		Technique   string `json:"technique"`
+		RuleCount   int    `json:"rule_count"`
+		ActiveCount int    `json:"active_count"`
+	}
+	techniques := []TechCoverage{}
+	tacticMap := map[string]int{}
+
+	type TechHit struct {
+		Technique string `json:"technique"`
+		Hits      int    `json:"hits"`
+	}
+	topHits := []TechHit{}
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Per-tactic coverage
+		rows, err := tx.Query(`
+			SELECT mitre_tactic, mitre_technique, COUNT(*) AS rule_count,
+			       SUM(CASE WHEN enabled THEN 1 ELSE 0 END) AS active_count
+			FROM sigma_rules
+			WHERE tenant_id=$1 AND mitre_tactic!=''
+			GROUP BY mitre_tactic, mitre_technique
+			ORDER BY mitre_tactic, rule_count DESC`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t TechCoverage
+			if err := rows.Scan(&t.Tactic, &t.Technique, &t.RuleCount, &t.ActiveCount); err == nil {
+				techniques = append(techniques, t)
+				tacticMap[t.Tactic] += t.RuleCount
+			}
+		}
+
+		// ATT&CK technique hit frequency from alerts
+		hitRows, _ := tx.Query(`
+			SELECT mitre_technique, COUNT(*) AS hits
+			FROM alerts
+			WHERE tenant_id=$1 AND mitre_technique!='' AND created_at>=NOW()-INTERVAL '30 days'
+			GROUP BY mitre_technique ORDER BY hits DESC LIMIT 20`, tid)
+		if hitRows != nil {
+			defer hitRows.Close()
+			for hitRows.Next() {
+				var h TechHit
+				if hitRows.Scan(&h.Technique, &h.Hits) == nil {
+					topHits = append(topHits, h)
+				}
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"tactics": []interface{}{}, "techniques": []interface{}{}})
 		return
 	}
-	defer rows.Close()
-
-	type TechCoverage struct {
-		Tactic     string `json:"tactic"`
-		Technique  string `json:"technique"`
-		RuleCount  int    `json:"rule_count"`
-		ActiveCount int   `json:"active_count"`
-	}
-	techniques := []TechCoverage{}
-	tacticMap := map[string]int{}
-	for rows.Next() {
-		var t TechCoverage
-		if err := rows.Scan(&t.Tactic, &t.Technique, &t.RuleCount, &t.ActiveCount); err == nil {
-			techniques = append(techniques, t)
-			tacticMap[t.Tactic] += t.RuleCount
-		}
-	}
 	if techniques == nil {
 		techniques = []TechCoverage{}
+	}
+	if topHits == nil {
+		topHits = []TechHit{}
 	}
 
 	type TacticSummary struct {
@@ -230,30 +272,6 @@ func GetDetectionCoverage(c *gin.Context) {
 	tactics := []TacticSummary{}
 	for tactic, count := range tacticMap {
 		tactics = append(tactics, TacticSummary{Tactic: tactic, RuleCount: count})
-	}
-
-	// ATT&CK technique hit frequency from alerts
-	hitRows, _ := database.DB.Query(`
-		SELECT mitre_technique, COUNT(*) AS hits
-		FROM alerts
-		WHERE tenant_id=$1 AND mitre_technique!='' AND created_at>=NOW()-INTERVAL '30 days'
-		GROUP BY mitre_technique ORDER BY hits DESC LIMIT 20`, tid)
-	type TechHit struct {
-		Technique string `json:"technique"`
-		Hits      int    `json:"hits"`
-	}
-	topHits := []TechHit{}
-	if hitRows != nil {
-		defer hitRows.Close()
-		for hitRows.Next() {
-			var h TechHit
-			if hitRows.Scan(&h.Technique, &h.Hits) == nil {
-				topHits = append(topHits, h)
-			}
-		}
-	}
-	if topHits == nil {
-		topHits = []TechHit{}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -268,23 +286,6 @@ func GetDetectionAnalytics(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
 
-	// Per-rule hit analytics for sigma rules
-	rows, err := database.DB.Query(`
-		SELECT sr.id, sr.title, sr.severity, sr.mitre_tactic, sr.mitre_technique,
-		       sr.enabled, COALESCE(COUNT(h.id),0) AS hit_count,
-		       MAX(h.matched_at) AS last_triggered
-		FROM sigma_rules sr
-		LEFT JOIN sigma_rule_hits h ON h.rule_id = sr.id AND h.tenant_id = sr.tenant_id
-		WHERE sr.tenant_id=$1
-		GROUP BY sr.id, sr.title, sr.severity, sr.mitre_tactic, sr.mitre_technique, sr.enabled
-		ORDER BY hit_count DESC, sr.id
-		LIMIT $2`, tid, limit)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"rules": []interface{}{}})
-		return
-	}
-	defer rows.Close()
-
 	type RuleAnalytic struct {
 		ID            int        `json:"id"`
 		Title         string     `json:"title"`
@@ -296,38 +297,62 @@ func GetDetectionAnalytics(c *gin.Context) {
 		LastTriggered *time.Time `json:"last_triggered"`
 	}
 	rules := []RuleAnalytic{}
-	for rows.Next() {
-		var r RuleAnalytic
-		if err := rows.Scan(&r.ID, &r.Title, &r.Severity, &r.MitreTactic, &r.MitreTech,
-			&r.Enabled, &r.HitCount, &r.LastTriggered); err == nil {
-			rules = append(rules, r)
+
+	type SevDist struct {
+		Severity       string `json:"severity"`
+		TriggeredRules int    `json:"triggered_rules"`
+		TotalHits      int    `json:"total_hits"`
+	}
+	sevDist := []SevDist{}
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Per-rule hit analytics for sigma rules
+		rows, err := tx.Query(`
+			SELECT sr.id, sr.title, sr.severity, sr.mitre_tactic, sr.mitre_technique,
+			       sr.enabled, COALESCE(COUNT(h.id),0) AS hit_count,
+			       MAX(h.matched_at) AS last_triggered
+			FROM sigma_rules sr
+			LEFT JOIN sigma_rule_hits h ON h.rule_id = sr.id AND h.tenant_id = sr.tenant_id
+			WHERE sr.tenant_id=$1
+			GROUP BY sr.id, sr.title, sr.severity, sr.mitre_tactic, sr.mitre_technique, sr.enabled
+			ORDER BY hit_count DESC, sr.id
+			LIMIT $2`, tid, limit)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var r RuleAnalytic
+			if err := rows.Scan(&r.ID, &r.Title, &r.Severity, &r.MitreTactic, &r.MitreTech,
+				&r.Enabled, &r.HitCount, &r.LastTriggered); err == nil {
+				rules = append(rules, r)
+			}
+		}
+
+		// Severity distribution of triggered rules
+		sevRows, _ := tx.Query(`
+			SELECT sr.severity, COUNT(DISTINCT h.rule_id) AS triggered_rules, COUNT(h.id) AS total_hits
+			FROM sigma_rules sr
+			LEFT JOIN sigma_rule_hits h ON h.rule_id=sr.id AND h.tenant_id=sr.tenant_id AND h.matched_at>=NOW()-INTERVAL '24 hours'
+			WHERE sr.tenant_id=$1
+			GROUP BY sr.severity`, tid)
+		if sevRows != nil {
+			defer sevRows.Close()
+			for sevRows.Next() {
+				var s SevDist
+				if sevRows.Scan(&s.Severity, &s.TriggeredRules, &s.TotalHits) == nil {
+					sevDist = append(sevDist, s)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"rules": []interface{}{}})
+		return
 	}
 	if rules == nil {
 		rules = []RuleAnalytic{}
-	}
-
-	// Severity distribution of triggered rules
-	sevRows, _ := database.DB.Query(`
-		SELECT sr.severity, COUNT(DISTINCT h.rule_id) AS triggered_rules, COUNT(h.id) AS total_hits
-		FROM sigma_rules sr
-		LEFT JOIN sigma_rule_hits h ON h.rule_id=sr.id AND h.tenant_id=sr.tenant_id AND h.matched_at>=NOW()-INTERVAL '24 hours'
-		WHERE sr.tenant_id=$1
-		GROUP BY sr.severity`, tid)
-	type SevDist struct {
-		Severity      string `json:"severity"`
-		TriggeredRules int   `json:"triggered_rules"`
-		TotalHits     int    `json:"total_hits"`
-	}
-	sevDist := []SevDist{}
-	if sevRows != nil {
-		defer sevRows.Close()
-		for sevRows.Next() {
-			var s SevDist
-			if sevRows.Scan(&s.Severity, &s.TriggeredRules, &s.TotalHits) == nil {
-				sevDist = append(sevDist, s)
-			}
-		}
 	}
 	if sevDist == nil {
 		sevDist = []SevDist{}
@@ -341,18 +366,21 @@ func GetDetectionPerformance(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var sigmaTotal, yaraTotal, iocTotal, correlationTotal int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&sigmaTotal)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&yaraTotal)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&iocTotal)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM correlation_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&correlationTotal)
-
-	// Hits in last hour (proxy for rules/sec throughput)
 	var hitsLastHour int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '1 hour'`, tid).Scan(&hitsLastHour)
-
-	// Failed/errored alerts (proxy for failed rules)
 	var failedAlerts int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND status='error' AND created_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&failedAlerts)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&sigmaTotal)
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&yaraTotal)
+		tx.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&iocTotal)
+		tx.QueryRow(`SELECT COUNT(*) FROM correlation_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&correlationTotal)
+
+		// Hits in last hour (proxy for rules/sec throughput)
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '1 hour'`, tid).Scan(&hitsLastHour)
+
+		// Failed/errored alerts (proxy for failed rules)
+		tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND status='error' AND created_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&failedAlerts)
+		return nil
+	})
 
 	// No real per-engine latency/uptime instrumentation exists anywhere in
 	// this codebase — rule counts and hit/failure counts below are real
@@ -500,19 +528,45 @@ func PostDetectionSimulate(c *gin.Context) {
 	}
 	hourly := []HourCount{}
 
-	switch req.RuleType {
-	case "sigma":
-		if req.RuleID > 0 {
-			database.DB.QueryRow(`
-				SELECT COUNT(*), MAX(matched_at) FROM sigma_rule_hits
-				WHERE rule_id=$1 AND tenant_id=$2 AND matched_at>=NOW()-($3 * INTERVAL '1 hour')`,
-				req.RuleID, tid, req.Hours).Scan(&estimatedMatches, &lastMatch)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		switch req.RuleType {
+		case "sigma":
+			if req.RuleID > 0 {
+				tx.QueryRow(`
+					SELECT COUNT(*), MAX(matched_at) FROM sigma_rule_hits
+					WHERE rule_id=$1 AND tenant_id=$2 AND matched_at>=NOW()-($3 * INTERVAL '1 hour')`,
+					req.RuleID, tid, req.Hours).Scan(&estimatedMatches, &lastMatch)
 
-			hRows, _ := database.DB.Query(`
-				SELECT date_trunc('hour', matched_at), COUNT(*)
-				FROM sigma_rule_hits
-				WHERE rule_id=$1 AND tenant_id=$2 AND matched_at>=NOW()-($3 * INTERVAL '1 hour')
-				GROUP BY 1 ORDER BY 1`, req.RuleID, tid, req.Hours)
+				hRows, _ := tx.Query(`
+					SELECT date_trunc('hour', matched_at), COUNT(*)
+					FROM sigma_rule_hits
+					WHERE rule_id=$1 AND tenant_id=$2 AND matched_at>=NOW()-($3 * INTERVAL '1 hour')
+					GROUP BY 1 ORDER BY 1`, req.RuleID, tid, req.Hours)
+				if hRows != nil {
+					defer hRows.Close()
+					for hRows.Next() {
+						var h HourCount
+						var t time.Time
+						if hRows.Scan(&t, &h.Count) == nil {
+							h.Hour = t.Format(time.RFC3339)
+							hourly = append(hourly, h)
+						}
+					}
+				}
+			}
+		case "yara":
+			// yara_matches has no per-rule id (only a free-text rule_name), so
+			// this is tenant-wide rather than scoped to one specific rule.
+			tx.QueryRow(`
+				SELECT COUNT(*), MAX(created_at) FROM yara_matches
+				WHERE tenant_id=$1 AND created_at>=NOW()-($2 * INTERVAL '1 hour')`,
+				tid, req.Hours).Scan(&estimatedMatches, &lastMatch)
+
+			hRows, _ := tx.Query(`
+				SELECT date_trunc('hour', created_at), COUNT(*)
+				FROM yara_matches
+				WHERE tenant_id=$1 AND created_at>=NOW()-($2 * INTERVAL '1 hour')
+				GROUP BY 1 ORDER BY 1`, tid, req.Hours)
 			if hRows != nil {
 				defer hRows.Close()
 				for hRows.Next() {
@@ -524,56 +578,33 @@ func PostDetectionSimulate(c *gin.Context) {
 					}
 				}
 			}
-		}
-	case "yara":
-		// yara_matches has no per-rule id (only a free-text rule_name), so
-		// this is tenant-wide rather than scoped to one specific rule.
-		database.DB.QueryRow(`
-			SELECT COUNT(*), MAX(created_at) FROM yara_matches
-			WHERE tenant_id=$1 AND created_at>=NOW()-($2 * INTERVAL '1 hour')`,
-			tid, req.Hours).Scan(&estimatedMatches, &lastMatch)
+		case "correlation":
+			if req.RuleID > 0 {
+				tx.QueryRow(`
+					SELECT COUNT(*), MAX(matched_at) FROM correlation_matches
+					WHERE rule_id=$1 AND tenant_id=$2 AND matched_at>=NOW()-($3 * INTERVAL '1 hour')`,
+					req.RuleID, tid, req.Hours).Scan(&estimatedMatches, &lastMatch)
 
-		hRows, _ := database.DB.Query(`
-			SELECT date_trunc('hour', created_at), COUNT(*)
-			FROM yara_matches
-			WHERE tenant_id=$1 AND created_at>=NOW()-($2 * INTERVAL '1 hour')
-			GROUP BY 1 ORDER BY 1`, tid, req.Hours)
-		if hRows != nil {
-			defer hRows.Close()
-			for hRows.Next() {
-				var h HourCount
-				var t time.Time
-				if hRows.Scan(&t, &h.Count) == nil {
-					h.Hour = t.Format(time.RFC3339)
-					hourly = append(hourly, h)
-				}
-			}
-		}
-	case "correlation":
-		if req.RuleID > 0 {
-			database.DB.QueryRow(`
-				SELECT COUNT(*), MAX(matched_at) FROM correlation_matches
-				WHERE rule_id=$1 AND tenant_id=$2 AND matched_at>=NOW()-($3 * INTERVAL '1 hour')`,
-				req.RuleID, tid, req.Hours).Scan(&estimatedMatches, &lastMatch)
-
-			hRows, _ := database.DB.Query(`
-				SELECT date_trunc('hour', matched_at), COUNT(*)
-				FROM correlation_matches
-				WHERE rule_id=$1 AND tenant_id=$2 AND matched_at>=NOW()-($3 * INTERVAL '1 hour')
-				GROUP BY 1 ORDER BY 1`, req.RuleID, tid, req.Hours)
-			if hRows != nil {
-				defer hRows.Close()
-				for hRows.Next() {
-					var h HourCount
-					var t time.Time
-					if hRows.Scan(&t, &h.Count) == nil {
-						h.Hour = t.Format(time.RFC3339)
-						hourly = append(hourly, h)
+				hRows, _ := tx.Query(`
+					SELECT date_trunc('hour', matched_at), COUNT(*)
+					FROM correlation_matches
+					WHERE rule_id=$1 AND tenant_id=$2 AND matched_at>=NOW()-($3 * INTERVAL '1 hour')
+					GROUP BY 1 ORDER BY 1`, req.RuleID, tid, req.Hours)
+				if hRows != nil {
+					defer hRows.Close()
+					for hRows.Next() {
+						var h HourCount
+						var t time.Time
+						if hRows.Scan(&t, &h.Count) == nil {
+							h.Hour = t.Format(time.RFC3339)
+							hourly = append(hourly, h)
+						}
 					}
 				}
 			}
 		}
-	}
+		return nil
+	})
 	if hourly == nil {
 		hourly = []HourCount{}
 	}

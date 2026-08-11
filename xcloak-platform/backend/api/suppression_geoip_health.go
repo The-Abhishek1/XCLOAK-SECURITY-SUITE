@@ -133,7 +133,7 @@ func GetAgentHealth(c *gin.Context) {
 	if !agentOwnedBy404(c, c.Param("id")) {
 		return
 	}
-	h := services.GetAgentHealthByID(agentID)
+	h := services.GetAgentHealthByID(agentID, tenantIDFromContext(c))
 	c.JSON(200, h)
 }
 

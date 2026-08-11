@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -27,56 +29,61 @@ func GetDPIOverview(c *gin.Context) {
 
 	var totalFindings, alertedFindings, malwareCount, yara, dlpCount, anomalyCount int
 	var encryptedCount, httpCount, dnsCount, tlsConnCount, totalSessions int
+	var lastMinCount int
 
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2`, tid, since).Scan(&totalFindings)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 AND alert_fired=true`, tid, since).Scan(&alertedFindings)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 AND finding_type IN ('yara_match','hash_match','malware','pe_anomaly')`, tid, since).Scan(&malwareCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 AND finding_type='yara_match'`, tid, since).Scan(&yara)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 AND finding_type LIKE 'dlp_%'`, tid, since).Scan(&dlpCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 AND finding_type IN ('proto_on_wrong_port','icmp_tunnel','http_connect_tunnel','dns_tcp_tunnel','proto_anomaly')`, tid, since).Scan(&anomalyCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND (tls_version!='' OR dpi_proto IN ('tls','https','ssl'))`, tid, since).Scan(&encryptedCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_method!=''`, tid, since).Scan(&httpCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND remote_address LIKE '%:53'`, tid, since).Scan(&dnsCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND (tls_version!='' OR sni!='')`, tid, since).Scan(&tlsConnCount)
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT agent_id||'|'||remote_address) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2`, tid, since).Scan(&totalSessions)
-
-	// Protocol distribution from dpi_proto field
 	type ProtoDist struct {
 		Proto string `json:"proto"`
 		Count int    `json:"count"`
 	}
 	protoDist := []ProtoDist{}
-	pRows, _ := database.DB.Query(`
-		SELECT COALESCE(NULLIF(dpi_proto,''), COALESCE(NULLIF(protocol,''),'unknown')) AS p, COUNT(*) AS cnt
-		FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2
-		GROUP BY p ORDER BY cnt DESC LIMIT 10`, tid, since)
-	if pRows != nil {
-		defer pRows.Close()
-		for pRows.Next() {
-			var d ProtoDist; pRows.Scan(&d.Proto, &d.Count); protoDist = append(protoDist, d)
-		}
-	}
 
-	// Finding type breakdown
 	type FindingBreak struct {
 		Type  string `json:"type"`
 		Count int    `json:"count"`
 	}
 	findingBreakdown := []FindingBreak{}
-	fbRows, _ := database.DB.Query(`
-		SELECT finding_type, COUNT(*) AS cnt FROM dpi_findings
-		WHERE tenant_id=$1 AND detected_at>=$2
-		GROUP BY finding_type ORDER BY cnt DESC LIMIT 10`, tid, since)
-	if fbRows != nil {
-		defer fbRows.Close()
-		for fbRows.Next() {
-			var fb FindingBreak; fbRows.Scan(&fb.Type, &fb.Count); findingBreakdown = append(findingBreakdown, fb)
-		}
-	}
 
-	// PPS estimate (last minute)
-	var lastMinCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '1 minute'`, tid).Scan(&lastMinCount)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2`, tid, since).Scan(&totalFindings)
+		tx.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 AND alert_fired=true`, tid, since).Scan(&alertedFindings)
+		tx.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 AND finding_type IN ('yara_match','hash_match','malware','pe_anomaly')`, tid, since).Scan(&malwareCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 AND finding_type='yara_match'`, tid, since).Scan(&yara)
+		tx.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 AND finding_type LIKE 'dlp_%'`, tid, since).Scan(&dlpCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 AND finding_type IN ('proto_on_wrong_port','icmp_tunnel','http_connect_tunnel','dns_tcp_tunnel','proto_anomaly')`, tid, since).Scan(&anomalyCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND (tls_version!='' OR dpi_proto IN ('tls','https','ssl'))`, tid, since).Scan(&encryptedCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_method!=''`, tid, since).Scan(&httpCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND remote_address LIKE '%:53'`, tid, since).Scan(&dnsCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND (tls_version!='' OR sni!='')`, tid, since).Scan(&tlsConnCount)
+		tx.QueryRow(`SELECT COUNT(DISTINCT agent_id||'|'||remote_address) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2`, tid, since).Scan(&totalSessions)
+
+		// Protocol distribution from dpi_proto field
+		pRows, _ := tx.Query(`
+			SELECT COALESCE(NULLIF(dpi_proto,''), COALESCE(NULLIF(protocol,''),'unknown')) AS p, COUNT(*) AS cnt
+			FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2
+			GROUP BY p ORDER BY cnt DESC LIMIT 10`, tid, since)
+		if pRows != nil {
+			defer pRows.Close()
+			for pRows.Next() {
+				var d ProtoDist; pRows.Scan(&d.Proto, &d.Count); protoDist = append(protoDist, d)
+			}
+		}
+
+		// Finding type breakdown
+		fbRows, _ := tx.Query(`
+			SELECT finding_type, COUNT(*) AS cnt FROM dpi_findings
+			WHERE tenant_id=$1 AND detected_at>=$2
+			GROUP BY finding_type ORDER BY cnt DESC LIMIT 10`, tid, since)
+		if fbRows != nil {
+			defer fbRows.Close()
+			for fbRows.Next() {
+				var fb FindingBreak; fbRows.Scan(&fb.Type, &fb.Count); findingBreakdown = append(findingBreakdown, fb)
+			}
+		}
+
+		// PPS estimate (last minute)
+		tx.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '1 minute'`, tid).Scan(&lastMinCount)
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"total_findings":     totalFindings,
@@ -150,16 +157,17 @@ func GetDPISessions(c *gin.Context) {
 		         nce.protocol, nce.dpi_proto, nce.sni, nce.http_host, nce.tls_version
 		ORDER BY MAX(nce.created_at) DESC LIMIT $3`, protoCond)
 
-	rows, err := database.DB.Query(q, args...)
+	sessions := []Session{}
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(q, args...)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
+		return err
 	}
 	defer rows.Close()
 
 	// Load suspicious IPs
 	suspMap := map[string]bool{}
-	sr, _ := database.DB.Query(`SELECT DISTINCT indicator FROM dpi_findings WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '24 hours' AND severity IN ('high','critical')`, tid)
+	sr, _ := tx.Query(`SELECT DISTINCT indicator FROM dpi_findings WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '24 hours' AND severity IN ('high','critical')`, tid)
 	if sr != nil {
 		defer sr.Close()
 		for sr.Next() {
@@ -167,7 +175,6 @@ func GetDPISessions(c *gin.Context) {
 		}
 	}
 
-	sessions := []Session{}
 	for rows.Next() {
 		var s Session
 		rows.Scan(&s.AgentID, &s.Hostname, &s.LocalAddr, &s.RemoteAddr,
@@ -178,8 +185,11 @@ func GetDPISessions(c *gin.Context) {
 		s.IsEncrypted = s.TLSVersion != "" || strings.EqualFold(s.AppProto, "tls") || strings.EqualFold(s.AppProto, "https")
 		sessions = append(sessions, s)
 	}
-	if sessions == nil {
-		sessions = []Session{}
+	return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{"sessions": sessions, "total": len(sessions)})
 }
@@ -228,16 +238,22 @@ func GetDPIHTTPInspection(c *gin.Context) {
 		WHERE nce.tenant_id=$1 AND nce.created_at>=$2 AND nce.http_method!='' %s
 		ORDER BY nce.created_at DESC LIMIT $%d`, searchCond, len(args))
 
-	rows, err := database.DB.Query(q, args...)
+	type TopEntry struct{ Value string `json:"value"`; Count int `json:"count"` }
+	sessions := []HTTPSession{}
+	topURLs := []TopEntry{}
+	topHosts := []TopEntry{}
+	topUAs := []TopEntry{}
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(q, args...)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()}); return
+		return err
 	}
 	defer rows.Close()
 
 	// High-risk patterns
 	suspPatterns := []string{".php?", "cmd=", "exec=", "eval(", "../", "passwd", "admin/upload", "wp-admin", "/.git"}
 
-	sessions := []HTTPSession{}
 	for rows.Next() {
 		var s HTTPSession
 		rows.Scan(&s.AgentID, &s.Hostname, &s.RemoteAddr, &s.HTTPHost,
@@ -249,23 +265,21 @@ func GetDPIHTTPInspection(c *gin.Context) {
 		}
 		sessions = append(sessions, s)
 	}
-	if sessions == nil {
-		sessions = []HTTPSession{}
-	}
 
 	// Top URLs, hosts, UAs from this window
-	type TopEntry struct{ Value string `json:"value"`; Count int `json:"count"` }
-	topURLs := []TopEntry{}
-	uRows, _ := database.DB.Query(`SELECT http_path, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_path!='' GROUP BY http_path ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
+	uRows, _ := tx.Query(`SELECT http_path, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_path!='' GROUP BY http_path ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
 	if uRows != nil { defer uRows.Close(); for uRows.Next() { var e TopEntry; uRows.Scan(&e.Value, &e.Count); topURLs = append(topURLs, e) } }
 
-	topHosts := []TopEntry{}
-	hRows, _ := database.DB.Query(`SELECT http_host, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_host!='' GROUP BY http_host ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
+	hRows, _ := tx.Query(`SELECT http_host, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_host!='' GROUP BY http_host ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
 	if hRows != nil { defer hRows.Close(); for hRows.Next() { var e TopEntry; hRows.Scan(&e.Value, &e.Count); topHosts = append(topHosts, e) } }
 
-	topUAs := []TopEntry{}
-	uaRows, _ := database.DB.Query(`SELECT http_user_agent, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_user_agent!='' GROUP BY http_user_agent ORDER BY COUNT(*) DESC LIMIT 8`, tid, since)
+	uaRows, _ := tx.Query(`SELECT http_user_agent, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_user_agent!='' GROUP BY http_user_agent ORDER BY COUNT(*) DESC LIMIT 8`, tid, since)
 	if uaRows != nil { defer uaRows.Close(); for uaRows.Next() { var e TopEntry; uaRows.Scan(&e.Value, &e.Count); topUAs = append(topUAs, e) } }
+	return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()}); return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"sessions":   sessions,
@@ -297,7 +311,12 @@ func GetDPIDNSInspection(c *gin.Context) {
 		RawContext  []byte `json:"raw_context,omitempty"`
 	}
 
-	rows, _ := database.DB.Query(`
+	type DNSDest struct{ Dest string `json:"dest"`; Count int `json:"count"` }
+	findings := []DNSFinding{}
+	topDests := []DNSDest{}
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, _ := tx.Query(`
 		SELECT df.id, df.agent_id, COALESCE(a.hostname,''), df.finding_type,
 		       df.severity, df.score, df.indicator, df.description,
 		       to_char(df.detected_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"'), df.raw_context
@@ -306,7 +325,6 @@ func GetDPIDNSInspection(c *gin.Context) {
 		  AND df.finding_type IN ('dga','dns_tunnel','dns_tcp_tunnel','dns_flood','nxdomain_storm','dns_anomaly','icmp_tunnel')
 		ORDER BY df.detected_at DESC LIMIT 100`, tid, since)
 
-	findings := []DNSFinding{}
 	if rows != nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -316,16 +334,15 @@ func GetDPIDNSInspection(c *gin.Context) {
 			findings = append(findings, f)
 		}
 	}
-	if findings == nil { findings = []DNSFinding{} }
 
 	// Top DNS destinations
-	type DNSDest struct{ Dest string `json:"dest"`; Count int `json:"count"` }
-	topDests := []DNSDest{}
-	dRows, _ := database.DB.Query(`
+	dRows, _ := tx.Query(`
 		SELECT remote_address, COUNT(*) FROM network_connect_events
 		WHERE tenant_id=$1 AND created_at>=$2 AND remote_address LIKE '%:53'
 		GROUP BY remote_address ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
 	if dRows != nil { defer dRows.Close(); for dRows.Next() { var d DNSDest; dRows.Scan(&d.Dest, &d.Count); topDests = append(topDests, d) } }
+	return nil
+	})
 
 	var dgaCount, tunnelCount int
 	for _, f := range findings {
@@ -365,7 +382,30 @@ func GetDPITLSInspection(c *gin.Context) {
 
 	weakVersions := map[string]bool{"SSLv2": true, "SSLv3": true, "TLSv1": true, "TLSv1.0": true, "TLSv1.1": true}
 
-	rows, _ := database.DB.Query(`
+	type TLSFinding struct {
+		ID         int    `json:"id"`
+		Indicator  string `json:"indicator"`
+		Severity   string `json:"severity"`
+		Score      int    `json:"score"`
+		Desc       string `json:"description"`
+		DetectedAt string `json:"detected_at"`
+	}
+	type JA3Entry struct {
+		Fingerprint string `json:"fingerprint"`
+		Label       string `json:"label"`
+		Severity    string `json:"severity"`
+	}
+	type VersionCount struct{ Version string `json:"version"`; Count int `json:"count"` }
+	type CipherCount struct{ Cipher string `json:"cipher"`; Count int `json:"count"` }
+
+	sessions := []TLSSession{}
+	findings := []TLSFinding{}
+	ja3s := []JA3Entry{}
+	versions := []VersionCount{}
+	ciphers := []CipherCount{}
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, _ := tx.Query(`
 		SELECT nce.agent_id, COALESCE(a.hostname,''), nce.remote_address,
 		       nce.sni, nce.tls_version, nce.tls_cipher,
 		       COALESCE(nce.dpi_proto,'tls'), COUNT(*),
@@ -376,7 +416,6 @@ func GetDPITLSInspection(c *gin.Context) {
 		GROUP BY nce.agent_id, a.hostname, nce.remote_address, nce.sni, nce.tls_version, nce.tls_cipher, nce.dpi_proto
 		ORDER BY COUNT(*) DESC LIMIT $3`, tid, since, limit)
 
-	sessions := []TLSSession{}
 	if rows != nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -387,48 +426,28 @@ func GetDPITLSInspection(c *gin.Context) {
 			sessions = append(sessions, s)
 		}
 	}
-	if sessions == nil { sessions = []TLSSession{} }
 
 	// TLS anomaly findings
-	type TLSFinding struct {
-		ID         int    `json:"id"`
-		Indicator  string `json:"indicator"`
-		Severity   string `json:"severity"`
-		Score      int    `json:"score"`
-		Desc       string `json:"description"`
-		DetectedAt string `json:"detected_at"`
-	}
-	findings := []TLSFinding{}
-	fr, _ := database.DB.Query(`
+	fr, _ := tx.Query(`
 		SELECT id, indicator, severity, score, description,
 		       to_char(detected_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 		FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 AND finding_type='tls_anomaly'
 		ORDER BY detected_at DESC LIMIT 50`, tid, since)
 	if fr != nil { defer fr.Close(); for fr.Next() { var f TLSFinding; fr.Scan(&f.ID, &f.Indicator, &f.Severity, &f.Score, &f.Desc, &f.DetectedAt); findings = append(findings, f) } }
-	if findings == nil { findings = []TLSFinding{} }
 
 	// JA3 fingerprints
-	type JA3Entry struct {
-		Fingerprint string `json:"fingerprint"`
-		Label       string `json:"label"`
-		Severity    string `json:"severity"`
-	}
-	ja3s := []JA3Entry{}
-	jr, _ := database.DB.Query(`SELECT hash, threat_name, severity FROM ja3_fingerprints WHERE tenant_id=$1 OR tenant_id IS NULL ORDER BY severity DESC LIMIT 20`, tid)
+	jr, _ := tx.Query(`SELECT hash, threat_name, severity FROM ja3_fingerprints WHERE tenant_id=$1 OR tenant_id IS NULL ORDER BY severity DESC LIMIT 20`, tid)
 	if jr != nil { defer jr.Close(); for jr.Next() { var j JA3Entry; jr.Scan(&j.Fingerprint, &j.Label, &j.Severity); ja3s = append(ja3s, j) } }
-	if ja3s == nil { ja3s = []JA3Entry{} }
 
 	// Version breakdown
-	type VersionCount struct{ Version string `json:"version"`; Count int `json:"count"` }
-	versions := []VersionCount{}
-	vr, _ := database.DB.Query(`SELECT tls_version, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND tls_version!='' GROUP BY tls_version ORDER BY COUNT(*) DESC`, tid, since)
+	vr, _ := tx.Query(`SELECT tls_version, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND tls_version!='' GROUP BY tls_version ORDER BY COUNT(*) DESC`, tid, since)
 	if vr != nil { defer vr.Close(); for vr.Next() { var v VersionCount; vr.Scan(&v.Version, &v.Count); versions = append(versions, v) } }
 
 	// Cipher breakdown
-	type CipherCount struct{ Cipher string `json:"cipher"`; Count int `json:"count"` }
-	ciphers := []CipherCount{}
-	cr, _ := database.DB.Query(`SELECT tls_cipher, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND tls_cipher!='' GROUP BY tls_cipher ORDER BY COUNT(*) DESC LIMIT 15`, tid, since)
+	cr, _ := tx.Query(`SELECT tls_cipher, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND tls_cipher!='' GROUP BY tls_cipher ORDER BY COUNT(*) DESC LIMIT 15`, tid, since)
 	if cr != nil { defer cr.Close(); for cr.Next() { var cv CipherCount; cr.Scan(&cv.Cipher, &cv.Count); ciphers = append(ciphers, cv) } }
+	return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"sessions":        sessions,
@@ -462,7 +481,9 @@ func GetDPIFiles(c *gin.Context) {
 		DetectedAt  string `json:"detected_at"`
 	}
 
-	rows, _ := database.DB.Query(`
+	files := []FileEntry{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, _ := tx.Query(`
 		SELECT df.id, df.agent_id, COALESCE(a.hostname,''), df.finding_type,
 		       df.severity, df.score, df.indicator, df.description,
 		       df.raw_context, df.alert_fired,
@@ -472,7 +493,6 @@ func GetDPIFiles(c *gin.Context) {
 		  AND df.finding_type IN ('yara_match','hash_match','malware','file_download','file_upload','pe_anomaly','macro_detection','file_extraction','high_entropy')
 		ORDER BY df.severity DESC, df.detected_at DESC LIMIT 200`, tid, since)
 
-	files := []FileEntry{}
 	if rows != nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -482,7 +502,8 @@ func GetDPIFiles(c *gin.Context) {
 			files = append(files, f)
 		}
 	}
-	if files == nil { files = []FileEntry{} }
+	return nil
+	})
 
 	var yaraMatches, hashHits, highEntropy int
 	for _, f := range files {
@@ -521,7 +542,9 @@ func GetDPIDLP(c *gin.Context) {
 		DetectedAt  string `json:"detected_at"`
 	}
 
-	rows, _ := database.DB.Query(`
+	findings := []DLPFinding{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, _ := tx.Query(`
 		SELECT df.id, df.agent_id, COALESCE(a.hostname,''), df.finding_type,
 		       df.severity, df.score, df.indicator, df.description,
 		       df.raw_context, to_char(df.detected_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"')
@@ -530,7 +553,6 @@ func GetDPIDLP(c *gin.Context) {
 		  AND (df.finding_type LIKE 'dlp_%' OR df.finding_type IN ('secret_detected','api_key','credit_card','pii','sql_injection','xss','webshell','http_pattern'))
 		ORDER BY df.severity DESC, df.detected_at DESC LIMIT 200`, tid, since)
 
-	findings := []DLPFinding{}
 	if rows != nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -540,7 +562,8 @@ func GetDPIDLP(c *gin.Context) {
 			findings = append(findings, f)
 		}
 	}
-	if findings == nil { findings = []DLPFinding{} }
+	return nil
+	})
 
 	// Category breakdown
 	catMap := map[string]int{}
@@ -561,33 +584,38 @@ func GetDPIAnalytics(c *gin.Context) {
 	since := time.Now().Add(-time.Duration(hours) * time.Hour)
 
 	type TopEntry struct{ Value string `json:"value"`; Count int `json:"count"` }
-
-	fetchTop := func(q string, args ...any) []TopEntry {
-		rows, err := database.DB.Query(q, args...)
-		if err != nil { return nil }
-		defer rows.Close()
-		out := []TopEntry{}
-		for rows.Next() { var e TopEntry; rows.Scan(&e.Value, &e.Count); out = append(out, e) }
-		return out
-	}
-
-	topURLs      := fetchTop(`SELECT http_path, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_path!='' GROUP BY http_path ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
-	topDomains   := fetchTop(`SELECT http_host, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_host!='' GROUP BY http_host ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
-	topUAs       := fetchTop(`SELECT http_user_agent, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_user_agent!='' GROUP BY http_user_agent ORDER BY COUNT(*) DESC LIMIT 8`, tid, since)
-	topCiphers   := fetchTop(`SELECT tls_cipher, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND tls_cipher!='' GROUP BY tls_cipher ORDER BY COUNT(*) DESC LIMIT 8`, tid, since)
-	topSNIs      := fetchTop(`SELECT sni, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND sni!='' GROUP BY sni ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
-	topProtos    := fetchTop(`SELECT COALESCE(NULLIF(dpi_proto,''),'unknown'), COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 GROUP BY dpi_proto ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
-	topFindings  := fetchTop(`SELECT finding_type, COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 GROUP BY finding_type ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
-	topHighEntropy := fetchTop(`SELECT remote_address, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND entropy_score>70 GROUP BY remote_address ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
-
-	// Hourly finding trend
 	type HourBucket struct{ Hour string `json:"hour"`; Count int `json:"count"` }
+
+	var topURLs, topDomains, topUAs, topCiphers, topSNIs, topProtos, topFindings, topHighEntropy []TopEntry
 	trend := []HourBucket{}
-	tr, _ := database.DB.Query(`
-		SELECT to_char(date_trunc('hour', detected_at), 'HH24:MI'), COUNT(*)
-		FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2
-		GROUP BY date_trunc('hour', detected_at) ORDER BY date_trunc('hour', detected_at)`, tid, since)
-	if tr != nil { defer tr.Close(); for tr.Next() { var b HourBucket; tr.Scan(&b.Hour, &b.Count); trend = append(trend, b) } }
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		fetchTop := func(q string, args ...any) []TopEntry {
+			rows, err := tx.Query(q, args...)
+			if err != nil { return nil }
+			defer rows.Close()
+			out := []TopEntry{}
+			for rows.Next() { var e TopEntry; rows.Scan(&e.Value, &e.Count); out = append(out, e) }
+			return out
+		}
+
+		topURLs = fetchTop(`SELECT http_path, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_path!='' GROUP BY http_path ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
+		topDomains = fetchTop(`SELECT http_host, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_host!='' GROUP BY http_host ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
+		topUAs = fetchTop(`SELECT http_user_agent, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND http_user_agent!='' GROUP BY http_user_agent ORDER BY COUNT(*) DESC LIMIT 8`, tid, since)
+		topCiphers = fetchTop(`SELECT tls_cipher, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND tls_cipher!='' GROUP BY tls_cipher ORDER BY COUNT(*) DESC LIMIT 8`, tid, since)
+		topSNIs = fetchTop(`SELECT sni, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND sni!='' GROUP BY sni ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
+		topProtos = fetchTop(`SELECT COALESCE(NULLIF(dpi_proto,''),'unknown'), COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 GROUP BY dpi_proto ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
+		topFindings = fetchTop(`SELECT finding_type, COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2 GROUP BY finding_type ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
+		topHighEntropy = fetchTop(`SELECT remote_address, COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND entropy_score>70 GROUP BY remote_address ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
+
+		// Hourly finding trend
+		tr, _ := tx.Query(`
+			SELECT to_char(date_trunc('hour', detected_at), 'HH24:MI'), COUNT(*)
+			FROM dpi_findings WHERE tenant_id=$1 AND detected_at>=$2
+			GROUP BY date_trunc('hour', detected_at) ORDER BY date_trunc('hour', detected_at)`, tid, since)
+		if tr != nil { defer tr.Close(); for tr.Next() { var b HourBucket; tr.Scan(&b.Hour, &b.Count); trend = append(trend, b) } }
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"top_urls":          topURLs,
@@ -622,26 +650,29 @@ func PostDPIAIInspect(c *gin.Context) {
 		MaxScore int  `json:"max_score"`
 	}
 	anomalies := []AnomalySummary{}
-	rows, _ := database.DB.Query(`
-		SELECT finding_type, COUNT(*), MAX(score) FROM dpi_findings
-		WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '24 hours'
-		GROUP BY finding_type ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() { var a AnomalySummary; rows.Scan(&a.Type, &a.Count, &a.MaxScore); anomalies = append(anomalies, a) }
-	}
-
-	// Specific finding detail if requested
 	findingDetail := ""
-	if body.FindingID > 0 {
-		var indicator, desc, ftype string
-		rawCtx := []byte{}
-		database.DB.QueryRow(`SELECT indicator, description, finding_type, raw_context FROM dpi_findings WHERE id=$1 AND tenant_id=$2`, body.FindingID, tid).
-			Scan(&indicator, &desc, &ftype, &rawCtx)
-		if indicator != "" {
-			findingDetail = fmt.Sprintf("Specific finding: type=%s indicator=%s description=%s context=%s", ftype, indicator, desc, string(rawCtx))
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT finding_type, COUNT(*), MAX(score) FROM dpi_findings
+			WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '24 hours'
+			GROUP BY finding_type ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() { var a AnomalySummary; rows.Scan(&a.Type, &a.Count, &a.MaxScore); anomalies = append(anomalies, a) }
 		}
-	}
+
+		// Specific finding detail if requested
+		if body.FindingID > 0 {
+			var indicator, desc, ftype string
+			rawCtx := []byte{}
+			tx.QueryRow(`SELECT indicator, description, finding_type, raw_context FROM dpi_findings WHERE id=$1 AND tenant_id=$2`, body.FindingID, tid).
+				Scan(&indicator, &desc, &ftype, &rawCtx)
+			if indicator != "" {
+				findingDetail = fmt.Sprintf("Specific finding: type=%s indicator=%s description=%s context=%s", ftype, indicator, desc, string(rawCtx))
+			}
+		}
+		return nil
+	})
 
 	summary, _ := json.Marshal(anomalies)
 
@@ -733,12 +764,15 @@ func PostDPIResponseAction(c *gin.Context) {
 		}
 		// Real columns are hash/threat_name/source (not fingerprint/label,
 		// which don't exist on this table).
-		if _, err := database.DB.Exec(
-			`INSERT INTO ja3_fingerprints (tenant_id,hash,threat_name,severity,source,description)
-			 VALUES ($1,$2,'DPI-blocked','critical','dpi-response',$3)
-			 ON CONFLICT (hash, COALESCE(tenant_id, 0)) DO UPDATE SET enabled=true`,
-			tid, body.JA3, "Blocked via DPI response: "+body.Reason,
-		); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(
+				`INSERT INTO ja3_fingerprints (tenant_id,hash,threat_name,severity,source,description)
+				 VALUES ($1,$2,'DPI-blocked','critical','dpi-response',$3)
+				 ON CONFLICT (hash, COALESCE(tenant_id, 0)) DO UPDATE SET enabled=true`,
+				tid, body.JA3, "Blocked via DPI response: "+body.Reason,
+			)
+			return err
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to block ja3: " + err.Error()}); return
 		}
 		result = fmt.Sprintf("JA3 %s blocked", body.JA3[:16]+"...")
@@ -755,11 +789,14 @@ func PostDPIResponseAction(c *gin.Context) {
 		}
 		// Same real firewall_rules table Incidents'/NBA's block_ip actions
 		// use — an actually-enforced rule, not just a canned string.
-		if _, err := database.DB.Exec(
-			`INSERT INTO firewall_rules (tenant_id,name,direction,action,source_ip,enabled)
-			 VALUES ($1,$2,'inbound','block',$3,true) ON CONFLICT DO NOTHING`,
-			tid, "DPI block: "+body.IP, body.IP,
-		); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(
+				`INSERT INTO firewall_rules (tenant_id,name,direction,action,source_ip,enabled)
+				 VALUES ($1,$2,'inbound','block',$3,true) ON CONFLICT DO NOTHING`,
+				tid, "DPI block: "+body.IP, body.IP,
+			)
+			return err
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create firewall rule: " + err.Error()}); return
 		}
 		result = fmt.Sprintf("Firewall rule created blocking %s", body.IP)
@@ -768,17 +805,22 @@ func PostDPIResponseAction(c *gin.Context) {
 		if body.AgentID != 0 {
 			agentIDArg = body.AgentID
 		}
-		if _, err := database.DB.Exec(
-			`INSERT INTO alerts (tenant_id,agent_id,rule_name,log_message,severity,status) VALUES ($1,$2,'DPI Response Action',$3,'high','open')`,
-			tid, agentIDArg, fmt.Sprintf("DPI Alert: %s — %s", body.Action, body.Reason),
-		); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(
+				`INSERT INTO alerts (tenant_id,agent_id,rule_name,log_message,severity,status) VALUES ($1,$2,'DPI Response Action',$3,'high','open')`,
+				tid, agentIDArg, fmt.Sprintf("DPI Alert: %s — %s", body.Action, body.Reason),
+			)
+			return err
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create alert: " + err.Error()}); return
 		}
 		result = "Alert created"
 	case "create_incident":
 		var incID int
-		if err := database.DB.QueryRow(`INSERT INTO incidents (tenant_id,title,description,severity,status) VALUES ($1,$2,$3,'high','open') RETURNING id`,
-			tid, "DPI Incident: "+body.Reason, fmt.Sprintf("Deep packet inspection triggered incident. IP: %s Domain: %s URL: %s", body.IP, body.Domain, body.URL)).Scan(&incID); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`INSERT INTO incidents (tenant_id,title,description,severity,status) VALUES ($1,$2,$3,'high','open') RETURNING id`,
+				tid, "DPI Incident: "+body.Reason, fmt.Sprintf("Deep packet inspection triggered incident. IP: %s Domain: %s URL: %s", body.IP, body.Domain, body.URL)).Scan(&incID)
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create incident: " + err.Error()}); return
 		}
 		result = fmt.Sprintf("Incident #%d created", incID)
@@ -810,22 +852,26 @@ func GetDPIPerformance(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var lastMin, last5Min, last1H int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '1 minute'`, tid).Scan(&lastMin)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '5 minutes'`, tid).Scan(&last5Min)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '1 hour'`, tid).Scan(&last1H)
-
 	var findingsLastMin, findingsLastH int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '1 minute'`, tid).Scan(&findingsLastMin)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '1 hour'`, tid).Scan(&findingsLastH)
-
-	// Hourly connection trend (last 12 hours)
 	type Bucket struct{ Hour string `json:"hour"`; Count int `json:"count"` }
 	trend := []Bucket{}
-	tr, _ := database.DB.Query(`
-		SELECT to_char(date_trunc('hour', created_at), 'HH24:MI'), COUNT(*)
-		FROM network_connect_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '12 hours'
-		GROUP BY date_trunc('hour', created_at) ORDER BY date_trunc('hour', created_at)`, tid)
-	if tr != nil { defer tr.Close(); for tr.Next() { var b Bucket; tr.Scan(&b.Hour, &b.Count); trend = append(trend, b) } }
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '1 minute'`, tid).Scan(&lastMin)
+		tx.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '5 minutes'`, tid).Scan(&last5Min)
+		tx.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '1 hour'`, tid).Scan(&last1H)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '1 minute'`, tid).Scan(&findingsLastMin)
+		tx.QueryRow(`SELECT COUNT(*) FROM dpi_findings WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '1 hour'`, tid).Scan(&findingsLastH)
+
+		// Hourly connection trend (last 12 hours)
+		tr, _ := tx.Query(`
+			SELECT to_char(date_trunc('hour', created_at), 'HH24:MI'), COUNT(*)
+			FROM network_connect_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '12 hours'
+			GROUP BY date_trunc('hour', created_at) ORDER BY date_trunc('hour', created_at)`, tid)
+		if tr != nil { defer tr.Close(); for tr.Next() { var b Bucket; tr.Scan(&b.Hour, &b.Count); trend = append(trend, b) } }
+		return nil
+	})
 
 	pps := lastMin // connections per last minute ≈ PPS proxy
 	if pps < 0 { pps = 0 }
@@ -866,7 +912,9 @@ func GetDPIProtocolAnomalies(c *gin.Context) {
 		DetectedAt  string `json:"detected_at"`
 	}
 
-	rows, _ := database.DB.Query(`
+	findings := []PAFinding{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, _ := tx.Query(`
 		SELECT df.id, df.agent_id, COALESCE(a.hostname,''), df.finding_type,
 		       df.severity, df.score, df.indicator, df.description, df.raw_context,
 		       to_char(df.detected_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"')
@@ -877,7 +925,6 @@ func GetDPIProtocolAnomalies(c *gin.Context) {
 		      'malformed_packet','doh_detected','http_smuggling','tls_anomaly')
 		ORDER BY df.severity DESC, df.detected_at DESC LIMIT 200`, tid, since)
 
-	findings := []PAFinding{}
 	if rows != nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -887,7 +934,8 @@ func GetDPIProtocolAnomalies(c *gin.Context) {
 			findings = append(findings, f)
 		}
 	}
-	if findings == nil { findings = []PAFinding{} }
+	return nil
+	})
 
 	// Type breakdown
 	typeMap := map[string]int{}
@@ -926,8 +974,9 @@ func GetDPISearch(c *gin.Context) {
 	results := []SearchResult{}
 	pat := "%" + q + "%"
 
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
 	// dpi_findings
-	fr, _ := database.DB.Query(`
+	fr, _ := tx.Query(`
 		SELECT 'dpi_finding', df.id, df.agent_id, COALESCE(a.hostname,''),
 		       df.finding_type, df.indicator, df.description,
 		       to_char(df.detected_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"'), df.score
@@ -944,7 +993,7 @@ func GetDPISearch(c *gin.Context) {
 	}
 
 	// network_connect_events (HTTP fields)
-	nr, _ := database.DB.Query(`
+	nr, _ := tx.Query(`
 		SELECT 'network_event', 0, nce.agent_id, COALESCE(a.hostname,''),
 		       COALESCE(nce.dpi_proto,'connection'),
 		       COALESCE(NULLIF(nce.http_host,''), COALESCE(NULLIF(nce.sni,''), nce.remote_address)),
@@ -962,7 +1011,7 @@ func GetDPISearch(c *gin.Context) {
 			results = append(results, r)
 		}
 	}
-
-	if results == nil { results = []SearchResult{} }
+	return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"results": results, "total": len(results), "query": q})
 }

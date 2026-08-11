@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -142,23 +144,6 @@ func GetDFIRDashboard(c *gin.Context) {
 		CustodyPending int `json:"custody_pending"`
 	}
 	var s Stats
-	database.DB.QueryRow(`
-		SELECT
-			COUNT(*),
-			COUNT(*) FILTER (WHERE status='open'),
-			COUNT(*) FILTER (WHERE status='in_progress'),
-			COUNT(*) FILTER (WHERE status IN ('closed','resolved')),
-			COUNT(*) FILTER (WHERE priority IN ('critical','high'))
-		FROM dfir_investigations WHERE tenant_id=$1`, tid).
-		Scan(&s.Total, &s.Open, &s.InProgress, &s.Closed, &s.HighPriority)
-
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dfir_evidence WHERE tenant_id=$1`, tid).Scan(&s.EvidenceItems)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dfir_evidence WHERE tenant_id=$1 AND type='memory_dump'`, tid).Scan(&s.MemoryDumps)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dfir_evidence WHERE tenant_id=$1 AND type='disk_image'`, tid).Scan(&s.DiskImages)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dfir_investigations WHERE tenant_id=$1 AND status IN ('open','in_progress')`, tid).Scan(&s.OpenCases)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dfir_custody WHERE tenant_id=$1 AND hash_verified=true`, tid).Scan(&s.CustodyOK)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dfir_custody WHERE tenant_id=$1 AND hash_verified=false`, tid).Scan(&s.CustodyPending)
-
 	type RecentInv struct {
 		ID       int    `json:"id"`
 		Title    string `json:"title"`
@@ -168,19 +153,40 @@ func GetDFIRDashboard(c *gin.Context) {
 		Created  string `json:"created_at"`
 	}
 	recent := []RecentInv{}
-	rows, _ := database.DB.Query(`
-		SELECT id, title, priority, status, analyst, created_at
-		FROM dfir_investigations WHERE tenant_id=$1
-		ORDER BY created_at DESC LIMIT 10`, tid)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r RecentInv
-			if rows.Scan(&r.ID, &r.Title, &r.Priority, &r.Status, &r.Analyst, &r.Created) == nil {
-				recent = append(recent, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			SELECT
+				COUNT(*),
+				COUNT(*) FILTER (WHERE status='open'),
+				COUNT(*) FILTER (WHERE status='in_progress'),
+				COUNT(*) FILTER (WHERE status IN ('closed','resolved')),
+				COUNT(*) FILTER (WHERE priority IN ('critical','high'))
+			FROM dfir_investigations WHERE tenant_id=$1`, tid).
+			Scan(&s.Total, &s.Open, &s.InProgress, &s.Closed, &s.HighPriority)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM dfir_evidence WHERE tenant_id=$1`, tid).Scan(&s.EvidenceItems)
+		tx.QueryRow(`SELECT COUNT(*) FROM dfir_evidence WHERE tenant_id=$1 AND type='memory_dump'`, tid).Scan(&s.MemoryDumps)
+		tx.QueryRow(`SELECT COUNT(*) FROM dfir_evidence WHERE tenant_id=$1 AND type='disk_image'`, tid).Scan(&s.DiskImages)
+		tx.QueryRow(`SELECT COUNT(*) FROM dfir_investigations WHERE tenant_id=$1 AND status IN ('open','in_progress')`, tid).Scan(&s.OpenCases)
+		tx.QueryRow(`SELECT COUNT(*) FROM dfir_custody WHERE tenant_id=$1 AND hash_verified=true`, tid).Scan(&s.CustodyOK)
+		tx.QueryRow(`SELECT COUNT(*) FROM dfir_custody WHERE tenant_id=$1 AND hash_verified=false`, tid).Scan(&s.CustodyPending)
+
+		rows, _ := tx.Query(`
+			SELECT id, title, priority, status, analyst, created_at
+			FROM dfir_investigations WHERE tenant_id=$1
+			ORDER BY created_at DESC LIMIT 10`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r RecentInv
+				if rows.Scan(&r.ID, &r.Title, &r.Priority, &r.Status, &r.Analyst, &r.Created) == nil {
+					recent = append(recent, r)
+				}
 			}
 		}
-	}
+		return nil
+	})
 
 	c.JSON(200, gin.H{"stats": s, "recent": recent})
 }
@@ -221,26 +227,26 @@ func GetDFIRInvestigations(c *gin.Context) {
 		UpdatedAt       string `json:"updated_at"`
 	}
 	result := []Inv{}
-	rows, _ := database.DB.Query(fmt.Sprintf(`
-		SELECT i.id, i.investigation_id, i.case_id, i.title, i.analyst, i.priority, i.status,
-		       i.tags, i.target_hosts, i.mitre_techniques, i.version, i.created_at, i.updated_at,
-		       COALESCE((SELECT COUNT(*) FROM dfir_evidence e WHERE e.investigation_id=i.id AND e.tenant_id=i.tenant_id),0)
-		FROM dfir_investigations i %s ORDER BY i.created_at DESC`, where), args...)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var inv Inv
-			if rows.Scan(&inv.ID, &inv.InvestigationID, &inv.CaseID, &inv.Title, &inv.Analyst,
-				&inv.Priority, &inv.Status, &inv.Tags, &inv.TargetHosts,
-				&inv.MitreTechniques, &inv.Version, &inv.CreatedAt, &inv.UpdatedAt,
-				&inv.EvidenceCount) == nil {
-				result = append(result, inv)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(fmt.Sprintf(`
+			SELECT i.id, i.investigation_id, i.case_id, i.title, i.analyst, i.priority, i.status,
+			       i.tags, i.target_hosts, i.mitre_techniques, i.version, i.created_at, i.updated_at,
+			       COALESCE((SELECT COUNT(*) FROM dfir_evidence e WHERE e.investigation_id=i.id AND e.tenant_id=i.tenant_id),0)
+			FROM dfir_investigations i %s ORDER BY i.created_at DESC`, where), args...)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var inv Inv
+				if rows.Scan(&inv.ID, &inv.InvestigationID, &inv.CaseID, &inv.Title, &inv.Analyst,
+					&inv.Priority, &inv.Status, &inv.Tags, &inv.TargetHosts,
+					&inv.MitreTechniques, &inv.Version, &inv.CreatedAt, &inv.UpdatedAt,
+					&inv.EvidenceCount) == nil {
+					result = append(result, inv)
+				}
 			}
 		}
-	}
-	if result == nil {
-		result = []Inv{}
-	}
+		return nil
+	})
 	c.JSON(200, result)
 }
 
@@ -272,13 +278,15 @@ func PostDFIRInvestigation(c *gin.Context) {
 		analyst = usernameFromContext(c)
 	}
 	var id int
-	err := database.DB.QueryRow(`
-		INSERT INTO dfir_investigations
-			(tenant_id, investigation_id, case_id, incident_id, title, analyst, priority,
-			 classification, tags, target_hosts, target_users, notes)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-		tid, invID, body.CaseID, body.IncidentID, body.Title, analyst, body.Priority,
-		body.Classification, body.Tags, body.TargetHosts, body.TargetUsers, body.Notes).Scan(&id)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO dfir_investigations
+				(tenant_id, investigation_id, case_id, incident_id, title, analyst, priority,
+				 classification, tags, target_hosts, target_users, notes)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+			tid, invID, body.CaseID, body.IncidentID, body.Title, analyst, body.Priority,
+			body.Classification, body.Tags, body.TargetHosts, body.TargetUsers, body.Notes).Scan(&id)
+	})
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
@@ -313,17 +321,19 @@ func GetDFIRInvestigation(c *gin.Context) {
 		CreatedAt        string `json:"created_at"`
 		UpdatedAt        string `json:"updated_at"`
 	}
-	err := database.DB.QueryRow(`
-		SELECT id, investigation_id, case_id, title, incident_id, analyst, priority, status,
-		       classification, tags, notes, target_hosts, target_users, mitre_techniques,
-		       root_cause, executive_summary, version, created_at, updated_at,
-		       COALESCE((SELECT COUNT(*) FROM dfir_evidence e WHERE e.investigation_id=$1 AND e.tenant_id=$2),0)
-		FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`, id, tid).
-		Scan(&inv.ID, &inv.InvestigationID, &inv.CaseID, &inv.Title, &inv.IncidentID,
-			&inv.Analyst, &inv.Priority, &inv.Status, &inv.Classification, &inv.Tags,
-			&inv.Notes, &inv.TargetHosts, &inv.TargetUsers, &inv.MitreTechniques,
-			&inv.RootCause, &inv.ExecutiveSummary, &inv.Version, &inv.CreatedAt, &inv.UpdatedAt,
-			&inv.EvidenceCount)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT id, investigation_id, case_id, title, incident_id, analyst, priority, status,
+			       classification, tags, notes, target_hosts, target_users, mitre_techniques,
+			       root_cause, executive_summary, version, created_at, updated_at,
+			       COALESCE((SELECT COUNT(*) FROM dfir_evidence e WHERE e.investigation_id=$1 AND e.tenant_id=$2),0)
+			FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`, id, tid).
+			Scan(&inv.ID, &inv.InvestigationID, &inv.CaseID, &inv.Title, &inv.IncidentID,
+				&inv.Analyst, &inv.Priority, &inv.Status, &inv.Classification, &inv.Tags,
+				&inv.Notes, &inv.TargetHosts, &inv.TargetUsers, &inv.MitreTechniques,
+				&inv.RootCause, &inv.ExecutiveSummary, &inv.Version, &inv.CreatedAt, &inv.UpdatedAt,
+				&inv.EvidenceCount)
+	})
 	if err != nil {
 		c.JSON(404, gin.H{"error": "not found"})
 		return
@@ -358,10 +368,13 @@ func PatchDFIRInvestigation(c *gin.Context) {
 		return
 	}
 	args = append(args, id, tid)
-	_, err := database.DB.Exec(
-		fmt.Sprintf("UPDATE dfir_investigations SET %s WHERE id=$%d AND tenant_id=$%d",
-			strings.Join(sets, ","), len(args)-1, len(args)),
-		args...)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			fmt.Sprintf("UPDATE dfir_investigations SET %s WHERE id=$%d AND tenant_id=$%d",
+				strings.Join(sets, ","), len(args)-1, len(args)),
+			args...)
+		return err
+	})
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
@@ -372,8 +385,11 @@ func PatchDFIRInvestigation(c *gin.Context) {
 func DeleteDFIRInvestigation(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	id, _ := strconv.Atoi(c.Param("id"))
-	database.DB.Exec(`UPDATE dfir_investigations SET status='closed', closed_at=NOW(), updated_at=NOW()
-		WHERE id=$1 AND tenant_id=$2`, id, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE dfir_investigations SET status='closed', closed_at=NOW(), updated_at=NOW()
+			WHERE id=$1 AND tenant_id=$2`, id, tid)
+		return err
+	})
 	c.JSON(200, gin.H{"ok": true})
 }
 
@@ -399,21 +415,22 @@ func PostDFIRCollect(c *gin.Context) {
 		body.Artifacts = []string{"processes", "connections", "event_logs"}
 	}
 
+	evidenceIDs := []int{}
+	evidenceCount := 0
+	var taskID int
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
 	// Find agent for target host
 	var agentID int
-	database.DB.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
+	tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
 		tid, body.TargetHost).Scan(&agentID)
 
 	// Create collection task
 	artifactList := strings.Join(body.Artifacts, ",")
-	var taskID int
-	database.DB.QueryRow(`
+	tx.QueryRow(`
 		INSERT INTO dfir_collection_tasks (tenant_id, investigation_id, target_host, collection_type, artifacts, status, requested_by, started_at)
 		VALUES ($1,$2,$3,'targeted',$4,'running',$5,NOW()) RETURNING id`,
 		tid, invID, body.TargetHost, artifactList, collector).Scan(&taskID)
-
-	evidenceIDs := []int{}
-	evidenceCount := 0
 
 	now := time.Now()
 	eid := fmt.Sprintf("EV-%d-%d", invID, now.UnixMilli()%100000)
@@ -428,7 +445,7 @@ func PostDFIRCollect(c *gin.Context) {
 			label = fmt.Sprintf("%s — %s", strings.Title(artifact), body.TargetHost)
 			description = fmt.Sprintf("Running processes collected from %s", body.TargetHost)
 			if agentID > 0 {
-				database.DB.QueryRow(`SELECT COUNT(*) FROM endpoint_processes WHERE agent_id=$1`, agentID).Scan(&rowCount)
+				tx.QueryRow(`SELECT COUNT(*) FROM endpoint_processes WHERE agent_id=$1`, agentID).Scan(&rowCount)
 			}
 
 		case "connections", "network":
@@ -436,7 +453,7 @@ func PostDFIRCollect(c *gin.Context) {
 			label = fmt.Sprintf("Network Connections — %s", body.TargetHost)
 			description = fmt.Sprintf("Active and recent network connections from %s", body.TargetHost)
 			if agentID > 0 {
-				database.DB.QueryRow(`SELECT COUNT(*) FROM endpoint_connections WHERE agent_id=$1`, agentID).Scan(&rowCount)
+				tx.QueryRow(`SELECT COUNT(*) FROM endpoint_connections WHERE agent_id=$1`, agentID).Scan(&rowCount)
 			}
 
 		case "event_logs", "logs":
@@ -444,7 +461,7 @@ func PostDFIRCollect(c *gin.Context) {
 			label = fmt.Sprintf("Event Logs — %s", body.TargetHost)
 			description = fmt.Sprintf("System and security event logs from %s", body.TargetHost)
 			if agentID > 0 {
-				database.DB.QueryRow(`SELECT COUNT(*) FROM endpoint_logs WHERE agent_id=$1`, agentID).Scan(&rowCount)
+				tx.QueryRow(`SELECT COUNT(*) FROM endpoint_logs WHERE agent_id=$1`, agentID).Scan(&rowCount)
 			}
 
 		case "file_hashes", "mft":
@@ -452,7 +469,7 @@ func PostDFIRCollect(c *gin.Context) {
 			label = fmt.Sprintf("File Inventory — %s", body.TargetHost)
 			description = fmt.Sprintf("File hash inventory from %s", body.TargetHost)
 			if agentID > 0 {
-				database.DB.QueryRow(`SELECT COUNT(*) FROM endpoint_file_hashes WHERE agent_id=$1`, agentID).Scan(&rowCount)
+				tx.QueryRow(`SELECT COUNT(*) FROM endpoint_file_hashes WHERE agent_id=$1`, agentID).Scan(&rowCount)
 			}
 
 		case "alerts":
@@ -460,7 +477,7 @@ func PostDFIRCollect(c *gin.Context) {
 			label = fmt.Sprintf("Security Alerts — %s", body.TargetHost)
 			description = fmt.Sprintf("Security alerts generated for %s", body.TargetHost)
 			if agentID > 0 {
-				database.DB.QueryRow(`SELECT COUNT(*) FROM alerts WHERE agent_id=$1`, agentID).Scan(&rowCount)
+				tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE agent_id=$1`, agentID).Scan(&rowCount)
 			}
 
 		case "packages":
@@ -468,7 +485,7 @@ func PostDFIRCollect(c *gin.Context) {
 			label = fmt.Sprintf("Installed Packages — %s", body.TargetHost)
 			description = fmt.Sprintf("Installed software inventory from %s", body.TargetHost)
 			if agentID > 0 {
-				database.DB.QueryRow(`SELECT COUNT(*) FROM endpoint_packages WHERE agent_id=$1`, agentID).Scan(&rowCount)
+				tx.QueryRow(`SELECT COUNT(*) FROM endpoint_packages WHERE agent_id=$1`, agentID).Scan(&rowCount)
 			}
 
 		case "users":
@@ -476,7 +493,7 @@ func PostDFIRCollect(c *gin.Context) {
 			label = fmt.Sprintf("User Accounts — %s", body.TargetHost)
 			description = fmt.Sprintf("Local user accounts from %s", body.TargetHost)
 			if agentID > 0 {
-				database.DB.QueryRow(`SELECT COUNT(*) FROM endpoint_users WHERE agent_id=$1`, agentID).Scan(&rowCount)
+				tx.QueryRow(`SELECT COUNT(*) FROM endpoint_users WHERE agent_id=$1`, agentID).Scan(&rowCount)
 			}
 
 		default:
@@ -486,7 +503,7 @@ func PostDFIRCollect(c *gin.Context) {
 		}
 
 		var evID int
-		database.DB.QueryRow(`
+		tx.QueryRow(`
 			INSERT INTO dfir_evidence
 				(tenant_id, investigation_id, evidence_id, type, label, description,
 				 source_host, collector, size_bytes, storage_location, status)
@@ -499,7 +516,7 @@ func PostDFIRCollect(c *gin.Context) {
 			evidenceIDs = append(evidenceIDs, evID)
 			evidenceCount++
 			// Chain of custody: initial collection
-			database.DB.Exec(`
+			tx.Exec(`
 				INSERT INTO dfir_custody (tenant_id, evidence_id, action, actor, location, notes, hash_verified)
 				VALUES ($1,$2,'collected',$3,$4,'Initial collection via remote agent','false')`,
 				tid, evID, collector, body.TargetHost)
@@ -507,17 +524,19 @@ func PostDFIRCollect(c *gin.Context) {
 	}
 
 	// Update collection task as completed
-	database.DB.Exec(`UPDATE dfir_collection_tasks SET status='completed', evidence_count=$1,
+	tx.Exec(`UPDATE dfir_collection_tasks SET status='completed', evidence_count=$1,
 		result_summary=$2, completed_at=NOW() WHERE id=$3`,
 		evidenceCount, fmt.Sprintf("Collected %d artifact sets from %s", evidenceCount, body.TargetHost), taskID)
 
 	// Update investigation with target host
-	database.DB.Exec(`UPDATE dfir_investigations
+	tx.Exec(`UPDATE dfir_investigations
 		SET target_hosts = CASE WHEN target_hosts='' THEN $1
 		    ELSE CASE WHEN target_hosts ILIKE '%'||$1||'%' THEN target_hosts
 		    ELSE target_hosts||','||$1 END END,
 		updated_at=NOW()
 		WHERE id=$2 AND tenant_id=$3`, body.TargetHost, invID, tid)
+	return nil
+	})
 
 	c.JSON(200, gin.H{
 		"task_id":        taskID,
@@ -544,22 +563,22 @@ func GetDFIRCollectionTasks(c *gin.Context) {
 		CompletedAt    string `json:"completed_at"`
 	}
 	tasks := []Task{}
-	rows, _ := database.DB.Query(`SELECT id, target_host, collection_type, artifacts, status, requested_by,
-		evidence_count, result_summary, created_at, COALESCE(completed_at::text,'')
-		FROM dfir_collection_tasks WHERE tenant_id=$1 AND investigation_id=$2 ORDER BY created_at DESC`, tid, invID)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var t Task
-			if rows.Scan(&t.ID, &t.TargetHost, &t.CollectionType, &t.Artifacts, &t.Status,
-				&t.RequestedBy, &t.EvidenceCount, &t.ResultSummary, &t.CreatedAt, &t.CompletedAt) == nil {
-				tasks = append(tasks, t)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, target_host, collection_type, artifacts, status, requested_by,
+			evidence_count, result_summary, created_at, COALESCE(completed_at::text,'')
+			FROM dfir_collection_tasks WHERE tenant_id=$1 AND investigation_id=$2 ORDER BY created_at DESC`, tid, invID)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var t Task
+				if rows.Scan(&t.ID, &t.TargetHost, &t.CollectionType, &t.Artifacts, &t.Status,
+					&t.RequestedBy, &t.EvidenceCount, &t.ResultSummary, &t.CreatedAt, &t.CompletedAt) == nil {
+					tasks = append(tasks, t)
+				}
 			}
 		}
-	}
-	if tasks == nil {
-		tasks = []Task{}
-	}
+		return nil
+	})
 	c.JSON(200, tasks)
 }
 
@@ -596,22 +615,22 @@ func GetDFIREvidence(c *gin.Context) {
 		CollectedAt     string `json:"collected_at"`
 	}
 	result := []EvItem{}
-	rows, _ := database.DB.Query(fmt.Sprintf(`SELECT id, evidence_id, investigation_id, type, label, description,
-		source_host, collector, sha256, size_bytes, status, collected_at
-		FROM dfir_evidence %s ORDER BY collected_at DESC LIMIT 200`, where), args...)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e EvItem
-			if rows.Scan(&e.ID, &e.EvidenceID, &e.InvestigationID, &e.Type, &e.Label, &e.Description,
-				&e.SourceHost, &e.Collector, &e.SHA256, &e.SizeBytes, &e.Status, &e.CollectedAt) == nil {
-				result = append(result, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(fmt.Sprintf(`SELECT id, evidence_id, investigation_id, type, label, description,
+			source_host, collector, sha256, size_bytes, status, collected_at
+			FROM dfir_evidence %s ORDER BY collected_at DESC LIMIT 200`, where), args...)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e EvItem
+				if rows.Scan(&e.ID, &e.EvidenceID, &e.InvestigationID, &e.Type, &e.Label, &e.Description,
+					&e.SourceHost, &e.Collector, &e.SHA256, &e.SizeBytes, &e.Status, &e.CollectedAt) == nil {
+					result = append(result, e)
+				}
 			}
 		}
-	}
-	if result == nil {
-		result = []EvItem{}
-	}
+		return nil
+	})
 	c.JSON(200, result)
 }
 
@@ -635,13 +654,15 @@ func GetDFIREvidenceItem(c *gin.Context) {
 		AnalysisResult  json.RawMessage `json:"analysis_result"`
 		CollectedAt     string          `json:"collected_at"`
 	}
-	err := database.DB.QueryRow(`SELECT id, evidence_id, investigation_id, type, label, description,
-		source_host, collector, sha256, md5, size_bytes, storage_location, status,
-		COALESCE(analysis_result::text,'null'), collected_at
-		FROM dfir_evidence WHERE id=$1 AND tenant_id=$2`, eid, tid).
-		Scan(&ev.ID, &ev.EvidenceID, &ev.InvestigationID, &ev.Type, &ev.Label, &ev.Description,
-			&ev.SourceHost, &ev.Collector, &ev.SHA256, &ev.MD5, &ev.SizeBytes, &ev.StorageLocation,
-			&ev.Status, &ev.AnalysisResult, &ev.CollectedAt)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT id, evidence_id, investigation_id, type, label, description,
+			source_host, collector, sha256, md5, size_bytes, storage_location, status,
+			COALESCE(analysis_result::text,'null'), collected_at
+			FROM dfir_evidence WHERE id=$1 AND tenant_id=$2`, eid, tid).
+			Scan(&ev.ID, &ev.EvidenceID, &ev.InvestigationID, &ev.Type, &ev.Label, &ev.Description,
+				&ev.SourceHost, &ev.Collector, &ev.SHA256, &ev.MD5, &ev.SizeBytes, &ev.StorageLocation,
+				&ev.Status, &ev.AnalysisResult, &ev.CollectedAt)
+	})
 	if err != nil {
 		c.JSON(404, gin.H{"error": "not found"})
 		return
@@ -662,20 +683,20 @@ func GetDFIRCustody(c *gin.Context) {
 		CreatedAt    string `json:"created_at"`
 	}
 	records := []CustodyRecord{}
-	rows, _ := database.DB.Query(`SELECT id, action, actor, location, notes, hash_verified, created_at
-		FROM dfir_custody WHERE tenant_id=$1 AND evidence_id=$2 ORDER BY created_at ASC`, tid, eid)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r CustodyRecord
-			if rows.Scan(&r.ID, &r.Action, &r.Actor, &r.Location, &r.Notes, &r.HashVerified, &r.CreatedAt) == nil {
-				records = append(records, r)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, action, actor, location, notes, hash_verified, created_at
+			FROM dfir_custody WHERE tenant_id=$1 AND evidence_id=$2 ORDER BY created_at ASC`, tid, eid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r CustodyRecord
+				if rows.Scan(&r.ID, &r.Action, &r.Actor, &r.Location, &r.Notes, &r.HashVerified, &r.CreatedAt) == nil {
+					records = append(records, r)
+				}
 			}
 		}
-	}
-	if records == nil {
-		records = []CustodyRecord{}
-	}
+		return nil
+	})
 	c.JSON(200, records)
 }
 
@@ -697,9 +718,11 @@ func PostDFIRCustody(c *gin.Context) {
 		body.Actor = usernameFromContext(c)
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO dfir_custody (tenant_id, evidence_id, action, actor, location, notes, hash_verified)
-		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-		tid, eid, body.Action, body.Actor, body.Location, body.Notes, body.HashVerified).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO dfir_custody (tenant_id, evidence_id, action, actor, location, notes, hash_verified)
+			VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+			tid, eid, body.Action, body.Actor, body.Location, body.Notes, body.HashVerified).Scan(&id)
+	})
 	c.JSON(201, gin.H{"id": id})
 }
 
@@ -712,10 +735,7 @@ func GetDFIRTimeline(c *gin.Context) {
 	limit := parseLimit(c, 200)
 	eventTypeFilter := c.Query("type")
 
-	// Get investigation target hosts
 	var targetHostsRaw string
-	database.DB.QueryRow(`SELECT target_hosts FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
-		invID, tid).Scan(&targetHostsRaw)
 
 	type TLEvent struct {
 		ID             int    `json:"id"`
@@ -732,95 +752,102 @@ func GetDFIRTimeline(c *gin.Context) {
 
 	events := []TLEvent{}
 
-	// Manual events stored in dfir_timeline_events
-	manualRows, _ := database.DB.Query(`
-		SELECT id, event_time, event_type, source, host, user_name, description, severity, mitre_technique, is_manual
-		FROM dfir_timeline_events WHERE tenant_id=$1 AND investigation_id=$2
-		ORDER BY event_time DESC LIMIT 100`, tid, invID)
-	if manualRows != nil {
-		defer manualRows.Close()
-		for manualRows.Next() {
-			var e TLEvent
-			if manualRows.Scan(&e.ID, &e.EventTime, &e.EventType, &e.Source, &e.Host, &e.UserName,
-				&e.Description, &e.Severity, &e.MitreTechnique, &e.IsManual) == nil {
-				if eventTypeFilter == "" || e.EventType == eventTypeFilter {
-					events = append(events, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Get investigation target hosts
+		tx.QueryRow(`SELECT target_hosts FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
+			invID, tid).Scan(&targetHostsRaw)
+
+		// Manual events stored in dfir_timeline_events
+		manualRows, _ := tx.Query(`
+			SELECT id, event_time, event_type, source, host, user_name, description, severity, mitre_technique, is_manual
+			FROM dfir_timeline_events WHERE tenant_id=$1 AND investigation_id=$2
+			ORDER BY event_time DESC LIMIT 100`, tid, invID)
+		if manualRows != nil {
+			defer manualRows.Close()
+			for manualRows.Next() {
+				var e TLEvent
+				if manualRows.Scan(&e.ID, &e.EventTime, &e.EventType, &e.Source, &e.Host, &e.UserName,
+					&e.Description, &e.Severity, &e.MitreTechnique, &e.IsManual) == nil {
+					if eventTypeFilter == "" || e.EventType == eventTypeFilter {
+						events = append(events, e)
+					}
 				}
 			}
 		}
-	}
 
-	// Pull from audit_events for target hosts (process execution events)
-	if (eventTypeFilter == "" || eventTypeFilter == "process" || eventTypeFilter == "command") && targetHostsRaw != "" {
-		hosts := strings.Split(targetHostsRaw, ",")
-		for i, h := range hosts {
-			hosts[i] = strings.TrimSpace(h)
-		}
-		inList := make([]string, 0, len(hosts))
-		args := []interface{}{tid}
-		for _, h := range hosts {
-			if h == "" {
-				continue
+		// Pull from audit_events for target hosts (process execution events)
+		if (eventTypeFilter == "" || eventTypeFilter == "process" || eventTypeFilter == "command") && targetHostsRaw != "" {
+			hosts := strings.Split(targetHostsRaw, ",")
+			for i, h := range hosts {
+				hosts[i] = strings.TrimSpace(h)
 			}
-			args = append(args, h)
-			inList = append(inList, fmt.Sprintf("ag.hostname ILIKE $%d", len(args)))
+			inList := make([]string, 0, len(hosts))
+			args := []interface{}{tid}
+			for _, h := range hosts {
+				if h == "" {
+					continue
+				}
+				args = append(args, h)
+				inList = append(inList, fmt.Sprintf("ag.hostname ILIKE $%d", len(args)))
+			}
+			if len(inList) > 0 {
+				auditRows, _ := tx.Query(fmt.Sprintf(`
+					SELECT ae.id, ae.created_at, 'command', 'audit', COALESCE(ag.hostname,''),
+					       ae.username, COALESCE(ae.cmdline,ae.exe,''), COALESCE(ae.threat_tag,'info')
+					FROM audit_events ae
+					JOIN agents ag ON ag.id = ae.agent_id AND ag.tenant_id = $1
+					WHERE %s
+					ORDER BY ae.created_at DESC LIMIT 100`, strings.Join(inList, " OR ")), args...)
+				if auditRows != nil {
+					defer auditRows.Close()
+					for auditRows.Next() {
+						var e TLEvent
+						e.Source = "audit"
+						if auditRows.Scan(&e.ID, &e.EventTime, &e.EventType, &e.Source, &e.Host,
+							&e.UserName, &e.Description, &e.Severity) == nil {
+							if eventTypeFilter == "" || e.EventType == eventTypeFilter {
+								events = append(events, e)
+							}
+						}
+					}
+				}
+			}
 		}
-		if len(inList) > 0 {
-			auditRows, _ := database.DB.Query(fmt.Sprintf(`
-				SELECT ae.id, ae.created_at, 'command', 'audit', COALESCE(ag.hostname,''),
-				       ae.username, COALESCE(ae.cmdline,ae.exe,''), COALESCE(ae.threat_tag,'info')
-				FROM audit_events ae
-				JOIN agents ag ON ag.id = ae.agent_id AND ag.tenant_id = $1
-				WHERE %s
-				ORDER BY ae.created_at DESC LIMIT 100`, strings.Join(inList, " OR ")), args...)
-			if auditRows != nil {
-				defer auditRows.Close()
-				for auditRows.Next() {
-					var e TLEvent
-					e.Source = "audit"
-					if auditRows.Scan(&e.ID, &e.EventTime, &e.EventType, &e.Source, &e.Host,
-						&e.UserName, &e.Description, &e.Severity) == nil {
-						if eventTypeFilter == "" || e.EventType == eventTypeFilter {
+
+		// Pull alerts for target hosts
+		if (eventTypeFilter == "" || eventTypeFilter == "alert") && targetHostsRaw != "" {
+			hosts := strings.Split(targetHostsRaw, ",")
+			inList := make([]string, 0)
+			args := []interface{}{tid}
+			for _, h := range hosts {
+				h = strings.TrimSpace(h)
+				if h == "" {
+					continue
+				}
+				args = append(args, h)
+				inList = append(inList, fmt.Sprintf("ag.hostname ILIKE $%d", len(args)))
+			}
+			if len(inList) > 0 {
+				alertRows, _ := tx.Query(fmt.Sprintf(`
+					SELECT a.id, a.created_at, 'alert', 'xcloak', COALESCE(ag.hostname,''),
+					       '', COALESCE(a.rule_name,''), COALESCE(a.severity,'medium'), COALESCE(a.mitre_technique,'')
+					FROM alerts a
+					JOIN agents ag ON ag.id = a.agent_id AND ag.tenant_id = $1
+					WHERE %s ORDER BY a.created_at DESC LIMIT 100`, strings.Join(inList, " OR ")), args...)
+				if alertRows != nil {
+					defer alertRows.Close()
+					for alertRows.Next() {
+						var e TLEvent
+						if alertRows.Scan(&e.ID, &e.EventTime, &e.EventType, &e.Source, &e.Host,
+							&e.UserName, &e.Description, &e.Severity, &e.MitreTechnique) == nil {
 							events = append(events, e)
 						}
 					}
 				}
 			}
 		}
-	}
-
-	// Pull alerts for target hosts
-	if (eventTypeFilter == "" || eventTypeFilter == "alert") && targetHostsRaw != "" {
-		hosts := strings.Split(targetHostsRaw, ",")
-		inList := make([]string, 0)
-		args := []interface{}{tid}
-		for _, h := range hosts {
-			h = strings.TrimSpace(h)
-			if h == "" {
-				continue
-			}
-			args = append(args, h)
-			inList = append(inList, fmt.Sprintf("ag.hostname ILIKE $%d", len(args)))
-		}
-		if len(inList) > 0 {
-			alertRows, _ := database.DB.Query(fmt.Sprintf(`
-				SELECT a.id, a.created_at, 'alert', 'xcloak', COALESCE(ag.hostname,''),
-				       '', COALESCE(a.rule_name,''), COALESCE(a.severity,'medium'), COALESCE(a.mitre_technique,'')
-				FROM alerts a
-				JOIN agents ag ON ag.id = a.agent_id AND ag.tenant_id = $1
-				WHERE %s ORDER BY a.created_at DESC LIMIT 100`, strings.Join(inList, " OR ")), args...)
-			if alertRows != nil {
-				defer alertRows.Close()
-				for alertRows.Next() {
-					var e TLEvent
-					if alertRows.Scan(&e.ID, &e.EventTime, &e.EventType, &e.Source, &e.Host,
-						&e.UserName, &e.Description, &e.Severity, &e.MitreTechnique) == nil {
-						events = append(events, e)
-					}
-				}
-			}
-		}
-	}
+		return nil
+	})
 
 	if events == nil {
 		events = []TLEvent{}
@@ -860,11 +887,13 @@ func PostDFIRTimelineEvent(c *gin.Context) {
 		body.Severity = "info"
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO dfir_timeline_events
-		(tenant_id, investigation_id, event_time, event_type, source, host, user_name, description, severity, mitre_technique, raw_data, is_manual)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true) RETURNING id`,
-		tid, invID, body.EventTime, body.EventType, body.Source, body.Host, body.UserName,
-		body.Description, body.Severity, body.MitreTechnique, body.RawData).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO dfir_timeline_events
+			(tenant_id, investigation_id, event_time, event_type, source, host, user_name, description, severity, mitre_technique, raw_data, is_manual)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true) RETURNING id`,
+			tid, invID, body.EventTime, body.EventType, body.Source, body.Host, body.UserName,
+			body.Description, body.Severity, body.MitreTechnique, body.RawData).Scan(&id)
+	})
 	c.JSON(201, gin.H{"id": id})
 }
 
@@ -875,8 +904,6 @@ func GetDFIRProcessTree(c *gin.Context) {
 	invID, _ := strconv.Atoi(c.Param("id"))
 
 	var targetHosts string
-	database.DB.QueryRow(`SELECT target_hosts FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
-		invID, tid).Scan(&targetHosts)
 
 	type ProcNode struct {
 		PID         int        `json:"pid"`
@@ -890,34 +917,40 @@ func GetDFIRProcessTree(c *gin.Context) {
 	}
 
 	procs := []ProcNode{}
-	if targetHosts != "" {
-		hosts := strings.Split(targetHosts, ",")
-		for _, host := range hosts {
-			host = strings.TrimSpace(host)
-			if host == "" {
-				continue
-			}
-			var agentID int
-			database.DB.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
-				tid, host).Scan(&agentID)
-			if agentID == 0 {
-				continue
-			}
-			rows, _ := database.DB.Query(`SELECT pid, ppid, process_name, COALESCE(cmdline,''),
-				COALESCE(username,''), COALESCE(exe_path,'') FROM endpoint_processes
-				WHERE agent_id=$1 ORDER BY pid ASC LIMIT 200`, agentID)
-			if rows != nil {
-				defer rows.Close()
-				for rows.Next() {
-					var p ProcNode
-					p.Host = host
-					if rows.Scan(&p.PID, &p.PPID, &p.ProcessName, &p.Cmdline, &p.Username, &p.ExePath) == nil {
-						procs = append(procs, p)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT target_hosts FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
+			invID, tid).Scan(&targetHosts)
+
+		if targetHosts != "" {
+			hosts := strings.Split(targetHosts, ",")
+			for _, host := range hosts {
+				host = strings.TrimSpace(host)
+				if host == "" {
+					continue
+				}
+				var agentID int
+				tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
+					tid, host).Scan(&agentID)
+				if agentID == 0 {
+					continue
+				}
+				rows, _ := tx.Query(`SELECT pid, ppid, process_name, COALESCE(cmdline,''),
+					COALESCE(username,''), COALESCE(exe_path,'') FROM endpoint_processes
+					WHERE agent_id=$1 ORDER BY pid ASC LIMIT 200`, agentID)
+				if rows != nil {
+					defer rows.Close()
+					for rows.Next() {
+						var p ProcNode
+						p.Host = host
+						if rows.Scan(&p.PID, &p.PPID, &p.ProcessName, &p.Cmdline, &p.Username, &p.ExePath) == nil {
+							procs = append(procs, p)
+						}
 					}
 				}
 			}
 		}
-	}
+		return nil
+	})
 
 	// Build tree
 	pidMap := map[int]*ProcNode{}
@@ -946,31 +979,35 @@ func PostDFIRMemoryAnalyze(c *gin.Context) {
 	invID, _ := strconv.Atoi(c.Param("id"))
 
 	var targetHosts string
-	database.DB.QueryRow(`SELECT target_hosts FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
-		invID, tid).Scan(&targetHosts)
 
 	// Build process list context for AI analysis
 	var procSummary strings.Builder
-	if targetHosts != "" {
-		host := strings.SplitN(targetHosts, ",", 2)[0]
-		var agentID int
-		database.DB.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
-			tid, strings.TrimSpace(host)).Scan(&agentID)
-		if agentID > 0 {
-			rows, _ := database.DB.Query(`SELECT process_name, COALESCE(cmdline,''), COALESCE(username,''), COALESCE(exe_path,'')
-				FROM endpoint_processes WHERE agent_id=$1 ORDER BY pid ASC LIMIT 50`, agentID)
-			if rows != nil {
-				defer rows.Close()
-				for rows.Next() {
-					var name, cmd, user, path string
-					if rows.Scan(&name, &cmd, &user, &path) == nil {
-						procSummary.WriteString(fmt.Sprintf("[%s] user=%s cmd=%s path=%s\n", name, user, cmd, path))
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT target_hosts FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
+			invID, tid).Scan(&targetHosts)
+
+		if targetHosts != "" {
+			host := strings.SplitN(targetHosts, ",", 2)[0]
+			var agentID int
+			tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
+				tid, strings.TrimSpace(host)).Scan(&agentID)
+			if agentID > 0 {
+				rows, _ := tx.Query(`SELECT process_name, COALESCE(cmdline,''), COALESCE(username,''), COALESCE(exe_path,'')
+					FROM endpoint_processes WHERE agent_id=$1 ORDER BY pid ASC LIMIT 50`, agentID)
+				if rows != nil {
+					defer rows.Close()
+					for rows.Next() {
+						var name, cmd, user, path string
+						if rows.Scan(&name, &cmd, &user, &path) == nil {
+							procSummary.WriteString(fmt.Sprintf("[%s] user=%s cmd=%s path=%s\n", name, user, cmd, path))
+						}
 					}
+					_ = rows.Close()
 				}
-				_ = rows.Close()
 			}
 		}
-	}
+		return nil
+	})
 
 	prompt := fmt.Sprintf(`You are a digital forensics analyst. Analyze this process list from a compromised Windows host and identify:
 1. Suspicious processes (unusual names, paths, parent-child relationships)
@@ -1009,8 +1046,6 @@ func GetDFIRNetworkForensics(c *gin.Context) {
 	proto := c.Query("protocol")
 
 	var targetHosts string
-	database.DB.QueryRow(`SELECT target_hosts FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
-		invID, tid).Scan(&targetHosts)
 
 	type ConnRow struct {
 		ID            int    `json:"id"`
@@ -1024,45 +1059,48 @@ func GetDFIRNetworkForensics(c *gin.Context) {
 		CollectedAt   string `json:"collected_at"`
 	}
 	conns := []ConnRow{}
-	if targetHosts != "" {
-		hosts := strings.Split(targetHosts, ",")
-		for _, host := range hosts {
-			host = strings.TrimSpace(host)
-			if host == "" {
-				continue
-			}
-			var agentID int
-			database.DB.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
-				tid, host).Scan(&agentID)
-			if agentID == 0 {
-				continue
-			}
-			protoWhere := ""
-			args := []interface{}{agentID}
-			if proto != "" {
-				args = append(args, proto)
-				protoWhere = fmt.Sprintf(" AND protocol ILIKE $%d", len(args))
-			}
-			rows, _ := database.DB.Query(fmt.Sprintf(`
-				SELECT id, protocol, local_address, remote_address, state,
-				       COALESCE(process_name,''), COALESCE(country,''), collected_at
-				FROM endpoint_connections WHERE agent_id=$1%s ORDER BY collected_at DESC LIMIT 100`, protoWhere), args...)
-			if rows != nil {
-				defer rows.Close()
-				for rows.Next() {
-					var r ConnRow
-					r.Host = host
-					if rows.Scan(&r.ID, &r.Protocol, &r.LocalAddress, &r.RemoteAddress, &r.State,
-						&r.ProcessName, &r.Country, &r.CollectedAt) == nil {
-						conns = append(conns, r)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT target_hosts FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
+			invID, tid).Scan(&targetHosts)
+
+		if targetHosts != "" {
+			hosts := strings.Split(targetHosts, ",")
+			for _, host := range hosts {
+				host = strings.TrimSpace(host)
+				if host == "" {
+					continue
+				}
+				var agentID int
+				tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
+					tid, host).Scan(&agentID)
+				if agentID == 0 {
+					continue
+				}
+				protoWhere := ""
+				args := []interface{}{agentID}
+				if proto != "" {
+					args = append(args, proto)
+					protoWhere = fmt.Sprintf(" AND protocol ILIKE $%d", len(args))
+				}
+				rows, _ := tx.Query(fmt.Sprintf(`
+					SELECT id, protocol, local_address, remote_address, state,
+					       COALESCE(process_name,''), COALESCE(country,''), collected_at
+					FROM endpoint_connections WHERE agent_id=$1%s ORDER BY collected_at DESC LIMIT 100`, protoWhere), args...)
+				if rows != nil {
+					defer rows.Close()
+					for rows.Next() {
+						var r ConnRow
+						r.Host = host
+						if rows.Scan(&r.ID, &r.Protocol, &r.LocalAddress, &r.RemoteAddress, &r.State,
+							&r.ProcessName, &r.Country, &r.CollectedAt) == nil {
+							conns = append(conns, r)
+						}
 					}
 				}
 			}
 		}
-	}
-	if conns == nil {
-		conns = []ConnRow{}
-	}
+		return nil
+	})
 	c.JSON(200, conns)
 }
 
@@ -1083,12 +1121,14 @@ func PostDFIRFileAnalysis(c *gin.Context) {
 	var filePath, fileName, sha256, md5 string
 	var fileSize int64
 	if body.SHA256 != "" {
-		database.DB.QueryRow(`
-			SELECT COALESCE(file_path,''), COALESCE(file_name,''), sha256_hash, COALESCE(md5_hash,''), COALESCE(file_size,0)
-			FROM endpoint_file_hashes fh
-			JOIN agents ag ON ag.id = fh.agent_id
-			WHERE ag.tenant_id=$1 AND fh.sha256_hash ILIKE $2 LIMIT 1`,
-			tid, body.SHA256).Scan(&filePath, &fileName, &sha256, &md5, &fileSize)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`
+				SELECT COALESCE(file_path,''), COALESCE(file_name,''), sha256_hash, COALESCE(md5_hash,''), COALESCE(file_size,0)
+				FROM endpoint_file_hashes fh
+				JOIN agents ag ON ag.id = fh.agent_id
+				WHERE ag.tenant_id=$1 AND fh.sha256_hash ILIKE $2 LIMIT 1`,
+				tid, body.SHA256).Scan(&filePath, &fileName, &sha256, &md5, &fileSize)
+		})
 	}
 	if filePath == "" {
 		filePath = body.FilePath
@@ -1220,8 +1260,10 @@ func PostDFIRAI(c *gin.Context) {
 
 	// Fetch investigation context
 	var title, notes, targetHosts, mitreTechniques string
-	database.DB.QueryRow(`SELECT title, notes, target_hosts, mitre_techniques FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
-		invID, tid).Scan(&title, &notes, &targetHosts, &mitreTechniques)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT title, notes, target_hosts, mitre_techniques FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
+			invID, tid).Scan(&title, &notes, &targetHosts, &mitreTechniques)
+	})
 
 	var promptText string
 	switch body.Action {
@@ -1283,8 +1325,6 @@ func GetDFIRRelationshipGraph(c *gin.Context) {
 
 	var targetHosts, targetUsers, mitreTechniques string
 	var invTitle string
-	database.DB.QueryRow(`SELECT title, target_hosts, target_users, mitre_techniques FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
-		invID, tid).Scan(&invTitle, &targetHosts, &targetUsers, &mitreTechniques)
 
 	type Node struct {
 		ID    string `json:"id"`
@@ -1301,36 +1341,43 @@ func GetDFIRRelationshipGraph(c *gin.Context) {
 	edges := []Edge{}
 
 	invNode := fmt.Sprintf("inv-%d", invID)
-	nodes = append(nodes, Node{ID: invNode, Label: invTitle, Type: "investigation"})
 
-	// Hosts
-	for _, h := range strings.Split(targetHosts, ",") {
-		h = strings.TrimSpace(h)
-		if h == "" {
-			continue
-		}
-		hid := "host-" + h
-		nodes = append(nodes, Node{ID: hid, Label: h, Type: "host"})
-		edges = append(edges, Edge{From: invNode, To: hid, Label: "targets"})
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT title, target_hosts, target_users, mitre_techniques FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
+			invID, tid).Scan(&invTitle, &targetHosts, &targetUsers, &mitreTechniques)
 
-		// Processes for this host
-		var agentID int
-		database.DB.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, h).Scan(&agentID)
-		if agentID > 0 {
-			prows, _ := database.DB.Query(`SELECT DISTINCT process_name FROM endpoint_processes WHERE agent_id=$1 LIMIT 10`, agentID)
-			if prows != nil {
-				defer prows.Close()
-				for prows.Next() {
-					var pname string
-					if prows.Scan(&pname) == nil {
-						pid := "proc-" + h + "-" + pname
-						nodes = append(nodes, Node{ID: pid, Label: pname, Type: "process"})
-						edges = append(edges, Edge{From: hid, To: pid, Label: "runs"})
+		nodes = append(nodes, Node{ID: invNode, Label: invTitle, Type: "investigation"})
+
+		// Hosts
+		for _, h := range strings.Split(targetHosts, ",") {
+			h = strings.TrimSpace(h)
+			if h == "" {
+				continue
+			}
+			hid := "host-" + h
+			nodes = append(nodes, Node{ID: hid, Label: h, Type: "host"})
+			edges = append(edges, Edge{From: invNode, To: hid, Label: "targets"})
+
+			// Processes for this host
+			var agentID int
+			tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, h).Scan(&agentID)
+			if agentID > 0 {
+				prows, _ := tx.Query(`SELECT DISTINCT process_name FROM endpoint_processes WHERE agent_id=$1 LIMIT 10`, agentID)
+				if prows != nil {
+					defer prows.Close()
+					for prows.Next() {
+						var pname string
+						if prows.Scan(&pname) == nil {
+							pid := "proc-" + h + "-" + pname
+							nodes = append(nodes, Node{ID: pid, Label: pname, Type: "process"})
+							edges = append(edges, Edge{From: hid, To: pid, Label: "runs"})
+						}
 					}
 				}
 			}
 		}
-	}
+		return nil
+	})
 	// Users
 	for _, u := range strings.Split(targetUsers, ",") {
 		u = strings.TrimSpace(u)
@@ -1359,11 +1406,12 @@ func GetDFIRRelationshipGraph(c *gin.Context) {
 func GetDFIRThreatIntel(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	invID, _ := strconv.Atoi(c.Param("id"))
-	_ = tid
 
 	var targetHosts, mitreTechniques, title string
-	database.DB.QueryRow(`SELECT title, target_hosts, mitre_techniques FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
-		invID, tid).Scan(&title, &targetHosts, &mitreTechniques)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT title, target_hosts, mitre_techniques FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
+			invID, tid).Scan(&title, &targetHosts, &mitreTechniques)
+	})
 
 	prompt := fmt.Sprintf(`You are a threat intelligence analyst. Enrich this DFIR investigation with relevant threat context.
 Investigation: %s | Targets: %s | MITRE: %s
@@ -1411,20 +1459,20 @@ func GetDFIRNotebook(c *gin.Context) {
 		UpdatedAt    string `json:"updated_at"`
 	}
 	entries := []Entry{}
-	rows, _ := database.DB.Query(`SELECT id, entry_type, title, content, author, evidence_refs, tags, created_at, updated_at
-		FROM dfir_notebook_entries WHERE tenant_id=$1 AND investigation_id=$2 ORDER BY created_at DESC`, tid, invID)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e Entry
-			if rows.Scan(&e.ID, &e.EntryType, &e.Title, &e.Content, &e.Author, &e.EvidenceRefs, &e.Tags, &e.CreatedAt, &e.UpdatedAt) == nil {
-				entries = append(entries, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, entry_type, title, content, author, evidence_refs, tags, created_at, updated_at
+			FROM dfir_notebook_entries WHERE tenant_id=$1 AND investigation_id=$2 ORDER BY created_at DESC`, tid, invID)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e Entry
+				if rows.Scan(&e.ID, &e.EntryType, &e.Title, &e.Content, &e.Author, &e.EvidenceRefs, &e.Tags, &e.CreatedAt, &e.UpdatedAt) == nil {
+					entries = append(entries, e)
+				}
 			}
 		}
-	}
-	if entries == nil {
-		entries = []Entry{}
-	}
+		return nil
+	})
 	c.JSON(200, entries)
 }
 
@@ -1448,16 +1496,21 @@ func PostDFIRNotebook(c *gin.Context) {
 	}
 	author := usernameFromContext(c)
 	var id int
-	database.DB.QueryRow(`INSERT INTO dfir_notebook_entries (tenant_id, investigation_id, entry_type, title, content, author, evidence_refs, tags)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-		tid, invID, body.EntryType, body.Title, body.Content, author, body.EvidenceRefs, body.Tags).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO dfir_notebook_entries (tenant_id, investigation_id, entry_type, title, content, author, evidence_refs, tags)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+			tid, invID, body.EntryType, body.Title, body.Content, author, body.EvidenceRefs, body.Tags).Scan(&id)
+	})
 	c.JSON(201, gin.H{"id": id})
 }
 
 func DeleteDFIRNotebookEntry(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	nid, _ := strconv.Atoi(c.Param("nid"))
-	database.DB.Exec(`DELETE FROM dfir_notebook_entries WHERE id=$1 AND tenant_id=$2`, nid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM dfir_notebook_entries WHERE id=$1 AND tenant_id=$2`, nid, tid)
+		return err
+	})
 	c.JSON(200, gin.H{"ok": true})
 }
 
@@ -1492,7 +1545,9 @@ func PostDFIRResponse(c *gin.Context) {
 
 	resolveAgent := func(host string) (int, error) {
 		var agentID int
-		err := database.DB.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, host).Scan(&agentID)
+		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, host).Scan(&agentID)
+		})
 		if err != nil {
 			return 0, fmt.Errorf("no agent found with hostname '%s'", host)
 		}
@@ -1567,12 +1622,14 @@ func PostDFIRResponse(c *gin.Context) {
 
 	case "open_incident":
 		var incidentID int
-		if err := database.DB.QueryRow(`
-			INSERT INTO incidents (tenant_id, title, description, severity, status)
-			VALUES ($1,$2,$3,'high','open') RETURNING id`,
-			tid, fmt.Sprintf("DFIR Escalation: %s", body.Target),
-			fmt.Sprintf("Escalated from DFIR investigation #%d. %s", invID, body.Notes),
-		).Scan(&incidentID); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`
+				INSERT INTO incidents (tenant_id, title, description, severity, status)
+				VALUES ($1,$2,$3,'high','open') RETURNING id`,
+				tid, fmt.Sprintf("DFIR Escalation: %s", body.Target),
+				fmt.Sprintf("Escalated from DFIR investigation #%d. %s", invID, body.Notes),
+			).Scan(&incidentID)
+		}); err != nil {
 			c.JSON(500, gin.H{"error": "failed to create incident: " + err.Error()})
 			return
 		}
@@ -1629,12 +1686,15 @@ func PostDFIRReport(c *gin.Context) {
 	var title, analyst, targetHosts, mitreTechniques, rootCause, execSummary string
 	var status string
 	var created string
-	database.DB.QueryRow(`SELECT title, analyst, target_hosts, mitre_techniques, root_cause, executive_summary, status, created_at
-		FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`, invID, tid).
-		Scan(&title, &analyst, &targetHosts, &mitreTechniques, &rootCause, &execSummary, &status, &created)
-
 	var evidenceCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM dfir_evidence WHERE investigation_id=$1 AND tenant_id=$2`, invID, tid).Scan(&evidenceCount)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT title, analyst, target_hosts, mitre_techniques, root_cause, executive_summary, status, created_at
+			FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`, invID, tid).
+			Scan(&title, &analyst, &targetHosts, &mitreTechniques, &rootCause, &execSummary, &status, &created)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM dfir_evidence WHERE investigation_id=$1 AND tenant_id=$2`, invID, tid).Scan(&evidenceCount)
+		return nil
+	})
 
 	prompt := fmt.Sprintf(`Generate a professional DFIR %s report for:
 Investigation: %s | Analyst: %s | Status: %s | Created: %s
@@ -1695,51 +1755,51 @@ func GetDFIRSearch(c *gin.Context) {
 	}
 	results := []SearchResult{}
 
-	// Search investigations
-	rows, _ := database.DB.Query(`SELECT id, title, notes FROM dfir_investigations
-		WHERE tenant_id=$1 AND (title ILIKE $2 OR notes ILIKE $2 OR target_hosts ILIKE $2) LIMIT 20`,
-		tid, "%"+q+"%")
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r SearchResult
-			r.Type = "investigation"
-			if rows.Scan(&r.ID, &r.Title, &r.Context) == nil {
-				results = append(results, r)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Search investigations
+		rows, _ := tx.Query(`SELECT id, title, notes FROM dfir_investigations
+			WHERE tenant_id=$1 AND (title ILIKE $2 OR notes ILIKE $2 OR target_hosts ILIKE $2) LIMIT 20`,
+			tid, "%"+q+"%")
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r SearchResult
+				r.Type = "investigation"
+				if rows.Scan(&r.ID, &r.Title, &r.Context) == nil {
+					results = append(results, r)
+				}
 			}
 		}
-	}
-	// Search evidence
-	erows, _ := database.DB.Query(`SELECT id, label, description FROM dfir_evidence
-		WHERE tenant_id=$1 AND (label ILIKE $2 OR description ILIKE $2 OR source_host ILIKE $2) LIMIT 20`,
-		tid, "%"+q+"%")
-	if erows != nil {
-		defer erows.Close()
-		for erows.Next() {
-			var r SearchResult
-			r.Type = "evidence"
-			if erows.Scan(&r.ID, &r.Title, &r.Context) == nil {
-				results = append(results, r)
+		// Search evidence
+		erows, _ := tx.Query(`SELECT id, label, description FROM dfir_evidence
+			WHERE tenant_id=$1 AND (label ILIKE $2 OR description ILIKE $2 OR source_host ILIKE $2) LIMIT 20`,
+			tid, "%"+q+"%")
+		if erows != nil {
+			defer erows.Close()
+			for erows.Next() {
+				var r SearchResult
+				r.Type = "evidence"
+				if erows.Scan(&r.ID, &r.Title, &r.Context) == nil {
+					results = append(results, r)
+				}
 			}
 		}
-	}
-	// Search notebook
-	nrows, _ := database.DB.Query(`SELECT id, title, content FROM dfir_notebook_entries
-		WHERE tenant_id=$1 AND (title ILIKE $2 OR content ILIKE $2) LIMIT 20`,
-		tid, "%"+q+"%")
-	if nrows != nil {
-		defer nrows.Close()
-		for nrows.Next() {
-			var r SearchResult
-			r.Type = "notebook"
-			if nrows.Scan(&r.ID, &r.Title, &r.Context) == nil {
-				results = append(results, r)
+		// Search notebook
+		nrows, _ := tx.Query(`SELECT id, title, content FROM dfir_notebook_entries
+			WHERE tenant_id=$1 AND (title ILIKE $2 OR content ILIKE $2) LIMIT 20`,
+			tid, "%"+q+"%")
+		if nrows != nil {
+			defer nrows.Close()
+			for nrows.Next() {
+				var r SearchResult
+				r.Type = "notebook"
+				if nrows.Scan(&r.ID, &r.Title, &r.Context) == nil {
+					results = append(results, r)
+				}
 			}
 		}
-	}
-	if results == nil {
-		results = []SearchResult{}
-	}
+		return nil
+	})
 	c.JSON(200, gin.H{"query": q, "results": results, "total": len(results)})
 }
 
@@ -1754,61 +1814,65 @@ func GetDFIRAnalytics(c *gin.Context) {
 		Value float64 `json:"value"`
 	}
 	byPriority := []AnalyticsRow{}
-	prows, _ := database.DB.Query(`SELECT priority, COUNT(*) FROM dfir_investigations WHERE tenant_id=$1 GROUP BY priority`, tid)
-	if prows != nil {
-		defer prows.Close()
-		for prows.Next() {
-			var r AnalyticsRow
-			if prows.Scan(&r.Label, &r.Value) == nil {
-				byPriority = append(byPriority, r)
-			}
-		}
-	}
-
 	byStatus := []AnalyticsRow{}
-	srows, _ := database.DB.Query(`SELECT status, COUNT(*) FROM dfir_investigations WHERE tenant_id=$1 GROUP BY status`, tid)
-	if srows != nil {
-		defer srows.Close()
-		for srows.Next() {
-			var r AnalyticsRow
-			if srows.Scan(&r.Label, &r.Value) == nil {
-				byStatus = append(byStatus, r)
-			}
-		}
-	}
-
 	byEvidenceType := []AnalyticsRow{}
-	etrows, _ := database.DB.Query(`SELECT type, COUNT(*) FROM dfir_evidence WHERE tenant_id=$1 GROUP BY type ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if etrows != nil {
-		defer etrows.Close()
-		for etrows.Next() {
-			var r AnalyticsRow
-			if etrows.Scan(&r.Label, &r.Value) == nil {
-				byEvidenceType = append(byEvidenceType, r)
-			}
-		}
-	}
-
 	type DailyCount struct {
 		Day   string `json:"day"`
 		Count int    `json:"count"`
 	}
 	daily := []DailyCount{}
-	drows, _ := database.DB.Query(`SELECT DATE(created_at)::text, COUNT(*) FROM dfir_investigations
-		WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL '30 days' GROUP BY DATE(created_at) ORDER BY 1`, tid)
-	if drows != nil {
-		defer drows.Close()
-		for drows.Next() {
-			var d DailyCount
-			if drows.Scan(&d.Day, &d.Count) == nil {
-				daily = append(daily, d)
+	var avgMTTR float64
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		prows, _ := tx.Query(`SELECT priority, COUNT(*) FROM dfir_investigations WHERE tenant_id=$1 GROUP BY priority`, tid)
+		if prows != nil {
+			defer prows.Close()
+			for prows.Next() {
+				var r AnalyticsRow
+				if prows.Scan(&r.Label, &r.Value) == nil {
+					byPriority = append(byPriority, r)
+				}
 			}
 		}
-	}
 
-	var avgMTTR float64
-	database.DB.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (closed_at - created_at))/3600),0)
-		FROM dfir_investigations WHERE tenant_id=$1 AND closed_at IS NOT NULL`, tid).Scan(&avgMTTR)
+		srows, _ := tx.Query(`SELECT status, COUNT(*) FROM dfir_investigations WHERE tenant_id=$1 GROUP BY status`, tid)
+		if srows != nil {
+			defer srows.Close()
+			for srows.Next() {
+				var r AnalyticsRow
+				if srows.Scan(&r.Label, &r.Value) == nil {
+					byStatus = append(byStatus, r)
+				}
+			}
+		}
+
+		etrows, _ := tx.Query(`SELECT type, COUNT(*) FROM dfir_evidence WHERE tenant_id=$1 GROUP BY type ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if etrows != nil {
+			defer etrows.Close()
+			for etrows.Next() {
+				var r AnalyticsRow
+				if etrows.Scan(&r.Label, &r.Value) == nil {
+					byEvidenceType = append(byEvidenceType, r)
+				}
+			}
+		}
+
+		drows, _ := tx.Query(`SELECT DATE(created_at)::text, COUNT(*) FROM dfir_investigations
+			WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL '30 days' GROUP BY DATE(created_at) ORDER BY 1`, tid)
+		if drows != nil {
+			defer drows.Close()
+			for drows.Next() {
+				var d DailyCount
+				if drows.Scan(&d.Day, &d.Count) == nil {
+					daily = append(daily, d)
+				}
+			}
+		}
+
+		tx.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (closed_at - created_at))/3600),0)
+			FROM dfir_investigations WHERE tenant_id=$1 AND closed_at IS NOT NULL`, tid).Scan(&avgMTTR)
+		return nil
+	})
 
 	c.JSON(200, gin.H{
 		"by_priority":      byPriority,
@@ -1828,8 +1892,6 @@ func GetDFIRArtifacts(c *gin.Context) {
 	artifactType := c.Query("artifact")
 
 	var targetHosts string
-	database.DB.QueryRow(`SELECT target_hosts FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
-		invID, tid).Scan(&targetHosts)
 
 	// Map artifact queries to log message patterns
 	artifactPatterns := map[string]string{
@@ -1860,36 +1922,39 @@ func GetDFIRArtifacts(c *gin.Context) {
 	}
 	artifacts := []ArtifactEntry{}
 
-	if targetHosts != "" && pattern != "" {
-		for _, host := range strings.Split(targetHosts, ",") {
-			host = strings.TrimSpace(host)
-			if host == "" {
-				continue
-			}
-			var agentID int
-			database.DB.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
-				tid, host).Scan(&agentID)
-			if agentID == 0 {
-				continue
-			}
-			rows, _ := database.DB.Query(`SELECT COALESCE(log_source,''), log_message, collected_at
-				FROM endpoint_logs WHERE agent_id=$1 AND log_message ILIKE $2 ORDER BY collected_at DESC LIMIT 50`,
-				agentID, "%"+pattern+"%")
-			if rows != nil {
-				defer rows.Close()
-				for rows.Next() {
-					var a ArtifactEntry
-					a.Host = host
-					if rows.Scan(&a.LogSource, &a.Message, &a.Timestamp) == nil {
-						artifacts = append(artifacts, a)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT target_hosts FROM dfir_investigations WHERE id=$1 AND tenant_id=$2`,
+			invID, tid).Scan(&targetHosts)
+
+		if targetHosts != "" && pattern != "" {
+			for _, host := range strings.Split(targetHosts, ",") {
+				host = strings.TrimSpace(host)
+				if host == "" {
+					continue
+				}
+				var agentID int
+				tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
+					tid, host).Scan(&agentID)
+				if agentID == 0 {
+					continue
+				}
+				rows, _ := tx.Query(`SELECT COALESCE(log_source,''), log_message, collected_at
+					FROM endpoint_logs WHERE agent_id=$1 AND log_message ILIKE $2 ORDER BY collected_at DESC LIMIT 50`,
+					agentID, "%"+pattern+"%")
+				if rows != nil {
+					defer rows.Close()
+					for rows.Next() {
+						var a ArtifactEntry
+						a.Host = host
+						if rows.Scan(&a.LogSource, &a.Message, &a.Timestamp) == nil {
+							artifacts = append(artifacts, a)
+						}
 					}
 				}
 			}
 		}
-	}
-	if artifacts == nil {
-		artifacts = []ArtifactEntry{}
-	}
+		return nil
+	})
 
 	platformArtifacts := map[string][]string{
 		"windows": {"mft", "usn_journal", "amcache", "shimcache", "srum", "prefetch", "jump_lists", "registry_hives"},

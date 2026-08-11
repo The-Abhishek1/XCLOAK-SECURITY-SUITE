@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,63 +21,12 @@ import (
 
 func GetSigmaDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	db := database.DB
 
 	var total, enabled, disabled int
 	var critical, high, medium, low, info int
 	var experimental, stable, testing int
 	var triggeredToday, triggeredWeek, totalHitsToday int
 	var tacticCount, techniqueCount int
-
-	db.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN enabled THEN 1 ELSE 0 END), SUM(CASE WHEN NOT enabled THEN 1 ELSE 0 END) FROM sigma_rules WHERE tenant_id=$1`, tid).Scan(&total, &enabled, &disabled)
-
-	rows, err := db.Query(`SELECT severity, COUNT(*) FROM sigma_rules WHERE tenant_id=$1 GROUP BY severity`, tid)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var sev string
-			var cnt int
-			if rows.Scan(&sev, &cnt) == nil {
-				switch strings.ToLower(sev) {
-				case "critical":
-					critical = cnt
-				case "high":
-					high = cnt
-				case "medium":
-					medium = cnt
-				case "low":
-					low = cnt
-				case "info", "informational":
-					info = cnt
-				}
-			}
-		}
-	}
-
-	srows, err := db.Query(`SELECT status, COUNT(*) FROM sigma_rules WHERE tenant_id=$1 GROUP BY status`, tid)
-	if err == nil {
-		defer srows.Close()
-		for srows.Next() {
-			var st string
-			var cnt int
-			if srows.Scan(&st, &cnt) == nil {
-				switch strings.ToLower(st) {
-				case "experimental":
-					experimental = cnt
-				case "stable":
-					stable = cnt
-				case "test", "testing":
-					testing = cnt
-				}
-			}
-		}
-	}
-
-	db.QueryRow(`SELECT COUNT(DISTINCT rule_id) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&triggeredToday)
-	db.QueryRow(`SELECT COUNT(DISTINCT rule_id) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&triggeredWeek)
-	db.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&totalHitsToday)
-	db.QueryRow(`SELECT COUNT(DISTINCT mitre_tactic) FROM sigma_rules WHERE tenant_id=$1 AND mitre_tactic!=''`, tid).Scan(&tacticCount)
-	db.QueryRow(`SELECT COUNT(DISTINCT mitre_technique) FROM sigma_rules WHERE tenant_id=$1 AND mitre_technique!=''`, tid).Scan(&techniqueCount)
 
 	type TopRule struct {
 		ID       int    `json:"id"`
@@ -85,28 +36,6 @@ func GetSigmaDashboard(c *gin.Context) {
 		Hits24h  int    `json:"hits_24h"`
 	}
 	topRules := []TopRule{}
-	tr, err := db.Query(`
-		SELECT sr.id, sr.title, sr.severity,
-		       COUNT(h.id) hits_7d,
-		       COUNT(h.id) FILTER (WHERE h.matched_at >= NOW()-INTERVAL '24 hours') hits_24h
-		FROM sigma_rules sr
-		LEFT JOIN sigma_rule_hits h ON h.rule_id=sr.id AND h.tenant_id=sr.tenant_id AND h.matched_at>=NOW()-INTERVAL '7 days'
-		WHERE sr.tenant_id=$1
-		GROUP BY sr.id, sr.title, sr.severity
-		HAVING COUNT(h.id) > 0
-		ORDER BY hits_7d DESC LIMIT 10`, tid)
-	if err == nil {
-		defer tr.Close()
-		for tr.Next() {
-			var r TopRule
-			if tr.Scan(&r.ID, &r.Title, &r.Severity, &r.Hits7d, &r.Hits24h) == nil {
-				topRules = append(topRules, r)
-			}
-		}
-	}
-	if topRules == nil {
-		topRules = []TopRule{}
-	}
 
 	// Daily trend 14 days
 	type DayHit struct {
@@ -114,23 +43,6 @@ func GetSigmaDashboard(c *gin.Context) {
 		Count int    `json:"count"`
 	}
 	trend := []DayHit{}
-	trows, err := db.Query(`
-		SELECT DATE(matched_at AT TIME ZONE 'UTC'), COUNT(*)
-		FROM sigma_rule_hits
-		WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '14 days'
-		GROUP BY 1 ORDER BY 1`, tid)
-	if err == nil {
-		defer trows.Close()
-		for trows.Next() {
-			var d DayHit
-			if trows.Scan(&d.Date, &d.Count) == nil {
-				trend = append(trend, d)
-			}
-		}
-	}
-	if trend == nil {
-		trend = []DayHit{}
-	}
 
 	// Category breakdown by logsource_prod
 	type CatStat struct {
@@ -139,36 +51,133 @@ func GetSigmaDashboard(c *gin.Context) {
 		Enabled  int    `json:"enabled"`
 	}
 	categories := []CatStat{}
-	crows, err := db.Query(`
-		SELECT COALESCE(NULLIF(logsource_prod,''),'unknown'), COUNT(*), SUM(CASE WHEN enabled THEN 1 ELSE 0 END)
-		FROM sigma_rules WHERE tenant_id=$1 GROUP BY 1 ORDER BY 2 DESC LIMIT 12`, tid)
-	if err == nil {
-		defer crows.Close()
-		for crows.Next() {
-			var cs CatStat
-			if crows.Scan(&cs.Category, &cs.Total, &cs.Enabled) == nil {
-				categories = append(categories, cs)
+
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN enabled THEN 1 ELSE 0 END), SUM(CASE WHEN NOT enabled THEN 1 ELSE 0 END) FROM sigma_rules WHERE tenant_id=$1`, tid).Scan(&total, &enabled, &disabled)
+
+		rows, err := tx.Query(`SELECT severity, COUNT(*) FROM sigma_rules WHERE tenant_id=$1 GROUP BY severity`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var sev string
+				var cnt int
+				if rows.Scan(&sev, &cnt) == nil {
+					switch strings.ToLower(sev) {
+					case "critical":
+						critical = cnt
+					case "high":
+						high = cnt
+					case "medium":
+						medium = cnt
+					case "low":
+						low = cnt
+					case "info", "informational":
+						info = cnt
+					}
+				}
 			}
 		}
+
+		srows, err := tx.Query(`SELECT status, COUNT(*) FROM sigma_rules WHERE tenant_id=$1 GROUP BY status`, tid)
+		if err == nil {
+			defer srows.Close()
+			for srows.Next() {
+				var st string
+				var cnt int
+				if srows.Scan(&st, &cnt) == nil {
+					switch strings.ToLower(st) {
+					case "experimental":
+						experimental = cnt
+					case "stable":
+						stable = cnt
+					case "test", "testing":
+						testing = cnt
+					}
+				}
+			}
+		}
+
+		tx.QueryRow(`SELECT COUNT(DISTINCT rule_id) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&triggeredToday)
+		tx.QueryRow(`SELECT COUNT(DISTINCT rule_id) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&triggeredWeek)
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&totalHitsToday)
+		tx.QueryRow(`SELECT COUNT(DISTINCT mitre_tactic) FROM sigma_rules WHERE tenant_id=$1 AND mitre_tactic!=''`, tid).Scan(&tacticCount)
+		tx.QueryRow(`SELECT COUNT(DISTINCT mitre_technique) FROM sigma_rules WHERE tenant_id=$1 AND mitre_technique!=''`, tid).Scan(&techniqueCount)
+
+		tr, err := tx.Query(`
+			SELECT sr.id, sr.title, sr.severity,
+			       COUNT(h.id) hits_7d,
+			       COUNT(h.id) FILTER (WHERE h.matched_at >= NOW()-INTERVAL '24 hours') hits_24h
+			FROM sigma_rules sr
+			LEFT JOIN sigma_rule_hits h ON h.rule_id=sr.id AND h.tenant_id=sr.tenant_id AND h.matched_at>=NOW()-INTERVAL '7 days'
+			WHERE sr.tenant_id=$1
+			GROUP BY sr.id, sr.title, sr.severity
+			HAVING COUNT(h.id) > 0
+			ORDER BY hits_7d DESC LIMIT 10`, tid)
+		if err == nil {
+			defer tr.Close()
+			for tr.Next() {
+				var r TopRule
+				if tr.Scan(&r.ID, &r.Title, &r.Severity, &r.Hits7d, &r.Hits24h) == nil {
+					topRules = append(topRules, r)
+				}
+			}
+		}
+
+		trows, err := tx.Query(`
+			SELECT DATE(matched_at AT TIME ZONE 'UTC'), COUNT(*)
+			FROM sigma_rule_hits
+			WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '14 days'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if err == nil {
+			defer trows.Close()
+			for trows.Next() {
+				var d DayHit
+				if trows.Scan(&d.Date, &d.Count) == nil {
+					trend = append(trend, d)
+				}
+			}
+		}
+
+		crows, err := tx.Query(`
+			SELECT COALESCE(NULLIF(logsource_prod,''),'unknown'), COUNT(*), SUM(CASE WHEN enabled THEN 1 ELSE 0 END)
+			FROM sigma_rules WHERE tenant_id=$1 GROUP BY 1 ORDER BY 2 DESC LIMIT 12`, tid)
+		if err == nil {
+			defer crows.Close()
+			for crows.Next() {
+				var cs CatStat
+				if crows.Scan(&cs.Category, &cs.Total, &cs.Enabled) == nil {
+					categories = append(categories, cs)
+				}
+			}
+		}
+
+		return nil
+	})
+
+	if topRules == nil {
+		topRules = []TopRule{}
+	}
+	if trend == nil {
+		trend = []DayHit{}
 	}
 	if categories == nil {
 		categories = []CatStat{}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"total":         total,
-		"enabled":       enabled,
-		"disabled":      disabled,
-		"severity":      gin.H{"critical": critical, "high": high, "medium": medium, "low": low, "info": info},
-		"status":        gin.H{"experimental": experimental, "stable": stable, "testing": testing},
-		"triggered_24h": triggeredToday,
-		"triggered_7d":  triggeredWeek,
-		"total_hits_24h": totalHitsToday,
-		"mitre_tactics":   tacticCount,
+		"total":            total,
+		"enabled":          enabled,
+		"disabled":         disabled,
+		"severity":         gin.H{"critical": critical, "high": high, "medium": medium, "low": low, "info": info},
+		"status":           gin.H{"experimental": experimental, "stable": stable, "testing": testing},
+		"triggered_24h":    triggeredToday,
+		"triggered_7d":     triggeredWeek,
+		"total_hits_24h":   totalHitsToday,
+		"mitre_tactics":    tacticCount,
 		"mitre_techniques": techniqueCount,
-		"top_rules":     topRules,
-		"trend":         trend,
-		"categories":    categories,
+		"top_rules":        topRules,
+		"trend":            trend,
+		"categories":       categories,
 	})
 }
 
@@ -189,46 +198,52 @@ func GetSigmaMITRECoverage(c *gin.Context) {
 		TotalRules int        `json:"total_rules"`
 	}
 
-	rows, err := database.DB.Query(`
-		SELECT mitre_tactic, mitre_technique, mitre_name,
-		       COUNT(*) rules, SUM(CASE WHEN enabled THEN 1 ELSE 0 END) enabled_rules
-		FROM sigma_rules
-		WHERE tenant_id=$1 AND mitre_tactic != ''
-		GROUP BY mitre_tactic, mitre_technique, mitre_name
-		ORDER BY mitre_tactic, rules DESC`, tid)
+	tacticMap := map[string]*TacticGroup{}
+	tacticOrder := []string{}
+	var uncoveredCount int
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT mitre_tactic, mitre_technique, mitre_name,
+			       COUNT(*) rules, SUM(CASE WHEN enabled THEN 1 ELSE 0 END) enabled_rules
+			FROM sigma_rules
+			WHERE tenant_id=$1 AND mitre_tactic != ''
+			GROUP BY mitre_tactic, mitre_technique, mitre_name
+			ORDER BY mitre_tactic, rules DESC`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var tactic, technique, name string
+			var rules, enabled int
+			if rows.Scan(&tactic, &technique, &name, &rules, &enabled) != nil {
+				continue
+			}
+			if _, exists := tacticMap[tactic]; !exists {
+				tacticMap[tactic] = &TacticGroup{Tactic: tactic, Techniques: []TechStat{}}
+				tacticOrder = append(tacticOrder, tactic)
+			}
+			tacticMap[tactic].Techniques = append(tacticMap[tactic].Techniques, TechStat{
+				Technique: technique, Name: name, Rules: rules, Enabled: enabled,
+			})
+			tacticMap[tactic].TotalRules += rules
+		}
+
+		// Uncovered summary
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND mitre_tactic=''`, tid).Scan(&uncoveredCount)
+		return nil
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
-	}
-	defer rows.Close()
-
-	tacticMap := map[string]*TacticGroup{}
-	tacticOrder := []string{}
-
-	for rows.Next() {
-		var tactic, technique, name string
-		var rules, enabled int
-		if rows.Scan(&tactic, &technique, &name, &rules, &enabled) != nil {
-			continue
-		}
-		if _, exists := tacticMap[tactic]; !exists {
-			tacticMap[tactic] = &TacticGroup{Tactic: tactic, Techniques: []TechStat{}}
-			tacticOrder = append(tacticOrder, tactic)
-		}
-		tacticMap[tactic].Techniques = append(tacticMap[tactic].Techniques, TechStat{
-			Technique: technique, Name: name, Rules: rules, Enabled: enabled,
-		})
-		tacticMap[tactic].TotalRules += rules
 	}
 
 	result := make([]TacticGroup, 0, len(tacticOrder))
 	for _, t := range tacticOrder {
 		result = append(result, *tacticMap[t])
 	}
-
-	// Uncovered summary
-	var uncoveredCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND mitre_tactic=''`, tid).Scan(&uncoveredCount)
 
 	c.JSON(http.StatusOK, gin.H{
 		"coverage":  result,
@@ -253,31 +268,7 @@ func GetSigmaAnalytics(c *gin.Context) {
 		LastHit     *string `json:"last_hit"`
 	}
 
-	rows, err := database.DB.Query(`
-		SELECT sr.id, sr.title, sr.severity, sr.mitre_tactic, sr.enabled,
-		       COUNT(h.id)                                                            hit_count,
-		       COUNT(h.id) FILTER (WHERE h.matched_at >= NOW()-INTERVAL '24 hours')  hits_24h,
-		       COUNT(h.id) FILTER (WHERE h.matched_at >= NOW()-INTERVAL '7 days')    hits_7d,
-		       MAX(h.matched_at)::TEXT
-		FROM sigma_rules sr
-		LEFT JOIN sigma_rule_hits h ON h.rule_id=sr.id AND h.tenant_id=sr.tenant_id
-		WHERE sr.tenant_id=$1
-		GROUP BY sr.id, sr.title, sr.severity, sr.mitre_tactic, sr.enabled
-		ORDER BY hit_count DESC, sr.id
-		LIMIT 200`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	rules := []RuleAnalytic{}
-	for rows.Next() {
-		var r RuleAnalytic
-		if rows.Scan(&r.ID, &r.Title, &r.Severity, &r.MITRETactic, &r.Enabled, &r.HitCount, &r.Hits24h, &r.Hits7d, &r.LastHit) == nil {
-			rules = append(rules, r)
-		}
-	}
 
 	// Daily totals last 30 days
 	type DayTotal struct {
@@ -286,22 +277,6 @@ func GetSigmaAnalytics(c *gin.Context) {
 		Rules int    `json:"rules"`
 	}
 	daily := []DayTotal{}
-	drows, err := database.DB.Query(`
-		SELECT DATE(matched_at AT TIME ZONE 'UTC'), COUNT(*), COUNT(DISTINCT rule_id)
-		FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '30 days'
-		GROUP BY 1 ORDER BY 1`, tid)
-	if err == nil {
-		defer drows.Close()
-		for drows.Next() {
-			var d DayTotal
-			if drows.Scan(&d.Date, &d.Hits, &d.Rules) == nil {
-				daily = append(daily, d)
-			}
-		}
-	}
-	if daily == nil {
-		daily = []DayTotal{}
-	}
 
 	// Severity hit distribution
 	type SevHit struct {
@@ -309,30 +284,80 @@ func GetSigmaAnalytics(c *gin.Context) {
 		Hits     int    `json:"hits"`
 	}
 	sevHits := []SevHit{}
-	svrows, err := database.DB.Query(`
-		SELECT sr.severity, COUNT(h.id)
-		FROM sigma_rules sr
-		JOIN sigma_rule_hits h ON h.rule_id=sr.id AND h.tenant_id=sr.tenant_id
-		AND h.matched_at>=NOW()-INTERVAL '7 days'
-		WHERE sr.tenant_id=$1
-		GROUP BY sr.severity ORDER BY 2 DESC`, tid)
-	if err == nil {
-		defer svrows.Close()
-		for svrows.Next() {
-			var s SevHit
-			if svrows.Scan(&s.Severity, &s.Hits) == nil {
-				sevHits = append(sevHits, s)
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT sr.id, sr.title, sr.severity, sr.mitre_tactic, sr.enabled,
+			       COUNT(h.id)                                                            hit_count,
+			       COUNT(h.id) FILTER (WHERE h.matched_at >= NOW()-INTERVAL '24 hours')  hits_24h,
+			       COUNT(h.id) FILTER (WHERE h.matched_at >= NOW()-INTERVAL '7 days')    hits_7d,
+			       MAX(h.matched_at)::TEXT
+			FROM sigma_rules sr
+			LEFT JOIN sigma_rule_hits h ON h.rule_id=sr.id AND h.tenant_id=sr.tenant_id
+			WHERE sr.tenant_id=$1
+			GROUP BY sr.id, sr.title, sr.severity, sr.mitre_tactic, sr.enabled
+			ORDER BY hit_count DESC, sr.id
+			LIMIT 200`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var r RuleAnalytic
+			if rows.Scan(&r.ID, &r.Title, &r.Severity, &r.MITRETactic, &r.Enabled, &r.HitCount, &r.Hits24h, &r.Hits7d, &r.LastHit) == nil {
+				rules = append(rules, r)
 			}
 		}
+
+		drows, err := tx.Query(`
+			SELECT DATE(matched_at AT TIME ZONE 'UTC'), COUNT(*), COUNT(DISTINCT rule_id)
+			FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '30 days'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if err == nil {
+			defer drows.Close()
+			for drows.Next() {
+				var d DayTotal
+				if drows.Scan(&d.Date, &d.Hits, &d.Rules) == nil {
+					daily = append(daily, d)
+				}
+			}
+		}
+
+		svrows, err := tx.Query(`
+			SELECT sr.severity, COUNT(h.id)
+			FROM sigma_rules sr
+			JOIN sigma_rule_hits h ON h.rule_id=sr.id AND h.tenant_id=sr.tenant_id
+			AND h.matched_at>=NOW()-INTERVAL '7 days'
+			WHERE sr.tenant_id=$1
+			GROUP BY sr.severity ORDER BY 2 DESC`, tid)
+		if err == nil {
+			defer svrows.Close()
+			for svrows.Next() {
+				var s SevHit
+				if svrows.Scan(&s.Severity, &s.Hits) == nil {
+					sevHits = append(sevHits, s)
+				}
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if daily == nil {
+		daily = []DayTotal{}
 	}
 	if sevHits == nil {
 		sevHits = []SevHit{}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"rules":      rules,
-		"daily":      daily,
-		"sev_hits":   sevHits,
+		"rules":    rules,
+		"daily":    daily,
+		"sev_hits": sevHits,
 	})
 }
 
@@ -349,34 +374,40 @@ func GetSigmaCategories(c *gin.Context) {
 		Hits7d   int    `json:"hits_7d"`
 	}
 
-	rows, err := database.DB.Query(`
-		SELECT
-		    COALESCE(NULLIF(sr.logsource_prod,''),'unknown') platform,
-		    COALESCE(NULLIF(sr.logsource_cat,''),'general')  category,
-		    COUNT(*),
-		    SUM(CASE WHEN sr.enabled THEN 1 ELSE 0 END),
-		    COALESCE(SUM(h.cnt),0)
-		FROM sigma_rules sr
-		LEFT JOIN (
-		    SELECT rule_id, COUNT(*) cnt FROM sigma_rule_hits
-		    WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '7 days'
-		    GROUP BY rule_id
-		) h ON h.rule_id=sr.id
-		WHERE sr.tenant_id=$1
-		GROUP BY 1,2
-		ORDER BY 3 DESC`, tid)
+	cats := []CatDetail{}
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT
+			    COALESCE(NULLIF(sr.logsource_prod,''),'unknown') platform,
+			    COALESCE(NULLIF(sr.logsource_cat,''),'general')  category,
+			    COUNT(*),
+			    SUM(CASE WHEN sr.enabled THEN 1 ELSE 0 END),
+			    COALESCE(SUM(h.cnt),0)
+			FROM sigma_rules sr
+			LEFT JOIN (
+			    SELECT rule_id, COUNT(*) cnt FROM sigma_rule_hits
+			    WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '7 days'
+			    GROUP BY rule_id
+			) h ON h.rule_id=sr.id
+			WHERE sr.tenant_id=$1
+			GROUP BY 1,2
+			ORDER BY 3 DESC`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var cd CatDetail
+			if rows.Scan(&cd.Platform, &cd.Category, &cd.Total, &cd.Enabled, &cd.Hits7d) == nil {
+				cats = append(cats, cd)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
-	}
-	defer rows.Close()
-
-	cats := []CatDetail{}
-	for rows.Next() {
-		var cd CatDetail
-		if rows.Scan(&cd.Platform, &cd.Category, &cd.Total, &cd.Enabled, &cd.Hits7d) == nil {
-			cats = append(cats, cd)
-		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"categories": cats})
@@ -388,31 +419,12 @@ func GetSigmaPerformance(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var hitsLastHour, hitsLast24h, hitsLast7d int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '1 hour'`, tid).Scan(&hitsLastHour)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&hitsLast24h)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&hitsLast7d)
 
 	type HourlyHit struct {
 		Hour  string `json:"hour"`
 		Count int    `json:"count"`
 	}
 	hourly := []HourlyHit{}
-	hrows, err := database.DB.Query(`
-		SELECT DATE_TRUNC('hour', matched_at AT TIME ZONE 'UTC'), COUNT(*)
-		FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'
-		GROUP BY 1 ORDER BY 1`, tid)
-	if err == nil {
-		defer hrows.Close()
-		for hrows.Next() {
-			var h HourlyHit
-			if hrows.Scan(&h.Hour, &h.Count) == nil {
-				hourly = append(hourly, h)
-			}
-		}
-	}
-	if hourly == nil {
-		hourly = []HourlyHit{}
-	}
 
 	type AgentHit struct {
 		AgentID   int    `json:"agent_id"`
@@ -420,20 +432,47 @@ func GetSigmaPerformance(c *gin.Context) {
 		Hits      int    `json:"hits"`
 	}
 	topAgents := []AgentHit{}
-	arows, err := database.DB.Query(`
-		SELECT h.agent_id, COALESCE(a.hostname, a.name, 'Agent '||h.agent_id::text), COUNT(h.id)
-		FROM sigma_rule_hits h
-		LEFT JOIN agents a ON a.id=h.agent_id
-		WHERE h.tenant_id=$1 AND h.matched_at>=NOW()-INTERVAL '7 days'
-		GROUP BY h.agent_id, 2 ORDER BY 3 DESC LIMIT 10`, tid)
-	if err == nil {
-		defer arows.Close()
-		for arows.Next() {
-			var ah AgentHit
-			if arows.Scan(&ah.AgentID, &ah.AgentName, &ah.Hits) == nil {
-				topAgents = append(topAgents, ah)
+
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '1 hour'`, tid).Scan(&hitsLastHour)
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&hitsLast24h)
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&hitsLast7d)
+
+		hrows, err := tx.Query(`
+			SELECT DATE_TRUNC('hour', matched_at AT TIME ZONE 'UTC'), COUNT(*)
+			FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if err == nil {
+			defer hrows.Close()
+			for hrows.Next() {
+				var h HourlyHit
+				if hrows.Scan(&h.Hour, &h.Count) == nil {
+					hourly = append(hourly, h)
+				}
 			}
 		}
+
+		arows, err := tx.Query(`
+			SELECT h.agent_id, COALESCE(a.hostname, a.name, 'Agent '||h.agent_id::text), COUNT(h.id)
+			FROM sigma_rule_hits h
+			LEFT JOIN agents a ON a.id=h.agent_id
+			WHERE h.tenant_id=$1 AND h.matched_at>=NOW()-INTERVAL '7 days'
+			GROUP BY h.agent_id, 2 ORDER BY 3 DESC LIMIT 10`, tid)
+		if err == nil {
+			defer arows.Close()
+			for arows.Next() {
+				var ah AgentHit
+				if arows.Scan(&ah.AgentID, &ah.AgentName, &ah.Hits) == nil {
+					topAgents = append(topAgents, ah)
+				}
+			}
+		}
+
+		return nil
+	})
+
+	if hourly == nil {
+		hourly = []HourlyHit{}
 	}
 	if topAgents == nil {
 		topAgents = []AgentHit{}
@@ -468,103 +507,107 @@ func GetSigmaRelationships(c *gin.Context) {
 	nodes := []RelNode{}
 	edges := []RelEdge{}
 
-	// Top sigma rules by hit count
-	rows, err := database.DB.Query(`
-		SELECT sr.id, sr.title, COUNT(h.id) hits
-		FROM sigma_rules sr
-		JOIN sigma_rule_hits h ON h.rule_id=sr.id AND h.tenant_id=sr.tenant_id
-		WHERE sr.tenant_id=$1 AND h.matched_at>=NOW()-INTERVAL '7 days'
-		GROUP BY sr.id, sr.title ORDER BY hits DESC LIMIT 15`, tid)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id int
-			var title string
-			var hits int
-			if rows.Scan(&id, &title, &hits) == nil {
-				nodes = append(nodes, RelNode{
-					ID:    fmt.Sprintf("rule_%d", id),
-					Label: title,
-					Type:  "rule",
-					Value: hits,
-				})
-			}
-		}
-	}
-
-	// Agents that triggered these rules
-	arows, err := database.DB.Query(`
-		SELECT DISTINCT h.rule_id, h.agent_id, COALESCE(a.hostname, a.name, 'Agent '||h.agent_id::text), COUNT(h.id)
-		FROM sigma_rule_hits h
-		LEFT JOIN agents a ON a.id=h.agent_id
-		WHERE h.tenant_id=$1 AND h.matched_at>=NOW()-INTERVAL '7 days'
-		GROUP BY h.rule_id, h.agent_id, 3
-		ORDER BY 4 DESC LIMIT 30`, tid)
-	if err == nil {
-		defer arows.Close()
-		agentSeen := map[int]bool{}
-		for arows.Next() {
-			var ruleID, agentID, cnt int
-			var agentName string
-			if arows.Scan(&ruleID, &agentID, &agentName, &cnt) == nil {
-				agentNodeID := fmt.Sprintf("agent_%d", agentID)
-				if !agentSeen[agentID] {
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Top sigma rules by hit count
+		rows, err := tx.Query(`
+			SELECT sr.id, sr.title, COUNT(h.id) hits
+			FROM sigma_rules sr
+			JOIN sigma_rule_hits h ON h.rule_id=sr.id AND h.tenant_id=sr.tenant_id
+			WHERE sr.tenant_id=$1 AND h.matched_at>=NOW()-INTERVAL '7 days'
+			GROUP BY sr.id, sr.title ORDER BY hits DESC LIMIT 15`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id int
+				var title string
+				var hits int
+				if rows.Scan(&id, &title, &hits) == nil {
 					nodes = append(nodes, RelNode{
-						ID:    agentNodeID,
-						Label: agentName,
-						Type:  "agent",
-						Value: cnt,
+						ID:    fmt.Sprintf("rule_%d", id),
+						Label: title,
+						Type:  "rule",
+						Value: hits,
 					})
-					agentSeen[agentID] = true
 				}
-				edges = append(edges, RelEdge{
-					Source: fmt.Sprintf("rule_%d", ruleID),
-					Target: agentNodeID,
-					Weight: cnt,
-				})
 			}
 		}
-	}
 
-	// MITRE technique nodes
-	mrows, err := database.DB.Query(`
-		SELECT DISTINCT mitre_technique, mitre_tactic
-		FROM sigma_rules
-		WHERE tenant_id=$1 AND mitre_technique != ''
-		LIMIT 20`, tid)
-	if err == nil {
-		defer mrows.Close()
-		for mrows.Next() {
-			var tech, tactic string
-			if mrows.Scan(&tech, &tactic) == nil {
-				nodes = append(nodes, RelNode{
-					ID:    "mitre_" + tech,
-					Label: tech,
-					Type:  "mitre",
-					Value: 1,
-				})
+		// Agents that triggered these rules
+		arows, err := tx.Query(`
+			SELECT DISTINCT h.rule_id, h.agent_id, COALESCE(a.hostname, a.name, 'Agent '||h.agent_id::text), COUNT(h.id)
+			FROM sigma_rule_hits h
+			LEFT JOIN agents a ON a.id=h.agent_id
+			WHERE h.tenant_id=$1 AND h.matched_at>=NOW()-INTERVAL '7 days'
+			GROUP BY h.rule_id, h.agent_id, 3
+			ORDER BY 4 DESC LIMIT 30`, tid)
+		if err == nil {
+			defer arows.Close()
+			agentSeen := map[int]bool{}
+			for arows.Next() {
+				var ruleID, agentID, cnt int
+				var agentName string
+				if arows.Scan(&ruleID, &agentID, &agentName, &cnt) == nil {
+					agentNodeID := fmt.Sprintf("agent_%d", agentID)
+					if !agentSeen[agentID] {
+						nodes = append(nodes, RelNode{
+							ID:    agentNodeID,
+							Label: agentName,
+							Type:  "agent",
+							Value: cnt,
+						})
+						agentSeen[agentID] = true
+					}
+					edges = append(edges, RelEdge{
+						Source: fmt.Sprintf("rule_%d", ruleID),
+						Target: agentNodeID,
+						Weight: cnt,
+					})
+				}
 			}
 		}
-	}
 
-	// Rule → MITRE edges
-	rmrows, err := database.DB.Query(`
-		SELECT id, mitre_technique FROM sigma_rules
-		WHERE tenant_id=$1 AND mitre_technique != ''`, tid)
-	if err == nil {
-		defer rmrows.Close()
-		for rmrows.Next() {
-			var id int
-			var tech string
-			if rmrows.Scan(&id, &tech) == nil {
-				edges = append(edges, RelEdge{
-					Source: fmt.Sprintf("rule_%d", id),
-					Target: "mitre_" + tech,
-					Weight: 1,
-				})
+		// MITRE technique nodes
+		mrows, err := tx.Query(`
+			SELECT DISTINCT mitre_technique, mitre_tactic
+			FROM sigma_rules
+			WHERE tenant_id=$1 AND mitre_technique != ''
+			LIMIT 20`, tid)
+		if err == nil {
+			defer mrows.Close()
+			for mrows.Next() {
+				var tech, tactic string
+				if mrows.Scan(&tech, &tactic) == nil {
+					nodes = append(nodes, RelNode{
+						ID:    "mitre_" + tech,
+						Label: tech,
+						Type:  "mitre",
+						Value: 1,
+					})
+				}
 			}
 		}
-	}
+
+		// Rule → MITRE edges
+		rmrows, err := tx.Query(`
+			SELECT id, mitre_technique FROM sigma_rules
+			WHERE tenant_id=$1 AND mitre_technique != ''`, tid)
+		if err == nil {
+			defer rmrows.Close()
+			for rmrows.Next() {
+				var id int
+				var tech string
+				if rmrows.Scan(&id, &tech) == nil {
+					edges = append(edges, RelEdge{
+						Source: fmt.Sprintf("rule_%d", id),
+						Target: "mitre_" + tech,
+						Weight: 1,
+					})
+				}
+			}
+		}
+
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{"nodes": nodes, "edges": edges})
 }
@@ -575,12 +618,12 @@ func PostSigmaAI(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var body struct {
-		Action    string `json:"action"`
-		RuleID    int    `json:"rule_id"`
-		Target    string `json:"target"`
-		Prompt    string `json:"prompt"`
-		RuleYAML  string `json:"rule_yaml"`
-		Context   string `json:"context"`
+		Action   string `json:"action"`
+		RuleID   int    `json:"rule_id"`
+		Target   string `json:"target"`
+		Prompt   string `json:"prompt"`
+		RuleYAML string `json:"rule_yaml"`
+		Context  string `json:"context"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -591,8 +634,11 @@ func PostSigmaAI(c *gin.Context) {
 	ruleYAML := body.RuleYAML
 	if ruleYAML == "" && body.RuleID > 0 {
 		var r models.SigmaRule
-		database.DB.QueryRow(`SELECT title, description, status, severity, mitre_tactic, mitre_technique, logsource_cat, logsource_prod, logsource_svc, condition, tags, enabled FROM sigma_rules WHERE id=$1 AND tenant_id=$2`, body.RuleID, tid).
-			Scan(&r.Title, &r.Description, &r.Status, &r.Severity, &r.MitreTactic, &r.MitreTechnique, &r.LogsourceCategory, &r.LogsourceProduct, &r.LogsourceService, &r.Condition, &r.Tags, &r.Enabled)
+		_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			tx.QueryRow(`SELECT title, description, status, severity, mitre_tactic, mitre_technique, logsource_cat, logsource_prod, logsource_svc, condition, tags, enabled FROM sigma_rules WHERE id=$1 AND tenant_id=$2`, body.RuleID, tid).
+				Scan(&r.Title, &r.Description, &r.Status, &r.Severity, &r.MitreTactic, &r.MitreTechnique, &r.LogsourceCategory, &r.LogsourceProduct, &r.LogsourceService, &r.Condition, &r.Tags, &r.Enabled)
+			return nil
+		})
 		ruleYAML = fmt.Sprintf("title: %s\nstatus: %s\nseverity: %s\ntags:\n  - attack.%s\n  - attack.%s\nlogsource:\n  category: %s\n  product: %s\n  service: %s\ncondition: %s",
 			r.Title, r.Status, r.Severity, r.MitreTactic, r.MitreTechnique,
 			r.LogsourceCategory, r.LogsourceProduct, r.LogsourceService, r.Condition)
@@ -712,8 +758,11 @@ func PostSigmaConvert(c *gin.Context) {
 	ruleYAML := body.RuleYAML
 	if ruleYAML == "" && body.RuleID > 0 {
 		var title, status, severity, tactic, tech, cat, prod, svc, cond string
-		database.DB.QueryRow(`SELECT title, status, severity, mitre_tactic, mitre_technique, logsource_cat, logsource_prod, logsource_svc, condition FROM sigma_rules WHERE id=$1 AND tenant_id=$2`,
-			body.RuleID, tid).Scan(&title, &status, &severity, &tactic, &tech, &cat, &prod, &svc, &cond)
+		_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			tx.QueryRow(`SELECT title, status, severity, mitre_tactic, mitre_technique, logsource_cat, logsource_prod, logsource_svc, condition FROM sigma_rules WHERE id=$1 AND tenant_id=$2`,
+				body.RuleID, tid).Scan(&title, &status, &severity, &tactic, &tech, &cat, &prod, &svc, &cond)
+			return nil
+		})
 		ruleYAML = fmt.Sprintf("title: %s\nstatus: %s\nseverity: %s\ntags:\n  - attack.%s\n  - attack.%s\nlogsource:\n  category: %s\n  product: %s\n  service: %s\ncondition: %s",
 			title, status, severity, tactic, tech, cat, prod, svc, cond)
 	}
@@ -729,12 +778,12 @@ func PostSigmaConvert(c *gin.Context) {
 	}
 
 	platformNames := map[string]string{
-		"elastic":     "Elasticsearch/Kibana EQL/Lucene",
-		"splunk":      "Splunk SPL",
-		"kql":         "Microsoft Sentinel KQL",
-		"qradar":      "IBM QRadar AQL",
-		"suricata":    "Suricata IDS rule",
-		"opensearch":  "OpenSearch/OpenSearch Dashboards query",
+		"elastic":    "Elasticsearch/Kibana EQL/Lucene",
+		"splunk":     "Splunk SPL",
+		"kql":        "Microsoft Sentinel KQL",
+		"qradar":     "IBM QRadar AQL",
+		"suricata":   "Suricata IDS rule",
+		"opensearch": "OpenSearch/OpenSearch Dashboards query",
 	}
 	platformName, ok := platformNames[target]
 	if !ok {
@@ -778,9 +827,9 @@ func PostSigmaBulk(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var body struct {
-		Action   string `json:"action"` // enable, disable, delete, set_severity, set_status
-		RuleIDs  []int  `json:"rule_ids"`
-		Value    string `json:"value"` // for set_severity / set_status
+		Action  string `json:"action"` // enable, disable, delete, set_severity, set_status
+		RuleIDs []int  `json:"rule_ids"`
+		Value   string `json:"value"` // for set_severity / set_status
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -841,13 +890,18 @@ func PostSigmaBulk(c *gin.Context) {
 		return
 	}
 
-	result, err := database.DB.Exec(query, args...)
+	var result sql.Result
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		var txErr error
+		result, txErr = tx.Exec(query, args...)
+		return txErr
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	// Unlike every single-rule mutation (create/update/delete/enable/disable),
-	// this bulk path writes directly via database.DB.Exec instead of going
+	// this bulk path writes directly via tx.Exec instead of going
 	// through the services layer, so it never invalidated the in-memory
 	// sigma rule cache used by live log evaluation — a bulk-disabled rule
 	// could keep firing, and a bulk severity/status change could stay
@@ -863,7 +917,7 @@ func PostSigmaExport(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var body struct {
-		Format  string `json:"format"` // yaml, json
+		Format  string `json:"format"`   // yaml, json
 		RuleIDs []int  `json:"rule_ids"` // empty = all
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
@@ -873,28 +927,6 @@ func PostSigmaExport(c *gin.Context) {
 	if body.Format == "" {
 		body.Format = "yaml"
 	}
-
-	var rows interface{ Close() error; Next() bool; Scan(...interface{}) error }
-	var err error
-
-	if len(body.RuleIDs) > 0 {
-		args := []interface{}{tid}
-		placeholders := make([]string, len(body.RuleIDs))
-		for i, id := range body.RuleIDs {
-			args = append(args, id)
-			placeholders[i] = fmt.Sprintf("$%d", i+2)
-		}
-		rows, err = database.DB.Query(
-			fmt.Sprintf(`SELECT id, title, description, status, severity, mitre_tactic, mitre_technique, mitre_name, logsource_cat, logsource_prod, logsource_svc, condition, enabled, created_at FROM sigma_rules WHERE tenant_id=$1 AND id IN (%s) ORDER BY id`, strings.Join(placeholders, ",")),
-			args...)
-	} else {
-		rows, err = database.DB.Query(`SELECT id, title, description, status, severity, mitre_tactic, mitre_technique, mitre_name, logsource_cat, logsource_prod, logsource_svc, condition, enabled, created_at FROM sigma_rules WHERE tenant_id=$1 ORDER BY id`, tid)
-	}
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 
 	type ExportRule struct {
 		ID          int       `json:"id" yaml:"id"`
@@ -914,11 +946,38 @@ func PostSigmaExport(c *gin.Context) {
 	}
 
 	rules := []ExportRule{}
-	for rows.Next() {
-		var r ExportRule
-		if rows.Scan(&r.ID, &r.Title, &r.Description, &r.Status, &r.Severity, &r.MITRETactic, &r.MITREtech, &r.MITREname, &r.Category, &r.Product, &r.Service, &r.Condition, &r.Enabled, &r.CreatedAt) == nil {
-			rules = append(rules, r)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		var rows *sql.Rows
+		var qErr error
+		if len(body.RuleIDs) > 0 {
+			args := []interface{}{tid}
+			placeholders := make([]string, len(body.RuleIDs))
+			for i, id := range body.RuleIDs {
+				args = append(args, id)
+				placeholders[i] = fmt.Sprintf("$%d", i+2)
+			}
+			rows, qErr = tx.Query(
+				fmt.Sprintf(`SELECT id, title, description, status, severity, mitre_tactic, mitre_technique, mitre_name, logsource_cat, logsource_prod, logsource_svc, condition, enabled, created_at FROM sigma_rules WHERE tenant_id=$1 AND id IN (%s) ORDER BY id`, strings.Join(placeholders, ",")),
+				args...)
+		} else {
+			rows, qErr = tx.Query(`SELECT id, title, description, status, severity, mitre_tactic, mitre_technique, mitre_name, logsource_cat, logsource_prod, logsource_svc, condition, enabled, created_at FROM sigma_rules WHERE tenant_id=$1 ORDER BY id`, tid)
 		}
+		if qErr != nil {
+			return qErr
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var r ExportRule
+			if rows.Scan(&r.ID, &r.Title, &r.Description, &r.Status, &r.Severity, &r.MITRETactic, &r.MITREtech, &r.MITREname, &r.Category, &r.Product, &r.Service, &r.Condition, &r.Enabled, &r.CreatedAt) == nil {
+				rules = append(rules, r)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if rules == nil {
 		rules = []ExportRule{}
@@ -987,46 +1046,54 @@ func GetSigmaRuleDetail(c *gin.Context) {
 		Hits7d      int     `json:"hits_7d"`
 	}
 
-	var r RuleDetail
-	err = database.DB.QueryRow(`
-		SELECT sr.id, sr.title, sr.description, sr.status, sr.severity, sr.mitre_tactic, sr.mitre_technique, sr.mitre_name,
-		       sr.logsource_cat, sr.logsource_prod, sr.logsource_svc, sr.keywords, sr.condition, sr.enabled,
-		       COUNT(h.id) hit_count, MAX(h.matched_at)::TEXT last_hit,
-		       COUNT(h.id) FILTER (WHERE h.matched_at >= NOW()-INTERVAL '24 hours') hits_24h,
-		       COUNT(h.id) FILTER (WHERE h.matched_at >= NOW()-INTERVAL '7 days') hits_7d
-		FROM sigma_rules sr
-		LEFT JOIN sigma_rule_hits h ON h.rule_id=sr.id AND h.tenant_id=sr.tenant_id
-		WHERE sr.id=$1 AND sr.tenant_id=$2
-		GROUP BY sr.id, sr.title, sr.description, sr.status, sr.severity, sr.mitre_tactic, sr.mitre_technique, sr.mitre_name,
-		         sr.logsource_cat, sr.logsource_prod, sr.logsource_svc, sr.keywords, sr.condition, sr.enabled`,
-		id, tid).Scan(&r.ID, &r.Title, &r.Description, &r.Status, &r.Severity, &r.MITRETactic, &r.MITREtech,
-		&r.MITREname, &r.Category, &r.Product, &r.Service, &r.Keywords, &r.Condition, &r.Enabled,
-		&r.HitCount, &r.LastHit, &r.Hits24h, &r.Hits7d)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "rule not found"})
-		return
-	}
-
 	// Recent hits
 	type HitEvent struct {
 		AgentName string `json:"agent_name"`
 		MatchedAt string `json:"matched_at"`
 	}
+
+	var r RuleDetail
 	recentHits := []HitEvent{}
-	hrows, err := database.DB.Query(`
-		SELECT COALESCE(a.hostname, a.name, 'Agent '||h.agent_id::text), h.matched_at::TEXT
-		FROM sigma_rule_hits h
-		LEFT JOIN agents a ON a.id=h.agent_id
-		WHERE h.rule_id=$1 AND h.tenant_id=$2
-		ORDER BY h.matched_at DESC LIMIT 20`, id, tid)
-	if err == nil {
-		defer hrows.Close()
-		for hrows.Next() {
-			var he HitEvent
-			if hrows.Scan(&he.AgentName, &he.MatchedAt) == nil {
-				recentHits = append(recentHits, he)
+
+	txErr := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		scanErr := tx.QueryRow(`
+			SELECT sr.id, sr.title, sr.description, sr.status, sr.severity, sr.mitre_tactic, sr.mitre_technique, sr.mitre_name,
+			       sr.logsource_cat, sr.logsource_prod, sr.logsource_svc, sr.keywords, sr.condition, sr.enabled,
+			       COUNT(h.id) hit_count, MAX(h.matched_at)::TEXT last_hit,
+			       COUNT(h.id) FILTER (WHERE h.matched_at >= NOW()-INTERVAL '24 hours') hits_24h,
+			       COUNT(h.id) FILTER (WHERE h.matched_at >= NOW()-INTERVAL '7 days') hits_7d
+			FROM sigma_rules sr
+			LEFT JOIN sigma_rule_hits h ON h.rule_id=sr.id AND h.tenant_id=sr.tenant_id
+			WHERE sr.id=$1 AND sr.tenant_id=$2
+			GROUP BY sr.id, sr.title, sr.description, sr.status, sr.severity, sr.mitre_tactic, sr.mitre_technique, sr.mitre_name,
+			         sr.logsource_cat, sr.logsource_prod, sr.logsource_svc, sr.keywords, sr.condition, sr.enabled`,
+			id, tid).Scan(&r.ID, &r.Title, &r.Description, &r.Status, &r.Severity, &r.MITRETactic, &r.MITREtech,
+			&r.MITREname, &r.Category, &r.Product, &r.Service, &r.Keywords, &r.Condition, &r.Enabled,
+			&r.HitCount, &r.LastHit, &r.Hits24h, &r.Hits7d)
+		if scanErr != nil {
+			return scanErr
+		}
+
+		hrows, err := tx.Query(`
+			SELECT COALESCE(a.hostname, a.name, 'Agent '||h.agent_id::text), h.matched_at::TEXT
+			FROM sigma_rule_hits h
+			LEFT JOIN agents a ON a.id=h.agent_id
+			WHERE h.rule_id=$1 AND h.tenant_id=$2
+			ORDER BY h.matched_at DESC LIMIT 20`, id, tid)
+		if err == nil {
+			defer hrows.Close()
+			for hrows.Next() {
+				var he HitEvent
+				if hrows.Scan(&he.AgentName, &he.MatchedAt) == nil {
+					recentHits = append(recentHits, he)
+				}
 			}
 		}
+		return nil
+	})
+	if txErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "rule not found"})
+		return
 	}
 	if recentHits == nil {
 		recentHits = []HitEvent{}

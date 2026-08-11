@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -52,10 +54,12 @@ func GetAgentSecurityStatus(c *gin.Context) {
 
 	// Check if there is an active isolate_host task for this agent.
 	var isolateCount int
-	_ = database.DB.QueryRow(`
-		SELECT COUNT(*) FROM tasks
-		WHERE agent_id = $1 AND task_type = 'isolate_host' AND status IN ('pending','running')
-	`, agentID).Scan(&isolateCount)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT COUNT(*) FROM agent_tasks
+			WHERE agent_id = $1 AND task_type = 'isolate_host' AND status IN ('pending','running')
+		`, agentID).Scan(&isolateCount)
+	})
 	isIsolated := isolateCount > 0
 
 	// Derive patch status from security_patch field (mobile) or agent version freshness.

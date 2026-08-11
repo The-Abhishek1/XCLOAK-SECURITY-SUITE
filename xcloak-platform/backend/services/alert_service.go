@@ -155,9 +155,12 @@ func CreateAlert(alert models.Alert) error {
 	// with IOC context from the iocs table. Also escalates severity on TI match.
 	enrichAlertWithThreatIntel(&alert)
 
-	err := repositories.CreateAlert(alert)
+	newID, err := repositories.CreateAlert(alert)
 	if err != nil {
 		return err
+	}
+	if newID > 0 {
+		alert.ID = newID
 	}
 
 	// Prometheus — increment severity counter + per-detector breakdown.

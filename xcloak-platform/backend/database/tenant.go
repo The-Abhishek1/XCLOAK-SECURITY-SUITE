@@ -53,3 +53,27 @@ func SetTenantLocal(ctx context.Context, tx *sql.Tx, tenantID int) error {
 	)
 	return err
 }
+
+// AllActiveTenantIDs lists every active tenant — for internal, deliberately
+// cross-tenant background jobs (AI triage, compliance/risk scoring) that
+// used to run one unscoped query across every tenant's rows. RLS now
+// rejects an unscoped read outright (returns zero rows, since app.tenant_id
+// is unset), so those jobs must instead iterate tenants explicitly and
+// union each tenant's results via WithTenantTx. tenants itself carries no
+// tenant_id column, so it was never RLS-protected and this query needs no
+// special scoping.
+func AllActiveTenantIDs() ([]int, error) {
+	rows, err := DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
+}

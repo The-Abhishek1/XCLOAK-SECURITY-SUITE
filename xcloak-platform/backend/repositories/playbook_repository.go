@@ -1,6 +1,9 @@
 package repositories
 
 import (
+	"context"
+	"database/sql"
+
 	"xcloak-platform/database"
 	"xcloak-platform/models"
 )
@@ -10,25 +13,26 @@ func CreatePlaybook(
 	tenantID int,
 ) error {
 
-	_, err := database.DB.Exec(`
-		INSERT INTO playbooks
-		(
-			name,
-			trigger_type,
-			action_type,
-			enabled,
-			tenant_id
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO playbooks
+			(
+				name,
+				trigger_type,
+				action_type,
+				enabled,
+				tenant_id
+			)
+			VALUES ($1,$2,$3,$4,$5)
+		`,
+			playbook.Name,
+			playbook.TriggerType,
+			playbook.ActionType,
+			playbook.Enabled,
+			tenantID,
 		)
-		VALUES ($1,$2,$3,$4,$5)
-	`,
-		playbook.Name,
-		playbook.TriggerType,
-		playbook.ActionType,
-		playbook.Enabled,
-		tenantID,
-	)
-
-	return err
+		return err
+	})
 }
 
 // GetPlaybooks returns playbooks belonging to tenantID only. Use this from
@@ -38,53 +42,44 @@ func GetPlaybooks(tenantID int) (
 	error,
 ) {
 
-	rows, err := database.DB.Query(`
-		SELECT
-			id,
-			name,
-			trigger_type,
-			action_type,
-			enabled,
-			tenant_id,
-			created_at
-		FROM playbooks
-		WHERE tenant_id = $1
-		ORDER BY id DESC
-	`, tenantID)
-
-	if err != nil {
-		return nil, err
-	}
-
-	defer rows.Close()
-
 	playbooks := []models.Playbook{}
-
-	for rows.Next() {
-
-		var p models.Playbook
-
-		err := rows.Scan(
-			&p.ID,
-			&p.Name,
-			&p.TriggerType,
-			&p.ActionType,
-			&p.Enabled,
-			&p.TenantID,
-			&p.CreatedAt,
-		)
-
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT
+				id,
+				name,
+				trigger_type,
+				action_type,
+				enabled,
+				tenant_id,
+				created_at
+			FROM playbooks
+			WHERE tenant_id = $1
+			ORDER BY id DESC
+		`, tenantID)
 		if err != nil {
-			continue
+			return err
 		}
-
-		playbooks = append(
-			playbooks,
-			p,
-		)
-	}
-
-	return playbooks, nil
+		defer rows.Close()
+		for rows.Next() {
+			var p models.Playbook
+			err := rows.Scan(
+				&p.ID,
+				&p.Name,
+				&p.TriggerType,
+				&p.ActionType,
+				&p.Enabled,
+				&p.TenantID,
+				&p.CreatedAt,
+			)
+			if err != nil {
+				continue
+			}
+			playbooks = append(playbooks, p)
+		}
+		return nil
+	})
+	return playbooks, err
 }
 
 // GetPlaybookByID fetches a single playbook, scoped to tenantID — a request
@@ -93,13 +88,15 @@ func GetPlaybookByID(id int, tenantID int) (*models.Playbook, error) {
 
 	var p models.Playbook
 
-	err := database.DB.QueryRow(`
-		SELECT id, name, trigger_type, action_type, enabled, tenant_id, created_at
-		FROM playbooks
-		WHERE id = $1 AND tenant_id = $2
-	`, id, tenantID).Scan(
-		&p.ID, &p.Name, &p.TriggerType, &p.ActionType, &p.Enabled, &p.TenantID, &p.CreatedAt,
-	)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT id, name, trigger_type, action_type, enabled, tenant_id, created_at
+			FROM playbooks
+			WHERE id = $1 AND tenant_id = $2
+		`, id, tenantID).Scan(
+			&p.ID, &p.Name, &p.TriggerType, &p.ActionType, &p.Enabled, &p.TenantID, &p.CreatedAt,
+		)
+	})
 
 	if err != nil {
 		return nil, err
@@ -110,55 +107,53 @@ func GetPlaybookByID(id int, tenantID int) (*models.Playbook, error) {
 
 // GetEnabledPlaybooksForAgent returns enabled playbooks for the tenant that
 // owns agentID — used by the SOAR engine, which only has an agent_id to
-// work from (no per-request tenant context).
+// work from (no per-request tenant context). Resolves the tenant via
+// resolve_agent_tenant() (agents is RLS-protected) then runs the actual
+// playbook read inside that tenant's scoped transaction.
 func GetEnabledPlaybooksForAgent(agentID int) (
 	[]models.Playbook,
 	error,
 ) {
 
-	rows, err := database.DB.Query(`
-		SELECT
-			id,
-			name,
-			trigger_type,
-			action_type,
-			enabled,
-			tenant_id,
-			created_at
-		FROM playbooks
-		WHERE enabled=true
-		  AND tenant_id = (SELECT tenant_id FROM agents WHERE id = $1)
-	`, agentID)
-
-	if err != nil {
+	var tenantID int
+	if err := database.DB.QueryRow(`SELECT resolve_agent_tenant($1)`, agentID).Scan(&tenantID); err != nil {
 		return nil, err
 	}
 
-	defer rows.Close()
-
 	playbooks := []models.Playbook{}
-
-	for rows.Next() {
-
-		var p models.Playbook
-
-		if err := rows.Scan(
-			&p.ID,
-			&p.Name,
-			&p.TriggerType,
-			&p.ActionType,
-			&p.Enabled,
-			&p.TenantID,
-			&p.CreatedAt,
-		); err != nil {
-			return nil, err
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT
+				id,
+				name,
+				trigger_type,
+				action_type,
+				enabled,
+				tenant_id,
+				created_at
+			FROM playbooks
+			WHERE enabled=true AND tenant_id = $1
+		`, tenantID)
+		if err != nil {
+			return err
 		}
-
-		playbooks = append(
-			playbooks,
-			p,
-		)
-	}
-
-	return playbooks, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			var p models.Playbook
+			if err := rows.Scan(
+				&p.ID,
+				&p.Name,
+				&p.TriggerType,
+				&p.ActionType,
+				&p.Enabled,
+				&p.TenantID,
+				&p.CreatedAt,
+			); err != nil {
+				return err
+			}
+			playbooks = append(playbooks, p)
+		}
+		return rows.Err()
+	})
+	return playbooks, err
 }

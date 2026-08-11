@@ -22,6 +22,8 @@ package services
 //  Container image tamper (T1525)  — docker build from modified Dockerfile, FROM scratch trick
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -103,22 +105,19 @@ func StartSupplyChainScheduler() {
 }
 
 func runSupplyChainDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectSupplyChainEvents(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectSupplyChainEvents(tid)
 	}
 }
 
 func detectSupplyChainEvents(tenantID int) {
 	// Query process creation events that could indicate supply chain attacks
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(coalesce(el.parsed_fields->>'command_line', el.log_message)) AS cmdline,
 		       coalesce(el.parsed_fields->>'user','') AS user,
@@ -143,7 +142,7 @@ func detectSupplyChainEvents(tenantID int) {
 		LIMIT 2000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -196,6 +195,8 @@ func detectSupplyChainEvents(tenantID int) {
 			detectTyposquatPackage(agentID, tenantID, user, srcIP, cmdline)
 		}
 	}
+	return nil
+	})
 }
 
 // detectTyposquatPackage looks for package names with Levenshtein distance 1 from

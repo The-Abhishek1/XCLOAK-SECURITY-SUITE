@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -67,30 +69,36 @@ func createQETables() {
 }
 
 func qeAudit(tid int, itemID int, qid, assetName, action, actor, details string) {
-	database.DB.Exec(`INSERT INTO qe_audit (tenant_id,item_id,quarantine_id,asset_name,action,actor,details)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)`, tid, itemID, qid, assetName, action, actor, details)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO qe_audit (tenant_id,item_id,quarantine_id,asset_name,action,actor,details)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)`, tid, itemID, qid, assetName, action, actor, details)
+		return err
+	})
 }
 
 // GET /api/qe/dashboard
 func GetQEDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	count := func(where string, args ...interface{}) int {
-		var n int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM qe_items WHERE tenant_id=$1`+where, append([]interface{}{tid}, args...)...).Scan(&n)
-		return n
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"quarantined_endpoints":           count(` AND asset_type='endpoint' AND status='active'`),
-		"quarantined_files":               count(` AND asset_type='file' AND status='active'`),
-		"quarantined_processes":           count(` AND asset_type='process' AND status='active'`),
-		"quarantined_users":               count(` AND asset_type='user' AND status='active'`),
-		"quarantined_emails":              count(` AND asset_type='email' AND status='active'`),
-		"quarantined_network_connections": count(` AND asset_type='network' AND status='active'`),
-		"active_quarantine_sessions":      count(` AND status='active'`),
-		"released_assets":                 count(` AND status='released'`),
-		"pending_approvals":               count(` AND approval_status='pending'`),
-		"expiring_soon":                   count(` AND expires_at IS NOT NULL AND expires_at < NOW() + INTERVAL '24 hours' AND status='active'`),
+	result := gin.H{}
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		count := func(where string, args ...interface{}) int {
+			var n int
+			tx.QueryRow(`SELECT COUNT(*) FROM qe_items WHERE tenant_id=$1`+where, append([]interface{}{tid}, args...)...).Scan(&n)
+			return n
+		}
+		result["quarantined_endpoints"] = count(` AND asset_type='endpoint' AND status='active'`)
+		result["quarantined_files"] = count(` AND asset_type='file' AND status='active'`)
+		result["quarantined_processes"] = count(` AND asset_type='process' AND status='active'`)
+		result["quarantined_users"] = count(` AND asset_type='user' AND status='active'`)
+		result["quarantined_emails"] = count(` AND asset_type='email' AND status='active'`)
+		result["quarantined_network_connections"] = count(` AND asset_type='network' AND status='active'`)
+		result["active_quarantine_sessions"] = count(` AND status='active'`)
+		result["released_assets"] = count(` AND status='released'`)
+		result["pending_approvals"] = count(` AND approval_status='pending'`)
+		result["expiring_soon"] = count(` AND expires_at IS NOT NULL AND expires_at < NOW() + INTERVAL '24 hours' AND status='active'`)
+		return nil
 	})
+	c.JSON(http.StatusOK, result)
 }
 
 // GET /api/qe/queue
@@ -126,29 +134,30 @@ func GetQEQueue(c *gin.Context) {
 	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d`, i)
 	args = append(args, limit)
 
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusOK, []interface{}{})
-		return
-	}
-	defer rows.Close()
-
 	items := []map[string]interface{}{}
-	for rows.Next() {
-		var id, riskScore int
-		var qid, name, atype, sev, st, owner, src, inc, cas, qtype, qreason, appSt string
-		var evCol bool
-		var expiresAt, createdAt *time.Time
-		rows.Scan(&id, &qid, &name, &atype, &sev, &riskScore, &st, &owner, &src, &inc, &cas, &qtype, &qreason, &appSt, &evCol, &expiresAt, &createdAt)
-		items = append(items, map[string]interface{}{
-			"id": id, "quarantine_id": qid, "asset_name": name, "asset_type": atype,
-			"severity": sev, "risk_score": riskScore, "status": st, "owner": owner,
-			"source_detection": src, "incident_id": inc, "case_id": cas,
-			"quarantine_type": qtype, "quarantine_reason": qreason,
-			"approval_status": appSt, "evidence_collected": evCol,
-			"expires_at": expiresAt, "created_at": createdAt,
-		})
-	}
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, riskScore int
+			var qid, name, atype, sev, st, owner, src, inc, cas, qtype, qreason, appSt string
+			var evCol bool
+			var expiresAt, createdAt *time.Time
+			rows.Scan(&id, &qid, &name, &atype, &sev, &riskScore, &st, &owner, &src, &inc, &cas, &qtype, &qreason, &appSt, &evCol, &expiresAt, &createdAt)
+			items = append(items, map[string]interface{}{
+				"id": id, "quarantine_id": qid, "asset_name": name, "asset_type": atype,
+				"severity": sev, "risk_score": riskScore, "status": st, "owner": owner,
+				"source_detection": src, "incident_id": inc, "case_id": cas,
+				"quarantine_type": qtype, "quarantine_reason": qreason,
+				"approval_status": appSt, "evidence_collected": evCol,
+				"expires_at": expiresAt, "created_at": createdAt,
+			})
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, items)
 }
 
@@ -168,14 +177,16 @@ func GetQEItem(c *gin.Context) {
 	// plain Go string used to fail this query's Scan() unconditionally,
 	// meaning GetQEItem 404'd for every quarantine item ever created
 	// (confirmed live: a freshly-created item immediately 404'd here).
-	err := database.DB.QueryRow(`SELECT id,quarantine_id,asset_name,asset_type,severity,risk_score,status,COALESCE(owner,''),
-		COALESCE(source_detection,''),COALESCE(incident_id,''),COALESCE(case_id,''),quarantine_type,COALESCE(quarantine_reason,''),COALESCE(detection_rule,''),
-		mitre_techniques,related_alerts,COALESCE(business_impact,''),COALESCE(analyst_notes,''),approval_status,COALESCE(approved_by,''),
-		evidence_collected,evidence_types,COALESCE(release_type,''),expires_at,created_at
-		FROM qe_items WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(
-		&rid, &qid, &name, &atype, &sev, &riskScore, &st, &owner, &src, &inc, &cas,
-		&qtype, &qreason, &rule, &mitre, &alerts, &impact, &notes, &appSt, &approvedBy,
-		&evCol, &evTypes, &relType, &expiresAt, &createdAt)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT id,quarantine_id,asset_name,asset_type,severity,risk_score,status,COALESCE(owner,''),
+			COALESCE(source_detection,''),COALESCE(incident_id,''),COALESCE(case_id,''),quarantine_type,COALESCE(quarantine_reason,''),COALESCE(detection_rule,''),
+			mitre_techniques,related_alerts,COALESCE(business_impact,''),COALESCE(analyst_notes,''),approval_status,COALESCE(approved_by,''),
+			evidence_collected,evidence_types,COALESCE(release_type,''),expires_at,created_at
+			FROM qe_items WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(
+			&rid, &qid, &name, &atype, &sev, &riskScore, &st, &owner, &src, &inc, &cas,
+			&qtype, &qreason, &rule, &mitre, &alerts, &impact, &notes, &appSt, &approvedBy,
+			&evCol, &evTypes, &relType, &expiresAt, &createdAt)
+	})
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
@@ -251,14 +262,16 @@ func PostQEItem(c *gin.Context) {
 	}
 
 	var id int
-	err := database.DB.QueryRow(`INSERT INTO qe_items
-		(tenant_id,quarantine_id,asset_name,asset_type,severity,risk_score,owner,
-		source_detection,incident_id,case_id,quarantine_type,quarantine_reason,
-		detection_rule,mitre_techniques,business_impact,approval_status,expires_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
-		tid, qid, b.AssetName, b.AssetType, b.Severity, b.RiskScore, b.Owner,
-		b.SourceDetection, b.IncidentID, b.CaseID, b.QuarantineType, b.QuarantineReason,
-		b.DetectionRule, b.MitreTechniques, b.BusinessImpact, approvalStatus, expiresAt).Scan(&id)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO qe_items
+			(tenant_id,quarantine_id,asset_name,asset_type,severity,risk_score,owner,
+			source_detection,incident_id,case_id,quarantine_type,quarantine_reason,
+			detection_rule,mitre_techniques,business_impact,approval_status,expires_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+			tid, qid, b.AssetName, b.AssetType, b.Severity, b.RiskScore, b.Owner,
+			b.SourceDetection, b.IncidentID, b.CaseID, b.QuarantineType, b.QuarantineReason,
+			b.DetectionRule, b.MitreTechniques, b.BusinessImpact, approvalStatus, expiresAt).Scan(&id)
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -285,31 +298,47 @@ func PostQEAction(c *gin.Context) {
 	c.ShouldBindJSON(&b)
 
 	var qid, name string
-	database.DB.QueryRow(`SELECT quarantine_id,asset_name FROM qe_items WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&qid, &name)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT quarantine_id,asset_name FROM qe_items WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&qid, &name)
+	})
 	if qid == "" {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
 	}
 
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		switch b.Action {
+		case "release":
+			tx.Exec(`UPDATE qe_items SET status='released',release_type='manual',updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
+		case "extend":
+			dur := b.Duration
+			if dur == 0 {
+				dur = 24
+			}
+			tx.Exec(`UPDATE qe_items SET expires_at=NOW()+$3*interval'1 hour',updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid, dur)
+		case "collect_evidence":
+			tx.Exec(`UPDATE qe_items SET evidence_collected=TRUE,updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
+		case "escalate":
+			tx.Exec(`UPDATE qe_items SET status='escalated',updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
+		case "update_notes":
+			tx.Exec(`UPDATE qe_items SET analyst_notes=$3,updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid, b.Notes)
+		}
+		return nil
+	})
 	switch b.Action {
 	case "release":
-		database.DB.Exec(`UPDATE qe_items SET status='released',release_type='manual',updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
 		qeAudit(tid, id, qid, name, "released", actor, "Asset released. Notes: "+b.Notes)
 	case "extend":
 		dur := b.Duration
 		if dur == 0 {
 			dur = 24
 		}
-		database.DB.Exec(`UPDATE qe_items SET expires_at=NOW()+$3*interval'1 hour',updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid, dur)
 		qeAudit(tid, id, qid, name, "extended", actor, fmt.Sprintf("Quarantine extended by %dh", dur))
 	case "collect_evidence":
-		database.DB.Exec(`UPDATE qe_items SET evidence_collected=TRUE,updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
 		qeAudit(tid, id, qid, name, "evidence_collected", actor, "Evidence collection triggered")
 	case "escalate":
-		database.DB.Exec(`UPDATE qe_items SET status='escalated',updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
 		qeAudit(tid, id, qid, name, "escalated", actor, "Escalated to incident. "+b.Notes)
 	case "update_notes":
-		database.DB.Exec(`UPDATE qe_items SET analyst_notes=$3,updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid, b.Notes)
 		qeAudit(tid, id, qid, name, "notes_updated", actor, "Analyst notes updated")
 	}
 	services.LogEvent("QUARANTINE_ACTION_"+b.Action, name, actor)
@@ -328,7 +357,9 @@ func PostQEApprove(c *gin.Context) {
 	c.ShouldBindJSON(&b)
 
 	var qid, name string
-	database.DB.QueryRow(`SELECT quarantine_id,asset_name FROM qe_items WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&qid, &name)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT quarantine_id,asset_name FROM qe_items WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&qid, &name)
+	})
 	if qid == "" {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
@@ -338,7 +369,10 @@ func PostQEApprove(c *gin.Context) {
 	if b.Decision == "approve" {
 		appStatus = "approved"
 	}
-	database.DB.Exec(`UPDATE qe_items SET approval_status=$3,approved_by=$4,updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid, appStatus, actor)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE qe_items SET approval_status=$3,approved_by=$4,updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid, appStatus, actor)
+		return err
+	})
 	qeAudit(tid, id, qid, name, appStatus, actor, "Approval decision: "+b.Notes)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "decision": b.Decision})
 }
@@ -350,18 +384,23 @@ func PostQECollectEvidence(c *gin.Context) {
 	actor := usernameFromContext(c)
 
 	var qid, name string
-	database.DB.QueryRow(`SELECT quarantine_id,asset_name FROM qe_items WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&qid, &name)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT quarantine_id,asset_name FROM qe_items WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&qid, &name)
+	})
 	if qid == "" {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
 	}
 
 	types := []string{"processes", "network_connections", "event_logs", "file_metadata", "registry_changes"}
-	for _, t := range types {
-		database.DB.Exec(`INSERT INTO qe_evidence (tenant_id,item_id,evidence_type,data)
-			VALUES ($1,$2,$3,'{}')`, tid, id, t)
-	}
-	database.DB.Exec(`UPDATE qe_items SET evidence_collected=TRUE,updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		for _, t := range types {
+			tx.Exec(`INSERT INTO qe_evidence (tenant_id,item_id,evidence_type,data)
+				VALUES ($1,$2,$3,'{}')`, tid, id, t)
+		}
+		_, err := tx.Exec(`UPDATE qe_items SET evidence_collected=TRUE,updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
+		return err
+	})
 	qeAudit(tid, id, qid, name, "evidence_collected", actor, "Automated evidence collection completed")
 	c.JSON(http.StatusOK, gin.H{"ok": true, "evidence_types": types})
 }
@@ -370,20 +409,22 @@ func PostQECollectEvidence(c *gin.Context) {
 func GetQEEvidence(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id,evidence_type,data,collected_at FROM qe_evidence WHERE item_id=$1 AND tenant_id=$2 ORDER BY collected_at DESC`, id, tid)
-	if err != nil {
-		c.JSON(http.StatusOK, []interface{}{})
-		return
-	}
-	defer rows.Close()
 	items := []map[string]interface{}{}
-	for rows.Next() {
-		var eid int
-		var etype, data string
-		var at *time.Time
-		rows.Scan(&eid, &etype, &data, &at)
-		items = append(items, map[string]interface{}{"id": eid, "evidence_type": etype, "data": data, "collected_at": at})
-	}
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,evidence_type,data,collected_at FROM qe_evidence WHERE item_id=$1 AND tenant_id=$2 ORDER BY collected_at DESC`, id, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var eid int
+			var etype, data string
+			var at *time.Time
+			rows.Scan(&eid, &etype, &data, &at)
+			items = append(items, map[string]interface{}{"id": eid, "evidence_type": etype, "data": data, "collected_at": at})
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, items)
 }
 
@@ -426,55 +467,60 @@ Respond with a single JSON object, no other text, no markdown code fences: {"thr
 func GetQEAudit(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 100)
-	rows, err := database.DB.Query(`SELECT id,item_id,quarantine_id,asset_name,action,actor,details,created_at
-		FROM qe_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
-	if err != nil {
-		c.JSON(http.StatusOK, []interface{}{})
-		return
-	}
-	defer rows.Close()
 	entries := []map[string]interface{}{}
-	for rows.Next() {
-		var eid, itemID int
-		var qid, name, action, actor, details string
-		var at *time.Time
-		rows.Scan(&eid, &itemID, &qid, &name, &action, &actor, &details, &at)
-		entries = append(entries, map[string]interface{}{
-			"id": eid, "item_id": itemID, "quarantine_id": qid, "asset_name": name,
-			"action": action, "actor": actor, "details": details, "created_at": at,
-		})
-	}
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,item_id,quarantine_id,asset_name,action,actor,details,created_at
+			FROM qe_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var eid, itemID int
+			var qid, name, action, actor, details string
+			var at *time.Time
+			rows.Scan(&eid, &itemID, &qid, &name, &action, &actor, &details, &at)
+			entries = append(entries, map[string]interface{}{
+				"id": eid, "item_id": itemID, "quarantine_id": qid, "asset_name": name,
+				"action": action, "actor": actor, "details": details, "created_at": at,
+			})
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, entries)
 }
 
 // GET /api/qe/analytics
 func GetQEAnalytics(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	count := func(where string, args ...interface{}) int {
-		var n int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM qe_items WHERE tenant_id=$1`+where, append([]interface{}{tid}, args...)...).Scan(&n)
-		return n
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"total_quarantined": count(``),
-		"active":            count(` AND status='active'`),
-		"released":          count(` AND status='released'`),
-		"pending_approval":  count(` AND approval_status='pending'`),
-		"by_type": gin.H{
+	result := gin.H{}
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		count := func(where string, args ...interface{}) int {
+			var n int
+			tx.QueryRow(`SELECT COUNT(*) FROM qe_items WHERE tenant_id=$1`+where, append([]interface{}{tid}, args...)...).Scan(&n)
+			return n
+		}
+		result["total_quarantined"] = count(``)
+		result["active"] = count(` AND status='active'`)
+		result["released"] = count(` AND status='released'`)
+		result["pending_approval"] = count(` AND approval_status='pending'`)
+		result["by_type"] = gin.H{
 			"endpoint": count(` AND asset_type='endpoint'`),
 			"file":     count(` AND asset_type='file'`),
 			"process":  count(` AND asset_type='process'`),
 			"user":     count(` AND asset_type='user'`),
 			"email":    count(` AND asset_type='email'`),
 			"network":  count(` AND asset_type='network'`),
-		},
-		"by_severity": gin.H{
+		}
+		result["by_severity"] = gin.H{
 			"critical": count(` AND severity='critical'`),
 			"high":     count(` AND severity='high'`),
 			"medium":   count(` AND severity='medium'`),
 			"low":      count(` AND severity='low'`),
-		},
+		}
+		return nil
 	})
+	c.JSON(http.StatusOK, result)
 }
 
 // POST /api/qe/report
@@ -501,24 +547,29 @@ func PostQEReport(c *gin.Context) {
 		title = "Quarantine Report"
 	}
 
-	count := func(where string, args ...interface{}) int {
-		var n int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM qe_items WHERE tenant_id=$1`+where, append([]interface{}{tid}, args...)...).Scan(&n)
-		return n
-	}
-	total := count(``)
-	active := count(` AND status='active'`)
-	released := count(` AND status='released'`)
-	pendingApproval := count(` AND approval_status='pending'`)
-	byType := gin.H{
-		"endpoint": count(` AND asset_type='endpoint'`),
-		"file":     count(` AND asset_type='file'`),
-		"process":  count(` AND asset_type='process'`),
-		"user":     count(` AND asset_type='user'`),
-		"email":    count(` AND asset_type='email'`),
-		"network":  count(` AND asset_type='network'`),
-	}
-	evidenceCollected := count(` AND evidence_collected=true`)
+	var total, active, released, pendingApproval, evidenceCollected int
+	var byType gin.H
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		count := func(where string, args ...interface{}) int {
+			var n int
+			tx.QueryRow(`SELECT COUNT(*) FROM qe_items WHERE tenant_id=$1`+where, append([]interface{}{tid}, args...)...).Scan(&n)
+			return n
+		}
+		total = count(``)
+		active = count(` AND status='active'`)
+		released = count(` AND status='released'`)
+		pendingApproval = count(` AND approval_status='pending'`)
+		byType = gin.H{
+			"endpoint": count(` AND asset_type='endpoint'`),
+			"file":     count(` AND asset_type='file'`),
+			"process":  count(` AND asset_type='process'`),
+			"user":     count(` AND asset_type='user'`),
+			"email":    count(` AND asset_type='email'`),
+			"network":  count(` AND asset_type='network'`),
+		}
+		evidenceCollected = count(` AND evidence_collected=true`)
+		return nil
+	})
 
 	prompt := fmt.Sprintf(`You are a SOC quarantine/containment reporting assistant. Write a %s based on these REAL metrics: %d total quarantine items, %d currently active, %d released, %d pending approval, %d with evidence collected. Respond as a JSON object with fields: executive_summary (2-3 sentences grounded only in these numbers, no invented incidents), recommendations (a JSON array of up to 4 short actionable strings based only on the real data given — if there isn't enough data, say so instead of inventing findings).`,
 		title, total, active, released, pendingApproval, evidenceCollected)

@@ -2,6 +2,8 @@ package services
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -321,7 +323,6 @@ func SearchLogs(p LogSearchParams) (*LogSearchResult, error) {
 	// Count (for pagination).
 	var total int
 	countSQL := "SELECT COUNT(*) " + baseQuery
-	database.DB.QueryRow(countSQL, args...).Scan(&total)
 
 	// Results.
 	offset := p.Page * p.Limit
@@ -334,19 +335,27 @@ func SearchLogs(p LogSearchParams) (*LogSearchResult, error) {
 		LIMIT $%d OFFSET $%d
 	`, baseQuery, len(args)-1, len(args))
 
-	rows, err := database.DB.Query(dataSQL, args...)
+	logs := []models.Log{}
+	err := database.WithTenantTx(context.Background(), p.TenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(countSQL, args[:len(args)-2]...).Scan(&total)
+
+		rows, err := tx.Query(dataSQL, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var l models.Log
+			if err := rows.Scan(&l.ID, &l.AgentID, &l.LogSource, &l.LogMessage,
+				&l.ParsedFields, &l.CollectedAt); err == nil {
+				logs = append(logs, l)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-
-	logs := []models.Log{}
-	for rows.Next() {
-		var l models.Log
-		if err := rows.Scan(&l.ID, &l.AgentID, &l.LogSource, &l.LogMessage,
-			&l.ParsedFields, &l.CollectedAt); err == nil {
-			logs = append(logs, l)
-		}
 	}
 	if logs == nil {
 		logs = []models.Log{}
@@ -439,82 +448,81 @@ func GetLogStats(tenantID int) (*LogStats, error) {
 		HourlyVolume: []map[string]interface{}{},
 	}
 
-	// Total count.
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM endpoint_logs l
-		JOIN agents a ON a.id = l.agent_id WHERE a.tenant_id = $1
-	`, tenantID).Scan(&stats.TotalLogs)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		// Total count.
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM endpoint_logs l
+			JOIN agents a ON a.id = l.agent_id WHERE a.tenant_id = $1
+		`, tenantID).Scan(&stats.TotalLogs)
 
-	// By agent (top 10).
-	rows, err := database.DB.Query(`
-		SELECT a.hostname, a.id, COUNT(*) AS cnt
-		FROM endpoint_logs l
-		JOIN agents a ON a.id = l.agent_id
-		WHERE a.tenant_id = $1
-		AND l.collected_at > NOW() - INTERVAL '24 hours'
-		GROUP BY a.id, a.hostname
-		ORDER BY cnt DESC LIMIT 10
-	`, tenantID)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var hostname string
-			var agentID, cnt int
-			if rows.Scan(&hostname, &agentID, &cnt) == nil {
-				stats.ByAgent = append(stats.ByAgent, map[string]interface{}{
-					"hostname": hostname, "agent_id": agentID, "count": cnt,
-				})
+		// By agent (top 10).
+		if rows, err := tx.Query(`
+			SELECT a.hostname, a.id, COUNT(*) AS cnt
+			FROM endpoint_logs l
+			JOIN agents a ON a.id = l.agent_id
+			WHERE a.tenant_id = $1
+			AND l.collected_at > NOW() - INTERVAL '24 hours'
+			GROUP BY a.id, a.hostname
+			ORDER BY cnt DESC LIMIT 10
+		`, tenantID); err == nil {
+			for rows.Next() {
+				var hostname string
+				var agentID, cnt int
+				if rows.Scan(&hostname, &agentID, &cnt) == nil {
+					stats.ByAgent = append(stats.ByAgent, map[string]interface{}{
+						"hostname": hostname, "agent_id": agentID, "count": cnt,
+					})
+				}
+			}
+			rows.Close()
+		}
+
+		// By log source (top 10).
+		if rows2, err := tx.Query(`
+			SELECT l.log_source, COUNT(*) AS cnt
+			FROM endpoint_logs l
+			JOIN agents a ON a.id = l.agent_id
+			WHERE a.tenant_id = $1 AND l.collected_at > NOW() - INTERVAL '24 hours'
+			GROUP BY l.log_source ORDER BY cnt DESC LIMIT 10
+		`, tenantID); err == nil {
+			defer rows2.Close()
+			for rows2.Next() {
+				var src string
+				var cnt int
+				if rows2.Scan(&src, &cnt) == nil {
+					stats.BySource = append(stats.BySource, map[string]interface{}{
+						"source": src, "count": cnt,
+					})
+				}
 			}
 		}
-		rows.Close()
-	}
 
-	// By log source (top 10).
-	rows2, err := database.DB.Query(`
-		SELECT l.log_source, COUNT(*) AS cnt
-		FROM endpoint_logs l
-		JOIN agents a ON a.id = l.agent_id
-		WHERE a.tenant_id = $1 AND l.collected_at > NOW() - INTERVAL '24 hours'
-		GROUP BY l.log_source ORDER BY cnt DESC LIMIT 10
-	`, tenantID)
-	if err == nil {
-		defer rows2.Close()
-		for rows2.Next() {
-			var src string
-			var cnt int
-			if rows2.Scan(&src, &cnt) == nil {
-				stats.BySource = append(stats.BySource, map[string]interface{}{
-					"source": src, "count": cnt,
-				})
+		// Hourly volume (last 24 hours).
+		if rows3, err := tx.Query(`
+			SELECT date_trunc('hour', l.collected_at) AS hour, COUNT(*) AS cnt
+			FROM endpoint_logs l
+			JOIN agents a ON a.id = l.agent_id
+			WHERE a.tenant_id = $1 AND l.collected_at > NOW() - INTERVAL '24 hours'
+			GROUP BY hour ORDER BY hour
+		`, tenantID); err == nil {
+			defer rows3.Close()
+			for rows3.Next() {
+				var hour time.Time
+				var cnt int
+				if rows3.Scan(&hour, &cnt) == nil {
+					stats.HourlyVolume = append(stats.HourlyVolume, map[string]interface{}{
+						"hour": hour, "count": cnt,
+					})
+				}
 			}
 		}
-	}
 
-	// Hourly volume (last 24 hours).
-	rows3, err := database.DB.Query(`
-		SELECT date_trunc('hour', l.collected_at) AS hour, COUNT(*) AS cnt
-		FROM endpoint_logs l
-		JOIN agents a ON a.id = l.agent_id
-		WHERE a.tenant_id = $1 AND l.collected_at > NOW() - INTERVAL '24 hours'
-		GROUP BY hour ORDER BY hour
-	`, tenantID)
-	if err == nil {
-		defer rows3.Close()
-		for rows3.Next() {
-			var hour time.Time
-			var cnt int
-			if rows3.Scan(&hour, &cnt) == nil {
-				stats.HourlyVolume = append(stats.HourlyVolume, map[string]interface{}{
-					"hour": hour, "count": cnt,
-				})
-			}
-		}
-	}
-
-	// Retention policy.
-	database.DB.QueryRow(`
-		SELECT COALESCE(retention_days, 90) FROM log_retention_policies WHERE tenant_id = $1
-	`, tenantID).Scan(&stats.RetentionDays)
+		// Retention policy.
+		tx.QueryRow(`
+			SELECT COALESCE(retention_days, 90) FROM log_retention_policies WHERE tenant_id = $1
+		`, tenantID).Scan(&stats.RetentionDays)
+		return nil
+	})
 	if stats.RetentionDays == 0 {
 		stats.RetentionDays = 90
 	}
@@ -544,11 +552,13 @@ func SaveLogSearch(s SavedLogSearch, tenantID int) (*SavedLogSearch, error) {
 	if filters == nil {
 		filters = json.RawMessage("{}")
 	}
-	err := database.DB.QueryRow(`
-		INSERT INTO saved_log_searches (name, query, filters, time_range, created_by, tenant_id)
-		VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, created_at
-	`, s.Name, s.Query, filters, s.TimeRange, s.CreatedBy, tenantID).
-		Scan(&s.ID, &s.CreatedAt)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO saved_log_searches (name, query, filters, time_range, created_by, tenant_id)
+			VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, created_at
+		`, s.Name, s.Query, filters, s.TimeRange, s.CreatedBy, tenantID).
+			Scan(&s.ID, &s.CreatedAt)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -557,58 +567,77 @@ func SaveLogSearch(s SavedLogSearch, tenantID int) (*SavedLogSearch, error) {
 }
 
 func GetSavedLogSearches(tenantID int) ([]SavedLogSearch, error) {
-	rows, err := database.DB.Query(`
-		SELECT id, name, query, filters, time_range, created_by,
-		       run_count, last_run_at, created_at
-		FROM saved_log_searches WHERE tenant_id=$1 ORDER BY created_at DESC
-	`, tenantID)
+	searches := []SavedLogSearch{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, name, query, filters, time_range, created_by,
+			       run_count, last_run_at, created_at
+			FROM saved_log_searches WHERE tenant_id=$1 ORDER BY created_at DESC
+		`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var s SavedLogSearch
+			if err := rows.Scan(&s.ID, &s.Name, &s.Query, &s.Filters, &s.TimeRange,
+				&s.CreatedBy, &s.RunCount, &s.LastRunAt, &s.CreatedAt); err == nil {
+				searches = append(searches, s)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-
-	searches := []SavedLogSearch{}
-	for rows.Next() {
-		var s SavedLogSearch
-		if err := rows.Scan(&s.ID, &s.Name, &s.Query, &s.Filters, &s.TimeRange,
-			&s.CreatedBy, &s.RunCount, &s.LastRunAt, &s.CreatedAt); err == nil {
-			searches = append(searches, s)
-		}
 	}
 	return searches, nil
 }
 
 func DeleteSavedLogSearch(id string, tenantID int) error {
-	tag, err := database.DB.Exec(`
-		DELETE FROM saved_log_searches WHERE id=$1 AND tenant_id=$2
-	`, id, tenantID)
+	var affected int64
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tag, err := tx.Exec(`
+			DELETE FROM saved_log_searches WHERE id=$1 AND tenant_id=$2
+		`, id, tenantID)
+		if err != nil {
+			return err
+		}
+		affected, err = tag.RowsAffected()
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	if affected == 0 {
 		return fmt.Errorf("not found")
 	}
 	return nil
 }
 
-func IncrementSearchRunCount(id int) {
-	database.DB.Exec(`
-		UPDATE saved_log_searches SET run_count = run_count+1, last_run_at=NOW() WHERE id=$1
-	`, id)
+func IncrementSearchRunCount(id, tenantID int) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.Exec(`
+			UPDATE saved_log_searches SET run_count = run_count+1, last_run_at=NOW() WHERE id=$1
+		`, id)
+		return nil
+	})
 }
 
 // GetSavedLogSearchByID fetches a single saved search by ID, scoped to tenantID.
 // Replaces the O(N) linear scan in RunSavedLogSearch.
 func GetSavedLogSearchByID(id string, tenantID int) (*SavedLogSearch, error) {
 	var s SavedLogSearch
-	err := database.DB.QueryRow(`
-		SELECT id, name, query, filters, time_range, created_by,
-		       run_count, last_run_at, created_at
-		FROM saved_log_searches WHERE id=$1 AND tenant_id=$2
-	`, id, tenantID).Scan(
-		&s.ID, &s.Name, &s.Query, &s.Filters, &s.TimeRange,
-		&s.CreatedBy, &s.RunCount, &s.LastRunAt, &s.CreatedAt,
-	)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT id, name, query, filters, time_range, created_by,
+			       run_count, last_run_at, created_at
+			FROM saved_log_searches WHERE id=$1 AND tenant_id=$2
+		`, id, tenantID).Scan(
+			&s.ID, &s.Name, &s.Query, &s.Filters, &s.TimeRange,
+			&s.CreatedBy, &s.RunCount, &s.LastRunAt, &s.CreatedAt,
+		)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("not found")
 	}
@@ -622,9 +651,11 @@ func GetSavedLogSearchByID(id string, tenantID int) (*SavedLogSearch, error) {
 
 func GetRetentionDays(tenantID int) int {
 	var days int
-	database.DB.QueryRow(`
-		SELECT retention_days FROM log_retention_policies WHERE tenant_id=$1
-	`, tenantID).Scan(&days)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT retention_days FROM log_retention_policies WHERE tenant_id=$1
+		`, tenantID).Scan(&days)
+	})
 	if days == 0 {
 		return 90
 	}
@@ -635,12 +666,14 @@ func SetRetentionDays(tenantID, days int) error {
 	if days < 1 || days > 730 {
 		return fmt.Errorf("retention_days must be between 1 and 730")
 	}
-	_, err := database.DB.Exec(`
-		INSERT INTO log_retention_policies (tenant_id, retention_days, updated_at)
-		VALUES ($1,$2,NOW())
-		ON CONFLICT (tenant_id) DO UPDATE SET retention_days=$2, updated_at=NOW()
-	`, tenantID, days)
-	return err
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO log_retention_policies (tenant_id, retention_days, updated_at)
+			VALUES ($1,$2,NOW())
+			ON CONFLICT (tenant_id) DO UPDATE SET retention_days=$2, updated_at=NOW()
+		`, tenantID, days)
+		return err
+	})
 }
 
 // EnsureNextMonthPartition creates the endpoint_logs partition for next month
@@ -695,20 +728,12 @@ func EnsureNextMonthPartition() {
 // configured retention window, then drops any monthly endpoint_logs partitions
 // that are now fully empty. Called from StartScheduler nightly.
 func ApplyRetentionPolicies() {
-	rows, err := database.DB.Query(`
-		SELECT tenant_id, retention_days FROM log_retention_policies
-	`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var tenantID, days int
-		if rows.Scan(&tenantID, &days) != nil {
-			continue
-		}
-		applyRetentionForTenant(tenantID, days)
+	for _, tenantID := range tenantIDs {
+		applyRetentionForTenant(tenantID, GetRetentionDays(tenantID))
 	}
 
 	// After all per-tenant DELETEs, reclaim partitions that are now fully empty.
@@ -742,18 +767,23 @@ func applyRetentionForTenant(tenantID, days int) {
 	for _, t := range tables {
 		tbl, col := t.name, t.timeCol
 		deleteInBatches(batchSize, func() (int64, error) {
-			r, err := database.DB.Exec(
-				`DELETE FROM `+tbl+` WHERE ctid IN (`+
-					`SELECT ctid FROM `+tbl+
-					` WHERE tenant_id = $1`+
-					` AND `+col+` < NOW() - ($2 * INTERVAL '1 day')`+
-					` LIMIT $3)`,
-				tenantID, days, batchSize,
-			)
-			if err != nil {
-				return 0, err
-			}
-			return r.RowsAffected()
+			var affected int64
+			err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+				r, err := tx.Exec(
+					`DELETE FROM `+tbl+` WHERE ctid IN (`+
+						`SELECT ctid FROM `+tbl+
+						` WHERE tenant_id = $1`+
+						` AND `+col+` < NOW() - ($2 * INTERVAL '1 day')`+
+						` LIMIT $3)`,
+					tenantID, days, batchSize,
+				)
+				if err != nil {
+					return err
+				}
+				affected, err = r.RowsAffected()
+				return err
+			})
+			return affected, err
 		})
 	}
 }
@@ -769,7 +799,9 @@ var validPartName = regexp.MustCompile(`^endpoint_logs_\d{4}_\d{2}$`)
 // all tenants have been processed) so we only DROP a partition once it is
 // completely empty across every tenant.
 func dropEndpointLogsPartitionsBefore(tenantID int, cutoff time.Time, batchSize int) {
-	// Per-tenant targeted DELETE from each old partition.
+	// Per-tenant targeted DELETE from each old partition. The partition-name
+	// lookup is schema catalog metadata (pg_inherits/pg_class), not tenant
+	// data, so it needs no tenant scoping.
 	rows, err := database.DB.Query(`
 		SELECT c.relname
 		FROM pg_inherits i
@@ -779,8 +811,8 @@ func dropEndpointLogsPartitionsBefore(tenantID int, cutoff time.Time, batchSize 
 		  AND to_date(substring(c.relname FROM '\d{4}_\d{2}$'), 'YYYY_MM')
 		      + INTERVAL '1 month' <= $1
 	`, cutoff)
+	var partNames []string
 	if err == nil {
-		defer rows.Close()
 		for rows.Next() {
 			var partName string
 			if rows.Scan(&partName) != nil {
@@ -789,28 +821,41 @@ func dropEndpointLogsPartitionsBefore(tenantID int, cutoff time.Time, batchSize 
 			if !validPartName.MatchString(partName) {
 				continue
 			}
-			database.DB.Exec(
-				`DELETE FROM `+partName+` WHERE tenant_id = $1`, tenantID,
-			)
+			partNames = append(partNames, partName)
 		}
+		rows.Close()
+	}
+
+	if len(partNames) > 0 {
+		database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+			for _, partName := range partNames {
+				tx.Exec(`DELETE FROM `+partName+` WHERE tenant_id = $1`, tenantID)
+			}
+			return nil
+		})
 	}
 
 	// Batched DELETE fallback for the legacy/default partition and any rows
 	// that slipped through before the partition schema was in place.
 	deleteInBatches(batchSize, func() (int64, error) {
-		r, err := database.DB.Exec(`
-			DELETE FROM endpoint_logs
-			WHERE ctid IN (
-				SELECT ctid FROM endpoint_logs
-				WHERE tenant_id = $1
-				  AND collected_at < $2
-				LIMIT $3
-			)
-		`, tenantID, cutoff, batchSize)
-		if err != nil {
-			return 0, err
-		}
-		return r.RowsAffected()
+		var affected int64
+		err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+			r, err := tx.Exec(`
+				DELETE FROM endpoint_logs
+				WHERE ctid IN (
+					SELECT ctid FROM endpoint_logs
+					WHERE tenant_id = $1
+					  AND collected_at < $2
+					LIMIT $3
+				)
+			`, tenantID, cutoff, batchSize)
+			if err != nil {
+				return err
+			}
+			affected, err = r.RowsAffected()
+			return err
+		})
+		return affected, err
 	})
 }
 
@@ -867,10 +912,13 @@ func pruneEmptyEndpointLogsPartitions() {
 		}
 
 		// Verify emptiness immediately before DROP to eliminate any TOCTOU window.
+		// Must check across ALL tenants' rows, not just the caller's session
+		// scope, so this goes through a SECURITY DEFINER function rather than
+		// a direct SELECT — a plain query here would be RLS-scoped to nothing
+		// (no app.tenant_id set) and always read back as empty, causing this
+		// maintenance job to drop partitions that still hold real tenant data.
 		var hasRows bool
-		database.DB.QueryRow(
-			`SELECT EXISTS(SELECT 1 FROM ` + partName + ` LIMIT 1)`,
-		).Scan(&hasRows)
+		database.DB.QueryRow(`SELECT partition_has_rows($1)`, partName).Scan(&hasRows)
 		if hasRows {
 			continue
 		}

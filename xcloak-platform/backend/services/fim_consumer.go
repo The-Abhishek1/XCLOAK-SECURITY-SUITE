@@ -85,20 +85,30 @@ func processFIMEvent(raw []byte) {
 	path, _ := payload["path"].(string)
 	changeType, _ := payload["change_type"].(string)
 
+	queueFIMQuarantineIfCritical(agentID, path, changeType)
+}
+
+// queueFIMQuarantineIfCritical dispatches a pending-approval quarantine task
+// for a critical-path FIM change. Called from the Kafka consumer above when
+// Kafka is enabled, and directly (synchronously, in a goroutine) from
+// fim_service.go when it's not — Kafka is disabled by default in every
+// shipped deployment mode (quickstart/demo/HA-default), and this response
+// action must not silently depend on an optional message bus.
+func queueFIMQuarantineIfCritical(agentID int, path, changeType string) {
 	if changeType == "created" || !isCriticalFIMPath(path) {
 		return
 	}
 
-	slog.Info("kafka: FIM critical path violation — queuing quarantine task",
+	slog.Info("FIM critical path violation — queuing quarantine task",
 		"agent_id", agentID, "path", path, "change_type", changeType)
 
-	taskPayload, _ := json.Marshal(map[string]any{"file_path": path})
+	taskPayload, _ := json.Marshal(map[string]any{"path": path})
 	if err := repositories.CreateTaskPendingApproval(models.AgentTask{
 		AgentID:  agentID,
 		TaskType: "quarantine_file",
 		Payload:  taskPayload,
 	}); err != nil {
-		slog.Error("kafka: FIM consumer failed to create quarantine task",
+		slog.Error("FIM: failed to create quarantine task",
 			"agent_id", agentID, "path", path, "err", err)
 	}
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"fmt"
 
 	"github.com/gin-gonic/gin"
@@ -27,62 +28,65 @@ func GetLiveLogStats(c *gin.Context) {
 		TopUsers     []logNameCount `json:"top_users"`
 	}
 
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id WHERE a.tenant_id = $1
-	`, tenantID).Scan(&out.TotalLogs)
+	database.WithTenantTx(c.Request.Context(), tenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id WHERE a.tenant_id = $1
+		`, tenantID).Scan(&out.TotalLogs)
 
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id
-		WHERE a.tenant_id = $1 AND el.collected_at >= NOW() - INTERVAL '1 hour'
-	`, tenantID).Scan(&out.LastHourLogs)
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id
+			WHERE a.tenant_id = $1 AND el.collected_at >= NOW() - INTERVAL '1 hour'
+		`, tenantID).Scan(&out.LastHourLogs)
 
-	if rows, err := database.DB.Query(`
-		SELECT COALESCE(log_source,'unknown'), COUNT(*) cnt FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id WHERE a.tenant_id = $1
-		GROUP BY log_source ORDER BY cnt DESC LIMIT 10
-	`, tenantID); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var nc logNameCount
-			if rows.Scan(&nc.Name, &nc.Count) == nil {
-				out.TopSources = append(out.TopSources, nc)
+		if rows, err := tx.Query(`
+			SELECT COALESCE(log_source,'unknown'), COUNT(*) cnt FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id WHERE a.tenant_id = $1
+			GROUP BY log_source ORDER BY cnt DESC LIMIT 10
+		`, tenantID); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var nc logNameCount
+				if rows.Scan(&nc.Name, &nc.Count) == nil {
+					out.TopSources = append(out.TopSources, nc)
+				}
 			}
 		}
-	}
 
-	if rows, err := database.DB.Query(`
-		SELECT a.hostname, COUNT(*) cnt FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id WHERE a.tenant_id = $1
-		GROUP BY a.hostname ORDER BY cnt DESC LIMIT 10
-	`, tenantID); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var nc logNameCount
-			if rows.Scan(&nc.Name, &nc.Count) == nil {
-				out.TopHosts = append(out.TopHosts, nc)
+		if rows, err := tx.Query(`
+			SELECT a.hostname, COUNT(*) cnt FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id WHERE a.tenant_id = $1
+			GROUP BY a.hostname ORDER BY cnt DESC LIMIT 10
+		`, tenantID); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var nc logNameCount
+				if rows.Scan(&nc.Name, &nc.Count) == nil {
+					out.TopHosts = append(out.TopHosts, nc)
+				}
 			}
 		}
-	}
 
-	// Best-effort parsed_fields->>'user' extraction
-	if rows, err := database.DB.Query(`
-		SELECT COALESCE(parsed_fields->>'user', parsed_fields->>'target_user', parsed_fields->>'subject_user', 'unknown') as usr,
-		       COUNT(*) cnt
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id
-		WHERE a.tenant_id = $1 AND parsed_fields IS NOT NULL
-		GROUP BY usr ORDER BY cnt DESC LIMIT 10
-	`, tenantID); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var nc logNameCount
-			if rows.Scan(&nc.Name, &nc.Count) == nil && nc.Name != "unknown" {
-				out.TopUsers = append(out.TopUsers, nc)
+		// Best-effort parsed_fields->>'user' extraction
+		if rows, err := tx.Query(`
+			SELECT COALESCE(parsed_fields->>'user', parsed_fields->>'target_user', parsed_fields->>'subject_user', 'unknown') as usr,
+			       COUNT(*) cnt
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id
+			WHERE a.tenant_id = $1 AND parsed_fields IS NOT NULL
+			GROUP BY usr ORDER BY cnt DESC LIMIT 10
+		`, tenantID); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var nc logNameCount
+				if rows.Scan(&nc.Name, &nc.Count) == nil && nc.Name != "unknown" {
+					out.TopUsers = append(out.TopUsers, nc)
+				}
 			}
 		}
-	}
+		return nil
+	})
 
 	c.JSON(200, out)
 }

@@ -31,6 +31,8 @@ package services
 // Runs every 5 minutes. Dedup TTL: 30 minutes per (tenant, rule, target user).
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -53,30 +55,27 @@ func StartADAttackScheduler() {
 }
 
 func runADAttackDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectKerberoasting(tid)
-			detectASREPRoasting(tid)
-			detectDCSync(tid)
-			detectPassTheHash(tid)
-			detectBloodHound(tid)
-			detectSIDHistoryInjection(tid)
-			detectAdminSDHolderAbuse(tid)
-			detectKerberosBruteForce(tid)
-			detectLDAPEnumeration(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectKerberoasting(tid)
+		detectASREPRoasting(tid)
+		detectDCSync(tid)
+		detectPassTheHash(tid)
+		detectBloodHound(tid)
+		detectSIDHistoryInjection(tid)
+		detectAdminSDHolderAbuse(tid)
+		detectKerberosBruteForce(tid)
+		detectLDAPEnumeration(tid)
 	}
 }
 
 // detectKerberoasting — EventID 4769 with RC4 (0x17) encryption, non-machine account.
 func detectKerberoasting(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       coalesce(el.parsed_fields->>'user','') AS target_user,
 		       coalesce(el.parsed_fields->>'src_ip','') AS src_ip,
@@ -95,7 +94,7 @@ func detectKerberoasting(tenantID int) {
 		LIMIT 200
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -117,11 +116,14 @@ func detectKerberoasting(tenantID int) {
 		log.Printf("[AD] %s", m)
 		createADAlert(agentID, tenantID, "high", "Kerberoasting — RC4 TGS Request", m, "T1558.003", "Steal or Forge Kerberos Tickets", "Credential Access")
 	}
+	return nil
+	})
 }
 
 // detectASREPRoasting — EventID 4768 with PreAuthType=0.
 func detectASREPRoasting(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       coalesce(el.parsed_fields->>'user','') AS user,
 		       coalesce(el.parsed_fields->>'src_ip','') AS src_ip,
@@ -138,7 +140,7 @@ func detectASREPRoasting(tenantID int) {
 		LIMIT 100
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -156,12 +158,15 @@ func detectASREPRoasting(tenantID int) {
 		log.Printf("[AD] %s", m)
 		createADAlert(agentID, tenantID, "high", "AS-REP Roasting — Pre-Auth Not Required", m, "T1558.004", "AS-REP Roasting", "Credential Access")
 	}
+	return nil
+	})
 }
 
 // detectDCSync — EventID 4662 with DS-Replication GUIDs from non-DC.
 // The GUIDs 1131f6aa and 1131f6ad are for DS-Replication-Get-Changes and -All.
 func detectDCSync(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       coalesce(el.parsed_fields->>'user','') AS user,
 		       coalesce(el.parsed_fields->>'src_ip','') AS src_ip,
@@ -180,7 +185,7 @@ func detectDCSync(tenantID int) {
 		LIMIT 100
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -198,11 +203,14 @@ func detectDCSync(tenantID int) {
 		log.Printf("[AD] %s", m)
 		createADAlert(agentID, tenantID, "critical", "DCSync — Directory Replication by Non-DC", m, "T1003.006", "DCSync", "Credential Access")
 	}
+	return nil
+	})
 }
 
 // detectPassTheHash — EventID 4624 LogonType=3 NTLM from ≥3 distinct IPs for same account.
 func detectPassTheHash(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'user' AS target_user,
 		       COUNT(DISTINCT el.parsed_fields->>'src_ip') AS ip_count,
@@ -225,7 +233,7 @@ func detectPassTheHash(tenantID int) {
 		HAVING COUNT(DISTINCT el.parsed_fields->>'src_ip') >= 3
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -247,6 +255,8 @@ func detectPassTheHash(tenantID int) {
 		log.Printf("[AD] %s", m)
 		createADAlert(agentID, tenantID, "critical", "Pass-the-Hash — NTLM Lateral Movement", m, "T1550.002", "Pass the Hash", "Lateral Movement")
 	}
+	return nil
+	})
 }
 
 // detectBloodHound — EventID 4688 with SharpHound/BloodHound tool names in command line.
@@ -256,8 +266,9 @@ func detectBloodHound(tenantID int) {
 		"powerview", "get-aduser", "get-adgroup", "get-adcomputer",
 		"invoke-bloodhound", "collectionmethod",
 	}
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	for _, tool := range tools {
-		rows, err := database.DB.Query(`
+		rows, err := tx.Query(`
 			SELECT el.agent_id,
 			       coalesce(el.parsed_fields->>'user','') AS user,
 			       coalesce(el.parsed_fields->>'src_ip','') AS src_ip,
@@ -289,11 +300,14 @@ func detectBloodHound(tenantID int) {
 		}
 		rows.Close()
 	}
+	return nil
+	})
 }
 
 // detectSIDHistoryInjection — EventID 4765 (SID History added to account).
 func detectSIDHistoryInjection(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       coalesce(el.parsed_fields->>'user','') AS user,
 		       el.log_message
@@ -304,7 +318,7 @@ func detectSIDHistoryInjection(tenantID int) {
 		LIMIT 50
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -322,11 +336,14 @@ func detectSIDHistoryInjection(tenantID int) {
 		log.Printf("[AD] %s", m)
 		createADAlert(agentID, tenantID, "critical", "SID History Injection Detected", m, "T1134.005", "SID-History Injection", "Privilege Escalation")
 	}
+	return nil
+	})
 }
 
 // detectAdminSDHolderAbuse — EventID 5136 modifying the AdminSDHolder container.
 func detectAdminSDHolderAbuse(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       coalesce(el.parsed_fields->>'user','') AS user,
 		       el.log_message
@@ -338,7 +355,7 @@ func detectAdminSDHolderAbuse(tenantID int) {
 		LIMIT 20
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -356,11 +373,14 @@ func detectAdminSDHolderAbuse(tenantID int) {
 		log.Printf("[AD] %s", m)
 		createADAlert(agentID, tenantID, "critical", "AdminSDHolder Abuse — Persistent Privilege", m, "T1484.001", "Group Policy Modification", "Privilege Escalation")
 	}
+	return nil
+	})
 }
 
 // detectKerberosBruteForce — EventID 4771 failures ≥20 in 5 min per source IP.
 func detectKerberosBruteForce(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'src_ip' AS src_ip,
 		       COUNT(*) AS fail_count,
@@ -373,7 +393,7 @@ func detectKerberosBruteForce(tenantID int) {
 		HAVING COUNT(*) >= 20
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -398,14 +418,17 @@ func detectKerberosBruteForce(tenantID int) {
 		log.Printf("[AD] %s", m)
 		createADAlert(agentID, tenantID, "high", rule, m, "T1110.001", "Password Guessing", tactic)
 	}
+	return nil
+	})
 }
 
 // detectLDAPEnumeration — EventID 1644 (expensive LDAP query logged by DCs when enabled)
 // or mass 4662 directory object access burst from a single account.
 func detectLDAPEnumeration(tenantID int) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	// Path 1: EventID 1644 (expensive LDAP query logged by domain controllers when
 	// HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\NTDS\Diagnostics\15 Field Engineering ≥5)
-	rows, err := database.DB.Query(`
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       coalesce(el.parsed_fields->>'src_ip','') AS src_ip,
 		       COUNT(*) AS query_count
@@ -437,7 +460,7 @@ func detectLDAPEnumeration(tenantID int) {
 	}
 
 	// Path 2: Mass EventID 4662 (directory object access) burst from same user in 5 min
-	rows2, err := database.DB.Query(`
+	rows2, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'user' AS actor,
 		       COUNT(*) AS access_count
@@ -450,7 +473,7 @@ func detectLDAPEnumeration(tenantID int) {
 		HAVING COUNT(*) >= 50
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows2.Close()
 	for rows2.Next() {
@@ -469,6 +492,8 @@ func detectLDAPEnumeration(tenantID int) {
 		log.Printf("[AD] %s", m)
 		createADAlert(agentID, tenantID, "medium", "AD Object Enumeration Burst", m, "T1087.002", "Domain Account", "Discovery")
 	}
+	return nil
+	})
 }
 
 func createADAlert(agentID, tenantID int, severity, rule, msg, mitre, mitreName, tactic string) {

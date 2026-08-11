@@ -20,6 +20,8 @@ package services
 //   8. TLS on non-standard ports (HTTPS on 8080, 9443, etc.)
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -43,14 +45,10 @@ func StartTLSAnomalyScheduler() {
 }
 
 func runTLSSweepAll() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active=true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil { return }
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		if rows.Scan(&id) == nil {
-			DetectTLSAnomaliesForTenant(id)
-		}
+	for _, id := range tenantIDs {
+		DetectTLSAnomaliesForTenant(id)
 	}
 }
 
@@ -85,8 +83,9 @@ var weakCipherPatterns = []struct {
 }
 
 func detectWeakCiphers(tenantID int) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	// From NCE (DPI fields)
-	nceRows, err := database.DB.Query(`
+	nceRows, err := tx.Query(`
 		SELECT DISTINCT agent_id, tls_cipher, sni, remote_address
 		FROM network_connect_events
 		WHERE tenant_id = $1
@@ -115,7 +114,7 @@ func detectWeakCiphers(tenantID int) {
 	}
 
 	// From parsed_fields in endpoint_logs
-	pfRows, err := database.DB.Query(`
+	pfRows, err := tx.Query(`
 		SELECT el.agent_id, el.parsed_fields->>'tls_cipher' AS cipher,
 		       COALESCE(el.parsed_fields->>'sni',''), el.parsed_fields->>'dst_ip'
 		FROM endpoint_logs el
@@ -145,6 +144,8 @@ func detectWeakCiphers(tenantID int) {
 			}
 		}
 	}
+	return nil
+	})
 }
 
 // ── Deprecated TLS version detection ─────────────────────────────────────────
@@ -164,14 +165,15 @@ var deprecatedVersions = map[string]struct {
 }
 
 func detectDeprecatedTLS(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT DISTINCT agent_id, tls_version, sni, remote_address
 		FROM network_connect_events
 		WHERE tenant_id = $1
 		  AND created_at > NOW() - INTERVAL '15 minutes'
 		  AND tls_version != ''
 	`, tenantID)
-	if err != nil { return }
+	if err != nil { return err }
 	defer rows.Close()
 
 	for rows.Next() {
@@ -189,6 +191,8 @@ func detectDeprecatedTLS(tenantID int) {
 				}, info.score)
 		}
 	}
+	return nil
+	})
 }
 
 // ── Self-signed certificate detection ────────────────────────────────────────
@@ -199,7 +203,8 @@ var selfSignedRE = regexp.MustCompile(`(?i)(?:issuer|cert_issuer)[=:]\s*"?([^,"]
 var subjectRE    = regexp.MustCompile(`(?i)(?:subject|cert_subject)[=:]\s*"?([^,"]+)"?`)
 
 func detectSelfSignedCerts(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id, el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id
@@ -210,7 +215,7 @@ func detectSelfSignedCerts(tenantID int) {
 		    OR el.log_message ILIKE '%cert_issuer%'
 		    OR el.log_message ILIKE '%certificate verify failed%')
 	`, tenantID)
-	if err != nil { return }
+	if err != nil { return err }
 	defer rows.Close()
 
 	for rows.Next() {
@@ -243,6 +248,8 @@ func detectSelfSignedCerts(tenantID int) {
 				"reason":      "self_signed_cert",
 			}, 75)
 	}
+	return nil
+	})
 }
 
 // ── TLS on non-standard ports ─────────────────────────────────────────────────
@@ -254,7 +261,8 @@ var standardTLSPorts = map[string]bool{
 }
 
 func detectTLSOnNonStandardPorts(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT DISTINCT agent_id, remote_address, tls_version, sni
 		FROM network_connect_events
 		WHERE tenant_id = $1
@@ -262,7 +270,7 @@ func detectTLSOnNonStandardPorts(tenantID int) {
 		  AND tls_version != ''
 		  AND remote_address != ''
 	`, tenantID)
-	if err != nil { return }
+	if err != nil { return err }
 	defer rows.Close()
 
 	for rows.Next() {
@@ -289,14 +297,17 @@ func detectTLSOnNonStandardPorts(tenantID int) {
 				"sni": sni, "reason": "non_standard_port",
 			}, score)
 	}
+	return nil
+	})
 }
 
 // ── SNI/Host mismatch detection ───────────────────────────────────────────────
 
 func detectSNIHostMismatch(tenantID int) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	// If SNI and http_host are both set but differ, that's suspicious
 	// (possible domain fronting, C2 over CDN, or evasion technique).
-	rows, err := database.DB.Query(`
+	rows, err := tx.Query(`
 		SELECT DISTINCT agent_id, sni, http_host, remote_address
 		FROM network_connect_events
 		WHERE tenant_id = $1
@@ -307,7 +318,7 @@ func detectSNIHostMismatch(tenantID int) {
 		  AND lower(http_host) != lower('www.' || sni)
 		  AND lower(sni) != lower('www.' || http_host)
 	`, tenantID)
-	if err != nil { return }
+	if err != nil { return err }
 	defer rows.Close()
 
 	for rows.Next() {
@@ -323,30 +334,36 @@ func detectSNIHostMismatch(tenantID int) {
 				"sni": sni, "http_host": host, "remote": remote, "reason": "domain_fronting",
 			}, 80)
 	}
+	return nil
+	})
 }
 
 // ── Shared helper ─────────────────────────────────────────────────────────────
 
 func recordTLSFinding(agentID, tenantID int, findingType, severity, desc, indicator, mitre string, ctx map[string]interface{}, score int) {
-	// Dedup within 1 hour by (agent, type, indicator)
-	var existing int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM dpi_findings
-		WHERE agent_id=$1 AND finding_type=$2 AND indicator=$3
-		  AND detected_at > NOW() - INTERVAL '1 hour'
-	`, agentID, findingType, indicator).Scan(&existing)
-	if existing > 0 {
-		return
-	}
+	alertFired := false
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		// Dedup within 1 hour by (agent, type, indicator)
+		var existing int
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM dpi_findings
+			WHERE agent_id=$1 AND finding_type=$2 AND indicator=$3
+			  AND detected_at > NOW() - INTERVAL '1 hour'
+		`, agentID, findingType, indicator).Scan(&existing)
+		if existing > 0 {
+			return nil
+		}
 
-	ctxJSON, _ := json.Marshal(ctx)
-	alertFired := score >= 70
-	database.DB.Exec(`
-		INSERT INTO dpi_findings
-		  (agent_id, tenant_id, finding_type, severity, score, indicator,
-		   description, mitre_technique, raw_context, alert_fired)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-	`, agentID, tenantID, findingType, severity, score, indicator, desc, mitre, ctxJSON, alertFired)
+		ctxJSON, _ := json.Marshal(ctx)
+		alertFired = score >= 70
+		tx.Exec(`
+			INSERT INTO dpi_findings
+			  (agent_id, tenant_id, finding_type, severity, score, indicator,
+			   description, mitre_technique, raw_context, alert_fired)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+		`, agentID, tenantID, findingType, severity, score, indicator, desc, mitre, ctxJSON, alertFired)
+		return nil
+	})
 
 	if alertFired {
 		log.Printf("[TLS] agent=%d %s indicator=%q sev=%s", agentID, findingType, indicator, severity)

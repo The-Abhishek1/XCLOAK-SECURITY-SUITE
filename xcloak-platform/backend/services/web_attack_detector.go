@@ -19,6 +19,8 @@ package services
 // Runs every 5 minutes. Alert dedup TTL: 15 minutes per (agent, category, src_ip).
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -123,25 +125,22 @@ func StartWebAttackScheduler() {
 }
 
 func runWebAttackDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectWebAttacks(tid)
-			detectWebScannerUA(tid)
-			detectErrorFlood(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectWebAttacks(tid)
+		detectWebScannerUA(tid)
+		detectErrorFlood(tid)
 	}
 }
 
 // ── URL-based attack signature matching ──────────────────────────────────────
 
 func detectWebAttacks(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'src_ip'     AS src_ip,
 		       el.parsed_fields->>'url_path'   AS url,
@@ -155,7 +154,7 @@ func detectWebAttacks(tenantID int) {
 		LIMIT 5000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -198,12 +197,15 @@ func detectWebAttacks(tenantID int) {
 			}
 		}
 	}
+	return nil
+	})
 }
 
 // ── Scanner User-Agent detection ─────────────────────────────────────────────
 
 func detectWebScannerUA(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'src_ip'    AS src_ip,
 		       lower(el.parsed_fields->>'user_agent') AS ua
@@ -214,7 +216,7 @@ func detectWebScannerUA(tenantID int) {
 		LIMIT 5000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -249,12 +251,15 @@ func detectWebScannerUA(tenantID int) {
 			break
 		}
 	}
+	return nil
+	})
 }
 
 // ── 4xx/5xx error flood — DoS probe or scanner ───────────────────────────────
 
 func detectErrorFlood(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'src_ip' AS src_ip,
 		       COUNT(*) AS error_count
@@ -268,7 +273,7 @@ func detectErrorFlood(tenantID int) {
 		HAVING COUNT(*) >= $2
 	`, tenantID, errorFloodThreshold)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -297,4 +302,6 @@ func detectErrorFlood(tenantID int) {
 			Fingerprint:    fmt.Sprintf("web-errflood-%s", srcIP),
 		})
 	}
+	return nil
+	})
 }

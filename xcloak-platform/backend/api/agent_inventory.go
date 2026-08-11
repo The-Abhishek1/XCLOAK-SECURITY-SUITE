@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"time"
 
@@ -11,16 +13,18 @@ import (
 
 // getTaskResultJSON queries the most recent completed task of taskType for
 // agentID and parses its JSON result. Returns an empty JSON array on any error.
-func getTaskResultJSON(agentID, taskType string) any {
+func getTaskResultJSON(agentID, taskType string, tenantID int) any {
 	var result string
-	err := database.DB.QueryRow(`
-		SELECT COALESCE(result, '[]')
-		FROM tasks
-		WHERE agent_id = $1 AND task_type = $2 AND status = 'completed'
-		ORDER BY completed_at DESC
-		LIMIT 1
-	`, agentID, taskType).Scan(&result)
-	if err != nil || result == "" || result == "null" {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT COALESCE(result, '[]')
+			FROM agent_tasks
+			WHERE agent_id = $1 AND task_type = $2 AND status = 'completed'
+			ORDER BY completed_at DESC
+			LIMIT 1
+		`, agentID, taskType).Scan(&result)
+	})
+	if result == "" || result == "null" {
 		return []any{}
 	}
 	var parsed any
@@ -36,7 +40,7 @@ func GetAgentStartupItems(c *gin.Context) {
 	if !agentOwnedBy404(c, id) {
 		return
 	}
-	c.JSON(200, getTaskResultJSON(id, "collect_startup"))
+	c.JSON(200, getTaskResultJSON(id, "collect_startup", tenantIDFromContext(c)))
 }
 
 // GetAgentUsbHistory — GET /api/agents/:id/usb-history
@@ -45,7 +49,7 @@ func GetAgentUsbHistory(c *gin.Context) {
 	if !agentOwnedBy404(c, id) {
 		return
 	}
-	c.JSON(200, getTaskResultJSON(id, "collect_usb_history"))
+	c.JSON(200, getTaskResultJSON(id, "collect_usb_history", tenantIDFromContext(c)))
 }
 
 // GetAgentLoginHistory — GET /api/agents/:id/login-history
@@ -55,7 +59,7 @@ func GetAgentLoginHistory(c *gin.Context) {
 	if !agentOwnedBy404(c, id) {
 		return
 	}
-	c.JSON(200, getTaskResultJSON(id, "collect_auth_logs"))
+	c.JSON(200, getTaskResultJSON(id, "collect_auth_logs", tenantIDFromContext(c)))
 }
 
 // GetAgentScheduledTasksList — GET /api/agents/:id/scheduled-tasks
@@ -64,7 +68,7 @@ func GetAgentScheduledTasksList(c *gin.Context) {
 	if !agentOwnedBy404(c, id) {
 		return
 	}
-	c.JSON(200, getTaskResultJSON(id, "collect_scheduled_tasks"))
+	c.JSON(200, getTaskResultJSON(id, "collect_scheduled_tasks", tenantIDFromContext(c)))
 }
 
 // GetAgentDriversList — GET /api/agents/:id/drivers
@@ -73,7 +77,7 @@ func GetAgentDriversList(c *gin.Context) {
 	if !agentOwnedBy404(c, id) {
 		return
 	}
-	c.JSON(200, getTaskResultJSON(id, "collect_drivers"))
+	c.JSON(200, getTaskResultJSON(id, "collect_drivers", tenantIDFromContext(c)))
 }
 
 // GetAgentPolicies — GET /api/agents/:id/policies
@@ -117,46 +121,49 @@ func GetAgentAuditHistory(c *gin.Context) {
 	if !agentOwnedBy404(c, id) {
 		return
 	}
+	tid := tenantIDFromContext(c)
 
 	events := []auditEntry{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Anchor: agent installation timestamp
+		var installedAt time.Time
+		if err := tx.QueryRow(
+			`SELECT created_at FROM agents WHERE id = $1`, id,
+		).Scan(&installedAt); err == nil {
+			events = append(events, auditEntry{
+				Action:    "agent_installed",
+				Actor:     "system",
+				Status:    "completed",
+				Timestamp: installedAt,
+				Detail:    "Agent registered and enrolled",
+			})
+		}
 
-	// Anchor: agent installation timestamp
-	var installedAt time.Time
-	if err := database.DB.QueryRow(
-		`SELECT created_at FROM agents WHERE id = $1`, id,
-	).Scan(&installedAt); err == nil {
-		events = append(events, auditEntry{
-			Action:    "agent_installed",
-			Actor:     "system",
-			Status:    "completed",
-			Timestamp: installedAt,
-			Detail:    "Agent registered and enrolled",
-		})
-	}
-
-	// Task-based audit trail — most recent 100 tasks
-	rows, err := database.DB.Query(`
-		SELECT task_type, status, created_at, completed_at, COALESCE(result,'') as result
-		FROM tasks
-		WHERE agent_id = $1
-		ORDER BY created_at DESC
-		LIMIT 100
-	`, id)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e auditEntry
-			var result string
-			e.Actor = "admin"
-			if err := rows.Scan(&e.Action, &e.Status, &e.Timestamp, &e.CompletedAt, &result); err == nil {
-				if len(result) > 120 {
-					result = result[:120] + "…"
+		// Task-based audit trail — most recent 100 tasks
+		rows, err := tx.Query(`
+			SELECT task_type, status, created_at, completed_at, COALESCE(result,'') as result
+			FROM agent_tasks
+			WHERE agent_id = $1
+			ORDER BY created_at DESC
+			LIMIT 100
+		`, id)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e auditEntry
+				var result string
+				e.Actor = "admin"
+				if err := rows.Scan(&e.Action, &e.Status, &e.Timestamp, &e.CompletedAt, &result); err == nil {
+					if len(result) > 120 {
+						result = result[:120] + "…"
+					}
+					e.Detail = result
+					events = append(events, e)
 				}
-				e.Detail = result
-				events = append(events, e)
 			}
 		}
-	}
+		return nil
+	})
 
 	if events == nil {
 		events = []auditEntry{}

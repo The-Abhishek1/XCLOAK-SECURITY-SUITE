@@ -50,7 +50,15 @@ func QuarantineFile(
 	)
 
 	if err != nil {
-		return err
+		// Rename fails across filesystems/mounts (e.g. /tmp on tmpfs vs. the
+		// source on the root fs) with EXDEV — fall back to copy then delete,
+		// same as the Windows implementation and the restore-file path.
+		if copyErr := copyFile(payload.Path, newPath); copyErr != nil {
+			return fmt.Errorf("move (%v) and copy (%v) both failed", err, copyErr)
+		}
+		if rmErr := os.Remove(payload.Path); rmErr != nil {
+			return fmt.Errorf("quarantine: copied to %s but failed to remove original: %w", newPath, rmErr)
+		}
 	}
 
 	fmt.Println(

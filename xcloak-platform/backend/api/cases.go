@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -146,6 +147,7 @@ func LinkAlertToCase(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	logCaseTimeline(id, tenantIDFromContext(c), usernameFromContext(c), "alert_linked", fmt.Sprintf("Alert #%d linked", req.AlertID))
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -153,6 +155,7 @@ func UnlinkAlertFromCase(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	alertID, _ := strconv.Atoi(c.Param("alert_id"))
 	repositories.UnlinkAlertFromCase(id, alertID)
+	logCaseTimeline(id, tenantIDFromContext(c), usernameFromContext(c), "alert_unlinked", fmt.Sprintf("Alert #%d unlinked", alertID))
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 

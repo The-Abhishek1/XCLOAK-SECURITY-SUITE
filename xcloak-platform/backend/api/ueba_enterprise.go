@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strings"
@@ -25,27 +27,6 @@ func GetUEBAAnalytics(c *gin.Context) {
 		Flags     []string `json:"flags"`
 	}
 	highRisk := []RiskRow{}
-	rows, _ := database.DB.Query(`
-		SELECT username, source, risk_score, flags
-		FROM user_risk_profiles WHERE tenant_id=$1 AND risk_score >= 60
-		ORDER BY risk_score DESC LIMIT 10`, tenantID)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r RiskRow
-			flags := []string{}
-			if rows.Scan(&r.Username, &r.Source, &r.RiskScore, &flags) == nil {
-				r.Flags = flags
-			}
-			if r.Flags == nil {
-				r.Flags = []string{}
-			}
-			highRisk = append(highRisk, r)
-		}
-	}
-	if highRisk == nil {
-		highRisk = []RiskRow{}
-	}
 
 	// Top event types / anomalies (last 7 days)
 	type AnomalyRow struct {
@@ -53,21 +34,6 @@ func GetUEBAAnalytics(c *gin.Context) {
 		Count     int    `json:"count"`
 	}
 	topAnomalies := []AnomalyRow{}
-	rows2, _ := database.DB.Query(`
-		SELECT event_type, COUNT(*) AS cnt
-		FROM ueba_events WHERE tenant_id=$1 AND detected_at > NOW()-INTERVAL '7 days'
-		GROUP BY event_type ORDER BY cnt DESC LIMIT 8`, tenantID)
-	if rows2 != nil {
-		defer rows2.Close()
-		for rows2.Next() {
-			var a AnomalyRow
-			rows2.Scan(&a.EventType, &a.Count)
-			topAnomalies = append(topAnomalies, a)
-		}
-	}
-	if topAnomalies == nil {
-		topAnomalies = []AnomalyRow{}
-	}
 
 	// Risk distribution
 	type RiskBucket struct {
@@ -80,10 +46,6 @@ func GetUEBAAnalytics(c *gin.Context) {
 		{Label: "medium"},
 		{Label: "low"},
 	}
-	database.DB.QueryRow(`SELECT COUNT(*) FROM user_risk_profiles WHERE tenant_id=$1 AND risk_score >= 80`, tenantID).Scan(&buckets[0].Count)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM user_risk_profiles WHERE tenant_id=$1 AND risk_score >= 60 AND risk_score < 80`, tenantID).Scan(&buckets[1].Count)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM user_risk_profiles WHERE tenant_id=$1 AND risk_score >= 30 AND risk_score < 60`, tenantID).Scan(&buckets[2].Count)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM user_risk_profiles WHERE tenant_id=$1 AND risk_score < 30`, tenantID).Scan(&buckets[3].Count)
 
 	// 14-day event trend
 	type TrendDay struct {
@@ -91,29 +53,79 @@ func GetUEBAAnalytics(c *gin.Context) {
 		Count int    `json:"count"`
 	}
 	trend := []TrendDay{}
-	rows3, _ := database.DB.Query(`
-		SELECT TO_CHAR(detected_at::date,'YYYY-MM-DD'), COUNT(*)
-		FROM ueba_events WHERE tenant_id=$1 AND detected_at > NOW()-INTERVAL '14 days'
-		GROUP BY detected_at::date ORDER BY detected_at::date`, tenantID)
-	if rows3 != nil {
-		defer rows3.Close()
-		for rows3.Next() {
-			var t TrendDay
-			rows3.Scan(&t.Day, &t.Count)
-			trend = append(trend, t)
-		}
-	}
-	if trend == nil {
-		trend = []TrendDay{}
-	}
 
 	var totalUsers, totalEvents int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM user_risk_profiles WHERE tenant_id=$1`, tenantID).Scan(&totalUsers)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND detected_at > NOW()-INTERVAL '7 days'`, tenantID).Scan(&totalEvents)
 
 	// Insider threat score = weighted average of flags
 	var avgScore float64
-	database.DB.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM user_risk_profiles WHERE tenant_id=$1`, tenantID).Scan(&avgScore)
+
+	_ = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT username, source, risk_score, flags
+			FROM user_risk_profiles WHERE tenant_id=$1 AND risk_score >= 60
+			ORDER BY risk_score DESC LIMIT 10`, tenantID)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r RiskRow
+				flags := []string{}
+				if rows.Scan(&r.Username, &r.Source, &r.RiskScore, &flags) == nil {
+					r.Flags = flags
+				}
+				if r.Flags == nil {
+					r.Flags = []string{}
+				}
+				highRisk = append(highRisk, r)
+			}
+		}
+		if highRisk == nil {
+			highRisk = []RiskRow{}
+		}
+
+		rows2, _ := tx.Query(`
+			SELECT event_type, COUNT(*) AS cnt
+			FROM ueba_events WHERE tenant_id=$1 AND detected_at > NOW()-INTERVAL '7 days'
+			GROUP BY event_type ORDER BY cnt DESC LIMIT 8`, tenantID)
+		if rows2 != nil {
+			defer rows2.Close()
+			for rows2.Next() {
+				var a AnomalyRow
+				rows2.Scan(&a.EventType, &a.Count)
+				topAnomalies = append(topAnomalies, a)
+			}
+		}
+		if topAnomalies == nil {
+			topAnomalies = []AnomalyRow{}
+		}
+
+		tx.QueryRow(`SELECT COUNT(*) FROM user_risk_profiles WHERE tenant_id=$1 AND risk_score >= 80`, tenantID).Scan(&buckets[0].Count)
+		tx.QueryRow(`SELECT COUNT(*) FROM user_risk_profiles WHERE tenant_id=$1 AND risk_score >= 60 AND risk_score < 80`, tenantID).Scan(&buckets[1].Count)
+		tx.QueryRow(`SELECT COUNT(*) FROM user_risk_profiles WHERE tenant_id=$1 AND risk_score >= 30 AND risk_score < 60`, tenantID).Scan(&buckets[2].Count)
+		tx.QueryRow(`SELECT COUNT(*) FROM user_risk_profiles WHERE tenant_id=$1 AND risk_score < 30`, tenantID).Scan(&buckets[3].Count)
+
+		rows3, _ := tx.Query(`
+			SELECT TO_CHAR(detected_at::date,'YYYY-MM-DD'), COUNT(*)
+			FROM ueba_events WHERE tenant_id=$1 AND detected_at > NOW()-INTERVAL '14 days'
+			GROUP BY detected_at::date ORDER BY detected_at::date`, tenantID)
+		if rows3 != nil {
+			defer rows3.Close()
+			for rows3.Next() {
+				var t TrendDay
+				rows3.Scan(&t.Day, &t.Count)
+				trend = append(trend, t)
+			}
+		}
+		if trend == nil {
+			trend = []TrendDay{}
+		}
+
+		tx.QueryRow(`SELECT COUNT(*) FROM user_risk_profiles WHERE tenant_id=$1`, tenantID).Scan(&totalUsers)
+		tx.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND detected_at > NOW()-INTERVAL '7 days'`, tenantID).Scan(&totalEvents)
+
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM user_risk_profiles WHERE tenant_id=$1`, tenantID).Scan(&avgScore)
+
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"high_risk_users":      highRisk,
@@ -155,18 +167,9 @@ func GetUEBAUserDetail(c *gin.Context) {
 
 	// Linked alerts count
 	var alertCount int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM alerts WHERE tenant_id=$1
-		  AND (raw_log ILIKE $2 OR raw_log ILIKE $3)
-		  AND created_at > NOW()-INTERVAL '30 days'`,
-		tenantID, "%"+username+"%", username).Scan(&alertCount)
 
 	// Linked incidents count
 	var incidentCount int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM incidents WHERE tenant_id=$1
-		  AND (description ILIKE $2 OR title ILIKE $3)`,
-		tenantID, "%"+username+"%", "%"+username+"%").Scan(&incidentCount)
 
 	// Unique IPs in last 30d
 	type IPRow struct {
@@ -175,21 +178,36 @@ func GetUEBAUserDetail(c *gin.Context) {
 		Last  time.Time `json:"last_seen"`
 	}
 	ips := []IPRow{}
-	rows, _ := database.DB.Query(`
-		SELECT source_ip, COUNT(*), MAX(detected_at) FROM ueba_events
-		WHERE tenant_id=$1 AND username=$2 AND source_ip!='' AND detected_at > NOW()-INTERVAL '30 days'
-		GROUP BY source_ip ORDER BY MAX(detected_at) DESC LIMIT 10`, tenantID, username)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r IPRow
-			rows.Scan(&r.IP, &r.Count, &r.Last)
-			ips = append(ips, r)
+
+	_ = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM alerts WHERE tenant_id=$1
+			  AND (raw_log ILIKE $2 OR raw_log ILIKE $3)
+			  AND created_at > NOW()-INTERVAL '30 days'`,
+			tenantID, "%"+username+"%", username).Scan(&alertCount)
+
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM incidents WHERE tenant_id=$1
+			  AND (description ILIKE $2 OR title ILIKE $3)`,
+			tenantID, "%"+username+"%", "%"+username+"%").Scan(&incidentCount)
+
+		rows, _ := tx.Query(`
+			SELECT source_ip, COUNT(*), MAX(detected_at) FROM ueba_events
+			WHERE tenant_id=$1 AND username=$2 AND source_ip!='' AND detected_at > NOW()-INTERVAL '30 days'
+			GROUP BY source_ip ORDER BY MAX(detected_at) DESC LIMIT 10`, tenantID, username)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r IPRow
+				rows.Scan(&r.IP, &r.Count, &r.Last)
+				ips = append(ips, r)
+			}
 		}
-	}
-	if ips == nil {
-		ips = []IPRow{}
-	}
+		if ips == nil {
+			ips = []IPRow{}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"profile":        profile,
@@ -230,18 +248,6 @@ func GetUEBAPeerComparison(c *gin.Context) {
 		TotalPeers         int     `json:"total_peers"`
 	}
 	var ps PeerStats
-	database.DB.QueryRow(`
-		SELECT
-			COALESCE(AVG(risk_score),0),
-			COALESCE(AVG(total_events),0),
-			COALESCE(AVG(failed_logins),0),
-			COALESCE(AVG(off_hours_events),0),
-			COALESCE(AVG(unique_ips),0),
-			COALESCE(AVG(privilege_escalations),0),
-			COUNT(*)
-		FROM user_risk_profiles WHERE tenant_id=$1`, tenantID).
-		Scan(&ps.AvgRiskScore, &ps.AvgTotalEvents, &ps.AvgFailedLogins,
-			&ps.AvgOffHours, &ps.AvgUniqueIPs, &ps.AvgPrivEscalations, &ps.TotalPeers)
 
 	// User's actual stats
 	type UserSnap struct {
@@ -253,11 +259,6 @@ func GetUEBAPeerComparison(c *gin.Context) {
 		PrivEscalations int `json:"privilege_escalations"`
 	}
 	var us UserSnap
-	database.DB.QueryRow(`
-		SELECT risk_score, total_events, failed_logins, off_hours_events, unique_ips, privilege_escalations
-		FROM user_risk_profiles WHERE tenant_id=$1 AND username=$2
-		ORDER BY risk_score DESC LIMIT 1`, tenantID, username).
-		Scan(&us.RiskScore, &us.TotalEvents, &us.FailedLogins, &us.OffHoursEvents, &us.UniqueIPs, &us.PrivEscalations)
 
 	// Top outliers in tenant
 	type Outlier struct {
@@ -267,21 +268,44 @@ func GetUEBAPeerComparison(c *gin.Context) {
 		Value     int    `json:"value"`
 	}
 	outliers := []Outlier{}
-	rows, _ := database.DB.Query(`
-		SELECT username, risk_score, total_events FROM user_risk_profiles
-		WHERE tenant_id=$1 AND username!=$2 ORDER BY total_events DESC LIMIT 5`, tenantID, username)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var o Outlier
-			o.Metric = "total_events"
-			rows.Scan(&o.Username, &o.RiskScore, &o.Value)
-			outliers = append(outliers, o)
+
+	_ = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			SELECT
+				COALESCE(AVG(risk_score),0),
+				COALESCE(AVG(total_events),0),
+				COALESCE(AVG(failed_logins),0),
+				COALESCE(AVG(off_hours_events),0),
+				COALESCE(AVG(unique_ips),0),
+				COALESCE(AVG(privilege_escalations),0),
+				COUNT(*)
+			FROM user_risk_profiles WHERE tenant_id=$1`, tenantID).
+			Scan(&ps.AvgRiskScore, &ps.AvgTotalEvents, &ps.AvgFailedLogins,
+				&ps.AvgOffHours, &ps.AvgUniqueIPs, &ps.AvgPrivEscalations, &ps.TotalPeers)
+
+		tx.QueryRow(`
+			SELECT risk_score, total_events, failed_logins, off_hours_events, unique_ips, privilege_escalations
+			FROM user_risk_profiles WHERE tenant_id=$1 AND username=$2
+			ORDER BY risk_score DESC LIMIT 1`, tenantID, username).
+			Scan(&us.RiskScore, &us.TotalEvents, &us.FailedLogins, &us.OffHoursEvents, &us.UniqueIPs, &us.PrivEscalations)
+
+		rows, _ := tx.Query(`
+			SELECT username, risk_score, total_events FROM user_risk_profiles
+			WHERE tenant_id=$1 AND username!=$2 ORDER BY total_events DESC LIMIT 5`, tenantID, username)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var o Outlier
+				o.Metric = "total_events"
+				rows.Scan(&o.Username, &o.RiskScore, &o.Value)
+				outliers = append(outliers, o)
+			}
 		}
-	}
-	if outliers == nil {
-		outliers = []Outlier{}
-	}
+		if outliers == nil {
+			outliers = []Outlier{}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"user":     us,
@@ -383,23 +407,29 @@ func GetUEBAWatchlist(c *gin.Context) {
 	}
 
 	entries := []WatchEntry{}
-	rows, err := database.DB.Query(`
-		SELECT w.username, w.category, w.added_at, w.added_by,
-		       COALESCE(p.risk_score, 0)
-		FROM ueba_watchlist w
-		LEFT JOIN user_risk_profiles p ON p.username=w.username AND p.tenant_id=w.tenant_id
-		WHERE w.tenant_id=$1
-		ORDER BY p.risk_score DESC, w.added_at DESC`, tenantID)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT w.username, w.category, w.added_at, w.added_by,
+			       COALESCE(p.risk_score, 0)
+			FROM ueba_watchlist w
+			LEFT JOIN user_risk_profiles p ON p.username=w.username AND p.tenant_id=w.tenant_id
+			WHERE w.tenant_id=$1
+			ORDER BY p.risk_score DESC, w.added_at DESC`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var e WatchEntry
+			rows.Scan(&e.Username, &e.Category, &e.AddedAt, &e.AddedBy, &e.RiskScore)
+			entries = append(entries, e)
+		}
+		return nil
+	})
 	if err != nil {
 		// Table may not exist yet — return empty list
 		c.JSON(http.StatusOK, gin.H{"watchlist": []WatchEntry{}})
 		return
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var e WatchEntry
-		rows.Scan(&e.Username, &e.Category, &e.AddedAt, &e.AddedBy, &e.RiskScore)
-		entries = append(entries, e)
 	}
 	if entries == nil {
 		entries = []WatchEntry{}
@@ -424,11 +454,14 @@ func AddToUEBAWatchlist(c *gin.Context) {
 		body.Category = "general"
 	}
 
-	_, err := database.DB.Exec(`
-		INSERT INTO ueba_watchlist (tenant_id, username, category, added_by, added_at)
-		VALUES ($1,$2,$3,$4,NOW())
-		ON CONFLICT (tenant_id, username) DO UPDATE SET category=EXCLUDED.category, added_by=EXCLUDED.added_by`,
-		tenantID, body.Username, body.Category, user)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO ueba_watchlist (tenant_id, username, category, added_by, added_at)
+			VALUES ($1,$2,$3,$4,NOW())
+			ON CONFLICT (tenant_id, username) DO UPDATE SET category=EXCLUDED.category, added_by=EXCLUDED.added_by`,
+			tenantID, body.Username, body.Category, user)
+		return err
+	})
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
@@ -440,7 +473,10 @@ func AddToUEBAWatchlist(c *gin.Context) {
 func RemoveFromUEBAWatchlist(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
 	username := c.Param("username")
-	database.DB.Exec(`DELETE FROM ueba_watchlist WHERE tenant_id=$1 AND username=$2`, tenantID, username)
+	_ = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM ueba_watchlist WHERE tenant_id=$1 AND username=$2`, tenantID, username)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"message": "removed"})
 }
 
@@ -479,12 +515,15 @@ func UEBAResponseAction(c *gin.Context) {
 	result := fmt.Sprintf("All sessions for %s revoked", username)
 
 	// Log as UEBA event
-	database.DB.Exec(`
-		INSERT INTO ueba_events (tenant_id, username, event_type, severity, description, source_ip, detected_at)
-		VALUES ($1,$2,'analyst_action','info',$3,'',$4)`,
-		tenantID, username,
-		fmt.Sprintf("[%s] %s: %s", analyst, body.Action, result),
-		time.Now())
+	_ = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO ueba_events (tenant_id, username, event_type, severity, description, source_ip, detected_at)
+			VALUES ($1,$2,'analyst_action','info',$3,'',$4)`,
+			tenantID, username,
+			fmt.Sprintf("[%s] %s: %s", analyst, body.Action, result),
+			time.Now())
+		return err
+	})
 
 	c.JSON(http.StatusOK, gin.H{"result": result, "action": body.Action})
 }

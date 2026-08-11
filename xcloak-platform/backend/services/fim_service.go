@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"strings"
 
 	"xcloak-platform/models"
 	"xcloak-platform/repositories"
@@ -74,16 +75,37 @@ func ProcessFIMScan(payload models.FIMScanPayload) error {
 
 	if len(baseline) > 0 {
 		for path := range baselineMap {
-			if !scannedPaths[path] {
-				createFIMChange(payload.AgentID, path, "deleted", models.FIMAlert{
-					OldHash: baselineMap[path].SHA256,
-					OldMode: baselineMap[path].FileMode,
-				})
+			if scannedPaths[path] {
+				continue
 			}
+			// Only a real deletion if this scan's scope actually covered the
+			// path — a scoped scan (custom watch_paths override) legitimately
+			// skips everything outside its scope, and that must not look like
+			// mass deletion of every other baselined file. Agents that don't
+			// send WatchPaths (older binaries) fall back to the prior
+			// full-coverage assumption.
+			if len(payload.WatchPaths) > 0 && !pathInScope(path, payload.WatchPaths) {
+				continue
+			}
+			createFIMChange(payload.AgentID, path, "deleted", models.FIMAlert{
+				OldHash: baselineMap[path].SHA256,
+				OldMode: baselineMap[path].FileMode,
+			})
 		}
 	}
 
 	return nil
+}
+
+// pathInScope reports whether path is, or is contained in, one of the scan's
+// requested watch paths (an exact file match or inside a watched directory).
+func pathInScope(path string, watchPaths []string) bool {
+	for _, wp := range watchPaths {
+		if path == wp || strings.HasPrefix(path, wp+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // AcceptFIMBaseline re-baselines a single file to the state from its most
@@ -128,7 +150,11 @@ func createFIMChange(agentID int, path, changeType string, delta models.FIMAlert
 	delta.ChangeType = changeType
 	repositories.CreateFIMAlert(delta)
 
-	go PublishFIMAlert(agentID, path, changeType, delta.NewHash)
+	if IsKafkaEnabled() {
+		go PublishFIMAlert(agentID, path, changeType, delta.NewHash)
+	} else {
+		go queueFIMQuarantineIfCritical(agentID, path, changeType)
+	}
 
 	severity := "high"
 	if changeType == "created" {

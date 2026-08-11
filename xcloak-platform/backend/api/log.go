@@ -25,6 +25,18 @@ func ReceiveLogs(c *gin.Context) {
 		return
 	}
 
+	// The agent never sends tenant_id (it doesn't know its own tenant), and
+	// this handler used to insert whatever was in the JSON body — always the
+	// Go zero-value 0 — straight into endpoint_logs.tenant_id, overriding the
+	// column's DEFAULT 1. Every real auth.log/syslog line ingested through
+	// this endpoint landed under tenant_id=0, invisible to every tenant-
+	// scoped reader (UEBA, log search, etc.) despite auth already resolving
+	// the agent's real tenant via RequireAgentAuth. Trust that, not the body.
+	tid := tenantIDFromContext(c)
+	for i := range logs {
+		logs[i].TenantID = tid
+	}
+
 	err := services.SaveLogs(logs)
 
 	if err != nil {

@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -21,7 +23,7 @@ func autoBlockIOC(alert models.Alert) {
 	}
 
 	var tenantID int
-	if err := database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id=$1`, alert.AgentID).Scan(&tenantID); err != nil {
+	if err := database.DB.QueryRow(`SELECT resolve_agent_tenant($1)`, alert.AgentID).Scan(&tenantID); err != nil {
 		return
 	}
 
@@ -29,10 +31,12 @@ func autoBlockIOC(alert models.Alert) {
 	// filter, one tenant blocking an IP would make the engine think every
 	// other tenant had already blocked it too, silently skipping their rule.
 	var existing int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM firewall_rules
-		WHERE source_ip = $1 AND action = 'deny' AND tenant_id = $2
-	`, indicator, tenantID).Scan(&existing)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT COUNT(*) FROM firewall_rules
+			WHERE source_ip = $1 AND action = 'deny' AND tenant_id = $2
+		`, indicator, tenantID).Scan(&existing)
+	})
 
 	if existing > 0 {
 		return // already blocked
@@ -55,10 +59,13 @@ func autoBlockIOC(alert models.Alert) {
 
 	// Log the block. tenant_id resolved from the owning agent, same
 	// pattern as CreateAlert.
-	database.DB.Exec(`
-		INSERT INTO ioc_firewall_blocks (ioc_id, indicator, agent_id, tenant_id)
-		VALUES (0, $1, $2, (SELECT tenant_id FROM agents WHERE id = $2))
-	`, indicator, alert.AgentID)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO ioc_firewall_blocks (ioc_id, indicator, agent_id, tenant_id)
+			VALUES (0, $1, $2, $3)
+		`, indicator, alert.AgentID, tenantID)
+		return err
+	})
 
 	LogEvent("IOC_AUTO_BLOCK",
 		fmt.Sprintf("Auto-blocked IOC IP %s (agent #%d)", indicator, alert.AgentID),
@@ -83,6 +90,20 @@ func extractIOCIndicator(logMsg string) string {
 			}
 			return strings.TrimSpace(rest[:end])
 		}
+	}
+
+	// Pattern actually produced by ioc_engine.go: "IOC IP match: <remote> → <indicator>",
+	// "IOC domain match: <host> → <indicator> | <description>", "IOC URL match: <remote> → <indicator>".
+	// None of the three prefixes above ever match this real format (the extra
+	// "IP"/"domain"/"URL" word breaks the "ioc match: " substring check), so
+	// auto-block silently never fired for any IOC alert this engine produces.
+	if idx := strings.Index(logMsg, "→ "); idx >= 0 {
+		rest := logMsg[idx+len("→ "):]
+		end := strings.IndexAny(rest, " \t\n,;|")
+		if end < 0 {
+			end = len(rest)
+		}
+		return strings.TrimSpace(rest[:end])
 	}
 	return ""
 }

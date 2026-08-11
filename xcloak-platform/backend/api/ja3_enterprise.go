@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -19,31 +21,8 @@ func GetJA3Dashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var total, platformCnt, tenantCnt, criticalCnt, newToday int
-	database.DB.QueryRow(`
-		SELECT
-			COUNT(*),
-			COUNT(*) FILTER (WHERE tenant_id IS NULL),
-			COUNT(*) FILTER (WHERE tenant_id IS NOT NULL),
-			COUNT(*) FILTER (WHERE severity = 'critical'),
-			COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours')
-		FROM ja3_fingerprints
-		WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)
-	`, tid).Scan(&total, &platformCnt, &tenantCnt, &criticalCnt, &newToday)
-
 	var alerts24h, agents24h int
-	database.DB.QueryRow(`
-		SELECT COUNT(*), COUNT(DISTINCT agent_id)
-		FROM alerts
-		WHERE tenant_id = $1 AND mitre_technique = 'T1071.001'
-		  AND created_at > NOW() - INTERVAL '24 hours'
-	`, tid).Scan(&alerts24h, &agents24h)
-
 	var alerts7d int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM alerts
-		WHERE tenant_id = $1 AND mitre_technique = 'T1071.001'
-		  AND created_at > NOW() - INTERVAL '7 days'
-	`, tid).Scan(&alerts7d)
 
 	type fpStat struct {
 		Hash     string `json:"hash"`
@@ -52,76 +31,107 @@ func GetJA3Dashboard(c *gin.Context) {
 		Source   string `json:"source"`
 		Hits     int    `json:"hit_count"`
 	}
-	fpRows, err := database.DB.Query(`
-		SELECT jf.hash, jf.threat_name, jf.severity, jf.source,
-		       COUNT(a.id) AS hit_count
-		FROM ja3_fingerprints jf
-		LEFT JOIN alerts a ON a.log_message ILIKE '%' || jf.hash || '%'
-		    AND a.tenant_id = $1
-		    AND a.created_at > NOW() - INTERVAL '7 days'
-		WHERE jf.enabled = TRUE AND (jf.tenant_id = $1 OR jf.tenant_id IS NULL)
-		GROUP BY jf.hash, jf.threat_name, jf.severity, jf.source
-		ORDER BY hit_count DESC, jf.severity DESC
-		LIMIT 8
-	`, tid)
 	topFP := []fpStat{}
-	if err == nil {
-		defer fpRows.Close()
-		for fpRows.Next() {
-			var fp fpStat
-			if fpRows.Scan(&fp.Hash, &fp.Name, &fp.Severity, &fp.Source, &fp.Hits) == nil {
-				topFP = append(topFP, fp)
-			}
-		}
-	}
-	if topFP == nil {
-		topFP = []fpStat{}
-	}
 
 	type trendPt struct {
 		Date  string `json:"date"`
 		Count int    `json:"count"`
 	}
-	trendRows, _ := database.DB.Query(`
-		SELECT DATE_TRUNC('day', created_at)::date, COUNT(*)
-		FROM alerts
-		WHERE tenant_id = $1 AND mitre_technique = 'T1071.001'
-		  AND created_at > NOW() - INTERVAL '14 days'
-		GROUP BY 1 ORDER BY 1
-	`, tid)
 	trend := []trendPt{}
-	if trendRows != nil {
-		defer trendRows.Close()
-		for trendRows.Next() {
-			var d time.Time
-			var cnt int
-			if trendRows.Scan(&d, &cnt) == nil {
-				trend = append(trend, trendPt{d.Format("2006-01-02"), cnt})
-			}
-		}
-	}
-	if trend == nil {
-		trend = []trendPt{}
-	}
 
 	type sevPt struct {
 		Severity string `json:"severity"`
 		Count    int    `json:"count"`
 	}
-	sevRows, _ := database.DB.Query(`
-		SELECT severity, COUNT(*) FROM ja3_fingerprints
-		WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)
-		GROUP BY severity ORDER BY COUNT(*) DESC
-	`, tid)
 	sevBreakdown := []sevPt{}
-	if sevRows != nil {
-		defer sevRows.Close()
-		for sevRows.Next() {
-			var s sevPt
-			if sevRows.Scan(&s.Severity, &s.Count) == nil {
-				sevBreakdown = append(sevBreakdown, s)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			SELECT
+				COUNT(*),
+				COUNT(*) FILTER (WHERE tenant_id IS NULL),
+				COUNT(*) FILTER (WHERE tenant_id IS NOT NULL),
+				COUNT(*) FILTER (WHERE severity = 'critical'),
+				COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours')
+			FROM ja3_fingerprints
+			WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)
+		`, tid).Scan(&total, &platformCnt, &tenantCnt, &criticalCnt, &newToday)
+
+		tx.QueryRow(`
+			SELECT COUNT(*), COUNT(DISTINCT agent_id)
+			FROM alerts
+			WHERE tenant_id = $1 AND mitre_technique = 'T1071.001'
+			  AND created_at > NOW() - INTERVAL '24 hours'
+		`, tid).Scan(&alerts24h, &agents24h)
+
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM alerts
+			WHERE tenant_id = $1 AND mitre_technique = 'T1071.001'
+			  AND created_at > NOW() - INTERVAL '7 days'
+		`, tid).Scan(&alerts7d)
+
+		fpRows, err := tx.Query(`
+			SELECT jf.hash, jf.threat_name, jf.severity, jf.source,
+			       COUNT(a.id) AS hit_count
+			FROM ja3_fingerprints jf
+			LEFT JOIN alerts a ON a.log_message ILIKE '%' || jf.hash || '%'
+			    AND a.tenant_id = $1
+			    AND a.created_at > NOW() - INTERVAL '7 days'
+			WHERE jf.enabled = TRUE AND (jf.tenant_id = $1 OR jf.tenant_id IS NULL)
+			GROUP BY jf.hash, jf.threat_name, jf.severity, jf.source
+			ORDER BY hit_count DESC, jf.severity DESC
+			LIMIT 8
+		`, tid)
+		if err == nil {
+			defer fpRows.Close()
+			for fpRows.Next() {
+				var fp fpStat
+				if fpRows.Scan(&fp.Hash, &fp.Name, &fp.Severity, &fp.Source, &fp.Hits) == nil {
+					topFP = append(topFP, fp)
+				}
 			}
 		}
+
+		trendRows, _ := tx.Query(`
+			SELECT DATE_TRUNC('day', created_at)::date, COUNT(*)
+			FROM alerts
+			WHERE tenant_id = $1 AND mitre_technique = 'T1071.001'
+			  AND created_at > NOW() - INTERVAL '14 days'
+			GROUP BY 1 ORDER BY 1
+		`, tid)
+		if trendRows != nil {
+			defer trendRows.Close()
+			for trendRows.Next() {
+				var d time.Time
+				var cnt int
+				if trendRows.Scan(&d, &cnt) == nil {
+					trend = append(trend, trendPt{d.Format("2006-01-02"), cnt})
+				}
+			}
+		}
+
+		sevRows, _ := tx.Query(`
+			SELECT severity, COUNT(*) FROM ja3_fingerprints
+			WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)
+			GROUP BY severity ORDER BY COUNT(*) DESC
+		`, tid)
+		if sevRows != nil {
+			defer sevRows.Close()
+			for sevRows.Next() {
+				var s sevPt
+				if sevRows.Scan(&s.Severity, &s.Count) == nil {
+					sevBreakdown = append(sevBreakdown, s)
+				}
+			}
+		}
+		return nil
+	})
+
+	if topFP == nil {
+		topFP = []fpStat{}
+	}
+	if trend == nil {
+		trend = []trendPt{}
 	}
 	if sevBreakdown == nil {
 		sevBreakdown = []sevPt{}
@@ -158,87 +168,94 @@ func GetJA3Analytics(c *gin.Context) {
 		LastMatch *string `json:"last_match"`
 		AgentsHit int     `json:"agents_hit"`
 	}
-	rows, err := database.DB.Query(`
-		SELECT jf.hash, jf.threat_name, jf.severity, jf.source,
-		       COUNT(a.id),
-		       COUNT(a.id) FILTER (WHERE a.created_at > NOW()-INTERVAL '24 hours'),
-		       COUNT(a.id) FILTER (WHERE a.created_at > NOW()-INTERVAL '7 days'),
-		       MAX(a.created_at),
-		       COUNT(DISTINCT a.agent_id)
-		FROM ja3_fingerprints jf
-		LEFT JOIN alerts a ON a.log_message ILIKE '%' || jf.hash || '%'
-		    AND a.tenant_id = $1
-		WHERE jf.enabled = TRUE AND (jf.tenant_id = $1 OR jf.tenant_id IS NULL)
-		GROUP BY jf.hash, jf.threat_name, jf.severity, jf.source
-		ORDER BY 5 DESC
-		LIMIT 50
-	`, tid)
 	stats := []fpStat{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var s fpStat
-			var lm *string
-			if rows.Scan(&s.Hash, &s.Name, &s.Severity, &s.Source,
-				&s.Total, &s.Last24h, &s.Last7d, &lm, &s.AgentsHit) == nil {
-				s.LastMatch = lm
-				stats = append(stats, s)
-			}
-		}
-	}
-	if stats == nil {
-		stats = []fpStat{}
-	}
 
 	type dayPt struct {
 		Date  string `json:"date"`
 		Count int    `json:"count"`
 	}
-	tRows, _ := database.DB.Query(`
-		SELECT DATE_TRUNC('day', created_at)::date, COUNT(*)
-		FROM alerts
-		WHERE tenant_id = $1 AND mitre_technique = 'T1071.001'
-		  AND created_at > NOW() - INTERVAL '30 days'
-		GROUP BY 1 ORDER BY 1
-	`, tid)
 	daily := []dayPt{}
-	if tRows != nil {
-		defer tRows.Close()
-		for tRows.Next() {
-			var d time.Time
-			var cnt int
-			if tRows.Scan(&d, &cnt) == nil {
-				daily = append(daily, dayPt{d.Format("2006-01-02"), cnt})
-			}
-		}
-	}
-	if daily == nil {
-		daily = []dayPt{}
-	}
 
 	type agStat struct {
 		AgentID  int    `json:"agent_id"`
 		Hostname string `json:"hostname"`
 		Hits     int    `json:"hits"`
 	}
-	agRows, _ := database.DB.Query(`
-		SELECT a.id, a.hostname, COUNT(al.id) AS hits
-		FROM agents a
-		JOIN alerts al ON al.agent_id = a.id
-		WHERE a.tenant_id = $1 AND al.mitre_technique = 'T1071.001'
-		  AND al.created_at > NOW() - INTERVAL '7 days'
-		GROUP BY a.id, a.hostname
-		ORDER BY hits DESC LIMIT 10
-	`, tid)
 	topAgents := []agStat{}
-	if agRows != nil {
-		defer agRows.Close()
-		for agRows.Next() {
-			var ag agStat
-			if agRows.Scan(&ag.AgentID, &ag.Hostname, &ag.Hits) == nil {
-				topAgents = append(topAgents, ag)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT jf.hash, jf.threat_name, jf.severity, jf.source,
+			       COUNT(a.id),
+			       COUNT(a.id) FILTER (WHERE a.created_at > NOW()-INTERVAL '24 hours'),
+			       COUNT(a.id) FILTER (WHERE a.created_at > NOW()-INTERVAL '7 days'),
+			       MAX(a.created_at),
+			       COUNT(DISTINCT a.agent_id)
+			FROM ja3_fingerprints jf
+			LEFT JOIN alerts a ON a.log_message ILIKE '%' || jf.hash || '%'
+			    AND a.tenant_id = $1
+			WHERE jf.enabled = TRUE AND (jf.tenant_id = $1 OR jf.tenant_id IS NULL)
+			GROUP BY jf.hash, jf.threat_name, jf.severity, jf.source
+			ORDER BY 5 DESC
+			LIMIT 50
+		`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var s fpStat
+				var lm *string
+				if rows.Scan(&s.Hash, &s.Name, &s.Severity, &s.Source,
+					&s.Total, &s.Last24h, &s.Last7d, &lm, &s.AgentsHit) == nil {
+					s.LastMatch = lm
+					stats = append(stats, s)
+				}
 			}
 		}
+
+		tRows, _ := tx.Query(`
+			SELECT DATE_TRUNC('day', created_at)::date, COUNT(*)
+			FROM alerts
+			WHERE tenant_id = $1 AND mitre_technique = 'T1071.001'
+			  AND created_at > NOW() - INTERVAL '30 days'
+			GROUP BY 1 ORDER BY 1
+		`, tid)
+		if tRows != nil {
+			defer tRows.Close()
+			for tRows.Next() {
+				var d time.Time
+				var cnt int
+				if tRows.Scan(&d, &cnt) == nil {
+					daily = append(daily, dayPt{d.Format("2006-01-02"), cnt})
+				}
+			}
+		}
+
+		agRows, _ := tx.Query(`
+			SELECT a.id, a.hostname, COUNT(al.id) AS hits
+			FROM agents a
+			JOIN alerts al ON al.agent_id = a.id
+			WHERE a.tenant_id = $1 AND al.mitre_technique = 'T1071.001'
+			  AND al.created_at > NOW() - INTERVAL '7 days'
+			GROUP BY a.id, a.hostname
+			ORDER BY hits DESC LIMIT 10
+		`, tid)
+		if agRows != nil {
+			defer agRows.Close()
+			for agRows.Next() {
+				var ag agStat
+				if agRows.Scan(&ag.AgentID, &ag.Hostname, &ag.Hits) == nil {
+					topAgents = append(topAgents, ag)
+				}
+			}
+		}
+		return nil
+	})
+
+	if stats == nil {
+		stats = []fpStat{}
+	}
+	if daily == nil {
+		daily = []dayPt{}
 	}
 	if topAgents == nil {
 		topAgents = []agStat{}
@@ -259,28 +276,7 @@ func GetJA3TLSStats(c *gin.Context) {
 		Version string `json:"version"`
 		Count   int    `json:"count"`
 	}
-	verRows, _ := database.DB.Query(`
-		SELECT COALESCE(el.parsed_fields->>'tls_version','unknown'), COUNT(*)
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id
-		WHERE a.tenant_id = $1
-		  AND el.collected_at > NOW() - INTERVAL '7 days'
-		  AND el.parsed_fields->>'tls_version' IS NOT NULL
-		GROUP BY 1 ORDER BY 2 DESC LIMIT 10
-	`, tid)
 	tlsVersions := []verPt{}
-	if verRows != nil {
-		defer verRows.Close()
-		for verRows.Next() {
-			var v verPt
-			if verRows.Scan(&v.Version, &v.Count) == nil {
-				tlsVersions = append(tlsVersions, v)
-			}
-		}
-	}
-	if tlsVersions == nil {
-		tlsVersions = []verPt{}
-	}
 
 	weakCiphers := map[string]bool{
 		"TLS_RSA_WITH_RC4_128_MD5": true, "TLS_RSA_WITH_RC4_128_SHA": true,
@@ -291,52 +287,80 @@ func GetJA3TLSStats(c *gin.Context) {
 		Count  int    `json:"count"`
 		IsWeak bool   `json:"is_weak"`
 	}
-	cipherRows, _ := database.DB.Query(`
-		SELECT COALESCE(el.parsed_fields->>'cipher_suite','unknown'), COUNT(*)
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id
-		WHERE a.tenant_id = $1
-		  AND el.collected_at > NOW() - INTERVAL '7 days'
-		  AND el.parsed_fields->>'cipher_suite' IS NOT NULL
-		GROUP BY 1 ORDER BY 2 DESC LIMIT 15
-	`, tid)
 	ciphers := []cipherPt{}
-	if cipherRows != nil {
-		defer cipherRows.Close()
-		for cipherRows.Next() {
-			var cp cipherPt
-			if cipherRows.Scan(&cp.Cipher, &cp.Count) == nil {
-				cp.IsWeak = weakCiphers[cp.Cipher]
-				ciphers = append(ciphers, cp)
+
+	var selfSigned, expiredCerts, invalidCerts int
+	var uniqueJA3, uniqueJA3S int
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		verRows, _ := tx.Query(`
+			SELECT COALESCE(el.parsed_fields->>'tls_version','unknown'), COUNT(*)
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id
+			WHERE a.tenant_id = $1
+			  AND el.collected_at > NOW() - INTERVAL '7 days'
+			  AND el.parsed_fields->>'tls_version' IS NOT NULL
+			GROUP BY 1 ORDER BY 2 DESC LIMIT 10
+		`, tid)
+		if verRows != nil {
+			defer verRows.Close()
+			for verRows.Next() {
+				var v verPt
+				if verRows.Scan(&v.Version, &v.Count) == nil {
+					tlsVersions = append(tlsVersions, v)
+				}
 			}
 		}
+
+		cipherRows, _ := tx.Query(`
+			SELECT COALESCE(el.parsed_fields->>'cipher_suite','unknown'), COUNT(*)
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id
+			WHERE a.tenant_id = $1
+			  AND el.collected_at > NOW() - INTERVAL '7 days'
+			  AND el.parsed_fields->>'cipher_suite' IS NOT NULL
+			GROUP BY 1 ORDER BY 2 DESC LIMIT 15
+		`, tid)
+		if cipherRows != nil {
+			defer cipherRows.Close()
+			for cipherRows.Next() {
+				var cp cipherPt
+				if cipherRows.Scan(&cp.Cipher, &cp.Count) == nil {
+					cp.IsWeak = weakCiphers[cp.Cipher]
+					ciphers = append(ciphers, cp)
+				}
+			}
+		}
+
+		tx.QueryRow(`
+			SELECT
+				COUNT(*) FILTER (WHERE parsed_fields->>'cert_self_signed' = 'true'),
+				COUNT(*) FILTER (WHERE parsed_fields->>'cert_expired' = 'true'),
+				COUNT(*) FILTER (WHERE parsed_fields->>'cert_valid' = 'false')
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id
+			WHERE a.tenant_id = $1 AND el.collected_at > NOW() - INTERVAL '7 days'
+		`, tid).Scan(&selfSigned, &expiredCerts, &invalidCerts)
+
+		tx.QueryRow(`
+			SELECT
+				COUNT(DISTINCT parsed_fields->>'ja3_hash'),
+				COUNT(DISTINCT parsed_fields->>'ja3s_hash')
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id
+			WHERE a.tenant_id = $1
+			  AND el.collected_at > NOW() - INTERVAL '7 days'
+			  AND parsed_fields->>'ja3_hash' IS NOT NULL
+		`, tid).Scan(&uniqueJA3, &uniqueJA3S)
+		return nil
+	})
+
+	if tlsVersions == nil {
+		tlsVersions = []verPt{}
 	}
 	if ciphers == nil {
 		ciphers = []cipherPt{}
 	}
-
-	var selfSigned, expiredCerts, invalidCerts int
-	database.DB.QueryRow(`
-		SELECT
-			COUNT(*) FILTER (WHERE parsed_fields->>'cert_self_signed' = 'true'),
-			COUNT(*) FILTER (WHERE parsed_fields->>'cert_expired' = 'true'),
-			COUNT(*) FILTER (WHERE parsed_fields->>'cert_valid' = 'false')
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id
-		WHERE a.tenant_id = $1 AND el.collected_at > NOW() - INTERVAL '7 days'
-	`, tid).Scan(&selfSigned, &expiredCerts, &invalidCerts)
-
-	var uniqueJA3, uniqueJA3S int
-	database.DB.QueryRow(`
-		SELECT
-			COUNT(DISTINCT parsed_fields->>'ja3_hash'),
-			COUNT(DISTINCT parsed_fields->>'ja3s_hash')
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id
-		WHERE a.tenant_id = $1
-		  AND el.collected_at > NOW() - INTERVAL '7 days'
-		  AND parsed_fields->>'ja3_hash' IS NOT NULL
-	`, tid).Scan(&uniqueJA3, &uniqueJA3S)
 
 	c.JSON(http.StatusOK, gin.H{
 		"tls_versions":  tlsVersions,
@@ -361,32 +385,7 @@ func GetJA3Behavioral(c *gin.Context) {
 		LastSeen   string `json:"last_seen"`
 		RuleName   string `json:"rule_name"`
 	}
-	beaconRows, _ := database.DB.Query(`
-		SELECT a.id, a.hostname, COUNT(al.id),
-		       MIN(al.created_at), MAX(al.created_at), al.rule_name
-		FROM alerts al
-		JOIN agents a ON a.id = al.agent_id
-		WHERE a.tenant_id = $1
-		  AND al.mitre_technique = 'T1071.001'
-		  AND al.created_at > NOW() - INTERVAL '24 hours'
-		GROUP BY a.id, a.hostname, al.rule_name
-		HAVING COUNT(al.id) >= 3
-		ORDER BY 3 DESC LIMIT 10
-	`, tid)
 	beaconing := []beaconEntry{}
-	if beaconRows != nil {
-		defer beaconRows.Close()
-		for beaconRows.Next() {
-			var b beaconEntry
-			if beaconRows.Scan(&b.AgentID, &b.Hostname, &b.AlertCount,
-				&b.FirstSeen, &b.LastSeen, &b.RuleName) == nil {
-				beaconing = append(beaconing, b)
-			}
-		}
-	}
-	if beaconing == nil {
-		beaconing = []beaconEntry{}
-	}
 
 	type rareFP struct {
 		Hash     string `json:"hash"`
@@ -394,29 +393,7 @@ func GetJA3Behavioral(c *gin.Context) {
 		Severity string `json:"severity"`
 		HitCount int    `json:"hit_count"`
 	}
-	rareRows, _ := database.DB.Query(`
-		SELECT jf.hash, jf.threat_name, jf.severity, COUNT(a.id)
-		FROM ja3_fingerprints jf
-		LEFT JOIN alerts a ON a.log_message ILIKE '%' || jf.hash || '%'
-		    AND a.tenant_id = $1
-		WHERE jf.enabled = TRUE AND (jf.tenant_id = $1 OR jf.tenant_id IS NULL)
-		GROUP BY jf.hash, jf.threat_name, jf.severity
-		HAVING COUNT(a.id) < 3
-		ORDER BY 4 ASC, jf.severity DESC LIMIT 10
-	`, tid)
 	rares := []rareFP{}
-	if rareRows != nil {
-		defer rareRows.Close()
-		for rareRows.Next() {
-			var r rareFP
-			if rareRows.Scan(&r.Hash, &r.Name, &r.Severity, &r.HitCount) == nil {
-				rares = append(rares, r)
-			}
-		}
-	}
-	if rares == nil {
-		rares = []rareFP{}
-	}
 
 	type newFP struct {
 		Hash      string `json:"hash"`
@@ -425,22 +402,76 @@ func GetJA3Behavioral(c *gin.Context) {
 		Source    string `json:"source"`
 		CreatedAt string `json:"created_at"`
 	}
-	newRows, _ := database.DB.Query(`
-		SELECT hash, threat_name, severity, source, created_at
-		FROM ja3_fingerprints
-		WHERE (tenant_id = $1 OR tenant_id IS NULL)
-		  AND created_at > NOW() - INTERVAL '24 hours'
-		ORDER BY created_at DESC LIMIT 10
-	`, tid)
 	newFPs := []newFP{}
-	if newRows != nil {
-		defer newRows.Close()
-		for newRows.Next() {
-			var nf newFP
-			if newRows.Scan(&nf.Hash, &nf.Name, &nf.Severity, &nf.Source, &nf.CreatedAt) == nil {
-				newFPs = append(newFPs, nf)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		beaconRows, _ := tx.Query(`
+			SELECT a.id, a.hostname, COUNT(al.id),
+			       MIN(al.created_at), MAX(al.created_at), al.rule_name
+			FROM alerts al
+			JOIN agents a ON a.id = al.agent_id
+			WHERE a.tenant_id = $1
+			  AND al.mitre_technique = 'T1071.001'
+			  AND al.created_at > NOW() - INTERVAL '24 hours'
+			GROUP BY a.id, a.hostname, al.rule_name
+			HAVING COUNT(al.id) >= 3
+			ORDER BY 3 DESC LIMIT 10
+		`, tid)
+		if beaconRows != nil {
+			defer beaconRows.Close()
+			for beaconRows.Next() {
+				var b beaconEntry
+				if beaconRows.Scan(&b.AgentID, &b.Hostname, &b.AlertCount,
+					&b.FirstSeen, &b.LastSeen, &b.RuleName) == nil {
+					beaconing = append(beaconing, b)
+				}
 			}
 		}
+
+		rareRows, _ := tx.Query(`
+			SELECT jf.hash, jf.threat_name, jf.severity, COUNT(a.id)
+			FROM ja3_fingerprints jf
+			LEFT JOIN alerts a ON a.log_message ILIKE '%' || jf.hash || '%'
+			    AND a.tenant_id = $1
+			WHERE jf.enabled = TRUE AND (jf.tenant_id = $1 OR jf.tenant_id IS NULL)
+			GROUP BY jf.hash, jf.threat_name, jf.severity
+			HAVING COUNT(a.id) < 3
+			ORDER BY 4 ASC, jf.severity DESC LIMIT 10
+		`, tid)
+		if rareRows != nil {
+			defer rareRows.Close()
+			for rareRows.Next() {
+				var r rareFP
+				if rareRows.Scan(&r.Hash, &r.Name, &r.Severity, &r.HitCount) == nil {
+					rares = append(rares, r)
+				}
+			}
+		}
+
+		newRows, _ := tx.Query(`
+			SELECT hash, threat_name, severity, source, created_at
+			FROM ja3_fingerprints
+			WHERE (tenant_id = $1 OR tenant_id IS NULL)
+			  AND created_at > NOW() - INTERVAL '24 hours'
+			ORDER BY created_at DESC LIMIT 10
+		`, tid)
+		if newRows != nil {
+			defer newRows.Close()
+			for newRows.Next() {
+				var nf newFP
+				if newRows.Scan(&nf.Hash, &nf.Name, &nf.Severity, &nf.Source, &nf.CreatedAt) == nil {
+					newFPs = append(newFPs, nf)
+				}
+			}
+		}
+		return nil
+	})
+
+	if beaconing == nil {
+		beaconing = []beaconEntry{}
+	}
+	if rares == nil {
+		rares = []rareFP{}
 	}
 	if newFPs == nil {
 		newFPs = []newFP{}
@@ -472,103 +503,106 @@ func GetJA3Relationships(c *gin.Context) {
 	nodes := []node{}
 	edges := []edge{}
 
-	fpRows, err := database.DB.Query(`
-		SELECT hash, threat_name, severity FROM ja3_fingerprints
-		WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)
-		LIMIT 12
-	`, tid)
-	if err == nil {
-		defer fpRows.Close()
-		for fpRows.Next() {
-			var hash, name, sev string
-			if fpRows.Scan(&hash, &name, &sev) == nil {
-				val := 4
-				if sev == "critical" {
-					val = 12
-				} else if sev == "high" {
-					val = 8
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		fpRows, err := tx.Query(`
+			SELECT hash, threat_name, severity FROM ja3_fingerprints
+			WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)
+			LIMIT 12
+		`, tid)
+		if err == nil {
+			defer fpRows.Close()
+			for fpRows.Next() {
+				var hash, name, sev string
+				if fpRows.Scan(&hash, &name, &sev) == nil {
+					val := 4
+					if sev == "critical" {
+						val = 12
+					} else if sev == "high" {
+						val = 8
+					}
+					if len(hash) >= 8 {
+						nodes = append(nodes, node{"ja3_" + hash[:8], name, "ja3", val})
+					}
 				}
-				if len(hash) >= 8 {
-					nodes = append(nodes, node{"ja3_" + hash[:8], name, "ja3", val})
+			}
+		}
+
+		agentRows, _ := tx.Query(`SELECT id, hostname FROM agents WHERE tenant_id = $1 LIMIT 8`, tid)
+		if agentRows != nil {
+			defer agentRows.Close()
+			for agentRows.Next() {
+				var id int
+				var hostname string
+				if agentRows.Scan(&id, &hostname) == nil {
+					nodes = append(nodes, node{fmt.Sprintf("agent_%d", id), hostname, "agent", 6})
 				}
 			}
 		}
-	}
 
-	agentRows, _ := database.DB.Query(`SELECT id, hostname FROM agents WHERE tenant_id = $1 LIMIT 8`, tid)
-	if agentRows != nil {
-		defer agentRows.Close()
-		for agentRows.Next() {
-			var id int
-			var hostname string
-			if agentRows.Scan(&id, &hostname) == nil {
-				nodes = append(nodes, node{fmt.Sprintf("agent_%d", id), hostname, "agent", 6})
+		ipRows, _ := tx.Query(`
+			SELECT DISTINCT SPLIT_PART(remote_address,':',1) AS ip, COUNT(*) AS cnt
+			FROM endpoint_connections ec
+			JOIN agents a ON a.id = ec.agent_id
+			WHERE a.tenant_id = $1
+			  AND remote_address NOT LIKE '10.%' AND remote_address NOT LIKE '192.168.%' AND remote_address NOT LIKE '172.%'
+			GROUP BY 1 ORDER BY cnt DESC LIMIT 8
+		`, tid)
+		if ipRows != nil {
+			defer ipRows.Close()
+			for ipRows.Next() {
+				var ip string
+				var cnt int
+				if ipRows.Scan(&ip, &cnt) == nil && ip != "" {
+					nodes = append(nodes, node{
+						"ip_" + strings.ReplaceAll(ip, ".", "_"), ip, "ip", cnt,
+					})
+				}
 			}
 		}
-	}
 
-	ipRows, _ := database.DB.Query(`
-		SELECT DISTINCT SPLIT_PART(remote_address,':',1) AS ip, COUNT(*) AS cnt
-		FROM endpoint_connections ec
-		JOIN agents a ON a.id = ec.agent_id
-		WHERE a.tenant_id = $1
-		  AND remote_address NOT LIKE '10.%' AND remote_address NOT LIKE '192.168.%' AND remote_address NOT LIKE '172.%'
-		GROUP BY 1 ORDER BY cnt DESC LIMIT 8
-	`, tid)
-	if ipRows != nil {
-		defer ipRows.Close()
-		for ipRows.Next() {
-			var ip string
-			var cnt int
-			if ipRows.Scan(&ip, &cnt) == nil && ip != "" {
-				nodes = append(nodes, node{
-					"ip_" + strings.ReplaceAll(ip, ".", "_"), ip, "ip", cnt,
-				})
+		alRows, _ := tx.Query(`
+			SELECT DISTINCT al.agent_id, jf.hash
+			FROM alerts al
+			JOIN ja3_fingerprints jf ON al.log_message ILIKE '%' || jf.hash || '%'
+			WHERE al.tenant_id = $1 AND al.mitre_technique = 'T1071.001'
+			  AND al.created_at > NOW() - INTERVAL '7 days'
+			LIMIT 20
+		`, tid)
+		if alRows != nil {
+			defer alRows.Close()
+			for alRows.Next() {
+				var agentID int
+				var hash string
+				if alRows.Scan(&agentID, &hash) == nil && len(hash) >= 8 {
+					edges = append(edges, edge{fmt.Sprintf("agent_%d", agentID), "ja3_" + hash[:8], 3})
+				}
 			}
 		}
-	}
 
-	alRows, _ := database.DB.Query(`
-		SELECT DISTINCT al.agent_id, jf.hash
-		FROM alerts al
-		JOIN ja3_fingerprints jf ON al.log_message ILIKE '%' || jf.hash || '%'
-		WHERE al.tenant_id = $1 AND al.mitre_technique = 'T1071.001'
-		  AND al.created_at > NOW() - INTERVAL '7 days'
-		LIMIT 20
-	`, tid)
-	if alRows != nil {
-		defer alRows.Close()
-		for alRows.Next() {
-			var agentID int
-			var hash string
-			if alRows.Scan(&agentID, &hash) == nil && len(hash) >= 8 {
-				edges = append(edges, edge{fmt.Sprintf("agent_%d", agentID), "ja3_" + hash[:8], 3})
+		connRows, _ := tx.Query(`
+			SELECT DISTINCT ec.agent_id, SPLIT_PART(ec.remote_address,':',1)
+			FROM endpoint_connections ec
+			JOIN agents a ON a.id = ec.agent_id
+			WHERE a.tenant_id = $1
+			  AND remote_address NOT LIKE '10.%' AND remote_address NOT LIKE '192.168.%' AND remote_address NOT LIKE '172.%'
+			LIMIT 20
+		`, tid)
+		if connRows != nil {
+			defer connRows.Close()
+			for connRows.Next() {
+				var agentID int
+				var ip string
+				if connRows.Scan(&agentID, &ip) == nil && ip != "" {
+					edges = append(edges, edge{
+						fmt.Sprintf("agent_%d", agentID),
+						"ip_" + strings.ReplaceAll(ip, ".", "_"),
+						1,
+					})
+				}
 			}
 		}
-	}
-
-	connRows, _ := database.DB.Query(`
-		SELECT DISTINCT ec.agent_id, SPLIT_PART(ec.remote_address,':',1)
-		FROM endpoint_connections ec
-		JOIN agents a ON a.id = ec.agent_id
-		WHERE a.tenant_id = $1
-		  AND remote_address NOT LIKE '10.%' AND remote_address NOT LIKE '192.168.%' AND remote_address NOT LIKE '172.%'
-		LIMIT 20
-	`, tid)
-	if connRows != nil {
-		defer connRows.Close()
-		for connRows.Next() {
-			var agentID int
-			var ip string
-			if connRows.Scan(&agentID, &ip) == nil && ip != "" {
-				edges = append(edges, edge{
-					fmt.Sprintf("agent_%d", agentID),
-					"ip_" + strings.ReplaceAll(ip, ".", "_"),
-					1,
-				})
-			}
-		}
-	}
+		return nil
+	})
 
 	if nodes == nil {
 		nodes = []node{}
@@ -634,22 +668,7 @@ func GetJA3ThreatIntel(c *gin.Context) {
 		},
 	}
 
-	hashRows, _ := database.DB.Query(`SELECT hash FROM ja3_fingerprints WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)`, tid)
 	tenantHashes := map[string]bool{}
-	if hashRows != nil {
-		defer hashRows.Close()
-		for hashRows.Next() {
-			var h string
-			if hashRows.Scan(&h) == nil {
-				tenantHashes[h] = true
-			}
-		}
-	}
-	for i := range knownFamilies {
-		if hp, ok := knownFamilies[i]["hash"].(string); ok {
-			knownFamilies[i]["in_blocklist"] = tenantHashes[hp]
-		}
-	}
 
 	type tiHit struct {
 		RuleName  string `json:"rule_name"`
@@ -657,22 +676,43 @@ func GetJA3ThreatIntel(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 		Hostname  string `json:"hostname"`
 	}
-	hitRows, _ := database.DB.Query(`
-		SELECT al.rule_name, al.severity, al.created_at, ag.hostname
-		FROM alerts al
-		JOIN agents ag ON ag.id = al.agent_id
-		WHERE al.tenant_id = $1 AND al.mitre_technique = 'T1071.001'
-		  AND al.created_at > NOW() - INTERVAL '7 days'
-		ORDER BY al.created_at DESC LIMIT 20
-	`, tid)
 	tiHits := []tiHit{}
-	if hitRows != nil {
-		defer hitRows.Close()
-		for hitRows.Next() {
-			var h tiHit
-			if hitRows.Scan(&h.RuleName, &h.Severity, &h.CreatedAt, &h.Hostname) == nil {
-				tiHits = append(tiHits, h)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		hashRows, _ := tx.Query(`SELECT hash FROM ja3_fingerprints WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)`, tid)
+		if hashRows != nil {
+			defer hashRows.Close()
+			for hashRows.Next() {
+				var h string
+				if hashRows.Scan(&h) == nil {
+					tenantHashes[h] = true
+				}
 			}
+		}
+
+		hitRows, _ := tx.Query(`
+			SELECT al.rule_name, al.severity, al.created_at, ag.hostname
+			FROM alerts al
+			JOIN agents ag ON ag.id = al.agent_id
+			WHERE al.tenant_id = $1 AND al.mitre_technique = 'T1071.001'
+			  AND al.created_at > NOW() - INTERVAL '7 days'
+			ORDER BY al.created_at DESC LIMIT 20
+		`, tid)
+		if hitRows != nil {
+			defer hitRows.Close()
+			for hitRows.Next() {
+				var h tiHit
+				if hitRows.Scan(&h.RuleName, &h.Severity, &h.CreatedAt, &h.Hostname) == nil {
+					tiHits = append(tiHits, h)
+				}
+			}
+		}
+		return nil
+	})
+
+	for i := range knownFamilies {
+		if hp, ok := knownFamilies[i]["hash"].(string); ok {
+			knownFamilies[i]["in_blocklist"] = tenantHashes[hp]
 		}
 	}
 	if tiHits == nil {
@@ -698,58 +738,64 @@ func GetJA3Timeline(c *gin.Context) {
 		LastMatch    *string `json:"last_match"`
 		TotalMatches int     `json:"total_matches"`
 	}
-	rows, err := database.DB.Query(`
-		SELECT jf.hash, jf.threat_name, jf.severity,
-		       jf.created_at,
-		       MIN(a.created_at),
-		       MAX(a.created_at),
-		       COUNT(a.id)
-		FROM ja3_fingerprints jf
-		LEFT JOIN alerts a ON a.log_message ILIKE '%' || jf.hash || '%'
-		    AND a.tenant_id = $1
-		WHERE jf.enabled = TRUE AND (jf.tenant_id = $1 OR jf.tenant_id IS NULL)
-		GROUP BY jf.hash, jf.threat_name, jf.severity, jf.created_at
-		ORDER BY MAX(a.created_at) DESC NULLS LAST
-		LIMIT 20
-	`, tid)
 	entries := []tlEntry{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e tlEntry
-			var fm, lm *string
-			if rows.Scan(&e.Hash, &e.Name, &e.Severity, &e.FirstAdded, &fm, &lm, &e.TotalMatches) == nil {
-				e.FirstMatch = fm
-				e.LastMatch = lm
-				entries = append(entries, e)
-			}
-		}
-	}
-	if entries == nil {
-		entries = []tlEntry{}
-	}
 
 	type dayPt struct {
 		Date  string `json:"date"`
 		Count int    `json:"count"`
 	}
-	dailyRows, _ := database.DB.Query(`
-		SELECT DATE_TRUNC('day', created_at)::date, COUNT(*)
-		FROM alerts
-		WHERE tenant_id = $1 AND mitre_technique = 'T1071.001'
-		  AND created_at > NOW() - INTERVAL '30 days'
-		GROUP BY 1 ORDER BY 1
-	`, tid)
 	daily := []dayPt{}
-	if dailyRows != nil {
-		defer dailyRows.Close()
-		for dailyRows.Next() {
-			var d time.Time
-			var cnt int
-			if dailyRows.Scan(&d, &cnt) == nil {
-				daily = append(daily, dayPt{d.Format("2006-01-02"), cnt})
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT jf.hash, jf.threat_name, jf.severity,
+			       jf.created_at,
+			       MIN(a.created_at),
+			       MAX(a.created_at),
+			       COUNT(a.id)
+			FROM ja3_fingerprints jf
+			LEFT JOIN alerts a ON a.log_message ILIKE '%' || jf.hash || '%'
+			    AND a.tenant_id = $1
+			WHERE jf.enabled = TRUE AND (jf.tenant_id = $1 OR jf.tenant_id IS NULL)
+			GROUP BY jf.hash, jf.threat_name, jf.severity, jf.created_at
+			ORDER BY MAX(a.created_at) DESC NULLS LAST
+			LIMIT 20
+		`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e tlEntry
+				var fm, lm *string
+				if rows.Scan(&e.Hash, &e.Name, &e.Severity, &e.FirstAdded, &fm, &lm, &e.TotalMatches) == nil {
+					e.FirstMatch = fm
+					e.LastMatch = lm
+					entries = append(entries, e)
+				}
 			}
 		}
+
+		dailyRows, _ := tx.Query(`
+			SELECT DATE_TRUNC('day', created_at)::date, COUNT(*)
+			FROM alerts
+			WHERE tenant_id = $1 AND mitre_technique = 'T1071.001'
+			  AND created_at > NOW() - INTERVAL '30 days'
+			GROUP BY 1 ORDER BY 1
+		`, tid)
+		if dailyRows != nil {
+			defer dailyRows.Close()
+			for dailyRows.Next() {
+				var d time.Time
+				var cnt int
+				if dailyRows.Scan(&d, &cnt) == nil {
+					daily = append(daily, dayPt{d.Format("2006-01-02"), cnt})
+				}
+			}
+		}
+		return nil
+	})
+
+	if entries == nil {
+		entries = []tlEntry{}
 	}
 	if daily == nil {
 		daily = []dayPt{}
@@ -761,6 +807,7 @@ func GetJA3Timeline(c *gin.Context) {
 // GetJA3Watchlist — GET /api/ja3/watchlist
 func GetJA3Watchlist(c *gin.Context) {
 	tid := tenantIDFromContext(c)
+	// Schema DDL — not tenant-scoped, safe to run on the raw pool connection.
 	database.DB.Exec(`CREATE TABLE IF NOT EXISTS ja3_watchlist (
 		id         SERIAL PRIMARY KEY,
 		tenant_id  INT NOT NULL,
@@ -770,11 +817,6 @@ func GetJA3Watchlist(c *gin.Context) {
 		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 	)`)
 
-	rows, err := database.DB.Query(`
-		SELECT id, COALESCE(hash,''), label, watch_type, created_at
-		FROM ja3_watchlist WHERE tenant_id = $1
-		ORDER BY created_at DESC
-	`, tid)
 	type wlItem struct {
 		ID        int    `json:"id"`
 		Hash      string `json:"hash"`
@@ -783,7 +825,16 @@ func GetJA3Watchlist(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 	}
 	items := []wlItem{}
-	if err == nil {
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, COALESCE(hash,''), label, watch_type, created_at
+			FROM ja3_watchlist WHERE tenant_id = $1
+			ORDER BY created_at DESC
+		`, tid)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var w wlItem
@@ -791,7 +842,9 @@ func GetJA3Watchlist(c *gin.Context) {
 				items = append(items, w)
 			}
 		}
-	}
+		return nil
+	})
+
 	if items == nil {
 		items = []wlItem{}
 	}
@@ -813,6 +866,7 @@ func PostJA3Watchlist(c *gin.Context) {
 		body.WatchType = "custom"
 	}
 	tid := tenantIDFromContext(c)
+	// Schema DDL — not tenant-scoped, safe to run on the raw pool connection.
 	database.DB.Exec(`CREATE TABLE IF NOT EXISTS ja3_watchlist (
 		id         SERIAL PRIMARY KEY,
 		tenant_id  INT NOT NULL,
@@ -822,10 +876,13 @@ func PostJA3Watchlist(c *gin.Context) {
 		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 	)`)
 	var id int
-	if err := database.DB.QueryRow(`
-		INSERT INTO ja3_watchlist (tenant_id, hash, label, watch_type)
-		VALUES ($1,$2,$3,$4) RETURNING id
-	`, tid, body.Hash, body.Label, body.WatchType).Scan(&id); err != nil {
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO ja3_watchlist (tenant_id, hash, label, watch_type)
+			VALUES ($1,$2,$3,$4) RETURNING id
+		`, tid, body.Hash, body.Label, body.WatchType).Scan(&id)
+	})
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -840,7 +897,10 @@ func DeleteJA3WatchlistItem(c *gin.Context) {
 		return
 	}
 	tid := tenantIDFromContext(c)
-	database.DB.Exec(`DELETE FROM ja3_watchlist WHERE id = $1 AND tenant_id = $2`, id, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM ja3_watchlist WHERE id = $1 AND tenant_id = $2`, id, tid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"message": "removed"})
 }
 
@@ -935,13 +995,6 @@ func PostJA3Export(c *gin.Context) {
 		args = []any{tid}
 	}
 
-	rows, err := database.DB.Query(sqlStr, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	type fp struct {
 		ID          int    `json:"id"`
 		Hash        string `json:"hash"`
@@ -953,11 +1006,24 @@ func PostJA3Export(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	fps := []fp{}
-	for rows.Next() {
-		var f fp
-		if rows.Scan(&f.ID, &f.Hash, &f.ThreatName, &f.Severity, &f.Source, &f.Description, &f.Enabled, &f.CreatedAt) == nil {
-			fps = append(fps, f)
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(sqlStr, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var f fp
+			if rows.Scan(&f.ID, &f.Hash, &f.ThreatName, &f.Severity, &f.Source, &f.Description, &f.Enabled, &f.CreatedAt) == nil {
+				fps = append(fps, f)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if fps == nil {
 		fps = []fp{}
@@ -1034,12 +1100,19 @@ func PostJA3Bulk(c *gin.Context) {
 		return
 	}
 
-	res, err := database.DB.Exec(sqlStr, args...)
+	var n int64
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		res, err := tx.Exec(sqlStr, args...)
+		if err != nil {
+			return err
+		}
+		n, _ = res.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	n, _ := res.RowsAffected()
 	c.JSON(http.StatusOK, gin.H{"affected": n, "action": body.Action})
 }
 
@@ -1047,22 +1120,6 @@ func PostJA3Bulk(c *gin.Context) {
 func GetJA3FingerprintDetail(c *gin.Context) {
 	hash := c.Param("hash")
 	tid := tenantIDFromContext(c)
-
-	var id int
-	var h, threatName, severity, source, description, createdAt string
-	var enabled, isPlatform bool
-	err := database.DB.QueryRow(`
-		SELECT id, hash, threat_name, severity, source,
-		       COALESCE(description,''), enabled,
-		       tenant_id IS NULL, created_at
-		FROM ja3_fingerprints
-		WHERE hash = $1 AND (tenant_id = $2 OR tenant_id IS NULL)
-		ORDER BY tenant_id DESC NULLS LAST LIMIT 1
-	`, hash, tid).Scan(&id, &h, &threatName, &severity, &source, &description, &enabled, &isPlatform, &createdAt)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "fingerprint not found"})
-		return
-	}
 
 	type alEntry struct {
 		ID         int    `json:"id"`
@@ -1072,33 +1129,6 @@ func GetJA3FingerprintDetail(c *gin.Context) {
 		CreatedAt  string `json:"created_at"`
 		Hostname   string `json:"hostname"`
 	}
-	alRows, _ := database.DB.Query(`
-		SELECT al.id, al.agent_id, al.severity, al.log_message, al.created_at, ag.hostname
-		FROM alerts al
-		JOIN agents ag ON ag.id = al.agent_id
-		WHERE al.tenant_id = $1 AND al.log_message ILIKE '%' || $2 || '%'
-		ORDER BY al.created_at DESC LIMIT 20
-	`, tid, h)
-	alerts := []alEntry{}
-	matchedAgentIDs := []int{}
-	seenAgent := map[int]bool{}
-	if alRows != nil {
-		defer alRows.Close()
-		for alRows.Next() {
-			var a alEntry
-			if alRows.Scan(&a.ID, &a.AgentID, &a.Severity, &a.LogMessage, &a.CreatedAt, &a.Hostname) == nil {
-				alerts = append(alerts, a)
-				if !seenAgent[a.AgentID] {
-					seenAgent[a.AgentID] = true
-					matchedAgentIDs = append(matchedAgentIDs, a.AgentID)
-				}
-			}
-		}
-	}
-	if alerts == nil {
-		alerts = []alEntry{}
-	}
-
 	// Connections aren't tagged with the JA3 hash that triggered them (no such
 	// column exists on endpoint_connections), so the closest real correlation
 	// is "recent connections from the agents that actually matched this
@@ -1113,33 +1143,84 @@ func GetJA3FingerprintDetail(c *gin.Context) {
 		Hostname   string `json:"hostname"`
 		Count      int    `json:"count"`
 	}
+
+	var id int
+	var h, threatName, severity, source, description, createdAt string
+	var enabled, isPlatform bool
+	alerts := []alEntry{}
+	matchedAgentIDs := []int{}
 	connections := []connEntry{}
-	if len(matchedAgentIDs) > 0 {
-		ph := make([]string, len(matchedAgentIDs))
-		args := make([]any, 0, len(matchedAgentIDs)+1)
-		args = append(args, tid)
-		for i, id := range matchedAgentIDs {
-			ph[i] = fmt.Sprintf("$%d", i+2)
-			args = append(args, id)
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`
+			SELECT id, hash, threat_name, severity, source,
+			       COALESCE(description,''), enabled,
+			       tenant_id IS NULL, created_at
+			FROM ja3_fingerprints
+			WHERE hash = $1 AND (tenant_id = $2 OR tenant_id IS NULL)
+			ORDER BY tenant_id DESC NULLS LAST LIMIT 1
+		`, hash, tid).Scan(&id, &h, &threatName, &severity, &source, &description, &enabled, &isPlatform, &createdAt); err != nil {
+			return err
 		}
-		connRows, _ := database.DB.Query(fmt.Sprintf(`
-			SELECT ec.remote_address, ec.protocol, ag.hostname, COUNT(*) AS cnt
-			FROM endpoint_connections ec
-			JOIN agents ag ON ag.id = ec.agent_id
-			WHERE ag.tenant_id = $1 AND ec.agent_id IN (%s)
-			  AND ec.collected_at > NOW() - INTERVAL '7 days'
-			GROUP BY ec.remote_address, ec.protocol, ag.hostname
-			ORDER BY cnt DESC LIMIT 10
-		`, strings.Join(ph, ",")), args...)
-		if connRows != nil {
-			defer connRows.Close()
-			for connRows.Next() {
-				var co connEntry
-				if connRows.Scan(&co.RemoteAddr, &co.Protocol, &co.Hostname, &co.Count) == nil {
-					connections = append(connections, co)
+
+		alRows, _ := tx.Query(`
+			SELECT al.id, al.agent_id, al.severity, al.log_message, al.created_at, ag.hostname
+			FROM alerts al
+			JOIN agents ag ON ag.id = al.agent_id
+			WHERE al.tenant_id = $1 AND al.log_message ILIKE '%' || $2 || '%'
+			ORDER BY al.created_at DESC LIMIT 20
+		`, tid, h)
+		seenAgent := map[int]bool{}
+		if alRows != nil {
+			defer alRows.Close()
+			for alRows.Next() {
+				var a alEntry
+				if alRows.Scan(&a.ID, &a.AgentID, &a.Severity, &a.LogMessage, &a.CreatedAt, &a.Hostname) == nil {
+					alerts = append(alerts, a)
+					if !seenAgent[a.AgentID] {
+						seenAgent[a.AgentID] = true
+						matchedAgentIDs = append(matchedAgentIDs, a.AgentID)
+					}
 				}
 			}
 		}
+
+		if len(matchedAgentIDs) > 0 {
+			ph := make([]string, len(matchedAgentIDs))
+			cargs := make([]any, 0, len(matchedAgentIDs)+1)
+			cargs = append(cargs, tid)
+			for i, aid := range matchedAgentIDs {
+				ph[i] = fmt.Sprintf("$%d", i+2)
+				cargs = append(cargs, aid)
+			}
+			connRows, _ := tx.Query(fmt.Sprintf(`
+				SELECT ec.remote_address, ec.protocol, ag.hostname, COUNT(*) AS cnt
+				FROM endpoint_connections ec
+				JOIN agents ag ON ag.id = ec.agent_id
+				WHERE ag.tenant_id = $1 AND ec.agent_id IN (%s)
+				  AND ec.collected_at > NOW() - INTERVAL '7 days'
+				GROUP BY ec.remote_address, ec.protocol, ag.hostname
+				ORDER BY cnt DESC LIMIT 10
+			`, strings.Join(ph, ",")), cargs...)
+			if connRows != nil {
+				defer connRows.Close()
+				for connRows.Next() {
+					var co connEntry
+					if connRows.Scan(&co.RemoteAddr, &co.Protocol, &co.Hostname, &co.Count) == nil {
+						connections = append(connections, co)
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "fingerprint not found"})
+		return
+	}
+
+	if alerts == nil {
+		alerts = []alEntry{}
 	}
 	if connections == nil {
 		connections = []connEntry{}

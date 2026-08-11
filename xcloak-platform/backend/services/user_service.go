@@ -1,7 +1,9 @@
 package services
 
 import (
+	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -91,20 +93,31 @@ func LoginUser(username, password string) (string, bool, error) {
 		return "", false, errors.New("account is disabled")
 	}
 
-	var tenantActive bool
-	if err := database.DB.QueryRow(
-		`SELECT is_active FROM tenants WHERE id=$1`, user.TenantID,
-	).Scan(&tenantActive); err != nil || !tenantActive {
+	var tenantActive, totpEnabled bool
+	var tenantErr, totpErr error
+	txErr := database.WithTenantTx(context.Background(), user.TenantID, func(tx *sql.Tx) error {
+		tenantErr = tx.QueryRow(
+			`SELECT is_active FROM tenants WHERE id=$1`, user.TenantID,
+		).Scan(&tenantActive)
+
+		// Check if 2FA is enabled. A failed/errored query must NOT be treated
+		// as "2FA disabled" — that would silently issue a real working JWT
+		// and bypass the TOTP requirement on a transient DB hiccup.
+		totpErr = tx.QueryRow(
+			`SELECT COALESCE(totp_enabled, FALSE) FROM users WHERE id=$1`, user.ID,
+		).Scan(&totpEnabled)
+
+		if totpErr == nil && !totpEnabled {
+			tx.Exec(`UPDATE users SET last_login=NOW() WHERE id=$1`, user.ID)
+		}
+		return nil
+	})
+
+	if txErr != nil || tenantErr != nil || !tenantActive {
 		return "", false, errors.New("this tenant has been suspended")
 	}
 
-	// Check if 2FA is enabled. A failed/errored query must NOT be treated as
-	// "2FA disabled" — that would silently issue a real working JWT and
-	// bypass the TOTP requirement on a transient DB hiccup.
-	var totpEnabled bool
-	if err := database.DB.QueryRow(
-		`SELECT COALESCE(totp_enabled, FALSE) FROM users WHERE id=$1`, user.ID,
-	).Scan(&totpEnabled); err != nil {
+	if totpErr != nil {
 		return "", false, errors.New("login temporarily unavailable — please try again")
 	}
 
@@ -118,7 +131,6 @@ func LoginUser(username, password string) (string, bool, error) {
 		return "", false, err
 	}
 
-	database.DB.Exec(`UPDATE users SET last_login=NOW() WHERE id=$1`, user.ID)
 	LogEvent("LOGIN", "User logged in", user.Username)
 	return token, false, nil
 }
@@ -148,9 +160,12 @@ func ChangePassword(userID int, currentPassword, newPassword string) error {
 		return err
 	}
 
-	_, err = database.DB.Exec(
-		`UPDATE users SET password_hash=$1, password_changed_at=NOW() WHERE id=$2`, newHash, userID,
-	)
+	err = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			`UPDATE users SET password_hash=$1, password_changed_at=NOW() WHERE id=$2`, newHash, userID,
+		)
+		return err
+	})
 	LogEvent("PASSWORD_CHANGE", "User changed password", fmt.Sprintf("user_id:%d", userID))
 	return err
 }
@@ -167,9 +182,14 @@ func InviteUser(username, email, role string, tenantID int) error {
 	}
 
 	var exists bool
-	database.DB.QueryRow(
-		`SELECT EXISTS(SELECT 1 FROM users WHERE username=$1 OR email=$2)`, username, email,
-	).Scan(&exists)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`SELECT EXISTS(SELECT 1 FROM users WHERE username=$1 OR email=$2)`, username, email,
+		).Scan(&exists)
+	})
+	if err != nil {
+		return err
+	}
 	if exists {
 		return errors.New("a user with that username or email already exists")
 	}
@@ -190,30 +210,37 @@ func InviteUser(username, email, role string, tenantID int) error {
 	}
 
 	var userID int
-	err = database.DB.QueryRow(`
-		INSERT INTO users (username, email, password_hash, role, tenant_id, is_active)
-		VALUES ($1, $2, $3, $4, $5, TRUE)
-		RETURNING id
-	`, username, email, hash, role, tenantID).Scan(&userID)
-	if err != nil {
-		return err
-	}
-
 	b := make([]byte, 32)
 	rand.Read(b)
 	token := hex.EncodeToString(b)
 	expiry := time.Now().Add(24 * time.Hour)
 
-	database.DB.Exec(`
-		UPDATE users
-		SET password_reset_token=$1, password_reset_expiry=$2
-		WHERE id=$3
-	`, token, expiry, userID)
+	err = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`
+			INSERT INTO users (username, email, password_hash, role, tenant_id, is_active)
+			VALUES ($1, $2, $3, $4, $5, TRUE)
+			RETURNING id
+		`, username, email, hash, role, tenantID).Scan(&userID); err != nil {
+			return err
+		}
+		tx.Exec(`
+			UPDATE users
+			SET password_reset_token=$1, password_reset_expiry=$2
+			WHERE id=$3
+		`, token, expiry, userID)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
 
 	if err := SendInviteEmail(cfg, email, username, role, token); err != nil {
 		// Don't leave a password-less account stranded with no way to claim
 		// it — roll back so the admin can safely retry the invite.
-		database.DB.Exec(`DELETE FROM users WHERE id=$1`, userID)
+		database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`DELETE FROM users WHERE id=$1`, userID)
+			return err
+		})
 		return fmt.Errorf("failed to send invite email: %w", err)
 	}
 
@@ -230,9 +257,12 @@ func InviteUserGetLink(username, email, role string, tenantID int) (string, erro
 	}
 
 	var exists bool
-	database.DB.QueryRow(
-		`SELECT EXISTS(SELECT 1 FROM users WHERE username=$1 OR email=$2)`, username, email,
-	).Scan(&exists)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(
+			`SELECT EXISTS(SELECT 1 FROM users WHERE username=$1 OR email=$2)`, username, email,
+		).Scan(&exists)
+		return nil
+	})
 	if exists {
 		return "", errors.New("a user with that username or email already exists")
 	}
@@ -245,25 +275,29 @@ func InviteUserGetLink(username, email, role string, tenantID int) (string, erro
 	}
 
 	var userID int
-	err = database.DB.QueryRow(`
-		INSERT INTO users (username, email, password_hash, role, tenant_id, is_active)
-		VALUES ($1, $2, $3, $4, $5, TRUE)
-		RETURNING id
-	`, username, email, hash, role, tenantID).Scan(&userID)
-	if err != nil {
-		return "", err
-	}
-
 	b := make([]byte, 32)
 	rand.Read(b)
 	token := hex.EncodeToString(b)
 	expiry := time.Now().Add(7 * 24 * time.Hour) // 7 days for manual sharing
 
-	database.DB.Exec(`
-		UPDATE users
-		SET password_reset_token=$1, password_reset_expiry=$2
-		WHERE id=$3
-	`, token, expiry, userID)
+	err = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`
+			INSERT INTO users (username, email, password_hash, role, tenant_id, is_active)
+			VALUES ($1, $2, $3, $4, $5, TRUE)
+			RETURNING id
+		`, username, email, hash, role, tenantID).Scan(&userID); err != nil {
+			return err
+		}
+		tx.Exec(`
+			UPDATE users
+			SET password_reset_token=$1, password_reset_expiry=$2
+			WHERE id=$3
+		`, token, expiry, userID)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
 
 	link := appURL() + "/reset-password?token=" + token
 	LogEvent("INVITE_USER", "Invited "+username+" ("+role+") — link generated (no SMTP)", fmt.Sprintf("tenant_id:%d", tenantID))
@@ -280,11 +314,14 @@ func InviteUserDirectly(username, email, role string, tenantID int) error {
 	if err != nil {
 		return err
 	}
-	_, err = database.DB.Exec(`
-		INSERT INTO users (username, email, password_hash, role, tenant_id, is_active)
-		VALUES ($1, $2, $3, $4, $5, TRUE)
-		ON CONFLICT (username) DO UPDATE SET username = EXCLUDED.username || '_' || floor(random()*9000+1000)::text
-	`, username, email, hash, role, tenantID)
+	err = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO users (username, email, password_hash, role, tenant_id, is_active)
+			VALUES ($1, $2, $3, $4, $5, TRUE)
+			ON CONFLICT (username) DO UPDATE SET username = EXCLUDED.username || '_' || floor(random()*9000+1000)::text
+		`, username, email, hash, role, tenantID)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -358,11 +395,14 @@ func ResetPassword(token, newPassword string) error {
 		return err
 	}
 
-	database.DB.Exec(`
-		UPDATE users
-		SET password_hash=$1, password_reset_token=NULL, password_reset_expiry=NULL, password_changed_at=NOW()
-		WHERE id=$2
-	`, newHash, userID)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.Exec(`
+			UPDATE users
+			SET password_hash=$1, password_reset_token=NULL, password_reset_expiry=NULL, password_changed_at=NOW()
+			WHERE id=$2
+		`, newHash, userID)
+		return nil
+	})
 
 	LogEvent("PASSWORD_RESET", "Password reset via email token", fmt.Sprintf("user_id:%d", userID))
 	return nil

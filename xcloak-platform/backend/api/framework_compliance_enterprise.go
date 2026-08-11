@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -139,19 +141,25 @@ func InitFCETables() { createFCETables() }
 // ── helpers ─────────────────────────────────────────────────────────────────
 
 func fceAudit(tid int, action, objType, objID, objName, actor, details string) {
-	database.DB.Exec(
-		`INSERT INTO fce_audit (tenant_id,action,object_type,object_id,object_name,actor,details)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-		tid, action, objType, objID, objName, actor, details,
-	)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(
+			`INSERT INTO fce_audit (tenant_id,action,object_type,object_id,object_name,actor,details)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+			tid, action, objType, objID, objName, actor, details,
+		)
+		return nil
+	})
 }
 
 func fceNotify(tid int, eventType, title, message, severity, frameworkID, controlID string) {
-	database.DB.Exec(
-		`INSERT INTO fce_notifications (tenant_id,event_type,title,message,severity,framework_id,control_id)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-		tid, eventType, title, message, severity, fceNullStr(frameworkID), fceNullStr(controlID),
-	)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(
+			`INSERT INTO fce_notifications (tenant_id,event_type,title,message,severity,framework_id,control_id)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+			tid, eventType, title, message, severity, fceNullStr(frameworkID), fceNullStr(controlID),
+		)
+		return nil
+	})
 }
 
 func fceNullStr(s string) interface{} {
@@ -169,36 +177,17 @@ func fceID(prefix string) string {
 
 func GetFCEDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	db := database.DB
 
 	var totalFrameworks, activeFrameworks, passedControls, failedControls, notAssessed, openRemediations int
 	var overallScore float64
-	db.QueryRow(`SELECT COUNT(*) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&activeFrameworks)
-	db.QueryRow(`SELECT COUNT(*) FROM fce_frameworks WHERE tenant_id=$1`, tid).Scan(&totalFrameworks)
-	db.QueryRow(`SELECT COALESCE(AVG(overall_score),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&overallScore)
-	db.QueryRow(`SELECT COALESCE(SUM(passed_controls),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&passedControls)
-	db.QueryRow(`SELECT COALESCE(SUM(failed_controls),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&failedControls)
-	db.QueryRow(`SELECT COALESCE(SUM(not_assessed),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&notAssessed)
-	db.QueryRow(`SELECT COUNT(*) FROM fce_remediations WHERE tenant_id=$1 AND status NOT IN ('closed','cancelled')`, tid).Scan(&openRemediations)
-
-	var criticalFindings int
-	db.QueryRow(`SELECT COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND risk_level='critical' AND assessment_status='failed'`, tid).Scan(&criticalFindings)
+	var criticalFindings, overdueCount int
 
 	// compliance status breakdown
 	type statusCount struct {
 		Status string `json:"status"`
 		Count  int    `json:"count"`
 	}
-	srows, _ := db.Query(`SELECT compliance_status, COUNT(*) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE GROUP BY compliance_status`, tid)
 	statusBreakdown := []statusCount{}
-	if srows != nil {
-		defer srows.Close()
-		for srows.Next() {
-			var r statusCount
-			srows.Scan(&r.Status, &r.Count)
-			statusBreakdown = append(statusBreakdown, r)
-		}
-	}
 
 	// top failing frameworks
 	type frameworkScore struct {
@@ -208,20 +197,43 @@ func GetFCEDashboard(c *gin.Context) {
 		Failed      int    `json:"failed_controls"`
 		Status      string `json:"compliance_status"`
 	}
-	frows, _ := db.Query(`SELECT framework_id, name, overall_score, failed_controls, compliance_status FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE ORDER BY overall_score ASC LIMIT 5`, tid)
 	bottomFrameworks := []frameworkScore{}
-	if frows != nil {
-		defer frows.Close()
-		for frows.Next() {
-			var r frameworkScore
-			frows.Scan(&r.FrameworkID, &r.Name, &r.Score, &r.Failed, &r.Status)
-			bottomFrameworks = append(bottomFrameworks, r)
-		}
-	}
 
-	// overdue remediations
-	var overdueCount int
-	db.QueryRow(`SELECT COUNT(*) FROM fce_remediations WHERE tenant_id=$1 AND status NOT IN ('closed','cancelled') AND due_date < NOW()`, tid).Scan(&overdueCount)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&activeFrameworks)
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_frameworks WHERE tenant_id=$1`, tid).Scan(&totalFrameworks)
+		tx.QueryRow(`SELECT COALESCE(AVG(overall_score),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&overallScore)
+		tx.QueryRow(`SELECT COALESCE(SUM(passed_controls),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&passedControls)
+		tx.QueryRow(`SELECT COALESCE(SUM(failed_controls),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&failedControls)
+		tx.QueryRow(`SELECT COALESCE(SUM(not_assessed),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&notAssessed)
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_remediations WHERE tenant_id=$1 AND status NOT IN ('closed','cancelled')`, tid).Scan(&openRemediations)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND risk_level='critical' AND assessment_status='failed'`, tid).Scan(&criticalFindings)
+
+		srows, _ := tx.Query(`SELECT compliance_status, COUNT(*) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE GROUP BY compliance_status`, tid)
+		if srows != nil {
+			defer srows.Close()
+			for srows.Next() {
+				var r statusCount
+				srows.Scan(&r.Status, &r.Count)
+				statusBreakdown = append(statusBreakdown, r)
+			}
+		}
+
+		frows, _ := tx.Query(`SELECT framework_id, name, overall_score, failed_controls, compliance_status FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE ORDER BY overall_score ASC LIMIT 5`, tid)
+		if frows != nil {
+			defer frows.Close()
+			for frows.Next() {
+				var r frameworkScore
+				frows.Scan(&r.FrameworkID, &r.Name, &r.Score, &r.Failed, &r.Status)
+				bottomFrameworks = append(bottomFrameworks, r)
+			}
+		}
+
+		// overdue remediations
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_remediations WHERE tenant_id=$1 AND status NOT IN ('closed','cancelled') AND due_date < NOW()`, tid).Scan(&overdueCount)
+		return nil
+	})
 
 	// audit readiness score: weighted average with penalties
 	auditReadiness := int(overallScore)
@@ -271,13 +283,6 @@ func GetFCEFrameworks(c *gin.Context) {
 	}
 	q += ` ORDER BY category, overall_score ASC`
 
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	type Row struct {
 		ID               int        `json:"id"`
 		FrameworkID      string     `json:"framework_id"`
@@ -302,13 +307,25 @@ func GetFCEFrameworks(c *gin.Context) {
 		UpdatedAt        time.Time  `json:"updated_at"`
 	}
 	result := []Row{}
-	for rows.Next() {
-		var r Row
-		rows.Scan(&r.ID, &r.FrameworkID, &r.Name, &r.Version, &r.Category, &r.Description,
-			&r.TotalControls, &r.PassedControls, &r.FailedControls, &r.NotApplicable, &r.NotAssessed,
-			&r.OverallScore, &r.ComplianceStatus, &r.LastAssessment, &r.NextAssessment,
-			&r.Owner, &r.IsActive, &r.IsBuiltin, &r.Tags, &r.CreatedAt, &r.UpdatedAt)
-		result = append(result, r)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r Row
+			rows.Scan(&r.ID, &r.FrameworkID, &r.Name, &r.Version, &r.Category, &r.Description,
+				&r.TotalControls, &r.PassedControls, &r.FailedControls, &r.NotApplicable, &r.NotAssessed,
+				&r.OverallScore, &r.ComplianceStatus, &r.LastAssessment, &r.NextAssessment,
+				&r.Owner, &r.IsActive, &r.IsBuiltin, &r.Tags, &r.CreatedAt, &r.UpdatedAt)
+			result = append(result, r)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, result)
 }
@@ -339,12 +356,14 @@ func PostFCEFramework(c *gin.Context) {
 	}
 	fid := fceID("FWK")
 	var id int
-	err := database.DB.QueryRow(
-		`INSERT INTO fce_frameworks (tenant_id,framework_id,name,version,category,description,owner,tags)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-		tid, fid, body.Name, body.Version, body.Category,
-		fceNullStr(body.Description), fceNullStr(body.Owner), body.Tags,
-	).Scan(&id)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`INSERT INTO fce_frameworks (tenant_id,framework_id,name,version,category,description,owner,tags)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+			tid, fid, body.Name, body.Version, body.Category,
+			fceNullStr(body.Description), fceNullStr(body.Owner), body.Tags,
+		).Scan(&id)
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -360,7 +379,6 @@ func PatchFCEFramework(c *gin.Context) {
 	var body map[string]interface{}
 	c.ShouldBindJSON(&body)
 	var name, fid string
-	database.DB.QueryRow(`SELECT name, framework_id FROM fce_frameworks WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &fid)
 	sets := []string{"updated_at=NOW()"}
 	args := []interface{}{}
 	i := 1
@@ -372,7 +390,11 @@ func PatchFCEFramework(c *gin.Context) {
 		}
 	}
 	args = append(args, id, tid)
-	database.DB.Exec(fmt.Sprintf(`UPDATE fce_frameworks SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(sets, ","), i, i+1), args...)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT name, framework_id FROM fce_frameworks WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &fid)
+		tx.Exec(fmt.Sprintf(`UPDATE fce_frameworks SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(sets, ","), i, i+1), args...)
+		return nil
+	})
 	fceAudit(tid, "framework_modified", "framework", fid, name, actor, "Framework definition updated")
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -382,8 +404,11 @@ func DeleteFCEFramework(c *gin.Context) {
 	actor := usernameFromContext(c)
 	id := c.Param("id")
 	var name, fid string
-	database.DB.QueryRow(`SELECT name, framework_id FROM fce_frameworks WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &fid)
-	database.DB.Exec(`DELETE FROM fce_frameworks WHERE id=$1 AND tenant_id=$2`, id, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT name, framework_id FROM fce_frameworks WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &fid)
+		tx.Exec(`DELETE FROM fce_frameworks WHERE id=$1 AND tenant_id=$2`, id, tid)
+		return nil
+	})
 	fceAudit(tid, "framework_deleted", "framework", fid, name, actor, "")
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -427,13 +452,6 @@ func GetFCEControls(c *gin.Context) {
 	q += fmt.Sprintf(` ORDER BY framework_id, control_id LIMIT $%d`, idx)
 	args = append(args, limit)
 
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	type Row struct {
 		ID               int        `json:"id"`
 		FrameworkID      string     `json:"framework_id"`
@@ -455,13 +473,25 @@ func GetFCEControls(c *gin.Context) {
 		UpdatedAt        time.Time  `json:"updated_at"`
 	}
 	result := []Row{}
-	for rows.Next() {
-		var r Row
-		rows.Scan(&r.ID, &r.FrameworkID, &r.ControlID, &r.Name, &r.Description, &r.Category,
-			&r.Priority, &r.Requirement, &r.AssessmentStatus, &r.RiskLevel, &r.Owner,
-			&r.EvidenceCount, &r.Notes, &r.LastReviewedAt, &r.ReviewedBy, &r.Score,
-			&r.CreatedAt, &r.UpdatedAt)
-		result = append(result, r)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r Row
+			rows.Scan(&r.ID, &r.FrameworkID, &r.ControlID, &r.Name, &r.Description, &r.Category,
+				&r.Priority, &r.Requirement, &r.AssessmentStatus, &r.RiskLevel, &r.Owner,
+				&r.EvidenceCount, &r.Notes, &r.LastReviewedAt, &r.ReviewedBy, &r.Score,
+				&r.CreatedAt, &r.UpdatedAt)
+			result = append(result, r)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, result)
 }
@@ -473,7 +503,6 @@ func PatchFCEControl(c *gin.Context) {
 	var body map[string]interface{}
 	c.ShouldBindJSON(&body)
 	var name, cid, fid string
-	database.DB.QueryRow(`SELECT name, control_id, framework_id FROM fce_controls WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &cid, &fid)
 	sets := []string{"updated_at=NOW()"}
 	args := []interface{}{}
 	i := 1
@@ -489,7 +518,11 @@ func PatchFCEControl(c *gin.Context) {
 	args = append(args, time.Now(), actor)
 	i += 2
 	args = append(args, id, tid)
-	database.DB.Exec(fmt.Sprintf(`UPDATE fce_controls SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(sets, ","), i, i+1), args...)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT name, control_id, framework_id FROM fce_controls WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &cid, &fid)
+		tx.Exec(fmt.Sprintf(`UPDATE fce_controls SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(sets, ","), i, i+1), args...)
+		return nil
+	})
 	fceAudit(tid, "control_modified", "control", cid, name, actor, fmt.Sprintf("Framework: %s", fid))
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -517,12 +550,6 @@ func GetFCEEvidence(c *gin.Context) {
 		idx++
 	}
 	q += ` ORDER BY created_at DESC LIMIT 200`
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Row struct {
 		ID           int        `json:"id"`
 		EvidenceID   string     `json:"evidence_id"`
@@ -544,12 +571,24 @@ func GetFCEEvidence(c *gin.Context) {
 		CreatedAt    time.Time  `json:"created_at"`
 	}
 	result := []Row{}
-	for rows.Next() {
-		var r Row
-		rows.Scan(&r.ID, &r.EvidenceID, &r.FrameworkID, &r.ControlID, &r.Name, &r.Description,
-			&r.EvidenceType, &r.FileName, &r.FileSize, &r.FileHash, &r.Source, &r.UploadedBy,
-			&r.Verified, &r.VerifiedBy, &r.VerifiedAt, &r.ExpiresAt, &r.Tags, &r.CreatedAt)
-		result = append(result, r)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r Row
+			rows.Scan(&r.ID, &r.EvidenceID, &r.FrameworkID, &r.ControlID, &r.Name, &r.Description,
+				&r.EvidenceType, &r.FileName, &r.FileSize, &r.FileHash, &r.Source, &r.UploadedBy,
+				&r.Verified, &r.VerifiedBy, &r.VerifiedAt, &r.ExpiresAt, &r.Tags, &r.CreatedAt)
+			result = append(result, r)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, result)
 }
@@ -579,18 +618,21 @@ func PostFCEEvidence(c *gin.Context) {
 	}
 	eid := fceID("EVD")
 	var id int
-	database.DB.QueryRow(
-		`INSERT INTO fce_evidence (tenant_id,evidence_id,framework_id,control_id,name,description,evidence_type,file_name,source,uploaded_by,tags)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-		tid, eid, body.FrameworkID, fceNullStr(body.ControlID), body.Name,
-		fceNullStr(body.Description), body.EvidenceType, fceNullStr(body.FileName),
-		fceNullStr(body.Source), actor, body.Tags,
-	).Scan(&id)
-	// update control evidence count
-	if body.ControlID != "" {
-		database.DB.Exec(`UPDATE fce_controls SET evidence_count=evidence_count+1 WHERE control_id=$1 AND framework_id=$2 AND tenant_id=$3`,
-			body.ControlID, body.FrameworkID, tid)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(
+			`INSERT INTO fce_evidence (tenant_id,evidence_id,framework_id,control_id,name,description,evidence_type,file_name,source,uploaded_by,tags)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+			tid, eid, body.FrameworkID, fceNullStr(body.ControlID), body.Name,
+			fceNullStr(body.Description), body.EvidenceType, fceNullStr(body.FileName),
+			fceNullStr(body.Source), actor, body.Tags,
+		).Scan(&id)
+		// update control evidence count
+		if body.ControlID != "" {
+			tx.Exec(`UPDATE fce_controls SET evidence_count=evidence_count+1 WHERE control_id=$1 AND framework_id=$2 AND tenant_id=$3`,
+				body.ControlID, body.FrameworkID, tid)
+		}
+		return nil
+	})
 	fceAudit(tid, "evidence_uploaded", "evidence", eid, body.Name, actor, fmt.Sprintf("Framework: %s, Control: %s, Type: %s", body.FrameworkID, body.ControlID, body.EvidenceType))
 	c.JSON(http.StatusOK, gin.H{"id": id, "evidence_id": eid})
 }
@@ -600,8 +642,11 @@ func DeleteFCEEvidence(c *gin.Context) {
 	actor := usernameFromContext(c)
 	id := c.Param("id")
 	var name, eid string
-	database.DB.QueryRow(`SELECT name, evidence_id FROM fce_evidence WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &eid)
-	database.DB.Exec(`DELETE FROM fce_evidence WHERE id=$1 AND tenant_id=$2`, id, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT name, evidence_id FROM fce_evidence WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &eid)
+		tx.Exec(`DELETE FROM fce_evidence WHERE id=$1 AND tenant_id=$2`, id, tid)
+		return nil
+	})
 	fceAudit(tid, "evidence_deleted", "evidence", eid, name, actor, "")
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -621,13 +666,6 @@ func GetFCEGapAnalysis(c *gin.Context) {
 	}
 	q += ` ORDER BY CASE risk_level WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END, framework_id`
 
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	type GapRow struct {
 		FrameworkID string `json:"framework_id"`
 		ControlID   string `json:"control_id"`
@@ -640,19 +678,31 @@ func GetFCEGapAnalysis(c *gin.Context) {
 	}
 	gaps := []GapRow{}
 	var criticalCount, highCount, missingEvidence int
-	for rows.Next() {
-		var r GapRow
-		rows.Scan(&r.FrameworkID, &r.ControlID, &r.Name, &r.Category, &r.RiskLevel, &r.Status, &r.Score, &r.Evidence)
-		if r.RiskLevel == "critical" {
-			criticalCount++
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
-		if r.RiskLevel == "high" {
-			highCount++
+		defer rows.Close()
+		for rows.Next() {
+			var r GapRow
+			rows.Scan(&r.FrameworkID, &r.ControlID, &r.Name, &r.Category, &r.RiskLevel, &r.Status, &r.Score, &r.Evidence)
+			if r.RiskLevel == "critical" {
+				criticalCount++
+			}
+			if r.RiskLevel == "high" {
+				highCount++
+			}
+			if r.Evidence == 0 {
+				missingEvidence++
+			}
+			gaps = append(gaps, r)
 		}
-		if r.Evidence == 0 {
-			missingEvidence++
-		}
-		gaps = append(gaps, r)
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -668,15 +718,6 @@ func GetFCEGapAnalysis(c *gin.Context) {
 
 func GetFCEAssessments(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(
-		`SELECT id, assessment_id, framework_id, framework_name, assessment_type, status,
-		 started_at, completed_at, started_by, total_controls, passed, failed, not_applicable, not_assessed, score, notes
-		 FROM fce_assessments WHERE tenant_id=$1 ORDER BY started_at DESC LIMIT 100`, tid)
-	if rows == nil {
-		c.JSON(http.StatusOK, []interface{}{})
-		return
-	}
-	defer rows.Close()
 	type Row struct {
 		ID            int        `json:"id"`
 		AssessmentID  string     `json:"assessment_id"`
@@ -696,13 +737,24 @@ func GetFCEAssessments(c *gin.Context) {
 		Notes         *string    `json:"notes"`
 	}
 	result := []Row{}
-	for rows.Next() {
-		var r Row
-		rows.Scan(&r.ID, &r.AssessmentID, &r.FrameworkID, &r.FrameworkName, &r.Type, &r.Status,
-			&r.StartedAt, &r.CompletedAt, &r.StartedBy, &r.TotalControls, &r.Passed, &r.Failed,
-			&r.NotApplicable, &r.NotAssessed, &r.Score, &r.Notes)
-		result = append(result, r)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(
+			`SELECT id, assessment_id, framework_id, framework_name, assessment_type, status,
+			 started_at, completed_at, started_by, total_controls, passed, failed, not_applicable, not_assessed, score, notes
+			 FROM fce_assessments WHERE tenant_id=$1 ORDER BY started_at DESC LIMIT 100`, tid)
+		if rows == nil {
+			return nil
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r Row
+			rows.Scan(&r.ID, &r.AssessmentID, &r.FrameworkID, &r.FrameworkName, &r.Type, &r.Status,
+				&r.StartedAt, &r.CompletedAt, &r.StartedBy, &r.TotalControls, &r.Passed, &r.Failed,
+				&r.NotApplicable, &r.NotAssessed, &r.Score, &r.Notes)
+			result = append(result, r)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, result)
 }
 
@@ -725,11 +777,14 @@ func PostFCEAssessment(c *gin.Context) {
 
 	// count controls
 	var total, passed, failed, na, notAssessed int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND framework_id=$2`, tid, body.FrameworkID).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND framework_id=$2 AND assessment_status='passed'`, tid, body.FrameworkID).Scan(&passed)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND framework_id=$2 AND assessment_status='failed'`, tid, body.FrameworkID).Scan(&failed)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND framework_id=$2 AND assessment_status='not_applicable'`, tid, body.FrameworkID).Scan(&na)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND framework_id=$2 AND assessment_status='not_assessed'`, tid, body.FrameworkID).Scan(&notAssessed)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND framework_id=$2`, tid, body.FrameworkID).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND framework_id=$2 AND assessment_status='passed'`, tid, body.FrameworkID).Scan(&passed)
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND framework_id=$2 AND assessment_status='failed'`, tid, body.FrameworkID).Scan(&failed)
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND framework_id=$2 AND assessment_status='not_applicable'`, tid, body.FrameworkID).Scan(&na)
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND framework_id=$2 AND assessment_status='not_assessed'`, tid, body.FrameworkID).Scan(&notAssessed)
+		return nil
+	})
 
 	score := 0
 	if total-na > 0 {
@@ -739,16 +794,19 @@ func PostFCEAssessment(c *gin.Context) {
 	aid := fceID("ASS")
 	now := time.Now()
 	var id int
-	database.DB.QueryRow(
-		`INSERT INTO fce_assessments (tenant_id,assessment_id,framework_id,framework_name,assessment_type,status,started_by,started_at,completed_at,total_controls,passed,failed,not_applicable,not_assessed,score,notes)
-		 VALUES ($1,$2,$3,$4,$5,'completed',$6,$7,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-		tid, aid, body.FrameworkID, body.FrameworkName, body.Type, actor, now,
-		total, passed, failed, na, notAssessed, score, fceNullStr(body.Notes),
-	).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(
+			`INSERT INTO fce_assessments (tenant_id,assessment_id,framework_id,framework_name,assessment_type,status,started_by,started_at,completed_at,total_controls,passed,failed,not_applicable,not_assessed,score,notes)
+			 VALUES ($1,$2,$3,$4,$5,'completed',$6,$7,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+			tid, aid, body.FrameworkID, body.FrameworkName, body.Type, actor, now,
+			total, passed, failed, na, notAssessed, score, fceNullStr(body.Notes),
+		).Scan(&id)
 
-	// update framework score
-	database.DB.Exec(`UPDATE fce_frameworks SET overall_score=$1, passed_controls=$2, failed_controls=$3, not_assessed=$4, last_assessment_at=$5, updated_at=NOW() WHERE framework_id=$6 AND tenant_id=$7`,
-		score, passed, failed, notAssessed, now, body.FrameworkID, tid)
+		// update framework score
+		tx.Exec(`UPDATE fce_frameworks SET overall_score=$1, passed_controls=$2, failed_controls=$3, not_assessed=$4, last_assessment_at=$5, updated_at=NOW() WHERE framework_id=$6 AND tenant_id=$7`,
+			score, passed, failed, notAssessed, now, body.FrameworkID, tid)
+		return nil
+	})
 
 	fceAudit(tid, "assessment_completed", "assessment", aid, body.FrameworkName, actor,
 		fmt.Sprintf("Score: %d%%, Passed: %d, Failed: %d", score, passed, failed))
@@ -782,13 +840,6 @@ func GetFCERemediations(c *gin.Context) {
 	}
 	q += ` ORDER BY CASE priority WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END, due_date ASC NULLS LAST`
 
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	type Row struct {
 		ID                 int        `json:"id"`
 		RemediationID      string     `json:"remediation_id"`
@@ -815,14 +866,26 @@ func GetFCERemediations(c *gin.Context) {
 		UpdatedAt          time.Time  `json:"updated_at"`
 	}
 	result := []Row{}
-	for rows.Next() {
-		var r Row
-		rows.Scan(&r.ID, &r.RemediationID, &r.FrameworkID, &r.ControlID, &r.ControlName,
-			&r.Title, &r.Description, &r.Priority, &r.Status, &r.AssignedTo, &r.AssignedTeam,
-			&r.DueDate, &r.LinkedVulns, &r.LinkedCases, &r.LinkedPlaybooks,
-			&r.VerificationStatus, &r.VerifiedBy, &r.VerifiedAt, &r.ClosedAt, &r.Notes,
-			&r.CreatedBy, &r.CreatedAt, &r.UpdatedAt)
-		result = append(result, r)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r Row
+			rows.Scan(&r.ID, &r.RemediationID, &r.FrameworkID, &r.ControlID, &r.ControlName,
+				&r.Title, &r.Description, &r.Priority, &r.Status, &r.AssignedTo, &r.AssignedTeam,
+				&r.DueDate, &r.LinkedVulns, &r.LinkedCases, &r.LinkedPlaybooks,
+				&r.VerificationStatus, &r.VerifiedBy, &r.VerifiedAt, &r.ClosedAt, &r.Notes,
+				&r.CreatedBy, &r.CreatedAt, &r.UpdatedAt)
+			result = append(result, r)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, result)
 }
@@ -851,13 +914,16 @@ func PostFCERemediation(c *gin.Context) {
 	}
 	rid := fceID("REM")
 	var id int
-	database.DB.QueryRow(
-		`INSERT INTO fce_remediations (tenant_id,remediation_id,framework_id,control_id,control_name,title,description,priority,assigned_to,assigned_team,due_date,created_by)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-		tid, rid, body.FrameworkID, body.ControlID, body.ControlName, body.Title,
-		fceNullStr(body.Description), body.Priority, fceNullStr(body.AssignedTo),
-		fceNullStr(body.AssignedTeam), fceNullStr(body.DueDate), actor,
-	).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(
+			`INSERT INTO fce_remediations (tenant_id,remediation_id,framework_id,control_id,control_name,title,description,priority,assigned_to,assigned_team,due_date,created_by)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+			tid, rid, body.FrameworkID, body.ControlID, body.ControlName, body.Title,
+			fceNullStr(body.Description), body.Priority, fceNullStr(body.AssignedTo),
+			fceNullStr(body.AssignedTeam), fceNullStr(body.DueDate), actor,
+		).Scan(&id)
+		return nil
+	})
 	fceAudit(tid, "remediation_created", "remediation", rid, body.Title, actor, fmt.Sprintf("Control: %s, Priority: %s", body.ControlID, body.Priority))
 	c.JSON(http.StatusOK, gin.H{"id": id, "remediation_id": rid})
 }
@@ -869,7 +935,6 @@ func PatchFCERemediation(c *gin.Context) {
 	var body map[string]interface{}
 	c.ShouldBindJSON(&body)
 	var title, rid string
-	database.DB.QueryRow(`SELECT title, remediation_id FROM fce_remediations WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&title, &rid)
 	sets := []string{"updated_at=NOW()"}
 	args := []interface{}{}
 	i := 1
@@ -886,7 +951,11 @@ func PatchFCERemediation(c *gin.Context) {
 		i++
 	}
 	args = append(args, id, tid)
-	database.DB.Exec(fmt.Sprintf(`UPDATE fce_remediations SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(sets, ","), i, i+1), args...)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT title, remediation_id FROM fce_remediations WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&title, &rid)
+		tx.Exec(fmt.Sprintf(`UPDATE fce_remediations SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(sets, ","), i, i+1), args...)
+		return nil
+	})
 	fceAudit(tid, "remediation_updated", "remediation", rid, title, actor, "")
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -895,14 +964,6 @@ func PatchFCERemediation(c *gin.Context) {
 
 func GetFCENotifications(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(
-		`SELECT id, event_type, title, message, severity, framework_id, control_id, read, created_at
-		 FROM fce_notifications WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, tid)
-	if rows == nil {
-		c.JSON(http.StatusOK, []interface{}{})
-		return
-	}
-	defer rows.Close()
 	type Row struct {
 		ID          int       `json:"id"`
 		EventType   string    `json:"event_type"`
@@ -915,17 +976,30 @@ func GetFCENotifications(c *gin.Context) {
 		CreatedAt   time.Time `json:"created_at"`
 	}
 	result := []Row{}
-	for rows.Next() {
-		var r Row
-		rows.Scan(&r.ID, &r.EventType, &r.Title, &r.Message, &r.Severity, &r.FrameworkID, &r.ControlID, &r.Read, &r.CreatedAt)
-		result = append(result, r)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(
+			`SELECT id, event_type, title, message, severity, framework_id, control_id, read, created_at
+			 FROM fce_notifications WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, tid)
+		if rows == nil {
+			return nil
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r Row
+			rows.Scan(&r.ID, &r.EventType, &r.Title, &r.Message, &r.Severity, &r.FrameworkID, &r.ControlID, &r.Read, &r.CreatedAt)
+			result = append(result, r)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, result)
 }
 
 func PatchFCENotificationsRead(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	database.DB.Exec(`UPDATE fce_notifications SET read=TRUE WHERE tenant_id=$1`, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(`UPDATE fce_notifications SET read=TRUE WHERE tenant_id=$1`, tid)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -933,61 +1007,63 @@ func PatchFCENotificationsRead(c *gin.Context) {
 
 func GetFCEAnalytics(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	db := database.DB
 
 	type fwScore struct {
 		Name   string `json:"name"`
 		Score  int    `json:"score"`
 		Status string `json:"status"`
 	}
-	frows, _ := db.Query(`SELECT name, overall_score, compliance_status FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE ORDER BY overall_score DESC`, tid)
 	byFramework := []fwScore{}
-	if frows != nil {
-		defer frows.Close()
-		for frows.Next() {
-			var r fwScore
-			frows.Scan(&r.Name, &r.Score, &r.Status)
-			byFramework = append(byFramework, r)
-		}
-	}
-
 	type catFail struct {
 		Category string `json:"category"`
 		Count    int    `json:"count"`
 	}
-	crows, _ := db.Query(`SELECT category, COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND assessment_status='failed' GROUP BY category ORDER BY COUNT(*) DESC LIMIT 8`, tid)
 	failedByCategory := []catFail{}
-	if crows != nil {
-		defer crows.Close()
-		for crows.Next() {
-			var r catFail
-			crows.Scan(&r.Category, &r.Count)
-			failedByCategory = append(failedByCategory, r)
-		}
-	}
-
 	type riskDist struct {
 		Risk  string `json:"risk_level"`
 		Count int    `json:"count"`
 	}
-	rrows, _ := db.Query(`SELECT risk_level, COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND assessment_status='failed' GROUP BY risk_level ORDER BY COUNT(*) DESC`, tid)
 	riskDistribution := []riskDist{}
-	if rrows != nil {
-		defer rrows.Close()
-		for rrows.Next() {
-			var r riskDist
-			rrows.Scan(&r.Risk, &r.Count)
-			riskDistribution = append(riskDistribution, r)
-		}
-	}
-
 	var totalRemediations, closedRemediations, overdueRemediations int
-	db.QueryRow(`SELECT COUNT(*) FROM fce_remediations WHERE tenant_id=$1`, tid).Scan(&totalRemediations)
-	db.QueryRow(`SELECT COUNT(*) FROM fce_remediations WHERE tenant_id=$1 AND status='closed'`, tid).Scan(&closedRemediations)
-	db.QueryRow(`SELECT COUNT(*) FROM fce_remediations WHERE tenant_id=$1 AND status NOT IN ('closed','cancelled') AND due_date < NOW()`, tid).Scan(&overdueRemediations)
 	var totalEvidence, verifiedEvidence int
-	db.QueryRow(`SELECT COUNT(*) FROM fce_evidence WHERE tenant_id=$1`, tid).Scan(&totalEvidence)
-	db.QueryRow(`SELECT COUNT(*) FROM fce_evidence WHERE tenant_id=$1 AND verified=TRUE`, tid).Scan(&verifiedEvidence)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		frows, _ := tx.Query(`SELECT name, overall_score, compliance_status FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE ORDER BY overall_score DESC`, tid)
+		if frows != nil {
+			defer frows.Close()
+			for frows.Next() {
+				var r fwScore
+				frows.Scan(&r.Name, &r.Score, &r.Status)
+				byFramework = append(byFramework, r)
+			}
+		}
+
+		crows, _ := tx.Query(`SELECT category, COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND assessment_status='failed' GROUP BY category ORDER BY COUNT(*) DESC LIMIT 8`, tid)
+		if crows != nil {
+			defer crows.Close()
+			for crows.Next() {
+				var r catFail
+				crows.Scan(&r.Category, &r.Count)
+				failedByCategory = append(failedByCategory, r)
+			}
+		}
+
+		rrows, _ := tx.Query(`SELECT risk_level, COUNT(*) FROM fce_controls WHERE tenant_id=$1 AND assessment_status='failed' GROUP BY risk_level ORDER BY COUNT(*) DESC`, tid)
+		if rrows != nil {
+			defer rrows.Close()
+			for rrows.Next() {
+				var r riskDist
+				rrows.Scan(&r.Risk, &r.Count)
+				riskDistribution = append(riskDistribution, r)
+			}
+		}
+
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_remediations WHERE tenant_id=$1`, tid).Scan(&totalRemediations)
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_remediations WHERE tenant_id=$1 AND status='closed'`, tid).Scan(&closedRemediations)
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_remediations WHERE tenant_id=$1 AND status NOT IN ('closed','cancelled') AND due_date < NOW()`, tid).Scan(&overdueRemediations)
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_evidence WHERE tenant_id=$1`, tid).Scan(&totalEvidence)
+		tx.QueryRow(`SELECT COUNT(*) FROM fce_evidence WHERE tenant_id=$1 AND verified=TRUE`, tid).Scan(&verifiedEvidence)
+		return nil
+	})
 
 	remediationProgress := 0
 	if totalRemediations > 0 {
@@ -1012,14 +1088,6 @@ func GetFCEAnalytics(c *gin.Context) {
 func GetFCEAudit(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 100)
-	rows, _ := database.DB.Query(
-		`SELECT id, action, object_type, object_id, object_name, actor, details, created_at
-		 FROM fce_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
-	if rows == nil {
-		c.JSON(http.StatusOK, []interface{}{})
-		return
-	}
-	defer rows.Close()
 	type Row struct {
 		ID         int       `json:"id"`
 		Action     string    `json:"action"`
@@ -1031,11 +1099,21 @@ func GetFCEAudit(c *gin.Context) {
 		CreatedAt  time.Time `json:"created_at"`
 	}
 	result := []Row{}
-	for rows.Next() {
-		var r Row
-		rows.Scan(&r.ID, &r.Action, &r.ObjectType, &r.ObjectID, &r.ObjectName, &r.Actor, &r.Details, &r.CreatedAt)
-		result = append(result, r)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(
+			`SELECT id, action, object_type, object_id, object_name, actor, details, created_at
+			 FROM fce_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if rows == nil {
+			return nil
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r Row
+			rows.Scan(&r.ID, &r.Action, &r.ObjectType, &r.ObjectID, &r.ObjectName, &r.Actor, &r.Details, &r.CreatedAt)
+			result = append(result, r)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, result)
 }
 

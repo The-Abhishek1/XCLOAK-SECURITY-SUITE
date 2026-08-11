@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -135,52 +137,55 @@ func GetAQDashboard(c *gin.Context) {
 		AutoApproved    int     `json:"auto_approved"`
 	}
 	var s Stats
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='pending'`, tid).Scan(&s.Pending)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='approved'`, tid).Scan(&s.Approved)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='rejected'`, tid).Scan(&s.Rejected)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='expired'`, tid).Scan(&s.Expired)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND risk_level IN ('critical','high')`, tid).Scan(&s.HighRisk)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND is_emergency=true`, tid).Scan(&s.Emergency)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1`, tid).Scan(&s.TotalRequests)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND policy='automatic'`, tid).Scan(&s.AutoApproved)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (approved_at-created_at))/60),0) FROM aq_requests WHERE tenant_id=$1 AND status='approved'`, tid).Scan(&s.AvgApprovalTime)
-	database.DB.QueryRow(`
-		SELECT CASE WHEN COUNT(*) FILTER (WHERE status IN ('approved','rejected')) > 0
-			THEN 100.0 * COUNT(*) FILTER (WHERE status='approved' AND approved_at <= due_at) / COUNT(*) FILTER (WHERE status IN ('approved','rejected'))
-			ELSE 100.0 END
-		FROM aq_requests WHERE tenant_id=$1`, tid).Scan(&s.SLACompliance)
-
 	type categoryRow struct {
 		Category string `json:"category"`
 		Count    int    `json:"count"`
 	}
 	byCategory := []categoryRow{}
-	cRows, _ := database.DB.Query(`SELECT action_category, COUNT(*) FROM aq_requests WHERE tenant_id=$1 GROUP BY action_category ORDER BY COUNT(*) DESC`, tid)
-	if cRows != nil {
-		defer cRows.Close()
-		for cRows.Next() {
-			var r categoryRow
-			if cRows.Scan(&r.Category, &r.Count) == nil {
-				byCategory = append(byCategory, r)
-			}
-		}
-	}
-
 	type policyRow struct {
 		Policy string `json:"policy"`
 		Count  int    `json:"count"`
 	}
 	byPolicy := []policyRow{}
-	pRows, _ := database.DB.Query(`SELECT policy, COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='approved' GROUP BY policy ORDER BY COUNT(*) DESC`, tid)
-	if pRows != nil {
-		defer pRows.Close()
-		for pRows.Next() {
-			var r policyRow
-			if pRows.Scan(&r.Policy, &r.Count) == nil {
-				byPolicy = append(byPolicy, r)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='pending'`, tid).Scan(&s.Pending)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='approved'`, tid).Scan(&s.Approved)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='rejected'`, tid).Scan(&s.Rejected)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='expired'`, tid).Scan(&s.Expired)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND risk_level IN ('critical','high')`, tid).Scan(&s.HighRisk)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND is_emergency=true`, tid).Scan(&s.Emergency)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1`, tid).Scan(&s.TotalRequests)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND policy='automatic'`, tid).Scan(&s.AutoApproved)
+		tx.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (approved_at-created_at))/60),0) FROM aq_requests WHERE tenant_id=$1 AND status='approved'`, tid).Scan(&s.AvgApprovalTime)
+		tx.QueryRow(`
+			SELECT CASE WHEN COUNT(*) FILTER (WHERE status IN ('approved','rejected')) > 0
+				THEN 100.0 * COUNT(*) FILTER (WHERE status='approved' AND approved_at <= due_at) / COUNT(*) FILTER (WHERE status IN ('approved','rejected'))
+				ELSE 100.0 END
+			FROM aq_requests WHERE tenant_id=$1`, tid).Scan(&s.SLACompliance)
+
+		cRows, _ := tx.Query(`SELECT action_category, COUNT(*) FROM aq_requests WHERE tenant_id=$1 GROUP BY action_category ORDER BY COUNT(*) DESC`, tid)
+		if cRows != nil {
+			defer cRows.Close()
+			for cRows.Next() {
+				var r categoryRow
+				if cRows.Scan(&r.Category, &r.Count) == nil {
+					byCategory = append(byCategory, r)
+				}
 			}
 		}
-	}
+
+		pRows, _ := tx.Query(`SELECT policy, COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='approved' GROUP BY policy ORDER BY COUNT(*) DESC`, tid)
+		if pRows != nil {
+			defer pRows.Close()
+			for pRows.Next() {
+				var r policyRow
+				if pRows.Scan(&r.Policy, &r.Count) == nil {
+					byPolicy = append(byPolicy, r)
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"pending":               s.Pending,
@@ -224,7 +229,6 @@ func GetAQQueue(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END, risk_score DESC, created_at DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, _ := database.DB.Query(q, args...)
 	type Req struct {
 		ID              int     `json:"id"`
 		ApprovalID      string  `json:"approval_id"`
@@ -248,7 +252,11 @@ func GetAQQueue(c *gin.Context) {
 		UpdatedAt       string  `json:"updated_at"`
 	}
 	list := []Req{}
-	if rows != nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var r Req
@@ -256,7 +264,8 @@ func GetAQQueue(c *gin.Context) {
 				list = append(list, r)
 			}
 		}
-	}
+		return nil
+	})
 	if list == nil {
 		list = []Req{}
 	}
@@ -301,10 +310,13 @@ func PostAQRequest(c *gin.Context) {
 	}
 	due := time.Now().Add(30 * time.Minute)
 	var id int
-	database.DB.QueryRow(`INSERT INTO aq_requests (tenant_id,approval_id,request_type,action_category,severity,risk_score,description,requested_action,target_asset,target_user,requester,incident_id,case_id,alert_id,mitre_technique,business_impact,risk_level,policy,due_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,
-		tid, approvalID, body.RequestType, body.ActionCategory, body.Severity, body.RiskScore, body.Description, body.RequestedAction, body.TargetAsset, body.TargetUser, requester, body.IncidentID, body.CaseID, body.AlertID, body.MITRETechnique, body.BusinessImpact, body.RiskLevel, body.Policy, due).Scan(&id)
-	database.DB.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'created','Request submitted via API')`, tid, id, approvalID, requester)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`INSERT INTO aq_requests (tenant_id,approval_id,request_type,action_category,severity,risk_score,description,requested_action,target_asset,target_user,requester,incident_id,case_id,alert_id,mitre_technique,business_impact,risk_level,policy,due_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,
+			tid, approvalID, body.RequestType, body.ActionCategory, body.Severity, body.RiskScore, body.Description, body.RequestedAction, body.TargetAsset, body.TargetUser, requester, body.IncidentID, body.CaseID, body.AlertID, body.MITRETechnique, body.BusinessImpact, body.RiskLevel, body.Policy, due).Scan(&id)
+		tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'created','Request submitted via API')`, tid, id, approvalID, requester)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "approval_id": approvalID, "ok": true})
 }
 
@@ -342,8 +354,10 @@ func GetAQRequestByID(c *gin.Context) {
 		UpdatedAt       string  `json:"updated_at"`
 	}
 	var r Req
-	err := database.DB.QueryRow(`SELECT id,approval_id,request_type,action_category,severity,risk_score,description,requested_action,target_asset,target_user,requester,current_approver,status,incident_id,case_id,alert_id,mitre_technique,business_impact,risk_level,policy,is_emergency,due_at,approved_at,executed_at,created_at,updated_at
-		FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).Scan(&r.ID, &r.ApprovalID, &r.RequestType, &r.ActionCategory, &r.Severity, &r.RiskScore, &r.Description, &r.RequestedAction, &r.TargetAsset, &r.TargetUser, &r.Requester, &r.CurrentApprover, &r.Status, &r.IncidentID, &r.CaseID, &r.AlertID, &r.MITRETechnique, &r.BusinessImpact, &r.RiskLevel, &r.Policy, &r.IsEmergency, &r.DueAt, &r.ApprovedAt, &r.ExecutedAt, &r.CreatedAt, &r.UpdatedAt)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT id,approval_id,request_type,action_category,severity,risk_score,description,requested_action,target_asset,target_user,requester,current_approver,status,incident_id,case_id,alert_id,mitre_technique,business_impact,risk_level,policy,is_emergency,due_at,approved_at,executed_at,created_at,updated_at
+			FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).Scan(&r.ID, &r.ApprovalID, &r.RequestType, &r.ActionCategory, &r.Severity, &r.RiskScore, &r.Description, &r.RequestedAction, &r.TargetAsset, &r.TargetUser, &r.Requester, &r.CurrentApprover, &r.Status, &r.IncidentID, &r.CaseID, &r.AlertID, &r.MITRETechnique, &r.BusinessImpact, &r.RiskLevel, &r.Policy, &r.IsEmergency, &r.DueAt, &r.ApprovedAt, &r.ExecutedAt, &r.CreatedAt, &r.UpdatedAt)
+	})
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
@@ -363,7 +377,6 @@ func PostAQDecision(c *gin.Context) {
 	c.ShouldBindJSON(&body)
 	actor := usernameFromContext(c)
 	var aid string
-	database.DB.QueryRow(`SELECT approval_id FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).Scan(&aid)
 	newStatus := body.Decision
 	if body.Decision == "approve" {
 		newStatus = "approved"
@@ -372,13 +385,17 @@ func PostAQDecision(c *gin.Context) {
 		newStatus = "rejected"
 	}
 	now := time.Now()
-	if newStatus == "approved" {
-		database.DB.Exec(`UPDATE aq_requests SET status=$1, current_approver=$2, approved_at=$3, updated_at=NOW() WHERE id=$4 AND tenant_id=$5`, newStatus, actor, now, rid, tid)
-	} else {
-		database.DB.Exec(`UPDATE aq_requests SET status=$1, current_approver=$2, updated_at=NOW() WHERE id=$3 AND tenant_id=$4`, newStatus, actor, rid, tid)
-	}
-	database.DB.Exec(`INSERT INTO aq_decisions (tenant_id,request_id,decision,actor,notes) VALUES($1,$2,$3,$4,$5)`, tid, rid, body.Decision, actor, body.Notes)
-	database.DB.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,$5,$6)`, tid, rid, aid, actor, body.Decision, body.Notes)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT approval_id FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).Scan(&aid)
+		if newStatus == "approved" {
+			tx.Exec(`UPDATE aq_requests SET status=$1, current_approver=$2, approved_at=$3, updated_at=NOW() WHERE id=$4 AND tenant_id=$5`, newStatus, actor, now, rid, tid)
+		} else {
+			tx.Exec(`UPDATE aq_requests SET status=$1, current_approver=$2, updated_at=NOW() WHERE id=$3 AND tenant_id=$4`, newStatus, actor, rid, tid)
+		}
+		tx.Exec(`INSERT INTO aq_decisions (tenant_id,request_id,decision,actor,notes) VALUES($1,$2,$3,$4,$5)`, tid, rid, body.Decision, actor, body.Notes)
+		tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,$5,$6)`, tid, rid, aid, actor, body.Decision, body.Notes)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -394,9 +411,12 @@ func PostAQDelegate(c *gin.Context) {
 	c.ShouldBindJSON(&body)
 	actor := usernameFromContext(c)
 	var aid string
-	database.DB.QueryRow(`SELECT approval_id FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).Scan(&aid)
-	database.DB.Exec(`UPDATE aq_requests SET current_approver=$1, status='delegated', updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Delegatee, rid, tid)
-	database.DB.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'delegated',$5)`, tid, rid, aid, actor, fmt.Sprintf("Delegated to %s: %s", body.Delegatee, body.Notes))
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT approval_id FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).Scan(&aid)
+		tx.Exec(`UPDATE aq_requests SET current_approver=$1, status='delegated', updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, body.Delegatee, rid, tid)
+		tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'delegated',$5)`, tid, rid, aid, actor, fmt.Sprintf("Delegated to %s: %s", body.Delegatee, body.Notes))
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -411,10 +431,13 @@ func PostAQEmergency(c *gin.Context) {
 	c.ShouldBindJSON(&body)
 	actor := usernameFromContext(c)
 	var aid string
-	database.DB.QueryRow(`SELECT approval_id FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).Scan(&aid)
-	database.DB.Exec(`UPDATE aq_requests SET status='approved', is_emergency=true, approved_at=NOW(), current_approver=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, actor, rid, tid)
-	database.DB.Exec(`INSERT INTO aq_decisions (tenant_id,request_id,decision,actor,notes) VALUES($1,$2,'emergency_override',$3,$4)`, tid, rid, actor, body.Justification)
-	database.DB.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'emergency_override',$5)`, tid, rid, aid, actor, "BREAK GLASS: "+body.Justification)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT approval_id FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).Scan(&aid)
+		tx.Exec(`UPDATE aq_requests SET status='approved', is_emergency=true, approved_at=NOW(), current_approver=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, actor, rid, tid)
+		tx.Exec(`INSERT INTO aq_decisions (tenant_id,request_id,decision,actor,notes) VALUES($1,$2,'emergency_override',$3,$4)`, tid, rid, actor, body.Justification)
+		tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'emergency_override',$5)`, tid, rid, aid, actor, "BREAK GLASS: "+body.Justification)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -423,7 +446,6 @@ func GetAQComments(c *gin.Context) {
 	createAQTables()
 	tid := tenantIDFromContext(c)
 	rid, _ := strconv.Atoi(c.Param("id"))
-	rows, _ := database.DB.Query(`SELECT id,author,content,comment_type,created_at FROM aq_comments WHERE request_id=$1 AND tenant_id=$2 ORDER BY created_at`, rid, tid)
 	type Comment struct {
 		ID          int    `json:"id"`
 		Author      string `json:"author"`
@@ -432,7 +454,11 @@ func GetAQComments(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	list := []Comment{}
-	if rows != nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,author,content,comment_type,created_at FROM aq_comments WHERE request_id=$1 AND tenant_id=$2 ORDER BY created_at`, rid, tid)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var cm Comment
@@ -440,7 +466,8 @@ func GetAQComments(c *gin.Context) {
 				list = append(list, cm)
 			}
 		}
-	}
+		return nil
+	})
 	if list == nil {
 		list = []Comment{}
 	}
@@ -462,10 +489,13 @@ func PostAQComment(c *gin.Context) {
 		body.CommentType = "note"
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO aq_comments (tenant_id,request_id,author,content,comment_type) VALUES($1,$2,$3,$4,$5) RETURNING id`, tid, rid, author, body.Content, body.CommentType).Scan(&id)
 	var aid string
-	database.DB.QueryRow(`SELECT approval_id FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).Scan(&aid)
-	database.DB.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'commented',$5)`, tid, rid, aid, author, body.Content)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`INSERT INTO aq_comments (tenant_id,request_id,author,content,comment_type) VALUES($1,$2,$3,$4,$5) RETURNING id`, tid, rid, author, body.Content, body.CommentType).Scan(&id)
+		tx.QueryRow(`SELECT approval_id FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).Scan(&aid)
+		tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'commented',$5)`, tid, rid, aid, author, body.Content)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
@@ -474,7 +504,6 @@ func GetAQTimeline(c *gin.Context) {
 	createAQTables()
 	tid := tenantIDFromContext(c)
 	rid, _ := strconv.Atoi(c.Param("id"))
-	rows, _ := database.DB.Query(`SELECT id,actor,action,details,created_at FROM aq_audit WHERE request_id=$1 AND tenant_id=$2 ORDER BY created_at`, rid, tid)
 	type Entry struct {
 		ID        int    `json:"id"`
 		Actor     string `json:"actor"`
@@ -483,7 +512,11 @@ func GetAQTimeline(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 	}
 	list := []Entry{}
-	if rows != nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,actor,action,details,created_at FROM aq_audit WHERE request_id=$1 AND tenant_id=$2 ORDER BY created_at`, rid, tid)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var e Entry
@@ -491,7 +524,8 @@ func GetAQTimeline(c *gin.Context) {
 				list = append(list, e)
 			}
 		}
-	}
+		return nil
+	})
 	if list == nil {
 		list = []Entry{}
 	}
@@ -509,13 +543,14 @@ func GetAQEvidence(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	rid, _ := strconv.Atoi(c.Param("id"))
 	var incidentIDStr, alertIDStr, targetAsset, targetUser string
-	if err := database.DB.QueryRow(`SELECT incident_id,alert_id,target_asset,target_user FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).
-		Scan(&incidentIDStr, &alertIDStr, &targetAsset, &targetUser); err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
-		return
-	}
-
 	resp := gin.H{}
+	notFound := false
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	if err := tx.QueryRow(`SELECT incident_id,alert_id,target_asset,target_user FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).
+		Scan(&incidentIDStr, &alertIDStr, &targetAsset, &targetUser); err != nil {
+		notFound = true
+		return nil
+	}
 
 	if incidentID, err := strconv.Atoi(incidentIDStr); err == nil {
 		type Incident struct {
@@ -526,7 +561,7 @@ func GetAQEvidence(c *gin.Context) {
 			AgentID  int    `json:"-"`
 		}
 		var inc Incident
-		if database.DB.QueryRow(`SELECT id,title,severity,status,COALESCE(agent_id,0) FROM incidents WHERE id=$1 AND tenant_id=$2`, incidentID, tid).
+		if tx.QueryRow(`SELECT id,title,severity,status,COALESCE(agent_id,0) FROM incidents WHERE id=$1 AND tenant_id=$2`, incidentID, tid).
 			Scan(&inc.ID, &inc.Title, &inc.Severity, &inc.Status, &inc.AgentID) == nil {
 			resp["incident"] = inc
 
@@ -539,12 +574,12 @@ func GetAQEvidence(c *gin.Context) {
 			alerts := []AlertRow{}
 			if aid, err := strconv.Atoi(alertIDStr); err == nil {
 				var a AlertRow
-				if database.DB.QueryRow(`SELECT id,rule_name,severity,created_at FROM alerts WHERE id=$1 AND tenant_id=$2`, aid, tid).
+				if tx.QueryRow(`SELECT id,rule_name,severity,created_at FROM alerts WHERE id=$1 AND tenant_id=$2`, aid, tid).
 					Scan(&a.ID, &a.Title, &a.Severity, &a.CreatedAt) == nil {
 					alerts = append(alerts, a)
 				}
 			} else if inc.AgentID > 0 {
-				rows, _ := database.DB.Query(`SELECT id,rule_name,severity,created_at FROM alerts WHERE tenant_id=$1 AND agent_id=$2 ORDER BY created_at DESC LIMIT 5`, tid, inc.AgentID)
+				rows, _ := tx.Query(`SELECT id,rule_name,severity,created_at FROM alerts WHERE tenant_id=$1 AND agent_id=$2 ORDER BY created_at DESC LIMIT 5`, tid, inc.AgentID)
 				if rows != nil {
 					defer rows.Close()
 					for rows.Next() {
@@ -573,12 +608,18 @@ func GetAQEvidence(c *gin.Context) {
 			LastSeen    *time.Time `json:"last_seen"`
 		}
 		var ti TI
-		if database.DB.QueryRow(`SELECT indicator,type,severity,description,hit_count,last_seen FROM iocs WHERE tenant_id=$1 AND indicator ILIKE $2 AND enabled=true LIMIT 1`, tid, "%"+needle+"%").
+		if tx.QueryRow(`SELECT indicator,type,severity,description,hit_count,last_seen FROM iocs WHERE tenant_id=$1 AND indicator ILIKE $2 AND enabled=true LIMIT 1`, tid, "%"+needle+"%").
 			Scan(&ti.Indicator, &ti.Type, &ti.Severity, &ti.Description, &ti.HitCount, &ti.LastSeen) == nil {
 			resp["threat_intel"] = ti
 		}
 	}
+	return nil
+	})
 
+	if notFound {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		return
+	}
 	c.JSON(http.StatusOK, resp)
 }
 
@@ -586,7 +627,6 @@ func GetAQEvidence(c *gin.Context) {
 func GetAQPolicies(c *gin.Context) {
 	createAQTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id,name,action_type,asset_criticality,policy,approvers,auto_conditions,enabled,created_at FROM aq_policies WHERE tenant_id=$1 ORDER BY created_at`, tid)
 	type Policy struct {
 		ID               int    `json:"id"`
 		Name             string `json:"name"`
@@ -599,18 +639,19 @@ func GetAQPolicies(c *gin.Context) {
 		CreatedAt        string `json:"created_at"`
 	}
 	list := []Policy{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var p Policy
-			if rows.Scan(&p.ID, &p.Name, &p.ActionType, &p.AssetCriticality, &p.Policy, &p.Approvers, &p.AutoConditions, &p.Enabled, &p.CreatedAt) == nil {
-				list = append(list, p)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id,name,action_type,asset_criticality,policy,approvers,auto_conditions,enabled,created_at FROM aq_policies WHERE tenant_id=$1 ORDER BY created_at`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var p Policy
+				if rows.Scan(&p.ID, &p.Name, &p.ActionType, &p.AssetCriticality, &p.Policy, &p.Approvers, &p.AutoConditions, &p.Enabled, &p.CreatedAt) == nil {
+					list = append(list, p)
+				}
 			}
 		}
-	}
-	if list == nil {
-		list = []Policy{}
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, list)
 }
 
@@ -634,8 +675,10 @@ func PostAQPolicy(c *gin.Context) {
 		body.Policy = "manager_approval"
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO aq_policies (tenant_id,name,action_type,asset_criticality,policy,approvers,auto_conditions) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-		tid, body.Name, body.ActionType, body.AssetCriticality, body.Policy, body.Approvers, body.AutoConditions).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO aq_policies (tenant_id,name,action_type,asset_criticality,policy,approvers,auto_conditions) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+			tid, body.Name, body.ActionType, body.AssetCriticality, body.Policy, body.Approvers, body.AutoConditions).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
@@ -658,7 +701,10 @@ func PatchAQPolicy(c *gin.Context) {
 	}
 	if len(fields) > 0 {
 		vals = append(vals, pid, tid)
-		database.DB.Exec(fmt.Sprintf(`UPDATE aq_policies SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(fields, ","), i, i+1), vals...)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(fmt.Sprintf(`UPDATE aq_policies SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(fields, ","), i, i+1), vals...)
+			return err
+		})
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -668,7 +714,10 @@ func DeleteAQPolicy(c *gin.Context) {
 	createAQTables()
 	tid := tenantIDFromContext(c)
 	pid, _ := strconv.Atoi(c.Param("pid"))
-	database.DB.Exec(`DELETE FROM aq_policies WHERE id=$1 AND tenant_id=$2`, pid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM aq_policies WHERE id=$1 AND tenant_id=$2`, pid, tid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -700,15 +749,7 @@ func GetAQAnalytics(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var total, pending, approved, rejected, emergency, autoApproved int
 	var avgTime float64
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='pending'`, tid).Scan(&pending)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='approved'`, tid).Scan(&approved)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='rejected'`, tid).Scan(&rejected)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND is_emergency=true`, tid).Scan(&emergency)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND policy='automatic'`, tid).Scan(&autoApproved)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (approved_at-created_at))/60),0) FROM aq_requests WHERE tenant_id=$1 AND status='approved'`, tid).Scan(&avgTime)
 	var slaViolations int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='approved' AND approved_at > due_at`, tid).Scan(&slaViolations)
 
 	type catRow struct {
 		Category string `json:"category"`
@@ -718,18 +759,6 @@ func GetAQAnalytics(c *gin.Context) {
 		Rejected int    `json:"rejected"`
 	}
 	byCategory := []catRow{}
-	cRows, _ := database.DB.Query(`
-		SELECT action_category, COUNT(*), COUNT(*) FILTER (WHERE policy='automatic'), COUNT(*) FILTER (WHERE status='approved'), COUNT(*) FILTER (WHERE status='rejected')
-		FROM aq_requests WHERE tenant_id=$1 GROUP BY action_category ORDER BY COUNT(*) DESC`, tid)
-	if cRows != nil {
-		defer cRows.Close()
-		for cRows.Next() {
-			var r catRow
-			if cRows.Scan(&r.Category, &r.Count, &r.Auto, &r.Approved, &r.Rejected) == nil {
-				byCategory = append(byCategory, r)
-			}
-		}
-	}
 
 	type approverRow struct {
 		Approver   string  `json:"approver"`
@@ -737,18 +766,6 @@ func GetAQAnalytics(c *gin.Context) {
 		AvgTimeMin float64 `json:"avg_time_min"`
 	}
 	byApprover := []approverRow{}
-	aRows, _ := database.DB.Query(`
-		SELECT current_approver, COUNT(*), COALESCE(AVG(EXTRACT(EPOCH FROM (approved_at-created_at))/60),0)
-		FROM aq_requests WHERE tenant_id=$1 AND status='approved' AND current_approver != '' GROUP BY current_approver ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if aRows != nil {
-		defer aRows.Close()
-		for aRows.Next() {
-			var r approverRow
-			if aRows.Scan(&r.Approver, &r.Approved, &r.AvgTimeMin) == nil {
-				byApprover = append(byApprover, r)
-			}
-		}
-	}
 
 	type trendRow struct {
 		Date     string `json:"date"`
@@ -757,15 +774,54 @@ func GetAQAnalytics(c *gin.Context) {
 		Rejected int    `json:"rejected"`
 	}
 	trend := []trendRow{}
-	for i := 7; i >= 0; i-- {
-		d := time.Now().AddDate(0, 0, -i)
-		dayStr := d.Format("2006-01-02")
-		var reqs, appr, rej int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND DATE(created_at)=$2`, tid, dayStr).Scan(&reqs)
-		database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND DATE(created_at)=$2 AND status='approved'`, tid, dayStr).Scan(&appr)
-		database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND DATE(created_at)=$2 AND status='rejected'`, tid, dayStr).Scan(&rej)
-		trend = append(trend, trendRow{Date: d.Format("01-02"), Requests: reqs, Approved: appr, Rejected: rej})
-	}
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='pending'`, tid).Scan(&pending)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='approved'`, tid).Scan(&approved)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='rejected'`, tid).Scan(&rejected)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND is_emergency=true`, tid).Scan(&emergency)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND policy='automatic'`, tid).Scan(&autoApproved)
+		tx.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (approved_at-created_at))/60),0) FROM aq_requests WHERE tenant_id=$1 AND status='approved'`, tid).Scan(&avgTime)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='approved' AND approved_at > due_at`, tid).Scan(&slaViolations)
+
+		cRows, _ := tx.Query(`
+			SELECT action_category, COUNT(*), COUNT(*) FILTER (WHERE policy='automatic'), COUNT(*) FILTER (WHERE status='approved'), COUNT(*) FILTER (WHERE status='rejected')
+			FROM aq_requests WHERE tenant_id=$1 GROUP BY action_category ORDER BY COUNT(*) DESC`, tid)
+		if cRows != nil {
+			defer cRows.Close()
+			for cRows.Next() {
+				var r catRow
+				if cRows.Scan(&r.Category, &r.Count, &r.Auto, &r.Approved, &r.Rejected) == nil {
+					byCategory = append(byCategory, r)
+				}
+			}
+		}
+
+		aRows, _ := tx.Query(`
+			SELECT current_approver, COUNT(*), COALESCE(AVG(EXTRACT(EPOCH FROM (approved_at-created_at))/60),0)
+			FROM aq_requests WHERE tenant_id=$1 AND status='approved' AND current_approver != '' GROUP BY current_approver ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if aRows != nil {
+			defer aRows.Close()
+			for aRows.Next() {
+				var r approverRow
+				if aRows.Scan(&r.Approver, &r.Approved, &r.AvgTimeMin) == nil {
+					byApprover = append(byApprover, r)
+				}
+			}
+		}
+
+		for i := 7; i >= 0; i-- {
+			d := time.Now().AddDate(0, 0, -i)
+			dayStr := d.Format("2006-01-02")
+			var reqs, appr, rej int
+			tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND DATE(created_at)=$2`, tid, dayStr).Scan(&reqs)
+			tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND DATE(created_at)=$2 AND status='approved'`, tid, dayStr).Scan(&appr)
+			tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND DATE(created_at)=$2 AND status='rejected'`, tid, dayStr).Scan(&rej)
+			trend = append(trend, trendRow{Date: d.Format("01-02"), Requests: reqs, Approved: appr, Rejected: rej})
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"avg_approval_time_min": avgTime,
@@ -786,7 +842,6 @@ func GetAQAnalytics(c *gin.Context) {
 func GetAQAudit(c *gin.Context) {
 	createAQTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id,request_id,approval_id,actor,action,details,ip_address,created_at FROM aq_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, tid)
 	type Entry struct {
 		ID         int    `json:"id"`
 		RequestID  int    `json:"request_id"`
@@ -798,30 +853,25 @@ func GetAQAudit(c *gin.Context) {
 		CreatedAt  string `json:"created_at"`
 	}
 	list := []Entry{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e Entry
-			if rows.Scan(&e.ID, &e.RequestID, &e.ApprovalID, &e.Actor, &e.Action, &e.Details, &e.IPAddress, &e.CreatedAt) == nil {
-				list = append(list, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id,request_id,approval_id,actor,action,details,ip_address,created_at FROM aq_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e Entry
+				if rows.Scan(&e.ID, &e.RequestID, &e.ApprovalID, &e.Actor, &e.Action, &e.Details, &e.IPAddress, &e.CreatedAt) == nil {
+					list = append(list, e)
+				}
 			}
 		}
-	}
-	if list == nil {
-		list = []Entry{}
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, list)
 }
 
 // GetAQApprovers — GET /api/aq/approvers
 func GetAQApprovers(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT username, role, is_active FROM users WHERE tenant_id=$1 ORDER BY username`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Approver struct {
 		ID        string `json:"id"`
 		Name      string `json:"name"`
@@ -829,12 +879,24 @@ func GetAQApprovers(c *gin.Context) {
 		Available bool   `json:"available"`
 	}
 	list := []Approver{}
-	for rows.Next() {
-		var a Approver
-		if rows.Scan(&a.ID, &a.Role, &a.Available) == nil {
-			a.Name = a.ID
-			list = append(list, a)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT username, role, is_active FROM users WHERE tenant_id=$1 ORDER BY username`, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var a Approver
+			if rows.Scan(&a.ID, &a.Role, &a.Available) == nil {
+				a.Name = a.ID
+				list = append(list, a)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, list)
 }
@@ -891,16 +953,6 @@ func PostAQReport(c *gin.Context) {
 
 	var total, approved, rejected, emergency int
 	var avgTime, slaCompliance float64
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='approved'`, tid).Scan(&approved)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='rejected'`, tid).Scan(&rejected)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND is_emergency=true`, tid).Scan(&emergency)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (approved_at-created_at))/60),0) FROM aq_requests WHERE tenant_id=$1 AND status='approved'`, tid).Scan(&avgTime)
-	database.DB.QueryRow(`
-		SELECT CASE WHEN COUNT(*) FILTER (WHERE status IN ('approved','rejected')) > 0
-			THEN 100.0 * COUNT(*) FILTER (WHERE status='approved' AND approved_at <= due_at) / COUNT(*) FILTER (WHERE status IN ('approved','rejected'))
-			ELSE 100.0 END
-		FROM aq_requests WHERE tenant_id=$1`, tid).Scan(&slaCompliance)
 
 	type requestorRow struct {
 		Requestor    string `json:"requestor"`
@@ -908,18 +960,6 @@ func PostAQReport(c *gin.Context) {
 		AutoApproved int    `json:"auto_approved"`
 	}
 	topRequestors := []requestorRow{}
-	rRows, _ := database.DB.Query(`
-		SELECT requester, COUNT(*), COUNT(*) FILTER (WHERE policy='automatic')
-		FROM aq_requests WHERE tenant_id=$1 AND requester != '' GROUP BY requester ORDER BY COUNT(*) DESC LIMIT 5`, tid)
-	if rRows != nil {
-		defer rRows.Close()
-		for rRows.Next() {
-			var r requestorRow
-			if rRows.Scan(&r.Requestor, &r.Count, &r.AutoApproved) == nil {
-				topRequestors = append(topRequestors, r)
-			}
-		}
-	}
 
 	type riskRow struct {
 		Level       string `json:"level"`
@@ -927,18 +967,46 @@ func PostAQReport(c *gin.Context) {
 		AllApproved bool   `json:"all_approved"`
 	}
 	riskBreakdown := []riskRow{}
-	kRows, _ := database.DB.Query(`
-		SELECT risk_level, COUNT(*), COUNT(*) FILTER (WHERE status NOT IN ('approved','pending'))=0
-		FROM aq_requests WHERE tenant_id=$1 GROUP BY risk_level ORDER BY COUNT(*) DESC`, tid)
-	if kRows != nil {
-		defer kRows.Close()
-		for kRows.Next() {
-			var r riskRow
-			if kRows.Scan(&r.Level, &r.Count, &r.AllApproved) == nil {
-				riskBreakdown = append(riskBreakdown, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='approved'`, tid).Scan(&approved)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND status='rejected'`, tid).Scan(&rejected)
+		tx.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=$1 AND is_emergency=true`, tid).Scan(&emergency)
+		tx.QueryRow(`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (approved_at-created_at))/60),0) FROM aq_requests WHERE tenant_id=$1 AND status='approved'`, tid).Scan(&avgTime)
+		tx.QueryRow(`
+			SELECT CASE WHEN COUNT(*) FILTER (WHERE status IN ('approved','rejected')) > 0
+				THEN 100.0 * COUNT(*) FILTER (WHERE status='approved' AND approved_at <= due_at) / COUNT(*) FILTER (WHERE status IN ('approved','rejected'))
+				ELSE 100.0 END
+			FROM aq_requests WHERE tenant_id=$1`, tid).Scan(&slaCompliance)
+
+		rRows, _ := tx.Query(`
+			SELECT requester, COUNT(*), COUNT(*) FILTER (WHERE policy='automatic')
+			FROM aq_requests WHERE tenant_id=$1 AND requester != '' GROUP BY requester ORDER BY COUNT(*) DESC LIMIT 5`, tid)
+		if rRows != nil {
+			defer rRows.Close()
+			for rRows.Next() {
+				var r requestorRow
+				if rRows.Scan(&r.Requestor, &r.Count, &r.AutoApproved) == nil {
+					topRequestors = append(topRequestors, r)
+				}
 			}
 		}
-	}
+
+		kRows, _ := tx.Query(`
+			SELECT risk_level, COUNT(*), COUNT(*) FILTER (WHERE status NOT IN ('approved','pending'))=0
+			FROM aq_requests WHERE tenant_id=$1 GROUP BY risk_level ORDER BY COUNT(*) DESC`, tid)
+		if kRows != nil {
+			defer kRows.Close()
+			for kRows.Next() {
+				var r riskRow
+				if kRows.Scan(&r.Level, &r.Count, &r.AllApproved) == nil {
+					riskBreakdown = append(riskBreakdown, r)
+				}
+			}
+		}
+		return nil
+	})
 
 	prompt := fmt.Sprintf(`You are a SOAR approval-queue reporting assistant. Write a %s report based on these REAL metrics for this period: %d total requests, %d approved, %d rejected, %d emergency overrides, %.1f minutes average approval time, %.1f%% SLA compliance. Respond as a JSON object with fields: summary (2-3 sentences grounded only in these numbers, no invented incidents), recommendations (a JSON array of up to 3 short actionable strings based on the real data given — if there isn't enough data, say so instead of inventing findings).`,
 		body.ReportType, total, approved, rejected, emergency, avgTime, slaCompliance)

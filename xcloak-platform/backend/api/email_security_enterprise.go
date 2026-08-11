@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strings"
@@ -96,17 +98,20 @@ func GetEmailDashboard(c *gin.Context) {
 	createEmailSecurityTables()
 	tid := tenantIDFromContext(c)
 	var processed, delivered, blocked, phishing, malware, bec, spam int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1`, tid).Scan(&processed)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND status='delivered'`, tid).Scan(&delivered)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND status IN ('blocked','quarantined')`, tid).Scan(&blocked)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='phishing'`, tid).Scan(&phishing)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='malware'`, tid).Scan(&malware)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='bec'`, tid).Scan(&bec)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='spam'`, tid).Scan(&spam)
 	var urlClicks int
-	database.DB.QueryRow(`SELECT COALESCE(SUM(click_count),0) FROM email_urls WHERE tenant_id=$1`, tid).Scan(&urlClicks)
 	var highRisk int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_user_risk WHERE tenant_id=$1 AND risk_score>=70`, tid).Scan(&highRisk)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1`, tid).Scan(&processed)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND status='delivered'`, tid).Scan(&delivered)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND status IN ('blocked','quarantined')`, tid).Scan(&blocked)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='phishing'`, tid).Scan(&phishing)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='malware'`, tid).Scan(&malware)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='bec'`, tid).Scan(&bec)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='spam'`, tid).Scan(&spam)
+		tx.QueryRow(`SELECT COALESCE(SUM(click_count),0) FROM email_urls WHERE tenant_id=$1`, tid).Scan(&urlClicks)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_user_risk WHERE tenant_id=$1 AND risk_score>=70`, tid).Scan(&highRisk)
+		return nil
+	})
 	spamRate := 0
 	if processed > 0 {
 		spamRate = spam * 100 / processed
@@ -136,10 +141,13 @@ func GetEmailMailFlow(c *gin.Context) {
 	createEmailSecurityTables()
 	tid := tenantIDFromContext(c)
 	var total, blocked, quarantined, sandboxed int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND status='blocked'`, tid).Scan(&blocked)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND status='quarantined'`, tid).Scan(&quarantined)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_attachments WHERE tenant_id=$1`, tid).Scan(&sandboxed)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND status='blocked'`, tid).Scan(&blocked)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND status='quarantined'`, tid).Scan(&quarantined)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_attachments WHERE tenant_id=$1`, tid).Scan(&sandboxed)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"steps": []map[string]interface{}{
 			{"label": "Internet", "count": total, "dropped": 0, "quarantined": 0},
@@ -208,12 +216,6 @@ func GetEmailMessages(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Msg struct {
 		ID              int    `json:"id"`
 		MessageID       string `json:"message_id"`
@@ -233,14 +235,26 @@ func GetEmailMessages(c *gin.Context) {
 		CreatedAt       string `json:"created_at"`
 	}
 	msgs := []Msg{}
-	for rows.Next() {
-		var m Msg
-		if rows.Scan(&m.ID, &m.MessageID, &m.Sender, &m.Recipient, &m.Subject,
-			&m.Timestamp, &m.Status, &m.HasAttachment, &m.AttachmentCount, &m.URLCount,
-			&m.ThreatScore, &m.DeliveryStatus, &m.ThreatType, &m.Direction,
-			&m.SizeBytes, &m.CreatedAt) == nil {
-			msgs = append(msgs, m)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var m Msg
+			if rows.Scan(&m.ID, &m.MessageID, &m.Sender, &m.Recipient, &m.Subject,
+				&m.Timestamp, &m.Status, &m.HasAttachment, &m.AttachmentCount, &m.URLCount,
+				&m.ThreatScore, &m.DeliveryStatus, &m.ThreatType, &m.Direction,
+				&m.SizeBytes, &m.CreatedAt) == nil {
+				msgs = append(msgs, m)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if msgs == nil {
 		msgs = []Msg{}
@@ -265,12 +279,6 @@ func GetEmailThreats(c *gin.Context) {
 		q += " ORDER BY threat_score DESC, created_at DESC LIMIT $2"
 		args = append(args, limit)
 	}
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Threat struct {
 		ID            int    `json:"id"`
 		MessageID     string `json:"message_id"`
@@ -285,13 +293,25 @@ func GetEmailThreats(c *gin.Context) {
 		CreatedAt     string `json:"created_at"`
 	}
 	threats := []Threat{}
-	for rows.Next() {
-		var t Threat
-		if rows.Scan(&t.ID, &t.MessageID, &t.Sender, &t.Recipient, &t.Subject,
-			&t.Status, &t.ThreatType, &t.ThreatScore, &t.HasAttachment,
-			&t.URLCount, &t.CreatedAt) == nil {
-			threats = append(threats, t)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var t Threat
+			if rows.Scan(&t.ID, &t.MessageID, &t.Sender, &t.Recipient, &t.Subject,
+				&t.Status, &t.ThreatType, &t.ThreatScore, &t.HasAttachment,
+				&t.URLCount, &t.CreatedAt) == nil {
+				threats = append(threats, t)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if threats == nil {
 		threats = []Threat{}
@@ -321,12 +341,6 @@ func GetEmailAttachments(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Att struct {
 		ID            int    `json:"id"`
 		MessageID     int    `json:"message_id"`
@@ -343,13 +357,25 @@ func GetEmailAttachments(c *gin.Context) {
 		CreatedAt     string `json:"created_at"`
 	}
 	atts := []Att{}
-	for rows.Next() {
-		var a Att
-		if rows.Scan(&a.ID, &a.MessageID, &a.Filename, &a.FileType, &a.FileSize,
-			&a.SHA256, &a.MD5, &a.Verdict, &a.HasMacros, &a.HasEmbedded,
-			&a.HasSignature, &a.SandboxResult, &a.CreatedAt) == nil {
-			atts = append(atts, a)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var a Att
+			if rows.Scan(&a.ID, &a.MessageID, &a.Filename, &a.FileType, &a.FileSize,
+				&a.SHA256, &a.MD5, &a.Verdict, &a.HasMacros, &a.HasEmbedded,
+				&a.HasSignature, &a.SandboxResult, &a.CreatedAt) == nil {
+				atts = append(atts, a)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if atts == nil {
 		atts = []Att{}
@@ -375,12 +401,6 @@ func GetEmailURLs(c *gin.Context) {
 		q += " ORDER BY click_count DESC, created_at DESC LIMIT $2"
 		args = append(args, limit)
 	}
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type URL struct {
 		ID                int    `json:"id"`
 		MessageID         int    `json:"message_id"`
@@ -397,13 +417,25 @@ func GetEmailURLs(c *gin.Context) {
 		CreatedAt         string `json:"created_at"`
 	}
 	urls := []URL{}
-	for rows.Next() {
-		var u URL
-		if rows.Scan(&u.ID, &u.MessageID, &u.URL, &u.Domain, &u.Reputation,
-			&u.RedirectCount, &u.IsShortened, &u.IsNewlyRegistered, &u.HasLoginForm,
-			&u.IsTyposquatting, &u.Verdict, &u.ClickCount, &u.CreatedAt) == nil {
-			urls = append(urls, u)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var u URL
+			if rows.Scan(&u.ID, &u.MessageID, &u.URL, &u.Domain, &u.Reputation,
+				&u.RedirectCount, &u.IsShortened, &u.IsNewlyRegistered, &u.HasLoginForm,
+				&u.IsTyposquatting, &u.Verdict, &u.ClickCount, &u.CreatedAt) == nil {
+				urls = append(urls, u)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if urls == nil {
 		urls = []URL{}
@@ -427,15 +459,7 @@ func GetEmailAuthResults(c *gin.Context) {
 	createEmailSecurityTables()
 	tid := tenantIDFromContext(c)
 	var total int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1`, tid).Scan(&total)
-	if total == 0 {
-		total = 1
-	}
 	var spfPass, dkimPass, dmarcPass int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND spf_result='pass'`, tid).Scan(&spfPass)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND dkim_result='pass'`, tid).Scan(&dkimPass)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND dmarc_result='pass'`, tid).Scan(&dmarcPass)
-
 	type AuthDomain struct {
 		Domain  string `json:"domain"`
 		SPF     string `json:"spf"`
@@ -446,38 +470,49 @@ func GetEmailAuthResults(c *gin.Context) {
 		Count   int    `json:"count"`
 	}
 	domains := []AuthDomain{}
-	rows, err := database.DB.Query(`
-		SELECT split_part(sender, '@', 2) AS domain,
-		       COUNT(*) FILTER (WHERE spf_result='pass') AS spf_ok,
-		       COUNT(*) FILTER (WHERE dkim_result='pass') AS dkim_ok,
-		       COUNT(*) FILTER (WHERE dmarc_result='pass') AS dmarc_ok,
-		       COUNT(*) AS total,
-		       MODE() WITHIN GROUP (ORDER BY dmarc_policy) AS policy
-		FROM email_messages
-		WHERE tenant_id=$1 AND sender LIKE '%@%'
-		GROUP BY domain
-		ORDER BY total DESC
-		LIMIT 15`, tid)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var d AuthDomain
-			var spfOK, dkimOK, dmarcOK, cnt int
-			if rows.Scan(&d.Domain, &spfOK, &dkimOK, &dmarcOK, &cnt, &d.Policy) == nil {
-				d.Count = cnt
-				majority := func(ok int) string {
-					if ok*2 >= cnt {
-						return "pass"
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND spf_result='pass'`, tid).Scan(&spfPass)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND dkim_result='pass'`, tid).Scan(&dkimPass)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND dmarc_result='pass'`, tid).Scan(&dmarcPass)
+
+		rows, err := tx.Query(`
+			SELECT split_part(sender, '@', 2) AS domain,
+			       COUNT(*) FILTER (WHERE spf_result='pass') AS spf_ok,
+			       COUNT(*) FILTER (WHERE dkim_result='pass') AS dkim_ok,
+			       COUNT(*) FILTER (WHERE dmarc_result='pass') AS dmarc_ok,
+			       COUNT(*) AS total,
+			       MODE() WITHIN GROUP (ORDER BY dmarc_policy) AS policy
+			FROM email_messages
+			WHERE tenant_id=$1 AND sender LIKE '%@%'
+			GROUP BY domain
+			ORDER BY total DESC
+			LIMIT 15`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var d AuthDomain
+				var spfOK, dkimOK, dmarcOK, cnt int
+				if rows.Scan(&d.Domain, &spfOK, &dkimOK, &dmarcOK, &cnt, &d.Policy) == nil {
+					d.Count = cnt
+					majority := func(ok int) string {
+						if ok*2 >= cnt {
+							return "pass"
+						}
+						return "fail"
 					}
-					return "fail"
+					d.SPF = majority(spfOK)
+					d.DKIM = majority(dkimOK)
+					d.DMARC = majority(dmarcOK)
+					d.Aligned = (d.SPF == "pass" || d.DKIM == "pass") && d.DMARC == "pass"
+					domains = append(domains, d)
 				}
-				d.SPF = majority(spfOK)
-				d.DKIM = majority(dkimOK)
-				d.DMARC = majority(dmarcOK)
-				d.Aligned = (d.SPF == "pass" || d.DKIM == "pass") && d.DMARC == "pass"
-				domains = append(domains, d)
 			}
 		}
+		return nil
+	})
+	if total == 0 {
+		total = 1
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -520,15 +555,18 @@ func GetSenderIntelligence(c *gin.Context) {
 	}
 
 	var iocHits int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND enabled=true AND type IN ('domain','email') AND indicator ILIKE $2`,
-		tid, "%"+domain+"%").Scan(&iocHits)
-
 	var maliciousURLs, totalURLs int
-	database.DB.QueryRow(`SELECT COUNT(*) FILTER (WHERE verdict='malicious'), COUNT(*) FROM email_urls WHERE tenant_id=$1 AND domain=$2`, tid, domain).Scan(&maliciousURLs, &totalURLs)
-
 	var volume int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND sender ILIKE $2 AND created_at > NOW()-INTERVAL '7 days'`,
-		tid, "%@"+domain).Scan(&volume)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND enabled=true AND type IN ('domain','email') AND indicator ILIKE $2`,
+			tid, "%"+domain+"%").Scan(&iocHits)
+
+		tx.QueryRow(`SELECT COUNT(*) FILTER (WHERE verdict='malicious'), COUNT(*) FROM email_urls WHERE tenant_id=$1 AND domain=$2`, tid, domain).Scan(&maliciousURLs, &totalURLs)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND sender ILIKE $2 AND created_at > NOW()-INTERVAL '7 days'`,
+			tid, "%@"+domain).Scan(&volume)
+		return nil
+	})
 
 	rep, score := "unknown", 50
 	switch {
@@ -565,54 +603,57 @@ func GetEmailThreatIntel(c *gin.Context) {
 	createEmailSecurityTables()
 	tid := tenantIDFromContext(c)
 	var phishing, malware, bec int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='phishing'`, tid).Scan(&phishing)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='malware'`, tid).Scan(&malware)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='bec'`, tid).Scan(&bec)
-
 	maliciousDomains := []map[string]interface{}{}
-	dRows, err := database.DB.Query(`
-		SELECT domain, SUM(click_count) AS hits, MIN(created_at) AS first_seen,
-		       bool_or(has_login_form) AS login_form, bool_or(is_typosquatting) AS typo
-		FROM email_urls WHERE tenant_id=$1 AND verdict='malicious' AND domain != ''
-		GROUP BY domain ORDER BY hits DESC LIMIT 10`, tid)
-	if err == nil {
-		defer dRows.Close()
-		for dRows.Next() {
-			var domain, firstSeen string
-			var hits int
-			var loginForm, typo bool
-			if dRows.Scan(&domain, &hits, &firstSeen, &loginForm, &typo) == nil {
-				category := "phishing"
-				switch {
-				case typo:
-					category = "brand_impersonation"
-				case loginForm:
-					category = "credential_harvesting"
-				}
-				maliciousDomains = append(maliciousDomains, map[string]interface{}{
-					"domain": domain, "category": category, "hits": hits, "first_seen": firstSeen[:10],
-				})
-			}
-		}
-	}
-
 	threatActors := []map[string]interface{}{}
-	aRows, err := database.DB.Query(`
-		SELECT threat_actor, COUNT(*) AS campaigns, COALESCE(SUM(email_count),0) AS volume
-		FROM email_campaigns WHERE tenant_id=$1 AND threat_actor != ''
-		GROUP BY threat_actor ORDER BY volume DESC LIMIT 10`, tid)
-	if err == nil {
-		defer aRows.Close()
-		for aRows.Next() {
-			var actor string
-			var campaigns, volume int
-			if aRows.Scan(&actor, &campaigns, &volume) == nil {
-				threatActors = append(threatActors, map[string]interface{}{
-					"actor": actor, "campaigns": campaigns, "email_volume": volume,
-				})
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='phishing'`, tid).Scan(&phishing)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='malware'`, tid).Scan(&malware)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='bec'`, tid).Scan(&bec)
+
+		dRows, err := tx.Query(`
+			SELECT domain, SUM(click_count) AS hits, MIN(created_at) AS first_seen,
+			       bool_or(has_login_form) AS login_form, bool_or(is_typosquatting) AS typo
+			FROM email_urls WHERE tenant_id=$1 AND verdict='malicious' AND domain != ''
+			GROUP BY domain ORDER BY hits DESC LIMIT 10`, tid)
+		if err == nil {
+			defer dRows.Close()
+			for dRows.Next() {
+				var domain, firstSeen string
+				var hits int
+				var loginForm, typo bool
+				if dRows.Scan(&domain, &hits, &firstSeen, &loginForm, &typo) == nil {
+					category := "phishing"
+					switch {
+					case typo:
+						category = "brand_impersonation"
+					case loginForm:
+						category = "credential_harvesting"
+					}
+					maliciousDomains = append(maliciousDomains, map[string]interface{}{
+						"domain": domain, "category": category, "hits": hits, "first_seen": firstSeen[:10],
+					})
+				}
 			}
 		}
-	}
+
+		aRows, err := tx.Query(`
+			SELECT threat_actor, COUNT(*) AS campaigns, COALESCE(SUM(email_count),0) AS volume
+			FROM email_campaigns WHERE tenant_id=$1 AND threat_actor != ''
+			GROUP BY threat_actor ORDER BY volume DESC LIMIT 10`, tid)
+		if err == nil {
+			defer aRows.Close()
+			for aRows.Next() {
+				var actor string
+				var campaigns, volume int
+				if aRows.Scan(&actor, &campaigns, &volume) == nil {
+					threatActors = append(threatActors, map[string]interface{}{
+						"actor": actor, "campaigns": campaigns, "email_volume": volume,
+					})
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"malicious_domains": maliciousDomains,
@@ -630,17 +671,6 @@ func GetEmailCampaigns(c *gin.Context) {
 	createEmailSecurityTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 30)
-	rows, err := database.DB.Query(`
-		SELECT id, name, campaign_type, threat_actor, email_count, victim_count,
-			first_seen, last_seen, status, common_subject, common_sender,
-			common_domain, malware_family, created_at
-		FROM email_campaigns WHERE tenant_id=$1 ORDER BY last_seen DESC LIMIT $2
-	`, tid, limit)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Camp struct {
 		ID            int    `json:"id"`
 		Name          string `json:"name"`
@@ -658,13 +688,30 @@ func GetEmailCampaigns(c *gin.Context) {
 		CreatedAt     string `json:"created_at"`
 	}
 	camps := []Camp{}
-	for rows.Next() {
-		var ca Camp
-		if rows.Scan(&ca.ID, &ca.Name, &ca.CampaignType, &ca.ThreatActor, &ca.EmailCount,
-			&ca.VictimCount, &ca.FirstSeen, &ca.LastSeen, &ca.Status, &ca.CommonSubject,
-			&ca.CommonSender, &ca.CommonDomain, &ca.MalwareFamily, &ca.CreatedAt) == nil {
-			camps = append(camps, ca)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, name, campaign_type, threat_actor, email_count, victim_count,
+				first_seen, last_seen, status, common_subject, common_sender,
+				common_domain, malware_family, created_at
+			FROM email_campaigns WHERE tenant_id=$1 ORDER BY last_seen DESC LIMIT $2
+		`, tid, limit)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var ca Camp
+			if rows.Scan(&ca.ID, &ca.Name, &ca.CampaignType, &ca.ThreatActor, &ca.EmailCount,
+				&ca.VictimCount, &ca.FirstSeen, &ca.LastSeen, &ca.Status, &ca.CommonSubject,
+				&ca.CommonSender, &ca.CommonDomain, &ca.MalwareFamily, &ca.CreatedAt) == nil {
+				camps = append(camps, ca)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if camps == nil {
 		camps = []Camp{}
@@ -677,17 +724,6 @@ func GetEmailTimeline(c *gin.Context) {
 	createEmailSecurityTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, err := database.DB.Query(`
-		SELECT id, message_id, sender, recipient, subject, threat_type,
-			threat_score, status, created_at
-		FROM email_messages WHERE tenant_id=$1 AND threat_type != '' AND threat_type != 'clean'
-		ORDER BY created_at DESC LIMIT $2
-	`, tid, limit)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Event struct {
 		ID          int    `json:"id"`
 		MessageID   string `json:"message_id"`
@@ -700,12 +736,29 @@ func GetEmailTimeline(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	events := []Event{}
-	for rows.Next() {
-		var e Event
-		if rows.Scan(&e.ID, &e.MessageID, &e.Sender, &e.Recipient, &e.Subject,
-			&e.ThreatType, &e.ThreatScore, &e.Status, &e.CreatedAt) == nil {
-			events = append(events, e)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, message_id, sender, recipient, subject, threat_type,
+				threat_score, status, created_at
+			FROM email_messages WHERE tenant_id=$1 AND threat_type != '' AND threat_type != 'clean'
+			ORDER BY created_at DESC LIMIT $2
+		`, tid, limit)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var e Event
+			if rows.Scan(&e.ID, &e.MessageID, &e.Sender, &e.Recipient, &e.Subject,
+				&e.ThreatType, &e.ThreatScore, &e.Status, &e.CreatedAt) == nil {
+				events = append(events, e)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if events == nil {
 		events = []Event{}
@@ -717,16 +770,6 @@ func GetEmailTimeline(c *gin.Context) {
 func GetEmailUserRisk(c *gin.Context) {
 	createEmailSecurityTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`
-		SELECT id, email, display_name, department, click_count, phishing_failures,
-			is_repeated_victim, training_status, risk_score, last_click_at, created_at
-		FROM email_user_risk WHERE tenant_id=$1 ORDER BY risk_score DESC LIMIT 50
-	`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type User struct {
 		ID               int     `json:"id"`
 		Email            string  `json:"email"`
@@ -741,13 +784,29 @@ func GetEmailUserRisk(c *gin.Context) {
 		CreatedAt        string  `json:"created_at"`
 	}
 	users := []User{}
-	for rows.Next() {
-		var u User
-		if rows.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Department, &u.ClickCount,
-			&u.PhishingFailures, &u.IsRepeatedVictim, &u.TrainingStatus,
-			&u.RiskScore, &u.LastClickAt, &u.CreatedAt) == nil {
-			users = append(users, u)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, email, display_name, department, click_count, phishing_failures,
+				is_repeated_victim, training_status, risk_score, last_click_at, created_at
+			FROM email_user_risk WHERE tenant_id=$1 ORDER BY risk_score DESC LIMIT 50
+		`, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var u User
+			if rows.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Department, &u.ClickCount,
+				&u.PhishingFailures, &u.IsRepeatedVictim, &u.TrainingStatus,
+				&u.RiskScore, &u.LastClickAt, &u.CreatedAt) == nil {
+				users = append(users, u)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if users == nil {
 		users = []User{}
@@ -772,41 +831,44 @@ func GetEmailAnalytics(c *gin.Context) {
 		Count int    `json:"count"`
 	}
 	topSenders := []SenderStat{}
-	sRows, _ := database.DB.Query(`SELECT sender, COUNT(*) as cnt FROM email_messages WHERE tenant_id=$1 GROUP BY sender ORDER BY cnt DESC LIMIT 10`, tid)
-	if sRows != nil {
-		defer sRows.Close()
-		for sRows.Next() {
-			var s SenderStat
-			if sRows.Scan(&s.Sender, &s.Count) == nil {
-				topSenders = append(topSenders, s)
+	topURLs := []URLStat{}
+	var phishingTrend, becTrend []TrendPoint
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		sRows, _ := tx.Query(`SELECT sender, COUNT(*) as cnt FROM email_messages WHERE tenant_id=$1 GROUP BY sender ORDER BY cnt DESC LIMIT 10`, tid)
+		if sRows != nil {
+			defer sRows.Close()
+			for sRows.Next() {
+				var s SenderStat
+				if sRows.Scan(&s.Sender, &s.Count) == nil {
+					topSenders = append(topSenders, s)
+				}
 			}
 		}
-	}
+		uRows, _ := tx.Query(`SELECT domain, COUNT(*) as cnt FROM email_urls WHERE tenant_id=$1 AND verdict='malicious' GROUP BY domain ORDER BY cnt DESC LIMIT 10`, tid)
+		if uRows != nil {
+			defer uRows.Close()
+			for uRows.Next() {
+				var u URLStat
+				if uRows.Scan(&u.Domain, &u.Count) == nil {
+					topURLs = append(topURLs, u)
+				}
+			}
+		}
+		for i := 13; i >= 0; i-- {
+			d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
+			var p, b int
+			tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND DATE(created_at)=$2 AND threat_type='phishing'`, tid, d).Scan(&p)
+			tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND DATE(created_at)=$2 AND threat_type='bec'`, tid, d).Scan(&b)
+			phishingTrend = append(phishingTrend, TrendPoint{Date: d, Count: p})
+			becTrend = append(becTrend, TrendPoint{Date: d, Count: b})
+		}
+		return nil
+	})
 	if topSenders == nil {
 		topSenders = []SenderStat{}
 	}
-	topURLs := []URLStat{}
-	uRows, _ := database.DB.Query(`SELECT domain, COUNT(*) as cnt FROM email_urls WHERE tenant_id=$1 AND verdict='malicious' GROUP BY domain ORDER BY cnt DESC LIMIT 10`, tid)
-	if uRows != nil {
-		defer uRows.Close()
-		for uRows.Next() {
-			var u URLStat
-			if uRows.Scan(&u.Domain, &u.Count) == nil {
-				topURLs = append(topURLs, u)
-			}
-		}
-	}
 	if topURLs == nil {
 		topURLs = []URLStat{}
-	}
-	var phishingTrend, becTrend []TrendPoint
-	for i := 13; i >= 0; i-- {
-		d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
-		var p, b int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND DATE(created_at)=$2 AND threat_type='phishing'`, tid, d).Scan(&p)
-		database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND DATE(created_at)=$2 AND threat_type='bec'`, tid, d).Scan(&b)
-		phishingTrend = append(phishingTrend, TrendPoint{Date: d, Count: p})
-		becTrend = append(becTrend, TrendPoint{Date: d, Count: b})
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"top_senders":      topSenders,
@@ -820,15 +882,6 @@ func GetEmailAnalytics(c *gin.Context) {
 func GetEmailPolicies(c *gin.Context) {
 	createEmailSecurityTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`
-		SELECT id, name, policy_type, action, criteria, enabled, priority, created_at
-		FROM email_policies WHERE tenant_id=$1 ORDER BY priority ASC, created_at DESC
-	`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Policy struct {
 		ID         int    `json:"id"`
 		Name       string `json:"name"`
@@ -840,11 +893,26 @@ func GetEmailPolicies(c *gin.Context) {
 		CreatedAt  string `json:"created_at"`
 	}
 	policies := []Policy{}
-	for rows.Next() {
-		var p Policy
-		if rows.Scan(&p.ID, &p.Name, &p.PolicyType, &p.Action, &p.Criteria, &p.Enabled, &p.Priority, &p.CreatedAt) == nil {
-			policies = append(policies, p)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, name, policy_type, action, criteria, enabled, priority, created_at
+			FROM email_policies WHERE tenant_id=$1 ORDER BY priority ASC, created_at DESC
+		`, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var p Policy
+			if rows.Scan(&p.ID, &p.Name, &p.PolicyType, &p.Action, &p.Criteria, &p.Enabled, &p.Priority, &p.CreatedAt) == nil {
+				policies = append(policies, p)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if policies == nil {
 		policies = []Policy{}
@@ -872,11 +940,14 @@ func PostEmailPolicy(c *gin.Context) {
 	if body.Priority == 0 {
 		body.Priority = 100
 	}
+	tid := tenantIDFromContext(c)
 	var id int
-	err := database.DB.QueryRow(`
-		INSERT INTO email_policies (name, policy_type, action, criteria, priority, tenant_id)
-		VALUES ($1,$2,$3,$4,$5,$6) RETURNING id
-	`, body.Name, body.PolicyType, body.Action, body.Criteria, body.Priority, tenantIDFromContext(c)).Scan(&id)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO email_policies (name, policy_type, action, criteria, priority, tenant_id)
+			VALUES ($1,$2,$3,$4,$5,$6) RETURNING id
+		`, body.Name, body.PolicyType, body.Action, body.Criteria, body.Priority, tid).Scan(&id)
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -906,10 +977,14 @@ func PatchEmailPolicy(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 		return
 	}
-	args = append(args, c.Param("id"), tenantIDFromContext(c))
-	_, err := database.DB.Exec(
-		fmt.Sprintf("UPDATE email_policies SET %s WHERE id=$%d AND tenant_id=$%d", strings.Join(setClauses, ","), i, i+1),
-		args...)
+	tid := tenantIDFromContext(c)
+	args = append(args, c.Param("id"), tid)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			fmt.Sprintf("UPDATE email_policies SET %s WHERE id=$%d AND tenant_id=$%d", strings.Join(setClauses, ","), i, i+1),
+			args...)
+		return err
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -920,13 +995,22 @@ func PatchEmailPolicy(c *gin.Context) {
 // DeleteEmailPolicy — DELETE /api/email/policies/:id
 func DeleteEmailPolicy(c *gin.Context) {
 	createEmailSecurityTables()
-	res, err := database.DB.Exec(`DELETE FROM email_policies WHERE id=$1 AND tenant_id=$2`,
-		c.Param("id"), tenantIDFromContext(c))
+	tid := tenantIDFromContext(c)
+	var n int64
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM email_policies WHERE id=$1 AND tenant_id=$2`,
+			c.Param("id"), tid)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n == 0 {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
 	}
@@ -937,16 +1021,6 @@ func DeleteEmailPolicy(c *gin.Context) {
 func GetUserReported(c *gin.Context) {
 	createEmailSecurityTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`
-		SELECT id, reporter_email, message_id, subject, original_sender,
-			reported_at, triage_status, analyst_notes, campaign_id, auto_verdict
-		FROM email_reported WHERE tenant_id=$1 ORDER BY reported_at DESC LIMIT 50
-	`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Report struct {
 		ID             int    `json:"id"`
 		ReporterEmail  string `json:"reporter_email"`
@@ -960,12 +1034,28 @@ func GetUserReported(c *gin.Context) {
 		AutoVerdict    string `json:"auto_verdict"`
 	}
 	reports := []Report{}
-	for rows.Next() {
-		var r Report
-		if rows.Scan(&r.ID, &r.ReporterEmail, &r.MessageID, &r.Subject, &r.OriginalSender,
-			&r.ReportedAt, &r.TriageStatus, &r.AnalystNotes, &r.CampaignID, &r.AutoVerdict) == nil {
-			reports = append(reports, r)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, reporter_email, message_id, subject, original_sender,
+				reported_at, triage_status, analyst_notes, campaign_id, auto_verdict
+			FROM email_reported WHERE tenant_id=$1 ORDER BY reported_at DESC LIMIT 50
+		`, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var r Report
+			if rows.Scan(&r.ID, &r.ReporterEmail, &r.MessageID, &r.Subject, &r.OriginalSender,
+				&r.ReportedAt, &r.TriageStatus, &r.AnalystNotes, &r.CampaignID, &r.AutoVerdict) == nil {
+				reports = append(reports, r)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if reports == nil {
 		reports = []Report{}
@@ -1000,10 +1090,14 @@ func PatchUserReported(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 		return
 	}
-	args = append(args, c.Param("id"), tenantIDFromContext(c))
-	_, err := database.DB.Exec(
-		fmt.Sprintf("UPDATE email_reported SET %s WHERE id=$%d AND tenant_id=$%d", strings.Join(setClauses, ","), i, i+1),
-		args...)
+	tid := tenantIDFromContext(c)
+	args = append(args, c.Param("id"), tid)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			fmt.Sprintf("UPDATE email_reported SET %s WHERE id=$%d AND tenant_id=$%d", strings.Join(setClauses, ","), i, i+1),
+			args...)
+		return err
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1049,13 +1143,21 @@ func PostEmailResponse(c *gin.Context) {
 		if body.Action == "delete_email" {
 			status = "deleted"
 		}
-		tag, err := database.DB.Exec(`UPDATE email_messages SET status=$1, delivery_status=$1 WHERE tenant_id=$2 AND message_id=$3`,
-			status, tid, body.MessageID)
+		var n int64
+		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			tag, err := tx.Exec(`UPDATE email_messages SET status=$1, delivery_status=$1 WHERE tenant_id=$2 AND message_id=$3`,
+				status, tid, body.MessageID)
+			if err != nil {
+				return err
+			}
+			n, err = tag.RowsAffected()
+			return err
+		})
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		if n, _ := tag.RowsAffected(); n == 0 {
+		if n == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no message found with id '" + body.MessageID + "'"})
 			return
 		}
@@ -1107,12 +1209,14 @@ func PostEmailResponse(c *gin.Context) {
 
 	case "create_incident":
 		var incidentID int
-		if err := database.DB.QueryRow(`
-			INSERT INTO incidents (tenant_id, title, description, severity, status)
-			VALUES ($1,$2,$3,'high','open') RETURNING id`,
-			tid, "Email Security Escalation: "+body.Sender,
-			fmt.Sprintf("Escalated from email security. Message: %s, Sender: %s", body.MessageID, body.Sender),
-		).Scan(&incidentID); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`
+				INSERT INTO incidents (tenant_id, title, description, severity, status)
+				VALUES ($1,$2,$3,'high','open') RETURNING id`,
+				tid, "Email Security Escalation: "+body.Sender,
+				fmt.Sprintf("Escalated from email security. Message: %s, Sender: %s", body.MessageID, body.Sender),
+			).Scan(&incidentID)
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -1197,11 +1301,14 @@ func PostEmailReport(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&body)
 	var total, phishing, malware, bec, blocked int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='phishing'`, tid).Scan(&phishing)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='malware'`, tid).Scan(&malware)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='bec'`, tid).Scan(&bec)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND status IN ('blocked','quarantined')`, tid).Scan(&blocked)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='phishing'`, tid).Scan(&phishing)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='malware'`, tid).Scan(&malware)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='bec'`, tid).Scan(&bec)
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND status IN ('blocked','quarantined')`, tid).Scan(&blocked)
+		return nil
+	})
 	var prompt string
 	switch body.ReportType {
 	case "phishing":

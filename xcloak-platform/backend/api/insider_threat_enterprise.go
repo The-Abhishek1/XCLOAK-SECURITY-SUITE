@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,14 +23,6 @@ func GetInsiderThreatAnalytics(c *gin.Context) {
 	var activeCases, highRiskCount, policyViolations, exfilEvents, usbEvents, cloudUploads int
 	var avgScore float64
 
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status NOT IN ('closed','resolved') AND (title ILIKE '%insider%' OR title ILIKE '%exfil%' OR title ILIKE '%data theft%')`, tenantID).Scan(&activeCases)
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT username) FROM insider_threat_scores WHERE tenant_id=$1 AND score_date=CURRENT_DATE AND score>=60`, tenantID).Scan(&highRiskCount)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(score),0) FROM insider_threat_scores WHERE tenant_id=$1 AND score_date=CURRENT_DATE`, tenantID).Scan(&avgScore)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '7 days' AND event_type IN ('usb_copy','mass_file_access','mass_file_deletion','exfiltration','cloud_upload','sensitive_file','source_code','priv_escalation','off_hours_login','brute_force','encryption')`, tenantID).Scan(&policyViolations)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '7 days' AND event_type IN ('usb_copy','exfiltration','cloud_upload','mass_file_access')`, tenantID).Scan(&exfilEvents)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '7 days' AND event_type='usb_copy'`, tenantID).Scan(&usbEvents)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '7 days' AND event_type='cloud_upload'`, tenantID).Scan(&cloudUploads)
-
 	type RiskUser struct {
 		Username   string `json:"username"`
 		Score      int    `json:"score"`
@@ -36,17 +30,6 @@ func GetInsiderThreatAnalytics(c *gin.Context) {
 		AlertFired bool   `json:"alert_fired"`
 	}
 	topUsers := []RiskUser{}
-	if rows, _ := database.DB.Query(`SELECT username,score,risk_level,alert_fired FROM insider_threat_scores WHERE tenant_id=$1 AND score_date=CURRENT_DATE ORDER BY score DESC LIMIT 10`, tenantID); rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var u RiskUser
-			rows.Scan(&u.Username, &u.Score, &u.RiskLevel, &u.AlertFired)
-			topUsers = append(topUsers, u)
-		}
-	}
-	if topUsers == nil {
-		topUsers = []RiskUser{}
-	}
 
 	type TrendDay struct {
 		Day      string  `json:"day"`
@@ -54,30 +37,56 @@ func GetInsiderThreatAnalytics(c *gin.Context) {
 		Count    int     `json:"count"`
 	}
 	trend := []TrendDay{}
-	if rows, _ := database.DB.Query(`SELECT TO_CHAR(score_date,'YYYY-MM-DD'),ROUND(AVG(score)::numeric,1),COUNT(*) FROM insider_threat_scores WHERE tenant_id=$1 AND score_date>CURRENT_DATE-14 GROUP BY score_date ORDER BY score_date`, tenantID); rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var t TrendDay
-			rows.Scan(&t.Day, &t.AvgScore, &t.Count)
-			trend = append(trend, t)
-		}
-	}
-	if trend == nil {
-		trend = []TrendDay{}
-	}
 
 	type ViolCat struct {
 		EventType string `json:"event_type"`
 		Count     int    `json:"count"`
 	}
 	topViolations := []ViolCat{}
-	if rows, _ := database.DB.Query(`SELECT event_type,COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '7 days' GROUP BY event_type ORDER BY COUNT(*) DESC LIMIT 8`, tenantID); rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var v ViolCat
-			rows.Scan(&v.EventType, &v.Count)
-			topViolations = append(topViolations, v)
+
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status NOT IN ('closed','resolved') AND (title ILIKE '%insider%' OR title ILIKE '%exfil%' OR title ILIKE '%data theft%')`, tenantID).Scan(&activeCases)
+		tx.QueryRow(`SELECT COUNT(DISTINCT username) FROM insider_threat_scores WHERE tenant_id=$1 AND score_date=CURRENT_DATE AND score>=60`, tenantID).Scan(&highRiskCount)
+		tx.QueryRow(`SELECT COALESCE(AVG(score),0) FROM insider_threat_scores WHERE tenant_id=$1 AND score_date=CURRENT_DATE`, tenantID).Scan(&avgScore)
+		tx.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '7 days' AND event_type IN ('usb_copy','mass_file_access','mass_file_deletion','exfiltration','cloud_upload','sensitive_file','source_code','priv_escalation','off_hours_login','brute_force','encryption')`, tenantID).Scan(&policyViolations)
+		tx.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '7 days' AND event_type IN ('usb_copy','exfiltration','cloud_upload','mass_file_access')`, tenantID).Scan(&exfilEvents)
+		tx.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '7 days' AND event_type='usb_copy'`, tenantID).Scan(&usbEvents)
+		tx.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '7 days' AND event_type='cloud_upload'`, tenantID).Scan(&cloudUploads)
+
+		if rows, _ := tx.Query(`SELECT username,score,risk_level,alert_fired FROM insider_threat_scores WHERE tenant_id=$1 AND score_date=CURRENT_DATE ORDER BY score DESC LIMIT 10`, tenantID); rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var u RiskUser
+				rows.Scan(&u.Username, &u.Score, &u.RiskLevel, &u.AlertFired)
+				topUsers = append(topUsers, u)
+			}
 		}
+
+		if rows, _ := tx.Query(`SELECT TO_CHAR(score_date,'YYYY-MM-DD'),ROUND(AVG(score)::numeric,1),COUNT(*) FROM insider_threat_scores WHERE tenant_id=$1 AND score_date>CURRENT_DATE-14 GROUP BY score_date ORDER BY score_date`, tenantID); rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var t TrendDay
+				rows.Scan(&t.Day, &t.AvgScore, &t.Count)
+				trend = append(trend, t)
+			}
+		}
+
+		if rows, _ := tx.Query(`SELECT event_type,COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '7 days' GROUP BY event_type ORDER BY COUNT(*) DESC LIMIT 8`, tenantID); rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var v ViolCat
+				rows.Scan(&v.EventType, &v.Count)
+				topViolations = append(topViolations, v)
+			}
+		}
+		return nil
+	})
+
+	if topUsers == nil {
+		topUsers = []RiskUser{}
+	}
+	if trend == nil {
+		trend = []TrendDay{}
 	}
 	if topViolations == nil {
 		topViolations = []ViolCat{}
@@ -107,7 +116,9 @@ func GetInsiderThreatUserDetail(c *gin.Context) {
 	var sd ScoreDetail
 	contribRaw := []byte{}
 	var scoreDate time.Time
-	if err := database.DB.QueryRow(`SELECT username,score,risk_level,contributors,alert_fired,score_date FROM insider_threat_scores WHERE tenant_id=$1 AND username=$2 ORDER BY score_date DESC LIMIT 1`, tenantID, username).Scan(&sd.Username, &sd.Score, &sd.RiskLevel, &contribRaw, &sd.AlertFired, &scoreDate); err != nil {
+	if err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT username,score,risk_level,contributors,alert_fired,score_date FROM insider_threat_scores WHERE tenant_id=$1 AND username=$2 ORDER BY score_date DESC LIMIT 1`, tenantID, username).Scan(&sd.Username, &sd.Score, &sd.RiskLevel, &contribRaw, &sd.AlertFired, &scoreDate)
+	}); err != nil {
 		c.JSON(404, gin.H{"error": "user not found"})
 		return
 	}
@@ -135,33 +146,36 @@ func GetInsiderThreatUserDetail(c *gin.Context) {
 		Count    int    `json:"count"`
 	}
 	catCounts := []CatCount{}
-	if rows, _ := database.DB.Query(`SELECT event_type,COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND username=$2 AND detected_at>NOW()-INTERVAL '30 days' GROUP BY event_type ORDER BY COUNT(*) DESC`, tenantID, username); rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var cc CatCount
-			rows.Scan(&cc.Category, &cc.Count)
-			catCounts = append(catCounts, cc)
+	caseTitles := []string{}
+	var alertCount int
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		if rows, _ := tx.Query(`SELECT event_type,COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND username=$2 AND detected_at>NOW()-INTERVAL '30 days' GROUP BY event_type ORDER BY COUNT(*) DESC`, tenantID, username); rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var cc CatCount
+				rows.Scan(&cc.Category, &cc.Count)
+				catCounts = append(catCounts, cc)
+			}
 		}
-	}
+
+		if rows, _ := tx.Query(`SELECT title FROM cases WHERE tenant_id=$1 AND (title ILIKE $2 OR description ILIKE $3) LIMIT 5`, tenantID, "%"+username+"%", "%"+username+"%"); rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var t string
+				rows.Scan(&t)
+				caseTitles = append(caseTitles, t)
+			}
+		}
+
+		tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND raw_log ILIKE $2 AND created_at>NOW()-INTERVAL '30 days'`, tenantID, "%"+username+"%").Scan(&alertCount)
+		return nil
+	})
 	if catCounts == nil {
 		catCounts = []CatCount{}
-	}
-
-	caseTitles := []string{}
-	if rows, _ := database.DB.Query(`SELECT title FROM cases WHERE tenant_id=$1 AND (title ILIKE $2 OR description ILIKE $3) LIMIT 5`, tenantID, "%"+username+"%", "%"+username+"%"); rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var t string
-			rows.Scan(&t)
-			caseTitles = append(caseTitles, t)
-		}
 	}
 	if caseTitles == nil {
 		caseTitles = []string{}
 	}
-
-	var alertCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND raw_log ILIKE $2 AND created_at>NOW()-INTERVAL '30 days'`, tenantID, "%"+username+"%").Scan(&alertCount)
 
 	c.JSON(http.StatusOK, gin.H{
 		"score_detail": sd, "ueba_score": uebaScore, "flags": flags,
@@ -215,19 +229,22 @@ func GetInsiderPolicyViolations(c *gin.Context) {
 		Policy      string    `json:"policy"`
 	}
 	result := []ViolRow{}
-	if rows, err := database.DB.Query(q, args...); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r ViolRow
-			rows.Scan(&r.ID, &r.Username, &r.EventType, &r.Severity, &r.Description, &r.SourceIP, &r.DetectedAt)
-			if p, ok := policyMap[r.EventType]; ok {
-				r.Policy = p
-			} else {
-				r.Policy = "Security Policy"
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		if rows, err := tx.Query(q, args...); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r ViolRow
+				rows.Scan(&r.ID, &r.Username, &r.EventType, &r.Severity, &r.Description, &r.SourceIP, &r.DetectedAt)
+				if p, ok := policyMap[r.EventType]; ok {
+					r.Policy = p
+				} else {
+					r.Policy = "Security Policy"
+				}
+				result = append(result, r)
 			}
-			result = append(result, r)
 		}
-	}
+		return nil
+	})
 	if result == nil {
 		result = []ViolRow{}
 	}
@@ -248,14 +265,19 @@ func GetInsiderPolicies(c *gin.Context) {
 		CreatedAt time.Time `json:"created_at"`
 	}
 	policies := []Policy{}
-	if rows, err := database.DB.Query(`SELECT id,name,event_type,threshold,severity,enabled,created_at FROM insider_threat_policies WHERE tenant_id=$1 ORDER BY created_at DESC`, tenantID); err == nil {
+	if err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,name,event_type,threshold,severity,enabled,created_at FROM insider_threat_policies WHERE tenant_id=$1 ORDER BY created_at DESC`, tenantID)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var p Policy
 			rows.Scan(&p.ID, &p.Name, &p.EventType, &p.Threshold, &p.Severity, &p.Enabled, &p.CreatedAt)
 			policies = append(policies, p)
 		}
-	} else {
+		return nil
+	}); err != nil {
 		// Table doesn't exist — return sensible defaults
 		now := time.Now()
 		policies = []Policy{
@@ -290,7 +312,9 @@ func CreateInsiderPolicy(c *gin.Context) {
 		body.Severity = "medium"
 	}
 	var id int
-	if err := database.DB.QueryRow(`INSERT INTO insider_threat_policies (tenant_id,name,event_type,threshold,severity,enabled,created_at) VALUES ($1,$2,$3,$4,$5,true,NOW()) RETURNING id`, tenantID, body.Name, body.EventType, body.Threshold, body.Severity).Scan(&id); err != nil {
+	if err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO insider_threat_policies (tenant_id,name,event_type,threshold,severity,enabled,created_at) VALUES ($1,$2,$3,$4,$5,true,NOW()) RETURNING id`, tenantID, body.Name, body.EventType, body.Threshold, body.Severity).Scan(&id)
+	}); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
@@ -309,14 +333,17 @@ func GetInsiderWatchlist(c *gin.Context) {
 		Score    int       `json:"score"`
 	}
 	entries := []WatchEntry{}
-	if rows, err := database.DB.Query(`SELECT w.username,w.category,w.added_at,w.added_by,COALESCE(s.score,0) FROM ueba_watchlist w LEFT JOIN insider_threat_scores s ON s.username=w.username AND s.tenant_id=w.tenant_id AND s.score_date=CURRENT_DATE WHERE w.tenant_id=$1 ORDER BY COALESCE(s.score,0) DESC`, tenantID); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e WatchEntry
-			rows.Scan(&e.Username, &e.Category, &e.AddedAt, &e.AddedBy, &e.Score)
-			entries = append(entries, e)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		if rows, err := tx.Query(`SELECT w.username,w.category,w.added_at,w.added_by,COALESCE(s.score,0) FROM ueba_watchlist w LEFT JOIN insider_threat_scores s ON s.username=w.username AND s.tenant_id=w.tenant_id AND s.score_date=CURRENT_DATE WHERE w.tenant_id=$1 ORDER BY COALESCE(s.score,0) DESC`, tenantID); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e WatchEntry
+				rows.Scan(&e.Username, &e.Category, &e.AddedAt, &e.AddedBy, &e.Score)
+				entries = append(entries, e)
+			}
 		}
-	}
+		return nil
+	})
 	if entries == nil {
 		entries = []WatchEntry{}
 	}
@@ -338,7 +365,10 @@ func AddToInsiderWatchlist(c *gin.Context) {
 	if body.Category == "" {
 		body.Category = "general"
 	}
-	if _, err := database.DB.Exec(`INSERT INTO ueba_watchlist (tenant_id,username,category,added_by,added_at) VALUES ($1,$2,$3,$4,NOW()) ON CONFLICT (tenant_id,username) DO UPDATE SET category=EXCLUDED.category,added_by=EXCLUDED.added_by`, tenantID, body.Username, body.Category, analyst); err != nil {
+	if err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO ueba_watchlist (tenant_id,username,category,added_by,added_at) VALUES ($1,$2,$3,$4,NOW()) ON CONFLICT (tenant_id,username) DO UPDATE SET category=EXCLUDED.category,added_by=EXCLUDED.added_by`, tenantID, body.Username, body.Category, analyst)
+		return err
+	}); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
@@ -348,7 +378,10 @@ func AddToInsiderWatchlist(c *gin.Context) {
 // RemoveFromInsiderWatchlist — DELETE /api/insider-threat/watchlist/:username
 func RemoveFromInsiderWatchlist(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
-	database.DB.Exec(`DELETE FROM ueba_watchlist WHERE tenant_id=$1 AND username=$2`, tenantID, c.Param("username"))
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.Exec(`DELETE FROM ueba_watchlist WHERE tenant_id=$1 AND username=$2`, tenantID, c.Param("username"))
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"message": "removed"})
 }
 
@@ -360,16 +393,18 @@ func GetInsiderThreatAIAnalysis(c *gin.Context) {
 	var score int
 	var riskLevel string
 	contribRaw := []byte{}
-	database.DB.QueryRow(`SELECT score,risk_level,contributors FROM insider_threat_scores WHERE tenant_id=$1 AND username=$2 ORDER BY score_date DESC LIMIT 1`, tenantID, username).Scan(&score, &riskLevel, &contribRaw)
+	var avgScore float64
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT score,risk_level,contributors FROM insider_threat_scores WHERE tenant_id=$1 AND username=$2 ORDER BY score_date DESC LIMIT 1`, tenantID, username).Scan(&score, &riskLevel, &contribRaw)
+		tx.QueryRow(`SELECT COALESCE(AVG(score),0) FROM insider_threat_scores WHERE tenant_id=$1 AND score_date=CURRENT_DATE`, tenantID).Scan(&avgScore)
+		return nil
+	})
 
 	events, _, _ := repositories.GetUEBAEvents(tenantID, username, 15, 0)
 	recentDesc := []string{}
 	for _, e := range events {
 		recentDesc = append(recentDesc, fmt.Sprintf("[%s/%s] %s", e.EventType, e.Severity, e.Description))
 	}
-
-	var avgScore float64
-	database.DB.QueryRow(`SELECT COALESCE(AVG(score),0) FROM insider_threat_scores WHERE tenant_id=$1 AND score_date=CURRENT_DATE`, tenantID).Scan(&avgScore)
 
 	prompt := fmt.Sprintf(`You are a senior insider threat analyst. Assess the risk for employee: %s
 
@@ -448,8 +483,11 @@ func InsiderThreatResponseAction(c *gin.Context) {
 	}
 	result := fmt.Sprintf("All active sessions revoked for %s", username)
 
-	database.DB.Exec(`INSERT INTO ueba_events (tenant_id,username,event_type,severity,description,source_ip,detected_at) VALUES ($1,$2,'analyst_action','info',$3,'',$4)`,
-		tenantID, username, fmt.Sprintf("[%s] %s: %s", analyst, body.Action, result), time.Now())
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.Exec(`INSERT INTO ueba_events (tenant_id,username,event_type,severity,description,source_ip,detected_at) VALUES ($1,$2,'analyst_action','info',$3,'',$4)`,
+			tenantID, username, fmt.Sprintf("[%s] %s: %s", analyst, body.Action, result), time.Now())
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{"result": result, "action": body.Action})
 }

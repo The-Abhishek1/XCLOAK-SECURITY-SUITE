@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 
 	"github.com/gin-gonic/gin"
@@ -20,31 +22,30 @@ type AgentGroup struct {
 // ListAgentGroups — GET /api/agent-groups
 func ListAgentGroups(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`
-		SELECT g.id, g.name, COALESCE(g.description,''),
-		       COUNT(gm.agent_id) AS agent_count,
-		       g.created_at::text
-		FROM agent_groups g
-		LEFT JOIN agent_group_members gm ON gm.group_id = g.id
-		WHERE g.tenant_id = $1
-		GROUP BY g.id, g.name, g.description, g.created_at
-		ORDER BY g.name
-	`, tenantID)
-	if err != nil {
-		c.JSON(200, []AgentGroup{})
-		return
-	}
-	defer rows.Close()
 	groups := []AgentGroup{}
-	for rows.Next() {
-		var g AgentGroup
-		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.AgentCount, &g.CreatedAt); err == nil {
-			groups = append(groups, g)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT g.id, g.name, COALESCE(g.description,''),
+			       COUNT(gm.agent_id) AS agent_count,
+			       g.created_at::text
+			FROM agent_groups g
+			LEFT JOIN agent_group_members gm ON gm.group_id = g.id
+			WHERE g.tenant_id = $1
+			GROUP BY g.id, g.name, g.description, g.created_at
+			ORDER BY g.name
+		`, tenantID)
+		if err != nil {
+			return err
 		}
-	}
-	if groups == nil {
-		groups = []AgentGroup{}
-	}
+		defer rows.Close()
+		for rows.Next() {
+			var g AgentGroup
+			if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.AgentCount, &g.CreatedAt); err == nil {
+				groups = append(groups, g)
+			}
+		}
+		return nil
+	})
 	c.JSON(200, groups)
 }
 
@@ -60,10 +61,12 @@ func CreateAgentGroup(c *gin.Context) {
 	}
 	tenantID := tenantIDFromContext(c)
 	var id int
-	err := database.DB.QueryRow(`
-		INSERT INTO agent_groups (name, description, tenant_id)
-		VALUES ($1, $2, $3) RETURNING id
-	`, body.Name, body.Description, tenantID).Scan(&id)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO agent_groups (name, description, tenant_id)
+			VALUES ($1, $2, $3) RETURNING id
+		`, body.Name, body.Description, tenantID).Scan(&id)
+	})
 	if err != nil {
 		c.JSON(500, gin.H{"error": "failed to create group"})
 		return
@@ -75,9 +78,10 @@ func CreateAgentGroup(c *gin.Context) {
 func DeleteAgentGroup(c *gin.Context) {
 	id := c.Param("id")
 	tenantID := tenantIDFromContext(c)
-	_, err := database.DB.Exec(
-		`DELETE FROM agent_groups WHERE id = $1 AND tenant_id = $2`, id, tenantID,
-	)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM agent_groups WHERE id = $1 AND tenant_id = $2`, id, tenantID)
+		return err
+	})
 	if err != nil {
 		c.JSON(500, gin.H{"error": "failed to delete group"})
 		return
@@ -101,16 +105,20 @@ func BulkAgentAction(c *gin.Context) {
 		body.Payload = map[string]any{}
 	}
 	payloadJSON, _ := json.Marshal(body.Payload)
+	tenantID := tenantIDFromContext(c)
 
 	ok := 0
-	for _, agentID := range body.AgentIDs {
-		_, err := database.DB.Exec(`
-			INSERT INTO tasks (agent_id, task_type, payload, status)
-			VALUES ($1, $2, $3, 'pending')
-		`, agentID, body.Action, string(payloadJSON))
-		if err == nil {
-			ok++
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		for _, agentID := range body.AgentIDs {
+			_, err := tx.Exec(`
+				INSERT INTO agent_tasks (agent_id, task_type, payload, status, tenant_id)
+				VALUES ($1, $2, $3, 'pending', $4)
+			`, agentID, body.Action, string(payloadJSON), tenantID)
+			if err == nil {
+				ok++
+			}
 		}
-	}
+		return nil
+	})
 	c.JSON(200, gin.H{"dispatched": ok, "total": len(body.AgentIDs)})
 }

@@ -29,6 +29,8 @@ package services
 // Runs every 5 minutes.  Alert dedup TTL: 15 minutes.
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -168,21 +170,18 @@ func StartContainerSecurityScheduler() {
 }
 
 func runContainerSecurityDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectContainerThreats(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectContainerThreats(tid)
 	}
 }
 
 func detectContainerThreats(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(el.log_message)                   AS msg,
 		       el.parsed_fields->>'src_ip'              AS src_ip,
@@ -204,7 +203,7 @@ func detectContainerThreats(tenantID int) {
 		LIMIT 2000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -252,4 +251,6 @@ func detectContainerThreats(tenantID int) {
 			break
 		}
 	}
+	return nil
+	})
 }

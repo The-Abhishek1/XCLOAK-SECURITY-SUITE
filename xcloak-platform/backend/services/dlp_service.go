@@ -26,6 +26,8 @@ package services
 //                 T1552 (Unsecured Credentials)
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"regexp"
@@ -193,7 +195,8 @@ func DetectDLPForTenant(tenantID int) {
 func detectPIIInTransit(tenantID int) {
 	// Pull recent log messages that have an external destination.
 	// Limit 5000 rows to keep the regex scan bounded.
-	rows, err := database.RDB().Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id, el.log_message,
 		       COALESCE(el.parsed_fields->>'dst_ip', '') AS dst_ip,
 		       COALESCE(el.parsed_fields->>'url', '')    AS url
@@ -206,7 +209,7 @@ func detectPIIInTransit(tenantID int) {
 		LIMIT 5000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -260,19 +263,22 @@ func detectPIIInTransit(tenantID int) {
 			fireExfilAlert(agentID, tenantID, "DLP: PII In Transit", sev, p.mitre, desc, dedupKey)
 		}
 	}
+	return nil
+	})
 }
 
 // ── 2. Sensitive file access (FIM) ────────────────────────────────────────────
 
 func detectSensitiveFileAccess(tenantID int) {
-	rows, err := database.RDB().Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT fa.agent_id, fa.file_path, fa.change_type, fa.created_at
 		FROM fim_alerts fa
 		JOIN agents a ON a.id = fa.agent_id AND a.tenant_id = $1
 		WHERE fa.created_at > NOW() - INTERVAL '15 minutes'
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -301,6 +307,8 @@ func detectSensitiveFileAccess(tenantID int) {
 		log.Printf("[DLP] sensitive file access: agent=%d pattern=%s path=%s", agentID, fp.name, filePath)
 		fireExfilAlert(agentID, tenantID, "DLP: Sensitive File Access", fp.severity, fp.mitre, desc, dedupKey)
 	}
+	return nil
+	})
 }
 
 // ── 3. Sensitive file transfer (FIM × outbound connections) ───────────────────
@@ -311,7 +319,8 @@ func detectSensitiveFileAccess(tenantID int) {
 func detectSensitiveFileTransfer(tenantID int) {
 	// Find agents that had both a sensitive FIM event and an external connection
 	// in the last 30 minutes.
-	rows, err := database.RDB().Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT DISTINCT fa.agent_id, fa.file_path, fa.change_type,
 		       COALESCE(nce.remote_address, '') AS remote_addr
 		FROM fim_alerts fa
@@ -324,7 +333,7 @@ func detectSensitiveFileTransfer(tenantID int) {
 		WHERE fa.created_at > NOW() - INTERVAL '30 minutes'
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -361,6 +370,8 @@ func detectSensitiveFileTransfer(tenantID int) {
 		log.Printf("[DLP] sensitive file transfer: agent=%d pattern=%s dst=%s", agentID, fp.name, dstIP)
 		fireExfilAlert(agentID, tenantID, "DLP: Sensitive File Transfer", "critical", fp.mitre, desc, dedupKey)
 	}
+	return nil
+	})
 }
 
 // ssnIsValid rejects well-known invalid SSN values that the basic regex admits.
@@ -425,20 +436,25 @@ func redactMatches(matches []string) string {
 // dedupDLPAlert returns true if no matching DLP alert was recorded in the last
 // hour for this (agent, type, target) triple. Uses network_anomalies for storage.
 func dedupDLPAlert(agentID, tenantID int, dlpType, target string) bool {
-	var count int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM network_anomalies
-		WHERE agent_id = $1 AND anomaly_type = $2 AND dst_ip = $3
-		  AND detected_at > NOW() - INTERVAL '1 hour'
-	`, agentID, dlpType, target).Scan(&count)
-	if count > 0 {
-		return false
-	}
-	database.DB.Exec(`
-		INSERT INTO network_anomalies
-			(agent_id, tenant_id, anomaly_type, dst_ip, dst_port, proto, deviation_score, description)
-		VALUES ($1,$2,$3,$4,0,'tcp',90,$5)
-	`, agentID, tenantID, dlpType, target,
-		"DLP finding: "+dlpType+" → "+target)
-	return true
+	inserted := false
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		var count int
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM network_anomalies
+			WHERE agent_id = $1 AND anomaly_type = $2 AND dst_ip = $3
+			  AND detected_at > NOW() - INTERVAL '1 hour'
+		`, agentID, dlpType, target).Scan(&count)
+		if count > 0 {
+			return nil
+		}
+		tx.Exec(`
+			INSERT INTO network_anomalies
+				(agent_id, tenant_id, anomaly_type, dst_ip, dst_port, proto, deviation_score, description)
+			VALUES ($1,$2,$3,$4,0,'tcp',90,$5)
+		`, agentID, tenantID, dlpType, target,
+			"DLP finding: "+dlpType+" → "+target)
+		inserted = true
+		return nil
+	})
+	return inserted
 }

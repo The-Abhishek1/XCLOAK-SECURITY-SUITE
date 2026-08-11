@@ -81,6 +81,7 @@ func IngestLogs(c *gin.Context) {
 		}
 		logs = append(logs, models.Log{
 			AgentID:     agentID,
+			TenantID:    src.TenantID,
 			LogSource:   src.Name,
 			LogMessage:  msg,
 			CollectedAt: time.Now(),

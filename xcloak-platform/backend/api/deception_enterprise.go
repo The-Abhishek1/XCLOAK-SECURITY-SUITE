@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -123,27 +125,7 @@ func GetDeceptionDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var activeDecoys, triggeredDecoys, totalTriggers, activeCampaigns, highRisk, offlineDecoys int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM deception_decoys WHERE tenant_id=$1 AND status='active'`, tid).Scan(&activeDecoys)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM deception_decoys WHERE tenant_id=$1 AND trigger_count>0`, tid).Scan(&triggeredDecoys)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM deception_triggers WHERE tenant_id=$1`, tid).Scan(&totalTriggers)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM deception_campaigns WHERE tenant_id=$1 AND status='active'`, tid).Scan(&activeCampaigns)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM deception_triggers WHERE tenant_id=$1 AND severity='critical' AND created_at > NOW()-INTERVAL '24h'`, tid).Scan(&highRisk)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM deception_decoys WHERE tenant_id=$1 AND health='offline'`, tid).Scan(&offlineDecoys)
-
 	var honeytokensTriggered, activeHoneytokens int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM deception_honeytokens WHERE tenant_id=$1 AND triggered=true`, tid).Scan(&honeytokensTriggered)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM deception_honeytokens WHERE tenant_id=$1 AND status='active'`, tid).Scan(&activeHoneytokens)
-
-	// Recent triggers
-	rows, _ := database.DB.Query(`
-		SELECT t.id, t.event_type, t.attacker_ip, t.attacker_user, t.severity, t.created_at,
-		       COALESCE(d.name,''), COALESCE(h.name,'')
-		FROM deception_triggers t
-		LEFT JOIN deception_decoys d ON d.id=t.decoy_id
-		LEFT JOIN deception_honeytokens h ON h.id=t.honeytoken_id
-		WHERE t.tenant_id=$1
-		ORDER BY t.created_at DESC LIMIT 10`, tid)
-	defer rows.Close()
 	type TR struct {
 		ID           int    `json:"id"`
 		EventType    string `json:"event_type"`
@@ -155,25 +137,53 @@ func GetDeceptionDashboard(c *gin.Context) {
 		TokenName    string `json:"token_name"`
 	}
 	recent := []TR{}
-	for rows.Next() {
-		var r TR
-		rows.Scan(&r.ID, &r.EventType, &r.AttackerIP, &r.AttackerUser, &r.Severity, &r.CreatedAt, &r.DecoyName, &r.TokenName)
-		recent = append(recent, r)
-	}
-
-	// 14-day trend
 	trend := []map[string]interface{}{}
-	trows, _ := database.DB.Query(`
-		SELECT DATE(created_at), COUNT(*) FROM deception_triggers
-		WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL '14 days'
-		GROUP BY DATE(created_at) ORDER BY 1`, tid)
-	defer trows.Close()
-	for trows.Next() {
-		var d string
-		var cnt int
-		trows.Scan(&d, &cnt)
-		trend = append(trend, map[string]interface{}{"date": d, "count": cnt})
-	}
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM deception_decoys WHERE tenant_id=$1 AND status='active'`, tid).Scan(&activeDecoys)
+		tx.QueryRow(`SELECT COUNT(*) FROM deception_decoys WHERE tenant_id=$1 AND trigger_count>0`, tid).Scan(&triggeredDecoys)
+		tx.QueryRow(`SELECT COUNT(*) FROM deception_triggers WHERE tenant_id=$1`, tid).Scan(&totalTriggers)
+		tx.QueryRow(`SELECT COUNT(*) FROM deception_campaigns WHERE tenant_id=$1 AND status='active'`, tid).Scan(&activeCampaigns)
+		tx.QueryRow(`SELECT COUNT(*) FROM deception_triggers WHERE tenant_id=$1 AND severity='critical' AND created_at > NOW()-INTERVAL '24h'`, tid).Scan(&highRisk)
+		tx.QueryRow(`SELECT COUNT(*) FROM deception_decoys WHERE tenant_id=$1 AND health='offline'`, tid).Scan(&offlineDecoys)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM deception_honeytokens WHERE tenant_id=$1 AND triggered=true`, tid).Scan(&honeytokensTriggered)
+		tx.QueryRow(`SELECT COUNT(*) FROM deception_honeytokens WHERE tenant_id=$1 AND status='active'`, tid).Scan(&activeHoneytokens)
+
+		// Recent triggers
+		rows, _ := tx.Query(`
+			SELECT t.id, t.event_type, t.attacker_ip, t.attacker_user, t.severity, t.created_at,
+			       COALESCE(d.name,''), COALESCE(h.name,'')
+			FROM deception_triggers t
+			LEFT JOIN deception_decoys d ON d.id=t.decoy_id
+			LEFT JOIN deception_honeytokens h ON h.id=t.honeytoken_id
+			WHERE t.tenant_id=$1
+			ORDER BY t.created_at DESC LIMIT 10`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r TR
+				rows.Scan(&r.ID, &r.EventType, &r.AttackerIP, &r.AttackerUser, &r.Severity, &r.CreatedAt, &r.DecoyName, &r.TokenName)
+				recent = append(recent, r)
+			}
+		}
+
+		// 14-day trend
+		trows, _ := tx.Query(`
+			SELECT DATE(created_at), COUNT(*) FROM deception_triggers
+			WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL '14 days'
+			GROUP BY DATE(created_at) ORDER BY 1`, tid)
+		if trows != nil {
+			defer trows.Close()
+			for trows.Next() {
+				var d string
+				var cnt int
+				trows.Scan(&d, &cnt)
+				trend = append(trend, map[string]interface{}{"date": d, "count": cnt})
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"active_decoys":         activeDecoys,
@@ -212,13 +222,6 @@ func GetDeceptionDecoys(c *gin.Context) {
 		n++
 	}
 
-	rows, _ := database.DB.Query(fmt.Sprintf(`
-		SELECT id,name,type,subtype,protocol,platform,ip,port,location,template,
-		       status,health,trigger_count,last_triggered,last_heartbeat,version,integrity_ok,tags,created_at
-		FROM deception_decoys %s ORDER BY trigger_count DESC LIMIT $%d`, where, n),
-		append(args, limit)...)
-	defer rows.Close()
-
 	type Decoy struct {
 		ID            int     `json:"id"`
 		Name          string  `json:"name"`
@@ -241,14 +244,26 @@ func GetDeceptionDecoys(c *gin.Context) {
 		CreatedAt     string  `json:"created_at"`
 	}
 	out := []Decoy{}
-	for rows.Next() {
-		var d Decoy
-		rows.Scan(&d.ID, &d.Name, &d.Type, &d.Subtype, &d.Protocol, &d.Platform,
-			&d.IP, &d.Port, &d.Location, &d.Template, &d.Status, &d.Health,
-			&d.TriggerCount, &d.LastTriggered, &d.LastHeartbeat, &d.Version,
-			&d.IntegrityOK, &d.Tags, &d.CreatedAt)
-		out = append(out, d)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(fmt.Sprintf(`
+			SELECT id,name,type,subtype,protocol,platform,ip,port,location,template,
+			       status,health,trigger_count,last_triggered,last_heartbeat,version,integrity_ok,tags,created_at
+			FROM deception_decoys %s ORDER BY trigger_count DESC LIMIT $%d`, where, n),
+			append(args, limit)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var d Decoy
+			rows.Scan(&d.ID, &d.Name, &d.Type, &d.Subtype, &d.Protocol, &d.Platform,
+				&d.IP, &d.Port, &d.Location, &d.Template, &d.Status, &d.Health,
+				&d.TriggerCount, &d.LastTriggered, &d.LastHeartbeat, &d.Version,
+				&d.IntegrityOK, &d.Tags, &d.CreatedAt)
+			out = append(out, d)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -270,11 +285,13 @@ func PostDeceptionDecoy(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&body)
 	var id int
-	database.DB.QueryRow(`
-		INSERT INTO deception_decoys (tenant_id,name,type,subtype,protocol,platform,ip,port,location,template,tags,notes)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-		tid, body.Name, body.Type, body.Subtype, body.Protocol, body.Platform,
-		body.IP, body.Port, body.Location, body.Template, body.Tags, body.Notes).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO deception_decoys (tenant_id,name,type,subtype,protocol,platform,ip,port,location,template,tags,notes)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+			tid, body.Name, body.Type, body.Subtype, body.Protocol, body.Platform,
+			body.IP, body.Port, body.Location, body.Template, body.Tags, body.Notes).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
@@ -301,15 +318,21 @@ func PatchDeceptionDecoy(c *gin.Context) {
 	args = append(args, time.Now())
 	n++
 	args = append(args, tid, did)
-	database.DB.Exec(fmt.Sprintf("UPDATE deception_decoys SET %s WHERE tenant_id=$%d AND id=$%d",
-		strings.Join(setClauses, ","), n, n+1), args...)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(fmt.Sprintf("UPDATE deception_decoys SET %s WHERE tenant_id=$%d AND id=$%d",
+			strings.Join(setClauses, ","), n, n+1), args...)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 func DeleteDeceptionDecoy(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	did, _ := strconv.Atoi(c.Param("id"))
-	database.DB.Exec(`DELETE FROM deception_decoys WHERE tenant_id=$1 AND id=$2`, tid, did)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM deception_decoys WHERE tenant_id=$1 AND id=$2`, tid, did)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -328,15 +351,18 @@ func PostDeceptionDeploy(c *gin.Context) {
 		body.Count = 1
 	}
 	created := 0
-	for i := 0; i < body.Count && i < len(body.Locations); i++ {
-		loc := body.Locations[i]
-		name := fmt.Sprintf("%s-%s-%d", body.Template, body.Protocol, time.Now().UnixMilli()%10000+int64(i))
-		database.DB.Exec(`
-			INSERT INTO deception_decoys (tenant_id,name,type,protocol,platform,location,template)
-			VALUES ($1,$2,'honeypot',$3,$4,$5,$6)`,
-			tid, name, body.Protocol, body.Platform, loc, body.Template)
-		created++
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		for i := 0; i < body.Count && i < len(body.Locations); i++ {
+			loc := body.Locations[i]
+			name := fmt.Sprintf("%s-%s-%d", body.Template, body.Protocol, time.Now().UnixMilli()%10000+int64(i))
+			tx.Exec(`
+				INSERT INTO deception_decoys (tenant_id,name,type,protocol,platform,location,template)
+				VALUES ($1,$2,'honeypot',$3,$4,$5,$6)`,
+				tid, name, body.Protocol, body.Platform, loc, body.Template)
+			created++
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"created": created, "ok": true})
 }
 
@@ -355,13 +381,6 @@ func GetDeceptionHoneytokens(c *gin.Context) {
 		args = append(args, htype)
 	}
 
-	rows, _ := database.DB.Query(fmt.Sprintf(`
-		SELECT id,name,type,subtype,value,location,owner,watchlist_category,
-		       triggered,trigger_count,last_triggered,status,created_at
-		FROM deception_honeytokens %s ORDER BY trigger_count DESC LIMIT $%d`,
-		where, len(args)+1), append(args, limit)...)
-	defer rows.Close()
-
 	type HT struct {
 		ID                int     `json:"id"`
 		Name              string  `json:"name"`
@@ -378,12 +397,24 @@ func GetDeceptionHoneytokens(c *gin.Context) {
 		CreatedAt         string  `json:"created_at"`
 	}
 	out := []HT{}
-	for rows.Next() {
-		var h HT
-		rows.Scan(&h.ID, &h.Name, &h.Type, &h.Subtype, &h.Value, &h.Location, &h.Owner,
-			&h.WatchlistCategory, &h.Triggered, &h.TriggerCount, &h.LastTriggered, &h.Status, &h.CreatedAt)
-		out = append(out, h)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(fmt.Sprintf(`
+			SELECT id,name,type,subtype,value,location,owner,watchlist_category,
+			       triggered,trigger_count,last_triggered,status,created_at
+			FROM deception_honeytokens %s ORDER BY trigger_count DESC LIMIT $%d`,
+			where, len(args)+1), append(args, limit)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var h HT
+			rows.Scan(&h.ID, &h.Name, &h.Type, &h.Subtype, &h.Value, &h.Location, &h.Owner,
+				&h.WatchlistCategory, &h.Triggered, &h.TriggerCount, &h.LastTriggered, &h.Status, &h.CreatedAt)
+			out = append(out, h)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -401,17 +432,22 @@ func PostDeceptionHoneytoken(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&body)
 	var id int
-	database.DB.QueryRow(`
-		INSERT INTO deception_honeytokens (tenant_id,name,type,subtype,value,location,owner,watchlist_category)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-		tid, body.Name, body.Type, body.Subtype, body.Value, body.Location, body.Owner, body.WatchlistCategory).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO deception_honeytokens (tenant_id,name,type,subtype,value,location,owner,watchlist_category)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+			tid, body.Name, body.Type, body.Subtype, body.Value, body.Location, body.Owner, body.WatchlistCategory).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
 func DeleteDeceptionHoneytoken(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	hid, _ := strconv.Atoi(c.Param("id"))
-	database.DB.Exec(`DELETE FROM deception_honeytokens WHERE tenant_id=$1 AND id=$2`, tid, hid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM deception_honeytokens WHERE tenant_id=$1 AND id=$2`, tid, hid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -438,18 +474,6 @@ func GetDeceptionTriggers(c *gin.Context) {
 		n++
 	}
 
-	rows, _ := database.DB.Query(fmt.Sprintf(`
-		SELECT t.id, t.event_type, t.attacker_ip, t.attacker_user, t.source_host,
-		       t.severity, t.responded, t.campaign_id, t.created_at,
-		       COALESCE(d.name,''), COALESCE(d.type,''),
-		       COALESCE(h.name,''), COALESCE(h.type,'')
-		FROM deception_triggers t
-		LEFT JOIN deception_decoys d ON d.id=t.decoy_id
-		LEFT JOIN deception_honeytokens h ON h.id=t.honeytoken_id
-		%s ORDER BY t.created_at DESC LIMIT $%d`, where, n),
-		append(args, limit)...)
-	defer rows.Close()
-
 	type Trig struct {
 		ID           int    `json:"id"`
 		EventType    string `json:"event_type"`
@@ -466,13 +490,30 @@ func GetDeceptionTriggers(c *gin.Context) {
 		TokenType    string `json:"token_type"`
 	}
 	out := []Trig{}
-	for rows.Next() {
-		var r Trig
-		rows.Scan(&r.ID, &r.EventType, &r.AttackerIP, &r.AttackerUser, &r.SourceHost,
-			&r.Severity, &r.Responded, &r.CampaignID, &r.CreatedAt,
-			&r.DecoyName, &r.DecoyType, &r.TokenName, &r.TokenType)
-		out = append(out, r)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(fmt.Sprintf(`
+			SELECT t.id, t.event_type, t.attacker_ip, t.attacker_user, t.source_host,
+			       t.severity, t.responded, t.campaign_id, t.created_at,
+			       COALESCE(d.name,''), COALESCE(d.type,''),
+			       COALESCE(h.name,''), COALESCE(h.type,'')
+			FROM deception_triggers t
+			LEFT JOIN deception_decoys d ON d.id=t.decoy_id
+			LEFT JOIN deception_honeytokens h ON h.id=t.honeytoken_id
+			%s ORDER BY t.created_at DESC LIMIT $%d`, where, n),
+			append(args, limit)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r Trig
+			rows.Scan(&r.ID, &r.EventType, &r.AttackerIP, &r.AttackerUser, &r.SourceHost,
+				&r.Severity, &r.Responded, &r.CampaignID, &r.CreatedAt,
+				&r.DecoyName, &r.DecoyType, &r.TokenName, &r.TokenType)
+			out = append(out, r)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -481,11 +522,6 @@ func GetDeceptionTriggers(c *gin.Context) {
 func GetDeceptionCampaigns(c *gin.Context) {
 	createDeceptionTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`
-		SELECT id,name,attacker_ip,attacker_user,decoys_hit,tokens_triggered,
-		       malware_family,status,severity,mitre_techniques,started_at,ended_at
-		FROM deception_campaigns WHERE tenant_id=$1 ORDER BY started_at DESC LIMIT 50`, tid)
-	defer rows.Close()
 
 	type Camp struct {
 		ID              int     `json:"id"`
@@ -502,12 +538,23 @@ func GetDeceptionCampaigns(c *gin.Context) {
 		EndedAt         *string `json:"ended_at"`
 	}
 	out := []Camp{}
-	for rows.Next() {
-		var r Camp
-		rows.Scan(&r.ID, &r.Name, &r.AttackerIP, &r.AttackerUser, &r.DecoysHit, &r.TokensTriggered,
-			&r.MalwareFamily, &r.Status, &r.Severity, &r.MitreTechniques, &r.StartedAt, &r.EndedAt)
-		out = append(out, r)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id,name,attacker_ip,attacker_user,decoys_hit,tokens_triggered,
+			       malware_family,status,severity,mitre_techniques,started_at,ended_at
+			FROM deception_campaigns WHERE tenant_id=$1 ORDER BY started_at DESC LIMIT 50`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r Camp
+			rows.Scan(&r.ID, &r.Name, &r.AttackerIP, &r.AttackerUser, &r.DecoysHit, &r.TokensTriggered,
+				&r.MalwareFamily, &r.Status, &r.Severity, &r.MitreTechniques, &r.StartedAt, &r.EndedAt)
+			out = append(out, r)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -526,18 +573,6 @@ func GetDeceptionTimeline(c *gin.Context) {
 		args = append(args, campaignID)
 	}
 
-	rows, _ := database.DB.Query(fmt.Sprintf(`
-		SELECT t.id, t.event_type, t.attacker_ip, t.attacker_user, t.source_host,
-		       t.severity, t.created_at,
-		       COALESCE(d.name,''), COALESCE(h.name,''), COALESCE(c.name,'')
-		FROM deception_triggers t
-		LEFT JOIN deception_decoys d ON d.id=t.decoy_id
-		LEFT JOIN deception_honeytokens h ON h.id=t.honeytoken_id
-		LEFT JOIN deception_campaigns c ON c.id=t.campaign_id
-		%s ORDER BY t.created_at ASC LIMIT $%d`, where, len(args)+1),
-		append(args, limit)...)
-	defer rows.Close()
-
 	type TL struct {
 		ID           int    `json:"id"`
 		EventType    string `json:"event_type"`
@@ -551,12 +586,29 @@ func GetDeceptionTimeline(c *gin.Context) {
 		CampaignName string `json:"campaign_name"`
 	}
 	out := []TL{}
-	for rows.Next() {
-		var r TL
-		rows.Scan(&r.ID, &r.EventType, &r.AttackerIP, &r.AttackerUser, &r.SourceHost,
-			&r.Severity, &r.CreatedAt, &r.DecoyName, &r.TokenName, &r.CampaignName)
-		out = append(out, r)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(fmt.Sprintf(`
+			SELECT t.id, t.event_type, t.attacker_ip, t.attacker_user, t.source_host,
+			       t.severity, t.created_at,
+			       COALESCE(d.name,''), COALESCE(h.name,''), COALESCE(c.name,'')
+			FROM deception_triggers t
+			LEFT JOIN deception_decoys d ON d.id=t.decoy_id
+			LEFT JOIN deception_honeytokens h ON h.id=t.honeytoken_id
+			LEFT JOIN deception_campaigns c ON c.id=t.campaign_id
+			%s ORDER BY t.created_at ASC LIMIT $%d`, where, len(args)+1),
+			append(args, limit)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r TL
+			rows.Scan(&r.ID, &r.EventType, &r.AttackerIP, &r.AttackerUser, &r.SourceHost,
+				&r.Severity, &r.CreatedAt, &r.DecoyName, &r.TokenName, &r.CampaignName)
+			out = append(out, r)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -569,67 +621,78 @@ func GetDeceptionGraph(c *gin.Context) {
 	nodes := []map[string]interface{}{}
 	edges := []map[string]interface{}{}
 
-	// Attacker nodes from unique IPs
-	ipRows, _ := database.DB.Query(`
-		SELECT DISTINCT attacker_ip, COUNT(*) as hits FROM deception_triggers
-		WHERE tenant_id=$1 AND attacker_ip!='' GROUP BY attacker_ip LIMIT 20`, tid)
-	defer ipRows.Close()
-	attackerIDs := map[string]string{}
-	for ipRows.Next() {
-		var ip string
-		var hits int
-		ipRows.Scan(&ip, &hits)
-		nodeID := "atk-" + ip
-		attackerIDs[ip] = nodeID
-		nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": ip, "type": "attacker", "hits": hits})
-	}
-
-	// Decoy nodes
-	drows, _ := database.DB.Query(`
-		SELECT id,name,type,trigger_count FROM deception_decoys
-		WHERE tenant_id=$1 AND trigger_count>0 LIMIT 30`, tid)
-	defer drows.Close()
-	for drows.Next() {
-		var id int
-		var name, dtype string
-		var tc int
-		drows.Scan(&id, &name, &dtype, &tc)
-		nodes = append(nodes, map[string]interface{}{"id": fmt.Sprintf("dec-%d", id), "label": name, "type": "decoy", "subtype": dtype, "trigger_count": tc})
-	}
-
-	// Token nodes
-	trows2, _ := database.DB.Query(`
-		SELECT id,name,type FROM deception_honeytokens
-		WHERE tenant_id=$1 AND triggered=true LIMIT 20`, tid)
-	defer trows2.Close()
-	for trows2.Next() {
-		var id int
-		var name, htype string
-		trows2.Scan(&id, &name, &htype)
-		nodes = append(nodes, map[string]interface{}{"id": fmt.Sprintf("tok-%d", id), "label": name, "type": "honeytoken", "subtype": htype})
-	}
-
-	// Edges from triggers
-	erows, _ := database.DB.Query(`
-		SELECT attacker_ip, decoy_id, honeytoken_id, event_type, severity
-		FROM deception_triggers WHERE tenant_id=$1 LIMIT 50`, tid)
-	defer erows.Close()
-	for erows.Next() {
-		var ip string
-		var decoyID, tokenID *int
-		var etype, sev string
-		erows.Scan(&ip, &decoyID, &tokenID, &etype, &sev)
-		src := attackerIDs[ip]
-		if src == "" {
-			continue
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Attacker nodes from unique IPs
+		ipRows, _ := tx.Query(`
+			SELECT DISTINCT attacker_ip, COUNT(*) as hits FROM deception_triggers
+			WHERE tenant_id=$1 AND attacker_ip!='' GROUP BY attacker_ip LIMIT 20`, tid)
+		attackerIDs := map[string]string{}
+		if ipRows != nil {
+			defer ipRows.Close()
+			for ipRows.Next() {
+				var ip string
+				var hits int
+				ipRows.Scan(&ip, &hits)
+				nodeID := "atk-" + ip
+				attackerIDs[ip] = nodeID
+				nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": ip, "type": "attacker", "hits": hits})
+			}
 		}
-		if decoyID != nil {
-			edges = append(edges, map[string]interface{}{"source": src, "target": fmt.Sprintf("dec-%d", *decoyID), "label": etype, "severity": sev})
+
+		// Decoy nodes
+		drows, _ := tx.Query(`
+			SELECT id,name,type,trigger_count FROM deception_decoys
+			WHERE tenant_id=$1 AND trigger_count>0 LIMIT 30`, tid)
+		if drows != nil {
+			defer drows.Close()
+			for drows.Next() {
+				var id int
+				var name, dtype string
+				var tc int
+				drows.Scan(&id, &name, &dtype, &tc)
+				nodes = append(nodes, map[string]interface{}{"id": fmt.Sprintf("dec-%d", id), "label": name, "type": "decoy", "subtype": dtype, "trigger_count": tc})
+			}
 		}
-		if tokenID != nil {
-			edges = append(edges, map[string]interface{}{"source": src, "target": fmt.Sprintf("tok-%d", *tokenID), "label": etype, "severity": sev})
+
+		// Token nodes
+		trows2, _ := tx.Query(`
+			SELECT id,name,type FROM deception_honeytokens
+			WHERE tenant_id=$1 AND triggered=true LIMIT 20`, tid)
+		if trows2 != nil {
+			defer trows2.Close()
+			for trows2.Next() {
+				var id int
+				var name, htype string
+				trows2.Scan(&id, &name, &htype)
+				nodes = append(nodes, map[string]interface{}{"id": fmt.Sprintf("tok-%d", id), "label": name, "type": "honeytoken", "subtype": htype})
+			}
 		}
-	}
+
+		// Edges from triggers
+		erows, _ := tx.Query(`
+			SELECT attacker_ip, decoy_id, honeytoken_id, event_type, severity
+			FROM deception_triggers WHERE tenant_id=$1 LIMIT 50`, tid)
+		if erows != nil {
+			defer erows.Close()
+			for erows.Next() {
+				var ip string
+				var decoyID, tokenID *int
+				var etype, sev string
+				erows.Scan(&ip, &decoyID, &tokenID, &etype, &sev)
+				src := attackerIDs[ip]
+				if src == "" {
+					continue
+				}
+				if decoyID != nil {
+					edges = append(edges, map[string]interface{}{"source": src, "target": fmt.Sprintf("dec-%d", *decoyID), "label": etype, "severity": sev})
+				}
+				if tokenID != nil {
+					edges = append(edges, map[string]interface{}{"source": src, "target": fmt.Sprintf("tok-%d", *tokenID), "label": etype, "severity": sev})
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{"nodes": nodes, "edges": edges})
 }
@@ -643,7 +706,9 @@ func GetDeceptionThreatIntel(c *gin.Context) {
 
 	// Gather attacker context
 	var triggerCount, decoysHit int
-	database.DB.QueryRow(`SELECT COUNT(*), COUNT(DISTINCT decoy_id) FROM deception_triggers WHERE tenant_id=$1 AND attacker_ip=$2`, tid, ip).Scan(&triggerCount, &decoysHit)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT COUNT(*), COUNT(DISTINCT decoy_id) FROM deception_triggers WHERE tenant_id=$1 AND attacker_ip=$2`, tid, ip).Scan(&triggerCount, &decoysHit)
+	})
 
 	prompt := fmt.Sprintf(`You are a threat intelligence analyst. An IP address "%s" has triggered %d deception assets and hit %d decoys in an enterprise environment.
 
@@ -683,7 +748,9 @@ func PostDeceptionAI(c *gin.Context) {
 	var ctx string
 	if body.AttackerIP != "" {
 		var tc int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM deception_triggers WHERE tenant_id=$1 AND attacker_ip=$2`, tid, body.AttackerIP).Scan(&tc)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT COUNT(*) FROM deception_triggers WHERE tenant_id=$1 AND attacker_ip=$2`, tid, body.AttackerIP).Scan(&tc)
+		})
 		ctx = fmt.Sprintf("Attacker IP: %s, Total triggers: %d", body.AttackerIP, tc)
 	}
 
@@ -723,11 +790,6 @@ func GetDeceptionHealth(c *gin.Context) {
 	createDeceptionTables()
 	tid := tenantIDFromContext(c)
 
-	rows, _ := database.DB.Query(`
-		SELECT id,name,type,status,health,trigger_count,last_triggered,last_heartbeat,version,integrity_ok,location
-		FROM deception_decoys WHERE tenant_id=$1 ORDER BY health ASC, last_heartbeat ASC NULLS FIRST`, tid)
-	defer rows.Close()
-
 	type Health struct {
 		ID            int     `json:"id"`
 		Name          string  `json:"name"`
@@ -742,12 +804,22 @@ func GetDeceptionHealth(c *gin.Context) {
 		Location      string  `json:"location"`
 	}
 	out := []Health{}
-	for rows.Next() {
-		var h Health
-		rows.Scan(&h.ID, &h.Name, &h.Type, &h.Status, &h.Health, &h.TriggerCount,
-			&h.LastTriggered, &h.LastHeartbeat, &h.Version, &h.IntegrityOK, &h.Location)
-		out = append(out, h)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id,name,type,status,health,trigger_count,last_triggered,last_heartbeat,version,integrity_ok,location
+			FROM deception_decoys WHERE tenant_id=$1 ORDER BY health ASC, last_heartbeat ASC NULLS FIRST`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var h Health
+			rows.Scan(&h.ID, &h.Name, &h.Type, &h.Status, &h.Health, &h.TriggerCount,
+				&h.LastTriggered, &h.LastHeartbeat, &h.Version, &h.IntegrityOK, &h.Location)
+			out = append(out, h)
+		}
+		return nil
+	})
 
 	var online, offline, degraded int
 	for _, h := range out {
@@ -805,8 +877,10 @@ func PostDeceptionResponse(c *gin.Context) {
 			return
 		}
 		var agentID int
-		if err := database.DB.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
-			tid, body.SourceHost).Scan(&agentID); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
+				tid, body.SourceHost).Scan(&agentID)
+		}); err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no monitored agent found for source host '" + body.SourceHost + "' — may be an external attacker"})
 			return
 		}
@@ -823,8 +897,11 @@ func PostDeceptionResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "attacker_ip required"})
 			return
 		}
-		if _, err := database.DB.Exec(`INSERT INTO firewall_rules (tenant_id,name,direction,action,source_ip,enabled)
-			VALUES ($1,$2,'in','drop',$3,true)`, tid, "deception-block-"+body.AttackerIP, body.AttackerIP); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT INTO firewall_rules (tenant_id,name,direction,action,source_ip,enabled)
+				VALUES ($1,$2,'in','drop',$3,true)`, tid, "deception-block-"+body.AttackerIP, body.AttackerIP)
+			return err
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to block ip: " + err.Error()})
 			return
 		}
@@ -835,21 +912,32 @@ func PostDeceptionResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "username required"})
 			return
 		}
-		tag, err := database.DB.Exec(`UPDATE users SET is_active=false WHERE tenant_id=$1 AND username=$2`, tid, body.Username)
+		var rowsAffected int64
+		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			tag, err := tx.Exec(`UPDATE users SET is_active=false WHERE tenant_id=$1 AND username=$2`, tid, body.Username)
+			if err != nil {
+				return err
+			}
+			rowsAffected, _ = tag.RowsAffected()
+			return nil
+		})
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to disable user: " + err.Error()})
 			return
 		}
-		if n, _ := tag.RowsAffected(); n == 0 {
+		if rowsAffected == 0 {
 			c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": fmt.Sprintf("no real account named '%s' — likely a fake credential the attacker used", body.Username)})
 			return
 		}
 		result = fmt.Sprintf("account '%s' disabled", body.Username)
 
 	case "create_alert":
-		if _, err := database.DB.Exec(`INSERT INTO alerts (tenant_id,rule_name,severity,status,log_message,mitre_technique)
-			VALUES ($1,'Deception Asset Triggered','high','open',$2,'T1078')`,
-			tid, fmt.Sprintf("Attacker %s triggered deception asset", body.AttackerIP)); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT INTO alerts (tenant_id,rule_name,severity,status,log_message,mitre_technique)
+				VALUES ($1,'Deception Asset Triggered','high','open',$2,'T1078')`,
+				tid, fmt.Sprintf("Attacker %s triggered deception asset", body.AttackerIP))
+			return err
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create alert: " + err.Error()})
 			return
 		}
@@ -861,8 +949,11 @@ func PostDeceptionResponse(c *gin.Context) {
 	}
 
 	if body.TriggerID > 0 {
-		database.DB.Exec(`UPDATE deception_triggers SET responded=true, response_actions=$1 WHERE tenant_id=$2 AND id=$3`,
-			body.Action, tid, body.TriggerID)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE deception_triggers SET responded=true, response_actions=$1 WHERE tenant_id=$2 AND id=$3`,
+				body.Action, tid, body.TriggerID)
+			return err
+		})
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": result})
 }
@@ -873,60 +964,74 @@ func GetDeceptionAnalytics(c *gin.Context) {
 	createDeceptionTables()
 	tid := tenantIDFromContext(c)
 
-	// Most triggered decoys
 	topDecoys := []map[string]interface{}{}
-	dr, _ := database.DB.Query(`SELECT name,type,trigger_count FROM deception_decoys WHERE tenant_id=$1 ORDER BY trigger_count DESC LIMIT 10`, tid)
-	defer dr.Close()
-	for dr.Next() {
-		var name, dtype string
-		var tc int
-		dr.Scan(&name, &dtype, &tc)
-		topDecoys = append(topDecoys, map[string]interface{}{"name": name, "type": dtype, "trigger_count": tc})
-	}
-
-	// Most targeted credentials
 	topTokens := []map[string]interface{}{}
-	tr, _ := database.DB.Query(`SELECT name,type,trigger_count FROM deception_honeytokens WHERE tenant_id=$1 ORDER BY trigger_count DESC LIMIT 10`, tid)
-	defer tr.Close()
-	for tr.Next() {
-		var name, htype string
-		var tc int
-		tr.Scan(&name, &htype, &tc)
-		topTokens = append(topTokens, map[string]interface{}{"name": name, "type": htype, "trigger_count": tc})
-	}
-
-	// Top attack sources
 	topSources := []map[string]interface{}{}
-	sr, _ := database.DB.Query(`SELECT attacker_ip, COUNT(*) as hits FROM deception_triggers WHERE tenant_id=$1 AND attacker_ip!='' GROUP BY attacker_ip ORDER BY hits DESC LIMIT 10`, tid)
-	defer sr.Close()
-	for sr.Next() {
-		var ip string
-		var hits int
-		sr.Scan(&ip, &hits)
-		topSources = append(topSources, map[string]interface{}{"ip": ip, "hits": hits})
-	}
-
-	// Event type breakdown
 	byType := []map[string]interface{}{}
-	etr, _ := database.DB.Query(`SELECT event_type, COUNT(*) FROM deception_triggers WHERE tenant_id=$1 GROUP BY event_type ORDER BY COUNT(*) DESC`, tid)
-	defer etr.Close()
-	for etr.Next() {
-		var etype string
-		var cnt int
-		etr.Scan(&etype, &cnt)
-		byType = append(byType, map[string]interface{}{"event_type": etype, "count": cnt})
-	}
-
-	// Daily trend (30 days)
 	daily := []map[string]interface{}{}
-	dailyr, _ := database.DB.Query(`SELECT DATE(created_at), COUNT(*) FROM deception_triggers WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '30 days' GROUP BY DATE(created_at) ORDER BY 1`, tid)
-	defer dailyr.Close()
-	for dailyr.Next() {
-		var d string
-		var cnt int
-		dailyr.Scan(&d, &cnt)
-		daily = append(daily, map[string]interface{}{"date": d, "count": cnt})
-	}
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Most triggered decoys
+		dr, _ := tx.Query(`SELECT name,type,trigger_count FROM deception_decoys WHERE tenant_id=$1 ORDER BY trigger_count DESC LIMIT 10`, tid)
+		if dr != nil {
+			defer dr.Close()
+			for dr.Next() {
+				var name, dtype string
+				var tc int
+				dr.Scan(&name, &dtype, &tc)
+				topDecoys = append(topDecoys, map[string]interface{}{"name": name, "type": dtype, "trigger_count": tc})
+			}
+		}
+
+		// Most targeted credentials
+		tr, _ := tx.Query(`SELECT name,type,trigger_count FROM deception_honeytokens WHERE tenant_id=$1 ORDER BY trigger_count DESC LIMIT 10`, tid)
+		if tr != nil {
+			defer tr.Close()
+			for tr.Next() {
+				var name, htype string
+				var tc int
+				tr.Scan(&name, &htype, &tc)
+				topTokens = append(topTokens, map[string]interface{}{"name": name, "type": htype, "trigger_count": tc})
+			}
+		}
+
+		// Top attack sources
+		sr, _ := tx.Query(`SELECT attacker_ip, COUNT(*) as hits FROM deception_triggers WHERE tenant_id=$1 AND attacker_ip!='' GROUP BY attacker_ip ORDER BY hits DESC LIMIT 10`, tid)
+		if sr != nil {
+			defer sr.Close()
+			for sr.Next() {
+				var ip string
+				var hits int
+				sr.Scan(&ip, &hits)
+				topSources = append(topSources, map[string]interface{}{"ip": ip, "hits": hits})
+			}
+		}
+
+		// Event type breakdown
+		etr, _ := tx.Query(`SELECT event_type, COUNT(*) FROM deception_triggers WHERE tenant_id=$1 GROUP BY event_type ORDER BY COUNT(*) DESC`, tid)
+		if etr != nil {
+			defer etr.Close()
+			for etr.Next() {
+				var etype string
+				var cnt int
+				etr.Scan(&etype, &cnt)
+				byType = append(byType, map[string]interface{}{"event_type": etype, "count": cnt})
+			}
+		}
+
+		// Daily trend (30 days)
+		dailyr, _ := tx.Query(`SELECT DATE(created_at), COUNT(*) FROM deception_triggers WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '30 days' GROUP BY DATE(created_at) ORDER BY 1`, tid)
+		if dailyr != nil {
+			defer dailyr.Close()
+			for dailyr.Next() {
+				var d string
+				var cnt int
+				dailyr.Scan(&d, &cnt)
+				daily = append(daily, map[string]interface{}{"date": d, "count": cnt})
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"top_decoys":    topDecoys,
@@ -942,8 +1047,6 @@ func GetDeceptionAnalytics(c *gin.Context) {
 func GetDeceptionWatchlists(c *gin.Context) {
 	createDeceptionTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id,category,item,item_type,priority,notes,created_at FROM deception_watchlists WHERE tenant_id=$1 ORDER BY category,priority`, tid)
-	defer rows.Close()
 
 	type WL struct {
 		ID        int    `json:"id"`
@@ -955,11 +1058,19 @@ func GetDeceptionWatchlists(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 	}
 	out := []WL{}
-	for rows.Next() {
-		var w WL
-		rows.Scan(&w.ID, &w.Category, &w.Item, &w.ItemType, &w.Priority, &w.Notes, &w.CreatedAt)
-		out = append(out, w)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,category,item,item_type,priority,notes,created_at FROM deception_watchlists WHERE tenant_id=$1 ORDER BY category,priority`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var w WL
+			rows.Scan(&w.ID, &w.Category, &w.Item, &w.ItemType, &w.Priority, &w.Notes, &w.CreatedAt)
+			out = append(out, w)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -978,15 +1089,20 @@ func PostDeceptionWatchlist(c *gin.Context) {
 		body.Priority = "high"
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO deception_watchlists (tenant_id,category,item,item_type,priority,notes) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-		tid, body.Category, body.Item, body.ItemType, body.Priority, body.Notes).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO deception_watchlists (tenant_id,category,item,item_type,priority,notes) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
+			tid, body.Category, body.Item, body.ItemType, body.Priority, body.Notes).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
 func DeleteDeceptionWatchlist(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	wid, _ := strconv.Atoi(c.Param("id"))
-	database.DB.Exec(`DELETE FROM deception_watchlists WHERE tenant_id=$1 AND id=$2`, tid, wid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM deception_watchlists WHERE tenant_id=$1 AND id=$2`, tid, wid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -995,8 +1111,6 @@ func DeleteDeceptionWatchlist(c *gin.Context) {
 func GetDeceptionPolicies(c *gin.Context) {
 	createDeceptionTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id,name,decoy_types,locations,lifetime_days,rotation_days,alert_threshold,auto_cleanup,enabled,created_at FROM deception_policies WHERE tenant_id=$1 ORDER BY name`, tid)
-	defer rows.Close()
 
 	type Pol struct {
 		ID             int    `json:"id"`
@@ -1011,11 +1125,19 @@ func GetDeceptionPolicies(c *gin.Context) {
 		CreatedAt      string `json:"created_at"`
 	}
 	out := []Pol{}
-	for rows.Next() {
-		var p Pol
-		rows.Scan(&p.ID, &p.Name, &p.DecoyTypes, &p.Locations, &p.LifetimeDays, &p.RotationDays, &p.AlertThreshold, &p.AutoCleanup, &p.Enabled, &p.CreatedAt)
-		out = append(out, p)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,name,decoy_types,locations,lifetime_days,rotation_days,alert_threshold,auto_cleanup,enabled,created_at FROM deception_policies WHERE tenant_id=$1 ORDER BY name`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p Pol
+			rows.Scan(&p.ID, &p.Name, &p.DecoyTypes, &p.Locations, &p.LifetimeDays, &p.RotationDays, &p.AlertThreshold, &p.AutoCleanup, &p.Enabled, &p.CreatedAt)
+			out = append(out, p)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -1042,15 +1164,20 @@ func PostDeceptionPolicy(c *gin.Context) {
 		body.AlertThreshold = 1
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO deception_policies (tenant_id,name,decoy_types,locations,lifetime_days,rotation_days,alert_threshold,auto_cleanup) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-		tid, body.Name, body.DecoyTypes, body.Locations, body.LifetimeDays, body.RotationDays, body.AlertThreshold, body.AutoCleanup).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO deception_policies (tenant_id,name,decoy_types,locations,lifetime_days,rotation_days,alert_threshold,auto_cleanup) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+			tid, body.Name, body.DecoyTypes, body.Locations, body.LifetimeDays, body.RotationDays, body.AlertThreshold, body.AutoCleanup).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
 func DeleteDeceptionPolicy(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	pid, _ := strconv.Atoi(c.Param("id"))
-	database.DB.Exec(`DELETE FROM deception_policies WHERE tenant_id=$1 AND id=$2`, tid, pid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM deception_policies WHERE tenant_id=$1 AND id=$2`, tid, pid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -1067,9 +1194,12 @@ func PostDeceptionReport(c *gin.Context) {
 	c.ShouldBindJSON(&body)
 
 	var totalTriggers, campaigns, decoysDeployed int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM deception_triggers WHERE tenant_id=$1`, tid).Scan(&totalTriggers)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM deception_campaigns WHERE tenant_id=$1`, tid).Scan(&campaigns)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM deception_decoys WHERE tenant_id=$1`, tid).Scan(&decoysDeployed)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM deception_triggers WHERE tenant_id=$1`, tid).Scan(&totalTriggers)
+		tx.QueryRow(`SELECT COUNT(*) FROM deception_campaigns WHERE tenant_id=$1`, tid).Scan(&campaigns)
+		tx.QueryRow(`SELECT COUNT(*) FROM deception_decoys WHERE tenant_id=$1`, tid).Scan(&decoysDeployed)
+		return nil
+	})
 
 	prompt := fmt.Sprintf(`Generate a %s deception report for an enterprise security team.
 Context: %d total trigger events, %d attack campaigns detected, %d decoys deployed.

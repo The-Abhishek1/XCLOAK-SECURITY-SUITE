@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -57,6 +59,17 @@ func createCasesTables() {
 	database.DB.Exec(`ALTER TABLE case_evidence ADD COLUMN IF NOT EXISTS custody_chain TEXT DEFAULT '[]'`)
 }
 
+// logCaseTimeline records a case_timeline entry for cross-cutting case
+// actions (e.g. alert link/unlink) that live outside this file's own
+// handlers.
+func logCaseTimeline(caseID, tenantID int, actor, eventType, event string) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.Exec(`INSERT INTO case_timeline (case_id, tenant_id, event, actor, event_type) VALUES ($1,$2,$3,$4,$5)`,
+			caseID, tenantID, event, actor, eventType)
+		return nil
+	})
+}
+
 // caseSLAStatus derives the same "ok/warning/breach" concept the old fake
 // schema stored directly, from the real sla_breached/sla_breach_at columns.
 func caseSLAStatus(slaBreached bool, slaBreachAt *time.Time) string {
@@ -88,20 +101,6 @@ func GetCasesDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var open, inProgress, waiting, escalated, closed int
 	var slaBreach, slaWarning int
-	// "investigating" and "resolved" are real statuses this schema allows
-	// (see repositories.GetCaseMetrics's own open/closed split) that the
-	// dashboard's 5-bucket UI doesn't have a dedicated card for — folded
-	// into the closest existing bucket so every case is counted somewhere.
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status='open'`, tid).Scan(&open)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status IN ('in_progress','investigating')`, tid).Scan(&inProgress)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status='waiting_approval'`, tid).Scan(&waiting)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status='escalated'`, tid).Scan(&escalated)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status IN ('closed','resolved')`, tid).Scan(&closed)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND sla_breached=true`, tid).Scan(&slaBreach)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND sla_breached=false AND sla_breach_at IS NOT NULL AND sla_breach_at < NOW()+INTERVAL '2 hours'`, tid).Scan(&slaWarning)
-
-	_, _, mttrHours, _, _ := repositories.GetCaseMetrics(tid)
-
 	type analystRow struct {
 		Analyst    string `json:"analyst"`
 		Open       int    `json:"open"`
@@ -109,22 +108,39 @@ func GetCasesDashboard(c *gin.Context) {
 		Closed     int    `json:"closed"`
 	}
 	workload := []analystRow{}
-	wRows, _ := database.DB.Query(`
-		SELECT assigned_to_name,
-			COUNT(*) FILTER (WHERE status='open'),
-			COUNT(*) FILTER (WHERE status='in_progress'),
-			COUNT(*) FILTER (WHERE status='closed')
-		FROM cases WHERE tenant_id=$1 AND assigned_to_name != ''
-		GROUP BY assigned_to_name ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if wRows != nil {
-		defer wRows.Close()
-		for wRows.Next() {
-			var r analystRow
-			if wRows.Scan(&r.Analyst, &r.Open, &r.InProgress, &r.Closed) == nil {
-				workload = append(workload, r)
+	// "investigating" and "resolved" are real statuses this schema allows
+	// (see repositories.GetCaseMetrics's own open/closed split) that the
+	// dashboard's 5-bucket UI doesn't have a dedicated card for — folded
+	// into the closest existing bucket so every case is counted somewhere.
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status='open'`, tid).Scan(&open)
+		tx.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status IN ('in_progress','investigating')`, tid).Scan(&inProgress)
+		tx.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status='waiting_approval'`, tid).Scan(&waiting)
+		tx.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status='escalated'`, tid).Scan(&escalated)
+		tx.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status IN ('closed','resolved')`, tid).Scan(&closed)
+		tx.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND sla_breached=true`, tid).Scan(&slaBreach)
+		tx.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND sla_breached=false AND sla_breach_at IS NOT NULL AND sla_breach_at < NOW()+INTERVAL '2 hours'`, tid).Scan(&slaWarning)
+
+		wRows, _ := tx.Query(`
+			SELECT assigned_to_name,
+				COUNT(*) FILTER (WHERE status='open'),
+				COUNT(*) FILTER (WHERE status='in_progress'),
+				COUNT(*) FILTER (WHERE status='closed')
+			FROM cases WHERE tenant_id=$1 AND assigned_to_name != ''
+			GROUP BY assigned_to_name ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if wRows != nil {
+			defer wRows.Close()
+			for wRows.Next() {
+				var r analystRow
+				if wRows.Scan(&r.Analyst, &r.Open, &r.InProgress, &r.Closed) == nil {
+					workload = append(workload, r)
+				}
 			}
 		}
-	}
+		return nil
+	})
+
+	_, _, mttrHours, _, _ := repositories.GetCaseMetrics(tid)
 
 	c.JSON(http.StatusOK, gin.H{
 		"open":             open,
@@ -148,63 +164,70 @@ func GetCasesAnalytics(c *gin.Context) {
 		Count int    `json:"count"`
 	}
 	trend := []TrendPoint{}
-	for i := 13; i >= 0; i-- {
-		d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
-		var cnt int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt)
-		trend = append(trend, TrendPoint{Date: d, Count: cnt})
-	}
 
 	type sevRow struct {
 		Severity string `json:"severity"`
 		Count    int    `json:"count"`
 	}
 	bySeverity := []sevRow{}
-	sRows, _ := database.DB.Query(`SELECT severity, COUNT(*) FROM cases WHERE tenant_id=$1 GROUP BY severity ORDER BY COUNT(*) DESC`, tid)
-	if sRows != nil {
-		defer sRows.Close()
-		for sRows.Next() {
-			var r sevRow
-			if sRows.Scan(&r.Severity, &r.Count) == nil {
-				bySeverity = append(bySeverity, r)
-			}
-		}
-	}
 
 	type analystCountRow struct {
 		Analyst string `json:"analyst"`
 		Count   int    `json:"count"`
 	}
 	byAnalyst := []analystCountRow{}
-	aRows, _ := database.DB.Query(`SELECT assigned_to_name, COUNT(*) FROM cases WHERE tenant_id=$1 AND assigned_to_name != '' GROUP BY assigned_to_name ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if aRows != nil {
-		defer aRows.Close()
-		for aRows.Next() {
-			var r analystCountRow
-			if aRows.Scan(&r.Analyst, &r.Count) == nil {
-				byAnalyst = append(byAnalyst, r)
-			}
-		}
-	}
 
 	type resolutionRow struct {
 		Severity string  `json:"severity"`
 		Hours    float64 `json:"hours"`
 	}
 	avgResolution := []resolutionRow{}
-	rRows, _ := database.DB.Query(`
-		SELECT severity, COALESCE(AVG(EXTRACT(EPOCH FROM (closed_at-created_at))/3600),0)
-		FROM cases WHERE tenant_id=$1 AND closed_at IS NOT NULL
-		GROUP BY severity`, tid)
-	if rRows != nil {
-		defer rRows.Close()
-		for rRows.Next() {
-			var r resolutionRow
-			if rRows.Scan(&r.Severity, &r.Hours) == nil {
-				avgResolution = append(avgResolution, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		for i := 13; i >= 0; i-- {
+			d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
+			var cnt int
+			tx.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt)
+			trend = append(trend, TrendPoint{Date: d, Count: cnt})
+		}
+
+		sRows, _ := tx.Query(`SELECT severity, COUNT(*) FROM cases WHERE tenant_id=$1 GROUP BY severity ORDER BY COUNT(*) DESC`, tid)
+		if sRows != nil {
+			defer sRows.Close()
+			for sRows.Next() {
+				var r sevRow
+				if sRows.Scan(&r.Severity, &r.Count) == nil {
+					bySeverity = append(bySeverity, r)
+				}
 			}
 		}
-	}
+
+		aRows, _ := tx.Query(`SELECT assigned_to_name, COUNT(*) FROM cases WHERE tenant_id=$1 AND assigned_to_name != '' GROUP BY assigned_to_name ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if aRows != nil {
+			defer aRows.Close()
+			for aRows.Next() {
+				var r analystCountRow
+				if aRows.Scan(&r.Analyst, &r.Count) == nil {
+					byAnalyst = append(byAnalyst, r)
+				}
+			}
+		}
+
+		rRows, _ := tx.Query(`
+			SELECT severity, COALESCE(AVG(EXTRACT(EPOCH FROM (closed_at-created_at))/3600),0)
+			FROM cases WHERE tenant_id=$1 AND closed_at IS NOT NULL
+			GROUP BY severity`, tid)
+		if rRows != nil {
+			defer rRows.Close()
+			for rRows.Next() {
+				var r resolutionRow
+				if rRows.Scan(&r.Severity, &r.Hours) == nil {
+					avgResolution = append(avgResolution, r)
+				}
+			}
+		}
+		return nil
+	})
 
 	_, _, _, slaRate, _ := repositories.GetCaseMetrics(tid)
 
@@ -274,26 +297,32 @@ func GetCasesEnt(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
+	cases := []caseJSON{}
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var cs caseJSON
+			var owner string
+			var slaBreachAt *time.Time
+			var slaBreached bool
+			if rows.Scan(&cs.ID, &cs.Title, &cs.Description, &cs.Severity, &cs.Status, &owner, &slaBreachAt, &slaBreached, &cs.Tags, &cs.Template, &cs.CreatedAt, &cs.UpdatedAt) == nil {
+				cs.CaseID = fmt.Sprintf("CASE-%04d", cs.ID)
+				cs.Priority = cs.Severity
+				cs.Owner = owner
+				cs.DueDate = slaBreachAt
+				cs.SLAStatus = caseSLAStatus(slaBreached, slaBreachAt)
+				cases = append(cases, cs)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
-	}
-	defer rows.Close()
-	cases := []caseJSON{}
-	for rows.Next() {
-		var cs caseJSON
-		var owner string
-		var slaBreachAt *time.Time
-		var slaBreached bool
-		if rows.Scan(&cs.ID, &cs.Title, &cs.Description, &cs.Severity, &cs.Status, &owner, &slaBreachAt, &slaBreached, &cs.Tags, &cs.Template, &cs.CreatedAt, &cs.UpdatedAt) == nil {
-			cs.CaseID = fmt.Sprintf("CASE-%04d", cs.ID)
-			cs.Priority = cs.Severity
-			cs.Owner = owner
-			cs.DueDate = slaBreachAt
-			cs.SLAStatus = caseSLAStatus(slaBreached, slaBreachAt)
-			cases = append(cases, cs)
-		}
 	}
 	c.JSON(http.StatusOK, cases)
 }
@@ -320,18 +349,24 @@ func PostCase(c *gin.Context) {
 	slaHours := repositories.SLAHoursForSeverity(body.Severity)
 	slaBreachAt := repositories.SLABreachTime(body.Severity)
 	var id int
-	if err := database.DB.QueryRow(`
-		INSERT INTO cases (tenant_id, title, description, severity, status, assigned_to_name, sla_hours, sla_breach_at, tags, template)
-		VALUES ($1,$2,$3,$4,'open',$5,$6,$7,$8,$9) RETURNING id`,
-		tid, body.Title, body.Description, body.Severity, body.Owner, slaHours, slaBreachAt, body.Tags, body.Template,
-	).Scan(&id); err != nil {
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`
+			INSERT INTO cases (tenant_id, title, description, severity, status, assigned_to_name, sla_hours, sla_breach_at, tags, template)
+			VALUES ($1,$2,$3,$4,'open',$5,$6,$7,$8,$9) RETURNING id`,
+			tid, body.Title, body.Description, body.Severity, body.Owner, slaHours, slaBreachAt, body.Tags, body.Template,
+		).Scan(&id); err != nil {
+			return err
+		}
+		if tasks, ok := caseTemplateTasks[body.Template]; ok {
+			for _, title := range tasks {
+				tx.Exec(`INSERT INTO case_tasks (case_id, tenant_id, title, status, priority) VALUES ($1,$2,$3,'pending','medium')`, id, tid, title)
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
-	}
-	if tasks, ok := caseTemplateTasks[body.Template]; ok {
-		for _, title := range tasks {
-			database.DB.Exec(`INSERT INTO case_tasks (case_id, tenant_id, title, status, priority) VALUES ($1,$2,$3,'pending','medium')`, id, tid, title)
-		}
 	}
 	c.JSON(http.StatusOK, gin.H{"id": id, "case_id": fmt.Sprintf("CASE-%04d", id), "ok": true})
 }
@@ -345,10 +380,12 @@ func GetCaseByIDEnt(c *gin.Context) {
 	var owner string
 	var slaBreachAt *time.Time
 	var slaBreached bool
-	err := database.DB.QueryRow(`
-		SELECT id, title, description, severity, status, assigned_to_name, sla_breach_at, sla_breached, tags, template, created_at, updated_at
-		FROM cases WHERE id=$1 AND tenant_id=$2`, cid, tid,
-	).Scan(&cs.ID, &cs.Title, &cs.Description, &cs.Severity, &cs.Status, &owner, &slaBreachAt, &slaBreached, &cs.Tags, &cs.Template, &cs.CreatedAt, &cs.UpdatedAt)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT id, title, description, severity, status, assigned_to_name, sla_breach_at, sla_breached, tags, template, created_at, updated_at
+			FROM cases WHERE id=$1 AND tenant_id=$2`, cid, tid,
+		).Scan(&cs.ID, &cs.Title, &cs.Description, &cs.Severity, &cs.Status, &owner, &slaBreachAt, &slaBreached, &cs.Tags, &cs.Template, &cs.CreatedAt, &cs.UpdatedAt)
+	})
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
@@ -394,7 +431,11 @@ func PatchCase(c *gin.Context) {
 	vals = append(vals, time.Now())
 	i++
 	vals = append(vals, cid, tid)
-	if _, err := database.DB.Exec(fmt.Sprintf(`UPDATE cases SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(fields, ","), i, i+1), vals...); err != nil {
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(fmt.Sprintf(`UPDATE cases SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(fields, ","), i, i+1), vals...)
+		return err
+	})
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -409,10 +450,13 @@ func DeleteCaseEnt(c *gin.Context) {
 	// case_alerts/case_comments/case_evidence cascade via real FKs; the
 	// lazily-created case_tasks/case_notes/case_timeline have none, so
 	// clean those up explicitly to avoid orphaned rows.
-	database.DB.Exec(`DELETE FROM case_tasks WHERE case_id=$1 AND tenant_id=$2`, cid, tid)
-	database.DB.Exec(`DELETE FROM case_notes WHERE case_id=$1 AND tenant_id=$2`, cid, tid)
-	database.DB.Exec(`DELETE FROM case_timeline WHERE case_id=$1 AND tenant_id=$2`, cid, tid)
-	database.DB.Exec(`DELETE FROM cases WHERE id=$1 AND tenant_id=$2`, cid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(`DELETE FROM case_tasks WHERE case_id=$1 AND tenant_id=$2`, cid, tid)
+		tx.Exec(`DELETE FROM case_notes WHERE case_id=$1 AND tenant_id=$2`, cid, tid)
+		tx.Exec(`DELETE FROM case_timeline WHERE case_id=$1 AND tenant_id=$2`, cid, tid)
+		tx.Exec(`DELETE FROM cases WHERE id=$1 AND tenant_id=$2`, cid, tid)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -421,8 +465,6 @@ func GetCaseTasks(c *gin.Context) {
 	createCasesTables()
 	tid := tenantIDFromContext(c)
 	cid, _ := strconv.Atoi(c.Param("id"))
-	rows, _ := database.DB.Query(`SELECT id,title,status,priority,assignee,due_date,checklist,notes,created_at
-		FROM case_tasks WHERE case_id=$1 AND tenant_id=$2 ORDER BY created_at`, cid, tid)
 	type Task struct {
 		ID        int     `json:"id"`
 		Title     string  `json:"title"`
@@ -435,15 +477,20 @@ func GetCaseTasks(c *gin.Context) {
 		CreatedAt string  `json:"created_at"`
 	}
 	tasks := []Task{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var t Task
-			if rows.Scan(&t.ID, &t.Title, &t.Status, &t.Priority, &t.Assignee, &t.DueDate, &t.Checklist, &t.Notes, &t.CreatedAt) == nil {
-				tasks = append(tasks, t)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id,title,status,priority,assignee,due_date,checklist,notes,created_at
+			FROM case_tasks WHERE case_id=$1 AND tenant_id=$2 ORDER BY created_at`, cid, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var t Task
+				if rows.Scan(&t.ID, &t.Title, &t.Status, &t.Priority, &t.Assignee, &t.DueDate, &t.Checklist, &t.Notes, &t.CreatedAt) == nil {
+					tasks = append(tasks, t)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if tasks == nil {
 		tasks = []Task{}
 	}
@@ -469,8 +516,11 @@ func PostCaseTask(c *gin.Context) {
 		body.Priority = "medium"
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO case_tasks(case_id,tenant_id,title,status,priority,assignee,checklist) VALUES($1,$2,$3,'pending',$4,$5,$6) RETURNING id`,
-		cid, tid, body.Title, body.Priority, body.Assignee, body.Checklist).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`INSERT INTO case_tasks(case_id,tenant_id,title,status,priority,assignee,checklist) VALUES($1,$2,$3,'pending',$4,$5,$6) RETURNING id`,
+			cid, tid, body.Title, body.Priority, body.Assignee, body.Checklist).Scan(&id)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
@@ -486,8 +536,11 @@ func PatchCaseTask(c *gin.Context) {
 		Checklist string `json:"checklist"`
 	}
 	c.ShouldBindJSON(&body)
-	database.DB.Exec(`UPDATE case_tasks SET status=COALESCE(NULLIF($1,''),status), assignee=COALESCE(NULLIF($2,''),assignee), notes=COALESCE(NULLIF($3,''),notes), checklist=COALESCE(NULLIF($4,''),checklist) WHERE id=$5 AND tenant_id=$6`,
-		body.Status, body.Assignee, body.Notes, body.Checklist, taskID, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(`UPDATE case_tasks SET status=COALESCE(NULLIF($1,''),status), assignee=COALESCE(NULLIF($2,''),assignee), notes=COALESCE(NULLIF($3,''),notes), checklist=COALESCE(NULLIF($4,''),checklist) WHERE id=$5 AND tenant_id=$6`,
+			body.Status, body.Assignee, body.Notes, body.Checklist, taskID, tid)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -496,15 +549,6 @@ func GetCaseEvidence(c *gin.Context) {
 	createCasesTables()
 	tid := tenantIDFromContext(c)
 	cid, _ := strconv.Atoi(c.Param("id"))
-	rows, err := database.DB.Query(`
-		SELECT ce.id, ce.title, ce.evidence_type, ce.file_hash, ce.collector, ce.current_owner, ce.verified, ce.custody_chain, ce.description, ce.created_at
-		FROM case_evidence ce JOIN cases cs ON cs.id = ce.case_id
-		WHERE ce.case_id=$1 AND cs.tenant_id=$2 ORDER BY ce.created_at DESC`, cid, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Evidence struct {
 		ID           int    `json:"id"`
 		EvidenceID   string `json:"evidence_id"`
@@ -519,12 +563,27 @@ func GetCaseEvidence(c *gin.Context) {
 		CreatedAt    string `json:"created_at"`
 	}
 	items := []Evidence{}
-	for rows.Next() {
-		var e Evidence
-		if rows.Scan(&e.ID, &e.Title, &e.EvidenceType, &e.FileHash, &e.Collector, &e.CurrentOwner, &e.Verified, &e.CustodyChain, &e.Notes, &e.CreatedAt) == nil {
-			e.EvidenceID = fmt.Sprintf("EVD-%04d", e.ID)
-			items = append(items, e)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT ce.id, ce.title, ce.evidence_type, ce.file_hash, ce.collector, ce.current_owner, ce.verified, ce.custody_chain, ce.description, ce.created_at
+			FROM case_evidence ce JOIN cases cs ON cs.id = ce.case_id
+			WHERE ce.case_id=$1 AND cs.tenant_id=$2 ORDER BY ce.created_at DESC`, cid, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var e Evidence
+			if rows.Scan(&e.ID, &e.Title, &e.EvidenceType, &e.FileHash, &e.Collector, &e.CurrentOwner, &e.Verified, &e.CustodyChain, &e.Notes, &e.CreatedAt) == nil {
+				e.EvidenceID = fmt.Sprintf("EVD-%04d", e.ID)
+				items = append(items, e)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, items)
 }
@@ -535,7 +594,10 @@ func PostCaseEvidence(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	cid, _ := strconv.Atoi(c.Param("id"))
 	var owns bool
-	database.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM cases WHERE id=$1 AND tenant_id=$2)`, cid, tid).Scan(&owns)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM cases WHERE id=$1 AND tenant_id=$2)`, cid, tid).Scan(&owns)
+		return nil
+	})
 	if !owns {
 		c.JSON(http.StatusNotFound, gin.H{"error": "case not found"})
 		return
@@ -566,11 +628,14 @@ func PostCaseEvidence(c *gin.Context) {
 		{"action": "collected", "from": "", "to": addedBy, "timestamp": time.Now().Format(time.RFC3339)},
 	})
 	var id int
-	if err := database.DB.QueryRow(`
-		INSERT INTO case_evidence (case_id, evidence_type, title, description, added_by, added_by_name, file_hash, collector, current_owner, verified, custody_chain)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,false,$9) RETURNING id`,
-		cid, body.EvidenceType, body.Title, body.Notes, uidArg, addedBy, body.FileHash, body.Collector, string(custody),
-	).Scan(&id); err != nil {
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO case_evidence (case_id, evidence_type, title, description, added_by, added_by_name, file_hash, collector, current_owner, verified, custody_chain)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,false,$9) RETURNING id`,
+			cid, body.EvidenceType, body.Title, body.Notes, uidArg, addedBy, body.FileHash, body.Collector, string(custody),
+		).Scan(&id)
+	})
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -582,7 +647,6 @@ func GetCaseNotes(c *gin.Context) {
 	createCasesTables()
 	tid := tenantIDFromContext(c)
 	cid, _ := strconv.Atoi(c.Param("id"))
-	rows, _ := database.DB.Query(`SELECT id,content,author,note_type,created_at FROM case_notes WHERE case_id=$1 AND tenant_id=$2 ORDER BY created_at DESC`, cid, tid)
 	type Note struct {
 		ID        int    `json:"id"`
 		Content   string `json:"content"`
@@ -591,15 +655,19 @@ func GetCaseNotes(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 	}
 	notes := []Note{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var n Note
-			if rows.Scan(&n.ID, &n.Content, &n.Author, &n.NoteType, &n.CreatedAt) == nil {
-				notes = append(notes, n)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id,content,author,note_type,created_at FROM case_notes WHERE case_id=$1 AND tenant_id=$2 ORDER BY created_at DESC`, cid, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var n Note
+				if rows.Scan(&n.ID, &n.Content, &n.Author, &n.NoteType, &n.CreatedAt) == nil {
+					notes = append(notes, n)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if notes == nil {
 		notes = []Note{}
 	}
@@ -624,8 +692,11 @@ func PostCaseNote(c *gin.Context) {
 		body.NoteType = "markdown"
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO case_notes(case_id,tenant_id,content,author,note_type) VALUES($1,$2,$3,$4,$5) RETURNING id`,
-		cid, tid, body.Content, body.Author, body.NoteType).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`INSERT INTO case_notes(case_id,tenant_id,content,author,note_type) VALUES($1,$2,$3,$4,$5) RETURNING id`,
+			cid, tid, body.Content, body.Author, body.NoteType).Scan(&id)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
@@ -634,7 +705,6 @@ func GetCaseTimeline(c *gin.Context) {
 	createCasesTables()
 	tid := tenantIDFromContext(c)
 	cid, _ := strconv.Atoi(c.Param("id"))
-	rows, _ := database.DB.Query(`SELECT id,event,actor,event_type,created_at FROM case_timeline WHERE case_id=$1 AND tenant_id=$2 ORDER BY created_at`, cid, tid)
 	type TLEvent struct {
 		ID        int    `json:"id"`
 		Event     string `json:"event"`
@@ -643,15 +713,19 @@ func GetCaseTimeline(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 	}
 	events := []TLEvent{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e TLEvent
-			if rows.Scan(&e.ID, &e.Event, &e.Actor, &e.EventType, &e.CreatedAt) == nil {
-				events = append(events, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id,event,actor,event_type,created_at FROM case_timeline WHERE case_id=$1 AND tenant_id=$2 ORDER BY created_at`, cid, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e TLEvent
+				if rows.Scan(&e.ID, &e.Event, &e.Actor, &e.EventType, &e.CreatedAt) == nil {
+					events = append(events, e)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if events == nil {
 		events = []TLEvent{}
 	}
@@ -663,15 +737,6 @@ func GetCaseComments(c *gin.Context) {
 	createCasesTables()
 	tid := tenantIDFromContext(c)
 	cid, _ := strconv.Atoi(c.Param("id"))
-	rows, err := database.DB.Query(`
-		SELECT cc.id, cc.body, cc.username, cc.is_system, cc.created_at
-		FROM case_comments cc JOIN cases cs ON cs.id = cc.case_id
-		WHERE cc.case_id=$1 AND cs.tenant_id=$2 ORDER BY cc.created_at`, cid, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Comment struct {
 		ID        int    `json:"id"`
 		Content   string `json:"content"`
@@ -680,11 +745,26 @@ func GetCaseComments(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 	}
 	comments := []Comment{}
-	for rows.Next() {
-		var cm Comment
-		if rows.Scan(&cm.ID, &cm.Content, &cm.Author, &cm.IsSystem, &cm.CreatedAt) == nil {
-			comments = append(comments, cm)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT cc.id, cc.body, cc.username, cc.is_system, cc.created_at
+			FROM case_comments cc JOIN cases cs ON cs.id = cc.case_id
+			WHERE cc.case_id=$1 AND cs.tenant_id=$2 ORDER BY cc.created_at`, cid, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var cm Comment
+			if rows.Scan(&cm.ID, &cm.Content, &cm.Author, &cm.IsSystem, &cm.CreatedAt) == nil {
+				comments = append(comments, cm)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, comments)
 }
@@ -695,7 +775,10 @@ func PostCaseComment(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	cid, _ := strconv.Atoi(c.Param("id"))
 	var owns bool
-	database.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM cases WHERE id=$1 AND tenant_id=$2)`, cid, tid).Scan(&owns)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM cases WHERE id=$1 AND tenant_id=$2)`, cid, tid).Scan(&owns)
+		return nil
+	})
 	if !owns {
 		c.JSON(http.StatusNotFound, gin.H{"error": "case not found"})
 		return
@@ -717,8 +800,11 @@ func PostCaseComment(c *gin.Context) {
 		uidArg = &uid
 	}
 	var id int
-	if err := database.DB.QueryRow(`INSERT INTO case_comments (case_id, user_id, username, body, is_system) VALUES ($1,$2,$3,$4,false) RETURNING id`,
-		cid, uidArg, username, body.Content).Scan(&id); err != nil {
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO case_comments (case_id, user_id, username, body, is_system) VALUES ($1,$2,$3,$4,false) RETURNING id`,
+			cid, uidArg, username, body.Content).Scan(&id)
+	})
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

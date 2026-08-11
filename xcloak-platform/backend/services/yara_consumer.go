@@ -66,20 +66,30 @@ func processYARAEvent(raw []byte) {
 	ruleName, _ := payload["rule_name"].(string)
 	filePath, _ := payload["file_path"].(string)
 
+	queueYARAQuarantine(agentID, ruleName, filePath)
+}
+
+// queueYARAQuarantine dispatches a pending-approval quarantine task for a
+// YARA match. Called from the Kafka consumer above when Kafka is enabled,
+// and directly (synchronously, in a goroutine) from yara_service.go when
+// it's not — Kafka is disabled by default in every shipped deployment mode
+// (quickstart/demo/HA-default), and this response action must not silently
+// depend on an optional message bus.
+func queueYARAQuarantine(agentID int, ruleName, filePath string) {
 	if filePath == "" {
 		return
 	}
 
-	slog.Info("kafka: YARA match — queuing quarantine task",
+	slog.Info("YARA match — queuing quarantine task",
 		"agent_id", agentID, "rule", ruleName, "file", filePath)
 
-	taskPayload, _ := json.Marshal(map[string]any{"file_path": filePath})
+	taskPayload, _ := json.Marshal(map[string]any{"path": filePath})
 	if err := repositories.CreateTaskPendingApproval(models.AgentTask{
 		AgentID:  agentID,
 		TaskType: "quarantine_file",
 		Payload:  taskPayload,
 	}); err != nil {
-		slog.Error("kafka: YARA consumer failed to create quarantine task",
+		slog.Error("YARA: failed to create quarantine task",
 			"agent_id", agentID, "file", filePath, "err", err)
 	}
 }

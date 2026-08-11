@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -69,59 +71,64 @@ func GetClusterOverview(c *gin.Context) {
 	hours := parseHours(c, 24)
 
 	var total, active, newCount, highRisk, closed, incidents, campaigns int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1 AND status='open'`, tid).Scan(&active)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1 AND first_seen > NOW()-($2::int)*INTERVAL'1 hour'`, tid, hours).Scan(&newCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1 AND alert_count>=5 AND status='open'`, tid).Scan(&highRisk)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1 AND status NOT IN ('open')`, tid).Scan(&closed)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1 AND auto_incident_id IS NOT NULL`, tid).Scan(&incidents)
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT COALESCE(NULLIF(mitre_technique,''),'unknown')) FROM alert_clusters WHERE tenant_id=$1 AND status='open'`, tid).Scan(&campaigns)
-
 	var avgSizeRaw float64
-	database.DB.QueryRow(`SELECT COALESCE(AVG(alert_count),0) FROM alert_clusters WHERE tenant_id=$1`, tid).Scan(&avgSizeRaw)
-
 	var confHigh int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1 AND alert_count>=3`, tid).Scan(&confHigh)
-	confidence := 0
-	if total > 0 {
-		confidence = confHigh * 100 / total
-	}
-
-	// 7-day daily trend
-	trendRows, _ := database.DB.Query(`
-		SELECT TO_CHAR(DATE_TRUNC('day', first_seen),'YYYY-MM-DD'), COUNT(*)
-		FROM alert_clusters
-		WHERE tenant_id=$1 AND first_seen > NOW()-INTERVAL'7 days'
-		GROUP BY 1 ORDER BY 1`, tid)
 	type dayBucket struct {
 		Day   string `json:"day"`
 		Count int    `json:"count"`
 	}
 	trend := []dayBucket{}
-	if trendRows != nil {
-		for trendRows.Next() {
-			var b dayBucket
-			trendRows.Scan(&b.Day, &b.Count)
-			trend = append(trend, b)
+	statusBreakdown := map[string]int{}
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1 AND status='open'`, tid).Scan(&active)
+		tx.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1 AND first_seen > NOW()-($2::int)*INTERVAL'1 hour'`, tid, hours).Scan(&newCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1 AND alert_count>=5 AND status='open'`, tid).Scan(&highRisk)
+		tx.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1 AND status NOT IN ('open')`, tid).Scan(&closed)
+		tx.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1 AND auto_incident_id IS NOT NULL`, tid).Scan(&incidents)
+		tx.QueryRow(`SELECT COUNT(DISTINCT COALESCE(NULLIF(mitre_technique,''),'unknown')) FROM alert_clusters WHERE tenant_id=$1 AND status='open'`, tid).Scan(&campaigns)
+
+		tx.QueryRow(`SELECT COALESCE(AVG(alert_count),0) FROM alert_clusters WHERE tenant_id=$1`, tid).Scan(&avgSizeRaw)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE tenant_id=$1 AND alert_count>=3`, tid).Scan(&confHigh)
+
+		// 7-day daily trend
+		trendRows, _ := tx.Query(`
+			SELECT TO_CHAR(DATE_TRUNC('day', first_seen),'YYYY-MM-DD'), COUNT(*)
+			FROM alert_clusters
+			WHERE tenant_id=$1 AND first_seen > NOW()-INTERVAL'7 days'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if trendRows != nil {
+			defer trendRows.Close()
+			for trendRows.Next() {
+				var b dayBucket
+				trendRows.Scan(&b.Day, &b.Count)
+				trend = append(trend, b)
+			}
 		}
-		trendRows.Close()
+
+		// Status breakdown
+		statusRows, _ := tx.Query(`
+			SELECT status, COUNT(*) FROM alert_clusters WHERE tenant_id=$1 GROUP BY status`, tid)
+		if statusRows != nil {
+			defer statusRows.Close()
+			for statusRows.Next() {
+				var s string
+				var n int
+				statusRows.Scan(&s, &n)
+				statusBreakdown[s] = n
+			}
+		}
+		return nil
+	})
+
+	confidence := 0
+	if total > 0 {
+		confidence = confHigh * 100 / total
 	}
 	if trend == nil {
 		trend = []dayBucket{}
-	}
-
-	// Status breakdown
-	statusRows, _ := database.DB.Query(`
-		SELECT status, COUNT(*) FROM alert_clusters WHERE tenant_id=$1 GROUP BY status`, tid)
-	statusBreakdown := map[string]int{}
-	if statusRows != nil {
-		for statusRows.Next() {
-			var s string
-			var n int
-			statusRows.Scan(&s, &n)
-			statusBreakdown[s] = n
-		}
-		statusRows.Close()
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -199,23 +206,28 @@ func GetClusterList(c *gin.Context) {
 		ORDER BY ac.last_seen DESC
 		LIMIT $%d`, where, len(args))
 
-	rows, err := database.DB.Query(q, args...)
+	out := []clusterListRow{}
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r clusterListRow
+			rows.Scan(&r.ID, &r.ClusterKey, &r.MitreTechnique, &r.RuleName,
+				&r.AlertCount, &r.FirstSeen, &r.LastSeen, &r.IncidentID,
+				&r.Status, &r.Severity, &r.HostCount)
+			r.RiskScore = clusterRiskScore(r.Severity, r.AlertCount, r.HostCount)
+			r.Confidence = clusterConfidence(r.AlertCount)
+			r.Campaign = campaignFromTechnique(r.MitreTechnique)
+			out = append(out, r)
+		}
+		return nil
+	})
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
-	}
-	defer rows.Close()
-
-	out := []clusterListRow{}
-	for rows.Next() {
-		var r clusterListRow
-		rows.Scan(&r.ID, &r.ClusterKey, &r.MitreTechnique, &r.RuleName,
-			&r.AlertCount, &r.FirstSeen, &r.LastSeen, &r.IncidentID,
-			&r.Status, &r.Severity, &r.HostCount)
-		r.RiskScore = clusterRiskScore(r.Severity, r.AlertCount, r.HostCount)
-		r.Confidence = clusterConfidence(r.AlertCount)
-		r.Campaign = campaignFromTechnique(r.MitreTechnique)
-		out = append(out, r)
 	}
 	if out == nil {
 		out = []clusterListRow{}
@@ -231,53 +243,6 @@ func GetClusterDetail(c *gin.Context) {
 
 	// Core cluster row
 	var r clusterListRow
-	err := database.DB.QueryRow(`
-		SELECT ac.id, ac.cluster_key, COALESCE(ac.mitre_technique,''), ac.rule_name,
-		       ac.alert_count, ac.first_seen, ac.last_seen,
-		       COALESCE(ac.auto_incident_id,0), ac.status,
-		       COALESCE((
-		           SELECT a.severity FROM alerts a
-		           JOIN alert_cluster_members acm2 ON acm2.alert_id=a.id
-		           WHERE acm2.cluster_id=ac.id
-		           ORDER BY CASE a.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END
-		           LIMIT 1
-		       ),'medium'),
-		       COALESCE((
-		           SELECT COUNT(DISTINCT a.agent_id)::int
-		           FROM alerts a
-		           JOIN alert_cluster_members acm3 ON acm3.alert_id=a.id
-		           WHERE acm3.cluster_id=ac.id AND a.agent_id IS NOT NULL
-		       ),0)
-		FROM alert_clusters ac
-		WHERE ac.id=$1 AND ac.tenant_id=$2`, id, tid).
-		Scan(&r.ID, &r.ClusterKey, &r.MitreTechnique, &r.RuleName,
-			&r.AlertCount, &r.FirstSeen, &r.LastSeen, &r.IncidentID,
-			&r.Status, &r.Severity, &r.HostCount)
-	if err != nil {
-		c.JSON(404, gin.H{"error": "cluster not found"})
-		return
-	}
-	r.RiskScore = clusterRiskScore(r.Severity, r.AlertCount, r.HostCount)
-	r.Confidence = clusterConfidence(r.AlertCount)
-	r.Campaign = campaignFromTechnique(r.MitreTechnique)
-
-	// Member alerts. Previously selected `a.source_ip`, a column that does
-	// not exist anywhere on `alerts` — the query itself always failed
-	// outright (not merely a scan error), so this list has never once
-	// returned any member alerts. Also added COALESCE for the other
-	// nullable columns and now check each row's scan error instead of
-	// discarding it (a discarded scan error left the Go zero-value struct
-	// in the list — a blank/garbage row — instead of skipping it).
-	alertRows, _ := database.DB.Query(`
-		SELECT a.id, COALESCE(a.rule_name,''), COALESCE(a.severity,''), COALESCE(a.status,'open'),
-		       COALESCE(ag.hostname,'unknown'), a.created_at,
-		       COALESCE(a.mitre_technique,''), COALESCE(a.mitre_tactic,'')
-		FROM alert_cluster_members acm
-		JOIN alerts a ON a.id=acm.alert_id
-		LEFT JOIN agents ag ON ag.id=a.agent_id
-		WHERE acm.cluster_id=$1 AND a.tenant_id=$2
-		ORDER BY a.created_at`, id, tid)
-
 	type AlertMember struct {
 		ID             int       `json:"id"`
 		RuleName       string    `json:"rule_name"`
@@ -288,98 +253,151 @@ func GetClusterDetail(c *gin.Context) {
 		MitreTechnique string    `json:"mitre_technique"`
 		MitreTactic    string    `json:"mitre_tactic"`
 	}
-	alerts := []AlertMember{}
-	if alertRows != nil {
-		for alertRows.Next() {
-			var a AlertMember
-			if err := alertRows.Scan(&a.ID, &a.RuleName, &a.Severity, &a.Status,
-				&a.Hostname, &a.CreatedAt, &a.MitreTechnique, &a.MitreTactic); err == nil {
-				alerts = append(alerts, a)
-			}
-		}
-		alertRows.Close()
-	}
-	if alerts == nil {
-		alerts = []AlertMember{}
-	}
-
-	// Distinct hosts
 	type HostEntry struct {
 		Hostname string `json:"hostname"`
 		AgentID  int    `json:"agent_id"`
 		Count    int    `json:"count"`
 	}
-	hostRows, _ := database.DB.Query(`
-		SELECT COALESCE(ag.hostname,'unknown'), COALESCE(a.agent_id,0), COUNT(*)::int
-		FROM alert_cluster_members acm
-		JOIN alerts a ON a.id=acm.alert_id
-		LEFT JOIN agents ag ON ag.id=a.agent_id
-		WHERE acm.cluster_id=$1 AND a.tenant_id=$2
-		GROUP BY ag.hostname, a.agent_id
-		ORDER BY 3 DESC`, id, tid)
-	hosts := []HostEntry{}
-	if hostRows != nil {
-		for hostRows.Next() {
-			var h HostEntry
-			hostRows.Scan(&h.Hostname, &h.AgentID, &h.Count)
-			hosts = append(hosts, h)
-		}
-		hostRows.Close()
-	}
-	if hosts == nil {
-		hosts = []HostEntry{}
-	}
-
-	// Distinct source IPs. `alerts` has no source_ip column at all (this
-	// used to reference one that doesn't exist, so the query always failed
-	// and this list was permanently empty) — the closest real per-alert IP
-	// is the originating agent's own host IP, via the same agents join the
-	// "Distinct hosts" query above already uses.
-	ipRows, _ := database.DB.Query(`
-		SELECT COALESCE(ag.ip_address,''), COUNT(*)::int
-		FROM alert_cluster_members acm
-		JOIN alerts a ON a.id=acm.alert_id
-		LEFT JOIN agents ag ON ag.id=a.agent_id
-		WHERE acm.cluster_id=$1 AND a.tenant_id=$2 AND ag.ip_address IS NOT NULL AND ag.ip_address!=''
-		GROUP BY ag.ip_address ORDER BY 2 DESC LIMIT 20`, id, tid)
 	type IPEntry struct {
 		IP    string `json:"ip"`
 		Count int    `json:"count"`
 	}
-	ips := []IPEntry{}
-	if ipRows != nil {
-		for ipRows.Next() {
-			var e IPEntry
-			ipRows.Scan(&e.IP, &e.Count)
-			ips = append(ips, e)
-		}
-		ipRows.Close()
-	}
-	if ips == nil {
-		ips = []IPEntry{}
-	}
-
-	// MITRE breakdown
-	mitreRows, _ := database.DB.Query(`
-		SELECT COALESCE(a.mitre_technique,''), COALESCE(a.mitre_tactic,''), COUNT(*)::int
-		FROM alert_cluster_members acm
-		JOIN alerts a ON a.id=acm.alert_id
-		WHERE acm.cluster_id=$1 AND a.tenant_id=$2
-		GROUP BY a.mitre_technique, a.mitre_tactic
-		ORDER BY 3 DESC`, id, tid)
 	type MITREEntry struct {
 		Technique string `json:"technique"`
 		Tactic    string `json:"tactic"`
 		Count     int    `json:"count"`
 	}
+	alerts := []AlertMember{}
+	hosts := []HostEntry{}
+	ips := []IPEntry{}
 	mitre := []MITREEntry{}
-	if mitreRows != nil {
-		for mitreRows.Next() {
-			var e MITREEntry
-			mitreRows.Scan(&e.Technique, &e.Tactic, &e.Count)
-			mitre = append(mitre, e)
+
+	txErr := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		err := tx.QueryRow(`
+			SELECT ac.id, ac.cluster_key, COALESCE(ac.mitre_technique,''), ac.rule_name,
+			       ac.alert_count, ac.first_seen, ac.last_seen,
+			       COALESCE(ac.auto_incident_id,0), ac.status,
+			       COALESCE((
+			           SELECT a.severity FROM alerts a
+			           JOIN alert_cluster_members acm2 ON acm2.alert_id=a.id
+			           WHERE acm2.cluster_id=ac.id
+			           ORDER BY CASE a.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END
+			           LIMIT 1
+			       ),'medium'),
+			       COALESCE((
+			           SELECT COUNT(DISTINCT a.agent_id)::int
+			           FROM alerts a
+			           JOIN alert_cluster_members acm3 ON acm3.alert_id=a.id
+			           WHERE acm3.cluster_id=ac.id AND a.agent_id IS NOT NULL
+			       ),0)
+			FROM alert_clusters ac
+			WHERE ac.id=$1 AND ac.tenant_id=$2`, id, tid).
+			Scan(&r.ID, &r.ClusterKey, &r.MitreTechnique, &r.RuleName,
+				&r.AlertCount, &r.FirstSeen, &r.LastSeen, &r.IncidentID,
+				&r.Status, &r.Severity, &r.HostCount)
+		if err != nil {
+			return err
 		}
-		mitreRows.Close()
+		r.RiskScore = clusterRiskScore(r.Severity, r.AlertCount, r.HostCount)
+		r.Confidence = clusterConfidence(r.AlertCount)
+		r.Campaign = campaignFromTechnique(r.MitreTechnique)
+
+		// Member alerts. Previously selected `a.source_ip`, a column that does
+		// not exist anywhere on `alerts` — the query itself always failed
+		// outright (not merely a scan error), so this list has never once
+		// returned any member alerts. Also added COALESCE for the other
+		// nullable columns and now check each row's scan error instead of
+		// discarding it (a discarded scan error left the Go zero-value struct
+		// in the list — a blank/garbage row — instead of skipping it).
+		alertRows, _ := tx.Query(`
+			SELECT a.id, COALESCE(a.rule_name,''), COALESCE(a.severity,''), COALESCE(a.status,'open'),
+			       COALESCE(ag.hostname,'unknown'), a.created_at,
+			       COALESCE(a.mitre_technique,''), COALESCE(a.mitre_tactic,'')
+			FROM alert_cluster_members acm
+			JOIN alerts a ON a.id=acm.alert_id
+			LEFT JOIN agents ag ON ag.id=a.agent_id
+			WHERE acm.cluster_id=$1 AND a.tenant_id=$2
+			ORDER BY a.created_at`, id, tid)
+		if alertRows != nil {
+			defer alertRows.Close()
+			for alertRows.Next() {
+				var a AlertMember
+				if err := alertRows.Scan(&a.ID, &a.RuleName, &a.Severity, &a.Status,
+					&a.Hostname, &a.CreatedAt, &a.MitreTechnique, &a.MitreTactic); err == nil {
+					alerts = append(alerts, a)
+				}
+			}
+		}
+
+		// Distinct hosts
+		hostRows, _ := tx.Query(`
+			SELECT COALESCE(ag.hostname,'unknown'), COALESCE(a.agent_id,0), COUNT(*)::int
+			FROM alert_cluster_members acm
+			JOIN alerts a ON a.id=acm.alert_id
+			LEFT JOIN agents ag ON ag.id=a.agent_id
+			WHERE acm.cluster_id=$1 AND a.tenant_id=$2
+			GROUP BY ag.hostname, a.agent_id
+			ORDER BY 3 DESC`, id, tid)
+		if hostRows != nil {
+			defer hostRows.Close()
+			for hostRows.Next() {
+				var h HostEntry
+				hostRows.Scan(&h.Hostname, &h.AgentID, &h.Count)
+				hosts = append(hosts, h)
+			}
+		}
+
+		// Distinct source IPs. `alerts` has no source_ip column at all (this
+		// used to reference one that doesn't exist, so the query always failed
+		// and this list was permanently empty) — the closest real per-alert IP
+		// is the originating agent's own host IP, via the same agents join the
+		// "Distinct hosts" query above already uses.
+		ipRows, _ := tx.Query(`
+			SELECT COALESCE(ag.ip_address,''), COUNT(*)::int
+			FROM alert_cluster_members acm
+			JOIN alerts a ON a.id=acm.alert_id
+			LEFT JOIN agents ag ON ag.id=a.agent_id
+			WHERE acm.cluster_id=$1 AND a.tenant_id=$2 AND ag.ip_address IS NOT NULL AND ag.ip_address!=''
+			GROUP BY ag.ip_address ORDER BY 2 DESC LIMIT 20`, id, tid)
+		if ipRows != nil {
+			defer ipRows.Close()
+			for ipRows.Next() {
+				var e IPEntry
+				ipRows.Scan(&e.IP, &e.Count)
+				ips = append(ips, e)
+			}
+		}
+
+		// MITRE breakdown
+		mitreRows, _ := tx.Query(`
+			SELECT COALESCE(a.mitre_technique,''), COALESCE(a.mitre_tactic,''), COUNT(*)::int
+			FROM alert_cluster_members acm
+			JOIN alerts a ON a.id=acm.alert_id
+			WHERE acm.cluster_id=$1 AND a.tenant_id=$2
+			GROUP BY a.mitre_technique, a.mitre_tactic
+			ORDER BY 3 DESC`, id, tid)
+		if mitreRows != nil {
+			defer mitreRows.Close()
+			for mitreRows.Next() {
+				var e MITREEntry
+				mitreRows.Scan(&e.Technique, &e.Tactic, &e.Count)
+				mitre = append(mitre, e)
+			}
+		}
+		return nil
+	})
+	if txErr != nil {
+		c.JSON(404, gin.H{"error": "cluster not found"})
+		return
+	}
+	if alerts == nil {
+		alerts = []AlertMember{}
+	}
+	if hosts == nil {
+		hosts = []HostEntry{}
+	}
+	if ips == nil {
+		ips = []IPEntry{}
 	}
 	if mitre == nil {
 		mitre = []MITREEntry{}
@@ -411,21 +429,6 @@ func GetClusterTimeline(c *gin.Context) {
 	// populated. Wired to the originating agent's real host IP, same as
 	// GetClusterDetail's "Distinct source IPs" panel and GetClusterGraph's
 	// IP nodes.
-	rows, err := database.DB.Query(`
-		SELECT a.id, COALESCE(a.rule_name,''), COALESCE(a.severity,''), COALESCE(ag.hostname,'unknown'),
-		       a.created_at, COALESCE(a.mitre_technique,''), COALESCE(a.mitre_tactic,''),
-		       COALESCE(a.status,'open'), COALESCE(ag.ip_address,'')
-		FROM alert_cluster_members acm
-		JOIN alerts a ON a.id=acm.alert_id
-		LEFT JOIN agents ag ON ag.id=a.agent_id
-		WHERE acm.cluster_id=$1 AND a.tenant_id=$2
-		ORDER BY a.created_at`, id, tid)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	type TimelineEvent struct {
 		ID             int       `json:"id"`
 		RuleName       string    `json:"rule_name"`
@@ -438,13 +441,33 @@ func GetClusterTimeline(c *gin.Context) {
 		SourceIP       string    `json:"source_ip"`
 	}
 	events := []TimelineEvent{}
-	for rows.Next() {
-		var e TimelineEvent
-		if err := rows.Scan(&e.ID, &e.RuleName, &e.Severity, &e.Hostname,
-			&e.Time, &e.MitreTechnique, &e.MitreTactic, &e.Status, &e.SourceIP); err != nil {
-			continue
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT a.id, COALESCE(a.rule_name,''), COALESCE(a.severity,''), COALESCE(ag.hostname,'unknown'),
+			       a.created_at, COALESCE(a.mitre_technique,''), COALESCE(a.mitre_tactic,''),
+			       COALESCE(a.status,'open'), COALESCE(ag.ip_address,'')
+			FROM alert_cluster_members acm
+			JOIN alerts a ON a.id=acm.alert_id
+			LEFT JOIN agents ag ON ag.id=a.agent_id
+			WHERE acm.cluster_id=$1 AND a.tenant_id=$2
+			ORDER BY a.created_at`, id, tid)
+		if err != nil {
+			return err
 		}
-		events = append(events, e)
+		defer rows.Close()
+		for rows.Next() {
+			var e TimelineEvent
+			if err := rows.Scan(&e.ID, &e.RuleName, &e.Severity, &e.Hostname,
+				&e.Time, &e.MitreTechnique, &e.MitreTactic, &e.Status, &e.SourceIP); err != nil {
+				continue
+			}
+			events = append(events, e)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
 	}
 	if events == nil {
 		events = []TimelineEvent{}
@@ -471,90 +494,93 @@ func GetClusterGraph(c *gin.Context) {
 
 	nodes := []GraphNode{}
 	edges := []GraphEdge{}
-
-	// Host nodes
-	hostRows, _ := database.DB.Query(`
-		SELECT COALESCE(ag.hostname,'unknown'), COALESCE(a.agent_id,0), COUNT(*)::int
-		FROM alert_cluster_members acm
-		JOIN alerts a ON a.id=acm.alert_id
-		LEFT JOIN agents ag ON ag.id=a.agent_id
-		WHERE acm.cluster_id=$1 AND a.tenant_id=$2
-		GROUP BY ag.hostname, a.agent_id`, id, tid)
-	if hostRows != nil {
-		for hostRows.Next() {
-			var hostname string
-			var agentID, cnt int
-			hostRows.Scan(&hostname, &agentID, &cnt)
-			nodeID := fmt.Sprintf("host_%d", agentID)
-			nodes = append(nodes, GraphNode{ID: nodeID, Label: hostname, Type: "host", Count: cnt})
-		}
-		hostRows.Close()
-	}
-
-	// Rule nodes + edges to hosts
-	ruleRows, _ := database.DB.Query(`
-		SELECT DISTINCT a.rule_name, COALESCE(a.mitre_technique,''), COALESCE(a.agent_id,0)
-		FROM alert_cluster_members acm
-		JOIN alerts a ON a.id=acm.alert_id
-		WHERE acm.cluster_id=$1 AND a.tenant_id=$2`, id, tid)
 	rulesSeen := map[string]bool{}
-	if ruleRows != nil {
-		for ruleRows.Next() {
-			var ruleName, tech string
-			var agentID int
-			ruleRows.Scan(&ruleName, &tech, &agentID)
-			ruleNodeID := "rule_" + strings.ReplaceAll(ruleName, " ", "_")
-			if !rulesSeen[ruleNodeID] {
-				rulesSeen[ruleNodeID] = true
-				label := ruleName
-				if tech != "" {
-					label = fmt.Sprintf("%s (%s)", ruleName, tech)
-				}
-				nodes = append(nodes, GraphNode{ID: ruleNodeID, Label: label, Type: "rule", Count: 1})
-			}
-			if agentID > 0 {
-				hostNodeID := fmt.Sprintf("host_%d", agentID)
-				edges = append(edges, GraphEdge{Source: hostNodeID, Target: ruleNodeID})
-			}
-		}
-		ruleRows.Close()
-	}
-
-	// IP nodes + edges to rules. Same fix as GetClusterDetail's "Distinct
-	// source IPs" above: `alerts` has no source_ip column, so this query
-	// always failed outright and these graph nodes never appeared — use
-	// the originating agent's host IP instead.
-	ipRows, _ := database.DB.Query(`
-		SELECT DISTINCT ag.ip_address, a.rule_name
-		FROM alert_cluster_members acm
-		JOIN alerts a ON a.id=acm.alert_id
-		LEFT JOIN agents ag ON ag.id=a.agent_id
-		WHERE acm.cluster_id=$1 AND a.tenant_id=$2 AND ag.ip_address IS NOT NULL AND ag.ip_address!=''
-		LIMIT 20`, id, tid)
-	ipsSeen := map[string]bool{}
-	if ipRows != nil {
-		for ipRows.Next() {
-			var ip, ruleName string
-			ipRows.Scan(&ip, &ruleName)
-			ipNodeID := "ip_" + strings.ReplaceAll(ip, ".", "_")
-			if !ipsSeen[ipNodeID] {
-				ipsSeen[ipNodeID] = true
-				nodes = append(nodes, GraphNode{ID: ipNodeID, Label: ip, Type: "ip", Count: 1})
-			}
-			ruleNodeID := "rule_" + strings.ReplaceAll(ruleName, " ", "_")
-			edges = append(edges, GraphEdge{Source: ipNodeID, Target: ruleNodeID})
-		}
-		ipRows.Close()
-	}
-
-	// Incident node if promoted
 	var incidentID int
 	var incidentTitle string
-	database.DB.QueryRow(`
-		SELECT COALESCE(ac.auto_incident_id,0), COALESCE(i.title,'')
-		FROM alert_clusters ac
-		LEFT JOIN incidents i ON i.id=ac.auto_incident_id
-		WHERE ac.id=$1 AND ac.tenant_id=$2`, id, tid).Scan(&incidentID, &incidentTitle)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Host nodes
+		hostRows, _ := tx.Query(`
+			SELECT COALESCE(ag.hostname,'unknown'), COALESCE(a.agent_id,0), COUNT(*)::int
+			FROM alert_cluster_members acm
+			JOIN alerts a ON a.id=acm.alert_id
+			LEFT JOIN agents ag ON ag.id=a.agent_id
+			WHERE acm.cluster_id=$1 AND a.tenant_id=$2
+			GROUP BY ag.hostname, a.agent_id`, id, tid)
+		if hostRows != nil {
+			defer hostRows.Close()
+			for hostRows.Next() {
+				var hostname string
+				var agentID, cnt int
+				hostRows.Scan(&hostname, &agentID, &cnt)
+				nodeID := fmt.Sprintf("host_%d", agentID)
+				nodes = append(nodes, GraphNode{ID: nodeID, Label: hostname, Type: "host", Count: cnt})
+			}
+		}
+
+		// Rule nodes + edges to hosts
+		ruleRows, _ := tx.Query(`
+			SELECT DISTINCT a.rule_name, COALESCE(a.mitre_technique,''), COALESCE(a.agent_id,0)
+			FROM alert_cluster_members acm
+			JOIN alerts a ON a.id=acm.alert_id
+			WHERE acm.cluster_id=$1 AND a.tenant_id=$2`, id, tid)
+		if ruleRows != nil {
+			defer ruleRows.Close()
+			for ruleRows.Next() {
+				var ruleName, tech string
+				var agentID int
+				ruleRows.Scan(&ruleName, &tech, &agentID)
+				ruleNodeID := "rule_" + strings.ReplaceAll(ruleName, " ", "_")
+				if !rulesSeen[ruleNodeID] {
+					rulesSeen[ruleNodeID] = true
+					label := ruleName
+					if tech != "" {
+						label = fmt.Sprintf("%s (%s)", ruleName, tech)
+					}
+					nodes = append(nodes, GraphNode{ID: ruleNodeID, Label: label, Type: "rule", Count: 1})
+				}
+				if agentID > 0 {
+					hostNodeID := fmt.Sprintf("host_%d", agentID)
+					edges = append(edges, GraphEdge{Source: hostNodeID, Target: ruleNodeID})
+				}
+			}
+		}
+
+		// IP nodes + edges to rules. Same fix as GetClusterDetail's "Distinct
+		// source IPs" above: `alerts` has no source_ip column, so this query
+		// always failed outright and these graph nodes never appeared — use
+		// the originating agent's host IP instead.
+		ipRows, _ := tx.Query(`
+			SELECT DISTINCT ag.ip_address, a.rule_name
+			FROM alert_cluster_members acm
+			JOIN alerts a ON a.id=acm.alert_id
+			LEFT JOIN agents ag ON ag.id=a.agent_id
+			WHERE acm.cluster_id=$1 AND a.tenant_id=$2 AND ag.ip_address IS NOT NULL AND ag.ip_address!=''
+			LIMIT 20`, id, tid)
+		ipsSeen := map[string]bool{}
+		if ipRows != nil {
+			defer ipRows.Close()
+			for ipRows.Next() {
+				var ip, ruleName string
+				ipRows.Scan(&ip, &ruleName)
+				ipNodeID := "ip_" + strings.ReplaceAll(ip, ".", "_")
+				if !ipsSeen[ipNodeID] {
+					ipsSeen[ipNodeID] = true
+					nodes = append(nodes, GraphNode{ID: ipNodeID, Label: ip, Type: "ip", Count: 1})
+				}
+				ruleNodeID := "rule_" + strings.ReplaceAll(ruleName, " ", "_")
+				edges = append(edges, GraphEdge{Source: ipNodeID, Target: ruleNodeID})
+			}
+		}
+
+		// Incident node if promoted
+		tx.QueryRow(`
+			SELECT COALESCE(ac.auto_incident_id,0), COALESCE(i.title,'')
+			FROM alert_clusters ac
+			LEFT JOIN incidents i ON i.id=ac.auto_incident_id
+			WHERE ac.id=$1 AND ac.tenant_id=$2`, id, tid).Scan(&incidentID, &incidentTitle)
+		return nil
+	})
 	if incidentID > 0 {
 		incNodeID := fmt.Sprintf("incident_%d", incidentID)
 		if incidentTitle == "" {
@@ -581,82 +607,16 @@ func GetClusterGraph(c *gin.Context) {
 func GetClusterAnalytics(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
-	// Size distribution
-	sizeRows, _ := database.DB.Query(`
-		SELECT
-		  CASE
-		    WHEN alert_count=1 THEN '1'
-		    WHEN alert_count BETWEEN 2 AND 4 THEN '2-4'
-		    WHEN alert_count BETWEEN 5 AND 9 THEN '5-9'
-		    WHEN alert_count BETWEEN 10 AND 24 THEN '10-24'
-		    ELSE '25+'
-		  END AS bucket,
-		  COUNT(*)::int
-		FROM alert_clusters
-		WHERE tenant_id=$1
-		GROUP BY 1
-		ORDER BY MIN(alert_count)`, tid)
 	type SizeBucket struct {
 		Bucket string `json:"bucket"`
 		Count  int    `json:"count"`
 	}
-	sizeDist := []SizeBucket{}
-	if sizeRows != nil {
-		for sizeRows.Next() {
-			var b SizeBucket
-			sizeRows.Scan(&b.Bucket, &b.Count)
-			sizeDist = append(sizeDist, b)
-		}
-		sizeRows.Close()
-	}
-	if sizeDist == nil {
-		sizeDist = []SizeBucket{}
-	}
-
-	// Campaign breakdown
-	campRows, _ := database.DB.Query(`
-		SELECT COALESCE(mitre_technique,''), COUNT(*)::int, SUM(alert_count)::int
-		FROM alert_clusters
-		WHERE tenant_id=$1 AND status='open'
-		GROUP BY mitre_technique
-		ORDER BY 2 DESC LIMIT 15`, tid)
 	type CampBucket struct {
 		Technique string `json:"technique"`
 		Campaign  string `json:"campaign"`
 		Clusters  int    `json:"clusters"`
 		Alerts    int    `json:"alerts"`
 	}
-	campaigns := []CampBucket{}
-	if campRows != nil {
-		for campRows.Next() {
-			var tech string
-			var clusters, alerts int
-			campRows.Scan(&tech, &clusters, &alerts)
-			campaigns = append(campaigns, CampBucket{
-				Technique: tech,
-				Campaign:  campaignFromTechnique(tech),
-				Clusters:  clusters,
-				Alerts:    alerts,
-			})
-		}
-		campRows.Close()
-	}
-	if campaigns == nil {
-		campaigns = []CampBucket{}
-	}
-
-	// MTTR: average age of closed/suppressed clusters in hours
-	var mttrHours float64
-	database.DB.QueryRow(`
-		SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (last_seen - first_seen))/3600),0)
-		FROM alert_clusters
-		WHERE tenant_id=$1 AND status NOT IN ('open')`, tid).Scan(&mttrHours)
-
-	// Top clusters by alert count
-	topRows, _ := database.DB.Query(`
-		SELECT id, rule_name, alert_count, status, COALESCE(mitre_technique,'')
-		FROM alert_clusters WHERE tenant_id=$1
-		ORDER BY alert_count DESC LIMIT 10`, tid)
 	type TopCluster struct {
 		ID         int    `json:"id"`
 		RuleName   string `json:"rule_name"`
@@ -664,14 +624,84 @@ func GetClusterAnalytics(c *gin.Context) {
 		Status     string `json:"status"`
 		Technique  string `json:"technique"`
 	}
+	sizeDist := []SizeBucket{}
+	campaigns := []CampBucket{}
 	topClusters := []TopCluster{}
-	if topRows != nil {
-		for topRows.Next() {
-			var tc TopCluster
-			topRows.Scan(&tc.ID, &tc.RuleName, &tc.AlertCount, &tc.Status, &tc.Technique)
-			topClusters = append(topClusters, tc)
+	var mttrHours float64
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Size distribution
+		sizeRows, _ := tx.Query(`
+			SELECT
+			  CASE
+			    WHEN alert_count=1 THEN '1'
+			    WHEN alert_count BETWEEN 2 AND 4 THEN '2-4'
+			    WHEN alert_count BETWEEN 5 AND 9 THEN '5-9'
+			    WHEN alert_count BETWEEN 10 AND 24 THEN '10-24'
+			    ELSE '25+'
+			  END AS bucket,
+			  COUNT(*)::int
+			FROM alert_clusters
+			WHERE tenant_id=$1
+			GROUP BY 1
+			ORDER BY MIN(alert_count)`, tid)
+		if sizeRows != nil {
+			defer sizeRows.Close()
+			for sizeRows.Next() {
+				var b SizeBucket
+				sizeRows.Scan(&b.Bucket, &b.Count)
+				sizeDist = append(sizeDist, b)
+			}
 		}
-		topRows.Close()
+
+		// Campaign breakdown
+		campRows, _ := tx.Query(`
+			SELECT COALESCE(mitre_technique,''), COUNT(*)::int, SUM(alert_count)::int
+			FROM alert_clusters
+			WHERE tenant_id=$1 AND status='open'
+			GROUP BY mitre_technique
+			ORDER BY 2 DESC LIMIT 15`, tid)
+		if campRows != nil {
+			defer campRows.Close()
+			for campRows.Next() {
+				var tech string
+				var clusters, alerts int
+				campRows.Scan(&tech, &clusters, &alerts)
+				campaigns = append(campaigns, CampBucket{
+					Technique: tech,
+					Campaign:  campaignFromTechnique(tech),
+					Clusters:  clusters,
+					Alerts:    alerts,
+				})
+			}
+		}
+
+		// MTTR: average age of closed/suppressed clusters in hours
+		tx.QueryRow(`
+			SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (last_seen - first_seen))/3600),0)
+			FROM alert_clusters
+			WHERE tenant_id=$1 AND status NOT IN ('open')`, tid).Scan(&mttrHours)
+
+		// Top clusters by alert count
+		topRows, _ := tx.Query(`
+			SELECT id, rule_name, alert_count, status, COALESCE(mitre_technique,'')
+			FROM alert_clusters WHERE tenant_id=$1
+			ORDER BY alert_count DESC LIMIT 10`, tid)
+		if topRows != nil {
+			defer topRows.Close()
+			for topRows.Next() {
+				var tc TopCluster
+				topRows.Scan(&tc.ID, &tc.RuleName, &tc.AlertCount, &tc.Status, &tc.Technique)
+				topClusters = append(topClusters, tc)
+			}
+		}
+		return nil
+	})
+	if sizeDist == nil {
+		sizeDist = []SizeBucket{}
+	}
+	if campaigns == nil {
+		campaigns = []CampBucket{}
 	}
 	if topClusters == nil {
 		topClusters = []TopCluster{}
@@ -690,25 +720,6 @@ func GetClusterAnalytics(c *gin.Context) {
 func GetClusterCampaigns(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
-	rows, err := database.DB.Query(`
-		SELECT COALESCE(NULLIF(mitre_technique,''),'Unknown'),
-		       COUNT(*)::int AS cluster_count,
-		       SUM(alert_count)::int AS total_alerts,
-		       MAX(last_seen) AS latest,
-		       MAX(
-		           CASE status WHEN 'open' THEN 1 ELSE 0 END
-		       )::int AS has_open
-		FROM alert_clusters
-		WHERE tenant_id=$1
-		GROUP BY mitre_technique
-		ORDER BY total_alerts DESC
-		LIMIT 20`, tid)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	type CampaignRow struct {
 		Technique    string    `json:"technique"`
 		Campaign     string    `json:"campaign"`
@@ -719,23 +730,47 @@ func GetClusterCampaigns(c *gin.Context) {
 		RiskLevel    string    `json:"risk_level"`
 	}
 	out := []CampaignRow{}
-	for rows.Next() {
-		var r CampaignRow
-		var hasOpen int
-		rows.Scan(&r.Technique, &r.ClusterCount, &r.TotalAlerts, &r.Latest, &hasOpen)
-		r.HasOpen = hasOpen == 1
-		r.Campaign = campaignFromTechnique(r.Technique)
-		switch {
-		case r.TotalAlerts >= 20:
-			r.RiskLevel = "critical"
-		case r.TotalAlerts >= 10:
-			r.RiskLevel = "high"
-		case r.TotalAlerts >= 5:
-			r.RiskLevel = "medium"
-		default:
-			r.RiskLevel = "low"
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT COALESCE(NULLIF(mitre_technique,''),'Unknown'),
+			       COUNT(*)::int AS cluster_count,
+			       SUM(alert_count)::int AS total_alerts,
+			       MAX(last_seen) AS latest,
+			       MAX(
+			           CASE status WHEN 'open' THEN 1 ELSE 0 END
+			       )::int AS has_open
+			FROM alert_clusters
+			WHERE tenant_id=$1
+			GROUP BY mitre_technique
+			ORDER BY total_alerts DESC
+			LIMIT 20`, tid)
+		if err != nil {
+			return err
 		}
-		out = append(out, r)
+		defer rows.Close()
+		for rows.Next() {
+			var r CampaignRow
+			var hasOpen int
+			rows.Scan(&r.Technique, &r.ClusterCount, &r.TotalAlerts, &r.Latest, &hasOpen)
+			r.HasOpen = hasOpen == 1
+			r.Campaign = campaignFromTechnique(r.Technique)
+			switch {
+			case r.TotalAlerts >= 20:
+				r.RiskLevel = "critical"
+			case r.TotalAlerts >= 10:
+				r.RiskLevel = "high"
+			case r.TotalAlerts >= 5:
+				r.RiskLevel = "medium"
+			default:
+				r.RiskLevel = "low"
+			}
+			out = append(out, r)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
 	}
 	if out == nil {
 		out = []CampaignRow{}
@@ -764,36 +799,38 @@ func PostClusterAI(c *gin.Context) {
 	// analysis (verified live: invented systems "DBS1"/"WAS1" that don't
 	// exist anywhere in this tenant's real agents). Resolve to the tenant's
 	// most recently active cluster first.
-	if body.ClusterID <= 0 {
-		database.DB.QueryRow(`SELECT id FROM alert_clusters WHERE tenant_id=$1 ORDER BY last_seen DESC LIMIT 1`, tid).Scan(&body.ClusterID)
-	}
-
 	// Build context from cluster data
 	var clusterContext string
-	if body.ClusterID > 0 {
-		rows, _ := database.DB.Query(`
-			SELECT a.rule_name, a.severity, COALESCE(a.mitre_technique,''),
-			       COALESCE(ag.hostname,'unknown'), a.created_at
-			FROM alert_cluster_members acm
-			JOIN alerts a ON a.id=acm.alert_id
-			LEFT JOIN agents ag ON ag.id=a.agent_id
-			WHERE acm.cluster_id=$1 AND a.tenant_id=$2
-			ORDER BY a.created_at LIMIT 30`, body.ClusterID, tid)
-		lines := []string{}
-		if rows != nil {
-			for rows.Next() {
-				var rname, sev, tech, host string
-				var t time.Time
-				rows.Scan(&rname, &sev, &tech, &host, &t)
-				lines = append(lines, fmt.Sprintf("[%s] %s | sev=%s tech=%s host=%s",
-					t.Format("15:04:05"), rname, sev, tech, host))
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		if body.ClusterID <= 0 {
+			tx.QueryRow(`SELECT id FROM alert_clusters WHERE tenant_id=$1 ORDER BY last_seen DESC LIMIT 1`, tid).Scan(&body.ClusterID)
+		}
+		if body.ClusterID > 0 {
+			rows, _ := tx.Query(`
+				SELECT a.rule_name, a.severity, COALESCE(a.mitre_technique,''),
+				       COALESCE(ag.hostname,'unknown'), a.created_at
+				FROM alert_cluster_members acm
+				JOIN alerts a ON a.id=acm.alert_id
+				LEFT JOIN agents ag ON ag.id=a.agent_id
+				WHERE acm.cluster_id=$1 AND a.tenant_id=$2
+				ORDER BY a.created_at LIMIT 30`, body.ClusterID, tid)
+			lines := []string{}
+			if rows != nil {
+				for rows.Next() {
+					var rname, sev, tech, host string
+					var t time.Time
+					rows.Scan(&rname, &sev, &tech, &host, &t)
+					lines = append(lines, fmt.Sprintf("[%s] %s | sev=%s tech=%s host=%s",
+						t.Format("15:04:05"), rname, sev, tech, host))
+				}
+				rows.Close()
 			}
-			rows.Close()
+			if len(lines) > 0 {
+				clusterContext = "Cluster alerts (chronological):\n" + strings.Join(lines, "\n")
+			}
 		}
-		if len(lines) > 0 {
-			clusterContext = "Cluster alerts (chronological):\n" + strings.Join(lines, "\n")
-		}
-	}
+		return nil
+	})
 
 	if body.Context != "" {
 		clusterContext = clusterContext + "\n\nAdditional context: " + body.Context
@@ -857,36 +894,50 @@ func PostClusterBulkAction(c *gin.Context) {
 
 	switch body.Action {
 	case "close":
-		database.DB.Exec(`UPDATE alert_clusters SET status='closed' WHERE id=$1 AND tenant_id=$2`, id, tid)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			tx.Exec(`UPDATE alert_clusters SET status='closed' WHERE id=$1 AND tenant_id=$2`, id, tid)
+			return nil
+		})
 	case "reopen":
-		database.DB.Exec(`UPDATE alert_clusters SET status='open' WHERE id=$1 AND tenant_id=$2`, id, tid)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			tx.Exec(`UPDATE alert_clusters SET status='open' WHERE id=$1 AND tenant_id=$2`, id, tid)
+			return nil
+		})
 	case "promote":
 		// Force promote to incident (re-uses existing service)
-		var alertCount int
-		var ruleName, tech string
-		database.DB.QueryRow(`SELECT alert_count, rule_name, COALESCE(mitre_technique,'') FROM alert_clusters WHERE id=$1 AND tenant_id=$2`, id, tid).
-			Scan(&alertCount, &ruleName, &tech)
-		title := fmt.Sprintf("[Cluster] %s × %d alerts", ruleName, alertCount)
-		if tech != "" {
-			title = fmt.Sprintf("[Cluster] %s (%s) × %d alerts", ruleName, tech, alertCount)
-		}
-		var maxSev string
-		database.DB.QueryRow(`
-			SELECT COALESCE(severity,'high') FROM alerts a
-			JOIN alert_cluster_members acm ON acm.alert_id=a.id
-			WHERE acm.cluster_id=$1
-			ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END
-			LIMIT 1`, id).Scan(&maxSev)
-		if maxSev == "" {
-			maxSev = "high"
-		}
-		var incidentID int
-		if err := database.DB.QueryRow(`INSERT INTO incidents (tenant_id, title, severity, status) VALUES ($1,$2,$3,'open') RETURNING id`,
-			tid, title, maxSev).Scan(&incidentID); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to promote cluster to incident: " + err.Error()})
+		var promoteErr error
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			var alertCount int
+			var ruleName, tech string
+			tx.QueryRow(`SELECT alert_count, rule_name, COALESCE(mitre_technique,'') FROM alert_clusters WHERE id=$1 AND tenant_id=$2`, id, tid).
+				Scan(&alertCount, &ruleName, &tech)
+			title := fmt.Sprintf("[Cluster] %s × %d alerts", ruleName, alertCount)
+			if tech != "" {
+				title = fmt.Sprintf("[Cluster] %s (%s) × %d alerts", ruleName, tech, alertCount)
+			}
+			var maxSev string
+			tx.QueryRow(`
+				SELECT COALESCE(severity,'high') FROM alerts a
+				JOIN alert_cluster_members acm ON acm.alert_id=a.id
+				WHERE acm.cluster_id=$1
+				ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END
+				LIMIT 1`, id).Scan(&maxSev)
+			if maxSev == "" {
+				maxSev = "high"
+			}
+			var incidentID int
+			if err := tx.QueryRow(`INSERT INTO incidents (tenant_id, title, severity, status) VALUES ($1,$2,$3,'open') RETURNING id`,
+				tid, title, maxSev).Scan(&incidentID); err != nil {
+				promoteErr = err
+				return nil
+			}
+			tx.Exec(`UPDATE alert_clusters SET auto_incident_id=$1, status='promoted' WHERE id=$2 AND tenant_id=$3`, incidentID, id, tid)
+			return nil
+		})
+		if promoteErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to promote cluster to incident: " + promoteErr.Error()})
 			return
 		}
-		database.DB.Exec(`UPDATE alert_clusters SET auto_incident_id=$1, status='promoted' WHERE id=$2 AND tenant_id=$3`, incidentID, id, tid)
 	default:
 		c.JSON(400, gin.H{"error": "unknown action"})
 		return
@@ -911,27 +962,33 @@ func PostClusterMerge(c *gin.Context) {
 
 	// Verify target cluster belongs to same tenant
 	var targetCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE id=$1 AND tenant_id=$2`, body.MergeIntoID, tid).Scan(&targetCount)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM alert_clusters WHERE id=$1 AND tenant_id=$2`, body.MergeIntoID, tid).Scan(&targetCount)
+		return nil
+	})
 	if targetCount == 0 {
 		c.JSON(404, gin.H{"error": "target cluster not found"})
 		return
 	}
 
-	// Move all members from source → target
-	database.DB.Exec(`
-		INSERT INTO alert_cluster_members (cluster_id, alert_id)
-		SELECT $1, alert_id FROM alert_cluster_members WHERE cluster_id=$2
-		ON CONFLICT DO NOTHING`, body.MergeIntoID, id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Move all members from source → target
+		tx.Exec(`
+			INSERT INTO alert_cluster_members (cluster_id, alert_id)
+			SELECT $1, alert_id FROM alert_cluster_members WHERE cluster_id=$2
+			ON CONFLICT DO NOTHING`, body.MergeIntoID, id)
 
-	// Update target alert_count
-	database.DB.Exec(`
-		UPDATE alert_clusters SET
-		  alert_count=(SELECT COUNT(*) FROM alert_cluster_members WHERE cluster_id=$1),
-		  last_seen=GREATEST(last_seen,(SELECT MAX(a.created_at) FROM alert_cluster_members acm JOIN alerts a ON a.id=acm.alert_id WHERE acm.cluster_id=$1))
-		WHERE id=$1`, body.MergeIntoID)
+		// Update target alert_count
+		tx.Exec(`
+			UPDATE alert_clusters SET
+			  alert_count=(SELECT COUNT(*) FROM alert_cluster_members WHERE cluster_id=$1),
+			  last_seen=GREATEST(last_seen,(SELECT MAX(a.created_at) FROM alert_cluster_members acm JOIN alerts a ON a.id=acm.alert_id WHERE acm.cluster_id=$1))
+			WHERE id=$1`, body.MergeIntoID)
 
-	// Mark source as suppressed (merged)
-	database.DB.Exec(`UPDATE alert_clusters SET status='suppressed' WHERE id=$1 AND tenant_id=$2`, id, tid)
+		// Mark source as suppressed (merged)
+		tx.Exec(`UPDATE alert_clusters SET status='suppressed' WHERE id=$1 AND tenant_id=$2`, id, tid)
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{"message": "clusters merged", "merged_into": body.MergeIntoID})
 }

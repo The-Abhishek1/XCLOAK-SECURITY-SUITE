@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strings"
@@ -92,17 +94,20 @@ func GetSCDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var repos, deps, criticalCVEs, highRiskPkgs, sboms, pipelines, signedArtifacts int
 	var riskScore float64
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_repositories WHERE tenant_id=$1`, tid).Scan(&repos)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1`, tid).Scan(&deps)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&criticalCVEs)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1 AND risk_score>70`, tid).Scan(&highRiskPkgs)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_sboms WHERE tenant_id=$1`, tid).Scan(&sboms)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_build_pipelines WHERE tenant_id=$1`, tid).Scan(&pipelines)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1 AND is_signed=true`, tid).Scan(&signedArtifacts)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM sc_repositories WHERE tenant_id=$1`, tid).Scan(&riskScore)
 	var secretFindings, totalArtifacts int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1 AND status='open'`, tid).Scan(&secretFindings)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1`, tid).Scan(&totalArtifacts)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_repositories WHERE tenant_id=$1`, tid).Scan(&repos)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1`, tid).Scan(&deps)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&criticalCVEs)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1 AND risk_score>70`, tid).Scan(&highRiskPkgs)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_sboms WHERE tenant_id=$1`, tid).Scan(&sboms)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_build_pipelines WHERE tenant_id=$1`, tid).Scan(&pipelines)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1 AND is_signed=true`, tid).Scan(&signedArtifacts)
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM sc_repositories WHERE tenant_id=$1`, tid).Scan(&riskScore)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1 AND status='open'`, tid).Scan(&secretFindings)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1`, tid).Scan(&totalArtifacts)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"repositories":       repos,
 		"dependencies":       deps,
@@ -125,12 +130,6 @@ func GetSCRepositories(c *gin.Context) {
 	q := `SELECT id, name, owner, platform, language, default_branch,
 		last_commit, contributor_count, is_private, dep_count, risk_score, created_at
 		FROM sc_repositories WHERE tenant_id=$1 ORDER BY risk_score DESC LIMIT $2`
-	rows, err := database.DB.Query(q, tid, limit)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Repo struct {
 		ID               int    `json:"id"`
 		Name             string `json:"name"`
@@ -146,12 +145,24 @@ func GetSCRepositories(c *gin.Context) {
 		CreatedAt        string `json:"created_at"`
 	}
 	repos := []Repo{}
-	for rows.Next() {
-		var r Repo
-		if rows.Scan(&r.ID, &r.Name, &r.Owner, &r.Platform, &r.Language, &r.DefaultBranch,
-			&r.LastCommit, &r.ContributorCount, &r.IsPrivate, &r.DepCount, &r.RiskScore, &r.CreatedAt) == nil {
-			repos = append(repos, r)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, tid, limit)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var r Repo
+			if rows.Scan(&r.ID, &r.Name, &r.Owner, &r.Platform, &r.Language, &r.DefaultBranch,
+				&r.LastCommit, &r.ContributorCount, &r.IsPrivate, &r.DepCount, &r.RiskScore, &r.CreatedAt) == nil {
+				repos = append(repos, r)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if repos == nil {
 		repos = []Repo{}
@@ -179,12 +190,6 @@ func GetSCDependencies(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY risk_score DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Dep struct {
 		ID            int    `json:"id"`
 		RepoID        int    `json:"repo_id"`
@@ -200,12 +205,24 @@ func GetSCDependencies(c *gin.Context) {
 		CreatedAt     string `json:"created_at"`
 	}
 	deps := []Dep{}
-	for rows.Next() {
-		var d Dep
-		if rows.Scan(&d.ID, &d.RepoID, &d.PackageName, &d.Version, &d.LatestVersion, &d.Ecosystem,
-			&d.License, &d.CVECount, &d.IsDirect, &d.IsOutdated, &d.RiskScore, &d.CreatedAt) == nil {
-			deps = append(deps, d)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var d Dep
+			if rows.Scan(&d.ID, &d.RepoID, &d.PackageName, &d.Version, &d.LatestVersion, &d.Ecosystem,
+				&d.License, &d.CVECount, &d.IsDirect, &d.IsOutdated, &d.RiskScore, &d.CreatedAt) == nil {
+				deps = append(deps, d)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if deps == nil {
 		deps = []Dep{}
@@ -233,12 +250,6 @@ func GetSCVulnerabilities(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY cvss DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Vuln struct {
 		ID               int     `json:"id"`
 		DepID            int     `json:"dep_id"`
@@ -254,21 +265,33 @@ func GetSCVulnerabilities(c *gin.Context) {
 		CreatedAt        string  `json:"created_at"`
 	}
 	vulns := []Vuln{}
-	for rows.Next() {
-		var v Vuln
-		if rows.Scan(&v.ID, &v.DepID, &v.CVEID, &v.CVSS, &v.EPSS, &v.IsKEV, &v.FixVersion,
-			&v.HasExploit, &v.Severity, &v.Description, &v.AffectedProjects, &v.CreatedAt) == nil {
-			vulns = append(vulns, v)
+	var critical, high, kev, exploited int
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var v Vuln
+			if rows.Scan(&v.ID, &v.DepID, &v.CVEID, &v.CVSS, &v.EPSS, &v.IsKEV, &v.FixVersion,
+				&v.HasExploit, &v.Severity, &v.Description, &v.AffectedProjects, &v.CreatedAt) == nil {
+				vulns = append(vulns, v)
+			}
+		}
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&critical)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND severity='high'`, tid).Scan(&high)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND is_kev=true`, tid).Scan(&kev)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND has_exploit=true`, tid).Scan(&exploited)
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if vulns == nil {
 		vulns = []Vuln{}
 	}
-	var critical, high, kev, exploited int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&critical)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND severity='high'`, tid).Scan(&high)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND is_kev=true`, tid).Scan(&kev)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND has_exploit=true`, tid).Scan(&exploited)
 	c.JSON(http.StatusOK, gin.H{"vulns": vulns, "critical": critical, "high": high, "kev": kev, "exploited": exploited})
 }
 
@@ -276,9 +299,6 @@ func GetSCVulnerabilities(c *gin.Context) {
 func GetSCSBOMs(c *gin.Context) {
 	createSupplyChainTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id, repo_id, artifact_name, format, component_count,
-		license_count, supplier_count, has_vulnerabilities, generated_at, created_at
-		FROM sc_sboms WHERE tenant_id=$1 ORDER BY generated_at DESC LIMIT 50`, tid)
 	type SBOM struct {
 		ID                 int    `json:"id"`
 		RepoID             int    `json:"repo_id"`
@@ -292,16 +312,22 @@ func GetSCSBOMs(c *gin.Context) {
 		CreatedAt          string `json:"created_at"`
 	}
 	sboms := []SBOM{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var s SBOM
-			if rows.Scan(&s.ID, &s.RepoID, &s.ArtifactName, &s.Format, &s.ComponentCount,
-				&s.LicenseCount, &s.SupplierCount, &s.HasVulnerabilities, &s.GeneratedAt, &s.CreatedAt) == nil {
-				sboms = append(sboms, s)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, repo_id, artifact_name, format, component_count,
+			license_count, supplier_count, has_vulnerabilities, generated_at, created_at
+			FROM sc_sboms WHERE tenant_id=$1 ORDER BY generated_at DESC LIMIT 50`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var s SBOM
+				if rows.Scan(&s.ID, &s.RepoID, &s.ArtifactName, &s.Format, &s.ComponentCount,
+					&s.LicenseCount, &s.SupplierCount, &s.HasVulnerabilities, &s.GeneratedAt, &s.CreatedAt) == nil {
+					sboms = append(sboms, s)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if sboms == nil {
 		sboms = []SBOM{}
 	}
@@ -312,9 +338,6 @@ func GetSCSBOMs(c *gin.Context) {
 func GetSCBuildPipelines(c *gin.Context) {
 	createSupplyChainTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id, repo_id, name, platform, status, last_run,
-		has_secrets, has_untrusted_actions, has_pinned_versions, risk_score, created_at
-		FROM sc_build_pipelines WHERE tenant_id=$1 ORDER BY risk_score DESC LIMIT 50`, tid)
 	type Pipeline struct {
 		ID                  int    `json:"id"`
 		RepoID              int    `json:"repo_id"`
@@ -329,16 +352,22 @@ func GetSCBuildPipelines(c *gin.Context) {
 		CreatedAt           string `json:"created_at"`
 	}
 	pipelines := []Pipeline{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var p Pipeline
-			if rows.Scan(&p.ID, &p.RepoID, &p.Name, &p.Platform, &p.Status, &p.LastRun,
-				&p.HasSecrets, &p.HasUntrustedActions, &p.HasPinnedVersions, &p.RiskScore, &p.CreatedAt) == nil {
-				pipelines = append(pipelines, p)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, repo_id, name, platform, status, last_run,
+			has_secrets, has_untrusted_actions, has_pinned_versions, risk_score, created_at
+			FROM sc_build_pipelines WHERE tenant_id=$1 ORDER BY risk_score DESC LIMIT 50`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var p Pipeline
+				if rows.Scan(&p.ID, &p.RepoID, &p.Name, &p.Platform, &p.Status, &p.LastRun,
+					&p.HasSecrets, &p.HasUntrustedActions, &p.HasPinnedVersions, &p.RiskScore, &p.CreatedAt) == nil {
+					pipelines = append(pipelines, p)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if pipelines == nil {
 		pipelines = []Pipeline{}
 	}
@@ -349,9 +378,6 @@ func GetSCBuildPipelines(c *gin.Context) {
 func GetSCSecretFindings(c *gin.Context) {
 	createSupplyChainTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id, repo_id, secret_type, file_path, commit_hash,
-		severity, status, created_at
-		FROM sc_secrets WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
 	type Secret struct {
 		ID         int    `json:"id"`
 		RepoID     int    `json:"repo_id"`
@@ -363,24 +389,30 @@ func GetSCSecretFindings(c *gin.Context) {
 		CreatedAt  string `json:"created_at"`
 	}
 	secrets := []Secret{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var s Secret
-			if rows.Scan(&s.ID, &s.RepoID, &s.SecretType, &s.FilePath, &s.CommitHash,
-				&s.Severity, &s.Status, &s.CreatedAt) == nil {
-				secrets = append(secrets, s)
+	var total, open, aws, api int
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, repo_id, secret_type, file_path, commit_hash,
+			severity, status, created_at
+			FROM sc_secrets WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var s Secret
+				if rows.Scan(&s.ID, &s.RepoID, &s.SecretType, &s.FilePath, &s.CommitHash,
+					&s.Severity, &s.Status, &s.CreatedAt) == nil {
+					secrets = append(secrets, s)
+				}
 			}
 		}
-	}
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1 AND status='open'`, tid).Scan(&open)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1 AND secret_type LIKE '%aws%'`, tid).Scan(&aws)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1 AND secret_type LIKE '%api%'`, tid).Scan(&api)
+		return nil
+	})
 	if secrets == nil {
 		secrets = []Secret{}
 	}
-	var total, open, aws, api int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1 AND status='open'`, tid).Scan(&open)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1 AND secret_type LIKE '%aws%'`, tid).Scan(&aws)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1 AND secret_type LIKE '%api%'`, tid).Scan(&api)
 	c.JSON(http.StatusOK, gin.H{"secrets": secrets, "total": total, "open": open, "aws_keys": aws, "api_keys": api})
 }
 
@@ -389,7 +421,9 @@ func GetSCCodeIntegrity(c *gin.Context) {
 	createSupplyChainTables()
 	tid := tenantIDFromContext(c)
 	var totalRepos int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_repositories WHERE tenant_id=$1`, tid).Scan(&totalRepos)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT COUNT(*) FROM sc_repositories WHERE tenant_id=$1`, tid).Scan(&totalRepos)
+	})
 	// This schema has no per-repo commit-signing / branch-protection tracking table,
 	// so report honest zeros and an empty findings list instead of fabricated repo data.
 	c.JSON(http.StatusOK, gin.H{
@@ -407,9 +441,6 @@ func GetSCCodeIntegrity(c *gin.Context) {
 func GetSCArtifacts(c *gin.Context) {
 	createSupplyChainTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id, pipeline_id, name, artifact_type, version,
-		is_signed, has_sbom, artifact_hash, provenance_available, risk_score, created_at
-		FROM sc_artifacts WHERE tenant_id=$1 ORDER BY risk_score DESC LIMIT 50`, tid)
 	type Artifact struct {
 		ID                  int    `json:"id"`
 		PipelineID          int    `json:"pipeline_id"`
@@ -424,16 +455,22 @@ func GetSCArtifacts(c *gin.Context) {
 		CreatedAt           string `json:"created_at"`
 	}
 	artifacts := []Artifact{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var a Artifact
-			if rows.Scan(&a.ID, &a.PipelineID, &a.Name, &a.ArtifactType, &a.Version,
-				&a.IsSigned, &a.HasSBOM, &a.ArtifactHash, &a.ProvenanceAvailable, &a.RiskScore, &a.CreatedAt) == nil {
-				artifacts = append(artifacts, a)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, pipeline_id, name, artifact_type, version,
+			is_signed, has_sbom, artifact_hash, provenance_available, risk_score, created_at
+			FROM sc_artifacts WHERE tenant_id=$1 ORDER BY risk_score DESC LIMIT 50`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var a Artifact
+				if rows.Scan(&a.ID, &a.PipelineID, &a.Name, &a.ArtifactType, &a.Version,
+					&a.IsSigned, &a.HasSBOM, &a.ArtifactHash, &a.ProvenanceAvailable, &a.RiskScore, &a.CreatedAt) == nil {
+					artifacts = append(artifacts, a)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if artifacts == nil {
 		artifacts = []Artifact{}
 	}
@@ -444,8 +481,6 @@ func GetSCArtifacts(c *gin.Context) {
 func GetSCThirdPartyRisk(c *gin.Context) {
 	createSupplyChainTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT package_name, ecosystem, version, license, cve_count, is_outdated, risk_score
-		FROM sc_dependencies WHERE tenant_id=$1 ORDER BY risk_score DESC LIMIT 50`, tid)
 	type Pkg struct {
 		Name       string `json:"name"`
 		Ecosystem  string `json:"ecosystem"`
@@ -456,20 +491,25 @@ func GetSCThirdPartyRisk(c *gin.Context) {
 		TrustScore int    `json:"trust_score"`
 	}
 	packages := []Pkg{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var p Pkg
-			var riskScore int
-			if rows.Scan(&p.Name, &p.Ecosystem, &p.Version, &p.License, &p.CVECount, &p.IsOutdated, &riskScore) == nil {
-				p.TrustScore = 100 - riskScore
-				if p.TrustScore < 0 {
-					p.TrustScore = 0
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT package_name, ecosystem, version, license, cve_count, is_outdated, risk_score
+			FROM sc_dependencies WHERE tenant_id=$1 ORDER BY risk_score DESC LIMIT 50`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var p Pkg
+				var riskScore int
+				if rows.Scan(&p.Name, &p.Ecosystem, &p.Version, &p.License, &p.CVECount, &p.IsOutdated, &riskScore) == nil {
+					p.TrustScore = 100 - riskScore
+					if p.TrustScore < 0 {
+						p.TrustScore = 0
+					}
+					packages = append(packages, p)
 				}
-				packages = append(packages, p)
 			}
 		}
-	}
+		return nil
+	})
 	// No real CI-plugin/action inventory table exists in this schema; report an
 	// honest empty list rather than fabricated plugin names.
 	c.JSON(http.StatusOK, gin.H{
@@ -483,13 +523,6 @@ func GetSCBuildProvenance(c *gin.Context) {
 	createSupplyChainTables()
 	tid := tenantIDFromContext(c)
 	var total, signed, withProvenance int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1 AND is_signed=true`, tid).Scan(&signed)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1 AND provenance_available=true`, tid).Scan(&withProvenance)
-
-	rows, err := database.DB.Query(`SELECT name, artifact_type, version, is_signed, has_sbom,
-		artifact_hash, provenance_available, created_at
-		FROM sc_artifacts WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
 	type Build struct {
 		Artifact     string `json:"artifact"`
 		ArtifactType string `json:"artifact_type"`
@@ -500,19 +533,29 @@ func GetSCBuildProvenance(c *gin.Context) {
 		Provenance   bool   `json:"provenance_available"`
 	}
 	builds := []Build{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var name, atype, version, hash, createdAt string
-			var isSigned, hasSBOM, provAvail bool
-			if rows.Scan(&name, &atype, &version, &isSigned, &hasSBOM, &hash, &provAvail, &createdAt) == nil {
-				builds = append(builds, Build{
-					Artifact: name + ":" + version, ArtifactType: atype, BuildTime: createdAt,
-					ArtifactHash: hash, Signed: isSigned, HasSBOM: hasSBOM, Provenance: provAvail,
-				})
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1 AND is_signed=true`, tid).Scan(&signed)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1 AND provenance_available=true`, tid).Scan(&withProvenance)
+
+		rows, err := tx.Query(`SELECT name, artifact_type, version, is_signed, has_sbom,
+			artifact_hash, provenance_available, created_at
+			FROM sc_artifacts WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var name, atype, version, hash, createdAt string
+				var isSigned, hasSBOM, provAvail bool
+				if rows.Scan(&name, &atype, &version, &isSigned, &hasSBOM, &hash, &provAvail, &createdAt) == nil {
+					builds = append(builds, Build{
+						Artifact: name + ":" + version, ArtifactType: atype, BuildTime: createdAt,
+						ArtifactHash: hash, Signed: isSigned, HasSBOM: hasSBOM, Provenance: provAvail,
+					})
+				}
 			}
 		}
-	}
+		return nil
+	})
 
 	slsaLevel := 0
 	provenanceRate := 0
@@ -557,16 +600,19 @@ func GetSCThreatIntel(c *gin.Context) {
 	// rows against the known-malicious package names above. Only emit a match
 	// when a real row for this tenant exists — no placeholder rows.
 	iocMatches := []map[string]interface{}{}
-	for _, m := range knownMalicious {
-		name, _ := m["name"].(string)
-		var count int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1 AND package_name=$2`, tid, name).Scan(&count)
-		if count > 0 {
-			iocMatches = append(iocMatches, map[string]interface{}{
-				"type": "package", "value": name, "hits": count, "category": "known_malicious_package",
-			})
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		for _, m := range knownMalicious {
+			name, _ := m["name"].(string)
+			var count int
+			tx.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1 AND package_name=$2`, tid, name).Scan(&count)
+			if count > 0 {
+				iocMatches = append(iocMatches, map[string]interface{}{
+					"type": "package", "value": name, "hits": count, "category": "known_malicious_package",
+				})
+			}
 		}
-	}
+		return nil
+	})
 
 	// No real campaign-tracking table exists in this schema; report an honest
 	// empty list rather than fabricated campaign data.
@@ -583,8 +629,6 @@ func GetSCTimeline(c *gin.Context) {
 	createSupplyChainTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, err := database.DB.Query(`SELECT id, repo_id, secret_type, file_path, severity, status, created_at
-		FROM sc_secrets WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
 	type TLEvent struct {
 		ID        int    `json:"id"`
 		EventType string `json:"event_type"`
@@ -594,16 +638,21 @@ func GetSCTimeline(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 	}
 	events := []TLEvent{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id, repoID int
-			var secretType, filePath, severity, status, createdAt string
-			if rows.Scan(&id, &repoID, &secretType, &filePath, &severity, &status, &createdAt) == nil {
-				events = append(events, TLEvent{ID: id, EventType: "secret_found", Target: filePath, Severity: severity, Detail: secretType + " found in " + filePath, CreatedAt: createdAt})
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, repo_id, secret_type, file_path, severity, status, created_at
+			FROM sc_secrets WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id, repoID int
+				var secretType, filePath, severity, status, createdAt string
+				if rows.Scan(&id, &repoID, &secretType, &filePath, &severity, &status, &createdAt) == nil {
+					events = append(events, TLEvent{ID: id, EventType: "secret_found", Target: filePath, Severity: severity, Detail: secretType + " found in " + filePath, CreatedAt: createdAt})
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if events == nil {
 		events = []TLEvent{}
 	}
@@ -619,12 +668,6 @@ func GetSCAnalytics(c *gin.Context) {
 		Count int    `json:"count"`
 	}
 	trend := []TrendPoint{}
-	for i := 13; i >= 0; i-- {
-		d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
-		var cnt int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt)
-		trend = append(trend, TrendPoint{Date: d, Count: cnt})
-	}
 	type projRow struct {
 		Name     string `json:"name"`
 		CVECount int    `json:"cve_count"`
@@ -632,26 +675,6 @@ func GetSCAnalytics(c *gin.Context) {
 		Risk     int    `json:"risk"`
 	}
 	mostVulnerableProjects := []projRow{}
-	prows, _ := database.DB.Query(`
-		SELECT r.name, COUNT(v.id) AS cve_count,
-			COUNT(*) FILTER (WHERE v.severity='critical') AS critical,
-			COALESCE(AVG(r.risk_score),0) AS risk
-		FROM sc_vulnerabilities v
-		JOIN sc_dependencies d ON d.id=v.dep_id AND d.tenant_id=v.tenant_id
-		JOIN sc_repositories r ON r.id=d.repo_id AND r.tenant_id=v.tenant_id
-		WHERE v.tenant_id=$1
-		GROUP BY r.name ORDER BY cve_count DESC LIMIT 10`, tid)
-	if prows != nil {
-		defer prows.Close()
-		for prows.Next() {
-			var p projRow
-			var risk float64
-			if prows.Scan(&p.Name, &p.CVECount, &p.Critical, &risk) == nil {
-				p.Risk = int(risk)
-				mostVulnerableProjects = append(mostVulnerableProjects, p)
-			}
-		}
-	}
 
 	type depRow struct {
 		Package   string `json:"package"`
@@ -660,56 +683,90 @@ func GetSCAnalytics(c *gin.Context) {
 		HasVuln   bool   `json:"has_vuln"`
 	}
 	mostUsedDependencies := []depRow{}
-	drows, _ := database.DB.Query(`
-		SELECT package_name, ecosystem, COUNT(DISTINCT repo_id) AS used_by, BOOL_OR(cve_count>0) AS has_vuln
-		FROM sc_dependencies WHERE tenant_id=$1
-		GROUP BY package_name, ecosystem ORDER BY used_by DESC LIMIT 10`, tid)
-	if drows != nil {
-		defer drows.Close()
-		for drows.Next() {
-			var d depRow
-			if drows.Scan(&d.Package, &d.Ecosystem, &d.UsedBy, &d.HasVuln) == nil {
-				mostUsedDependencies = append(mostUsedDependencies, d)
-			}
-		}
-	}
 
 	type secretTypeRow struct {
 		Type  string `json:"type"`
 		Count int    `json:"count"`
 	}
 	secretFindingsByType := []secretTypeRow{}
-	srows, _ := database.DB.Query(`
-		SELECT secret_type, COUNT(*) FROM sc_secrets WHERE tenant_id=$1
-		GROUP BY secret_type ORDER BY COUNT(*) DESC`, tid)
-	if srows != nil {
-		defer srows.Close()
-		for srows.Next() {
-			var s secretTypeRow
-			if srows.Scan(&s.Type, &s.Count) == nil {
-				secretFindingsByType = append(secretFindingsByType, s)
-			}
-		}
-	}
 
 	type buildFailureRow struct {
 		Pipeline    string `json:"pipeline"`
 		LastFailure string `json:"last_failure"`
 	}
 	buildFailures := []buildFailureRow{}
-	brows, _ := database.DB.Query(`
-		SELECT name, last_run FROM sc_build_pipelines
-		WHERE tenant_id=$1 AND status NOT IN ('passing','success')
-		ORDER BY last_run DESC LIMIT 10`, tid)
-	if brows != nil {
-		defer brows.Close()
-		for brows.Next() {
-			var b buildFailureRow
-			if brows.Scan(&b.Pipeline, &b.LastFailure) == nil {
-				buildFailures = append(buildFailures, b)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		for i := 13; i >= 0; i-- {
+			d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
+			var cnt int
+			tx.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt)
+			trend = append(trend, TrendPoint{Date: d, Count: cnt})
+		}
+
+		prows, _ := tx.Query(`
+			SELECT r.name, COUNT(v.id) AS cve_count,
+				COUNT(*) FILTER (WHERE v.severity='critical') AS critical,
+				COALESCE(AVG(r.risk_score),0) AS risk
+			FROM sc_vulnerabilities v
+			JOIN sc_dependencies d ON d.id=v.dep_id AND d.tenant_id=v.tenant_id
+			JOIN sc_repositories r ON r.id=d.repo_id AND r.tenant_id=v.tenant_id
+			WHERE v.tenant_id=$1
+			GROUP BY r.name ORDER BY cve_count DESC LIMIT 10`, tid)
+		if prows != nil {
+			defer prows.Close()
+			for prows.Next() {
+				var p projRow
+				var risk float64
+				if prows.Scan(&p.Name, &p.CVECount, &p.Critical, &risk) == nil {
+					p.Risk = int(risk)
+					mostVulnerableProjects = append(mostVulnerableProjects, p)
+				}
 			}
 		}
-	}
+
+		drows, _ := tx.Query(`
+			SELECT package_name, ecosystem, COUNT(DISTINCT repo_id) AS used_by, BOOL_OR(cve_count>0) AS has_vuln
+			FROM sc_dependencies WHERE tenant_id=$1
+			GROUP BY package_name, ecosystem ORDER BY used_by DESC LIMIT 10`, tid)
+		if drows != nil {
+			defer drows.Close()
+			for drows.Next() {
+				var d depRow
+				if drows.Scan(&d.Package, &d.Ecosystem, &d.UsedBy, &d.HasVuln) == nil {
+					mostUsedDependencies = append(mostUsedDependencies, d)
+				}
+			}
+		}
+
+		srows, _ := tx.Query(`
+			SELECT secret_type, COUNT(*) FROM sc_secrets WHERE tenant_id=$1
+			GROUP BY secret_type ORDER BY COUNT(*) DESC`, tid)
+		if srows != nil {
+			defer srows.Close()
+			for srows.Next() {
+				var s secretTypeRow
+				if srows.Scan(&s.Type, &s.Count) == nil {
+					secretFindingsByType = append(secretFindingsByType, s)
+				}
+			}
+		}
+
+		brows, _ := tx.Query(`
+			SELECT name, last_run FROM sc_build_pipelines
+			WHERE tenant_id=$1 AND status NOT IN ('passing','success')
+			ORDER BY last_run DESC LIMIT 10`, tid)
+		if brows != nil {
+			defer brows.Close()
+			for brows.Next() {
+				var b buildFailureRow
+				if brows.Scan(&b.Pipeline, &b.LastFailure) == nil {
+					buildFailures = append(buildFailures, b)
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"compliance_trend":         trend,
@@ -725,7 +782,6 @@ func GetSCCompliance(c *gin.Context) {
 	createSupplyChainTables()
 	createFCETables()
 	tid := tenantIDFromContext(c)
-	db := database.DB
 
 	type fwRow struct {
 		Name   string `json:"name"`
@@ -735,42 +791,46 @@ func GetSCCompliance(c *gin.Context) {
 		Total  int    `json:"total"`
 		Status string `json:"status"`
 	}
-	frows, _ := db.Query(`SELECT name, overall_score, passed_controls, failed_controls, total_controls, compliance_status
-		FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE ORDER BY overall_score ASC`, tid)
 	frameworks := []fwRow{}
-	if frows != nil {
-		defer frows.Close()
-		for frows.Next() {
-			var r fwRow
-			if frows.Scan(&r.Name, &r.Score, &r.Passed, &r.Failed, &r.Total, &r.Status) == nil {
-				frameworks = append(frameworks, r)
-			}
-		}
-	}
-
 	var overallScore float64
-	db.QueryRow(`SELECT COALESCE(AVG(overall_score),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&overallScore)
-
 	type ctrlRow struct {
 		Control   string `json:"control"`
 		Title     string `json:"title"`
 		Severity  string `json:"severity"`
 		Framework string `json:"framework"`
 	}
-	crows, _ := db.Query(`SELECT c.control_id, c.name, c.risk_level, f.name
-		FROM fce_controls c JOIN fce_frameworks f ON f.id=c.framework_id
-		WHERE c.tenant_id=$1 AND c.assessment_status='failed'
-		ORDER BY CASE c.risk_level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END LIMIT 20`, tid)
 	failedControls := []ctrlRow{}
-	if crows != nil {
-		defer crows.Close()
-		for crows.Next() {
-			var r ctrlRow
-			if crows.Scan(&r.Control, &r.Title, &r.Severity, &r.Framework) == nil {
-				failedControls = append(failedControls, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		frows, _ := tx.Query(`SELECT name, overall_score, passed_controls, failed_controls, total_controls, compliance_status
+			FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE ORDER BY overall_score ASC`, tid)
+		if frows != nil {
+			defer frows.Close()
+			for frows.Next() {
+				var r fwRow
+				if frows.Scan(&r.Name, &r.Score, &r.Passed, &r.Failed, &r.Total, &r.Status) == nil {
+					frameworks = append(frameworks, r)
+				}
 			}
 		}
-	}
+
+		tx.QueryRow(`SELECT COALESCE(AVG(overall_score),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&overallScore)
+
+		crows, _ := tx.Query(`SELECT c.control_id, c.name, c.risk_level, f.name
+			FROM fce_controls c JOIN fce_frameworks f ON f.id=c.framework_id
+			WHERE c.tenant_id=$1 AND c.assessment_status='failed'
+			ORDER BY CASE c.risk_level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END LIMIT 20`, tid)
+		if crows != nil {
+			defer crows.Close()
+			for crows.Next() {
+				var r ctrlRow
+				if crows.Scan(&r.Control, &r.Title, &r.Severity, &r.Framework) == nil {
+					failedControls = append(failedControls, r)
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"overall_score":   int(overallScore),
@@ -783,8 +843,6 @@ func GetSCCompliance(c *gin.Context) {
 func GetSCPolicies(c *gin.Context) {
 	createSupplyChainTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT id, name, rule_type, action, is_enabled, description, created_at
-		FROM sc_policies WHERE tenant_id=$1 ORDER BY created_at DESC`, tid)
 	type Policy struct {
 		ID          int    `json:"id"`
 		Name        string `json:"name"`
@@ -795,15 +853,20 @@ func GetSCPolicies(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	policies := []Policy{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var p Policy
-			if rows.Scan(&p.ID, &p.Name, &p.RuleType, &p.Action, &p.IsEnabled, &p.Description, &p.CreatedAt) == nil {
-				policies = append(policies, p)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, name, rule_type, action, is_enabled, description, created_at
+			FROM sc_policies WHERE tenant_id=$1 ORDER BY created_at DESC`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var p Policy
+				if rows.Scan(&p.ID, &p.Name, &p.RuleType, &p.Action, &p.IsEnabled, &p.Description, &p.CreatedAt) == nil {
+					policies = append(policies, p)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if policies == nil {
 		policies = []Policy{}
 	}
@@ -825,9 +888,11 @@ func PostSCPolicy(c *gin.Context) {
 		return
 	}
 	var id int
-	database.DB.QueryRow(`INSERT INTO sc_policies (tenant_id,name,rule_type,action,description,is_enabled)
-		VALUES ($1,$2,$3,$4,$5,true) RETURNING id`,
-		tid, body.Name, body.RuleType, body.Action, body.Description).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO sc_policies (tenant_id,name,rule_type,action,description,is_enabled)
+			VALUES ($1,$2,$3,$4,$5,true) RETURNING id`,
+			tid, body.Name, body.RuleType, body.Action, body.Description).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
@@ -857,8 +922,11 @@ func PatchSCPolicy(c *gin.Context) {
 		return
 	}
 	args = append(args, pid, tid)
-	database.DB.Exec(fmt.Sprintf("UPDATE sc_policies SET %s WHERE id=$%d AND tenant_id=$%d",
-		strings.Join(sets, ","), i, i+1), args...)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(fmt.Sprintf("UPDATE sc_policies SET %s WHERE id=$%d AND tenant_id=$%d",
+			strings.Join(sets, ","), i, i+1), args...)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -867,7 +935,10 @@ func DeleteSCPolicy(c *gin.Context) {
 	createSupplyChainTables()
 	tid := tenantIDFromContext(c)
 	pid := c.Param("id")
-	database.DB.Exec("DELETE FROM sc_policies WHERE id=$1 AND tenant_id=$2", pid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec("DELETE FROM sc_policies WHERE id=$1 AND tenant_id=$2", pid, tid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -929,8 +1000,15 @@ func PostSCResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
 			return
 		}
-		res, _ := database.DB.Exec(`UPDATE sc_build_pipelines SET status='blocked' WHERE tenant_id=$1 AND name=$2`, tid, body.Target)
-		if n, _ := res.RowsAffected(); n == 0 {
+		var affected int64
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE sc_build_pipelines SET status='blocked' WHERE tenant_id=$1 AND name=$2`, tid, body.Target)
+			if err == nil {
+				affected, _ = res.RowsAffected()
+			}
+			return err
+		})
+		if affected == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no matching pipeline found"})
 			return
 		}
@@ -940,8 +1018,15 @@ func PostSCResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
 			return
 		}
-		res, _ := database.DB.Exec(`UPDATE sc_build_pipelines SET status='disabled' WHERE tenant_id=$1 AND name=$2`, tid, body.Target)
-		if n, _ := res.RowsAffected(); n == 0 {
+		var affected int64
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE sc_build_pipelines SET status='disabled' WHERE tenant_id=$1 AND name=$2`, tid, body.Target)
+			if err == nil {
+				affected, _ = res.RowsAffected()
+			}
+			return err
+		})
+		if affected == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no matching pipeline found"})
 			return
 		}
@@ -952,7 +1037,9 @@ func PostSCResponse(c *gin.Context) {
 			return
 		}
 		var hash string
-		database.DB.QueryRow(`SELECT artifact_hash FROM sc_artifacts WHERE tenant_id=$1 AND name=$2 AND artifact_hash != ''`, tid, body.Target).Scan(&hash)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT artifact_hash FROM sc_artifacts WHERE tenant_id=$1 AND name=$2 AND artifact_hash != ''`, tid, body.Target).Scan(&hash)
+		})
 		if hash == "" {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no matching artifact with a known hash found"})
 			return
@@ -967,12 +1054,14 @@ func PostSCResponse(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": "Artifact quarantined — hash blocked from distribution"})
 	case "create_incident":
 		var incidentID int
-		if err := database.DB.QueryRow(`
-			INSERT INTO incidents (tenant_id, title, description, severity, status)
-			VALUES ($1,$2,$3,'high','open') RETURNING id`,
-			tid, "Supply Chain Escalation: "+body.Target,
-			fmt.Sprintf("Escalated from Supply Chain Security. Target: %s, Reason: %s", body.Target, body.Reason),
-		).Scan(&incidentID); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`
+				INSERT INTO incidents (tenant_id, title, description, severity, status)
+				VALUES ($1,$2,$3,'high','open') RETURNING id`,
+				tid, "Supply Chain Escalation: "+body.Target,
+				fmt.Sprintf("Escalated from Supply Chain Security. Target: %s, Reason: %s", body.Target, body.Reason),
+			).Scan(&incidentID)
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -993,10 +1082,13 @@ func PostSCReport(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&body)
 	var repos, deps, criticalCVEs, secrets int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_repositories WHERE tenant_id=$1`, tid).Scan(&repos)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1`, tid).Scan(&deps)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&criticalCVEs)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1 AND status='open'`, tid).Scan(&secrets)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_repositories WHERE tenant_id=$1`, tid).Scan(&repos)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1`, tid).Scan(&deps)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&criticalCVEs)
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1 AND status='open'`, tid).Scan(&secrets)
+		return nil
+	})
 	prompt := fmt.Sprintf(`Generate an executive supply chain security report.
 Stats: %d repositories, %d dependencies, %d critical CVEs, %d open secret findings.
 Report type: %s

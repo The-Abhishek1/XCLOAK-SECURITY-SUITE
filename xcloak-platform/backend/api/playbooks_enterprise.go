@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -107,16 +109,19 @@ func GetPBDashboard(c *gin.Context) {
 		TotalExecs       int     `json:"total_executions"`
 	}
 	var s Stats
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=$1`, tid).Scan(&s.Total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=$1 AND status='active'`, tid).Scan(&s.Active)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=$1 AND status='draft'`, tid).Scan(&s.Draft)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=$1 AND status='archived'`, tid).Scan(&s.Archived)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='running'`, tid).Scan(&s.RunningExecs)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='success'`, tid).Scan(&s.SuccessfulRuns)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='failed'`, tid).Scan(&s.FailedRuns)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1`, tid).Scan(&s.TotalExecs)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(duration_s),0) FROM pb_executions WHERE tenant_id=$1 AND status='success'`, tid).Scan(&s.AvgExecTime)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_approvals WHERE tenant_id=$1 AND status='pending'`, tid).Scan(&s.PendingApprovals)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=$1`, tid).Scan(&s.Total)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=$1 AND status='active'`, tid).Scan(&s.Active)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=$1 AND status='draft'`, tid).Scan(&s.Draft)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=$1 AND status='archived'`, tid).Scan(&s.Archived)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='running'`, tid).Scan(&s.RunningExecs)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='success'`, tid).Scan(&s.SuccessfulRuns)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='failed'`, tid).Scan(&s.FailedRuns)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1`, tid).Scan(&s.TotalExecs)
+		tx.QueryRow(`SELECT COALESCE(AVG(duration_s),0) FROM pb_executions WHERE tenant_id=$1 AND status='success'`, tid).Scan(&s.AvgExecTime)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_approvals WHERE tenant_id=$1 AND status='pending'`, tid).Scan(&s.PendingApprovals)
+		return nil
+	})
 	if s.Total > 0 {
 		s.AutomationCov = float64(s.Active) / float64(s.Total) * 100
 	}
@@ -144,7 +149,6 @@ func GetPBLibrary(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY updated_at DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
 	type PB struct {
 		ID             int     `json:"id"`
 		Name           string  `json:"name"`
@@ -162,7 +166,11 @@ func GetPBLibrary(c *gin.Context) {
 		UpdatedAt      string  `json:"updated_at"`
 	}
 	list := []PB{}
-	if err == nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var p PB
@@ -170,7 +178,8 @@ func GetPBLibrary(c *gin.Context) {
 				list = append(list, p)
 			}
 		}
-	}
+		return nil
+	})
 	if list == nil {
 		list = []PB{}
 	}
@@ -204,9 +213,11 @@ func PostPBPlaybook(c *gin.Context) {
 	}
 	author := usernameFromContext(c)
 	var id int
-	database.DB.QueryRow(`INSERT INTO pb_playbooks (tenant_id,name,description,category,trigger_type,approval_policy,author,tags)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-		tid, body.Name, body.Description, body.Category, body.TriggerType, body.ApprovalPolicy, author, body.Tags).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO pb_playbooks (tenant_id,name,description,category,trigger_type,approval_policy,author,tags)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+			tid, body.Name, body.Description, body.Category, body.TriggerType, body.ApprovalPolicy, author, body.Tags).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
@@ -235,8 +246,10 @@ func GetPBPlaybook(c *gin.Context) {
 		UpdatedAt      string  `json:"updated_at"`
 	}
 	var p PB
-	err := database.DB.QueryRow(`SELECT id,name,description,category,trigger_type,status,version,author,workflow::text,variables::text,approval_policy,execution_count,success_count,avg_runtime_s,tags,created_at,updated_at
-		FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, pid, tid).Scan(&p.ID, &p.Name, &p.Description, &p.Category, &p.TriggerType, &p.Status, &p.Version, &p.Author, &p.Workflow, &p.Variables, &p.ApprovalPolicy, &p.ExecutionCount, &p.SuccessCount, &p.AvgRuntimeS, &p.Tags, &p.CreatedAt, &p.UpdatedAt)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT id,name,description,category,trigger_type,status,version,author,workflow::text,variables::text,approval_policy,execution_count,success_count,avg_runtime_s,tags,created_at,updated_at
+			FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, pid, tid).Scan(&p.ID, &p.Name, &p.Description, &p.Category, &p.TriggerType, &p.Status, &p.Version, &p.Author, &p.Workflow, &p.Variables, &p.ApprovalPolicy, &p.ExecutionCount, &p.SuccessCount, &p.AvgRuntimeS, &p.Tags, &p.CreatedAt, &p.UpdatedAt)
+	})
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
@@ -272,7 +285,10 @@ func PatchPBPlaybook(c *gin.Context) {
 	vals = append(vals, time.Now())
 	i++
 	vals = append(vals, pid, tid)
-	database.DB.Exec(fmt.Sprintf(`UPDATE pb_playbooks SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(fields, ","), i, i+1), vals...)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(fmt.Sprintf(`UPDATE pb_playbooks SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(fields, ","), i, i+1), vals...)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -281,7 +297,10 @@ func DeletePBPlaybook(c *gin.Context) {
 	createPBTables()
 	tid := tenantIDFromContext(c)
 	pid, _ := strconv.Atoi(c.Param("id"))
-	database.DB.Exec(`DELETE FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, pid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, pid, tid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -291,18 +310,22 @@ func PostPBPublish(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	pid, _ := strconv.Atoi(c.Param("id"))
 	var cur struct{ Version string }
-	database.DB.QueryRow(`SELECT version FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, pid, tid).Scan(&cur.Version)
-	parts := strings.Split(cur.Version, ".")
-	minor := 0
-	if len(parts) >= 2 {
-		minor, _ = strconv.Atoi(parts[1])
-	}
-	newVer := fmt.Sprintf("%s.%d.0", parts[0], minor+1)
-	database.DB.Exec(`UPDATE pb_playbooks SET status='active', version=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, newVer, pid, tid)
-	database.DB.Exec(`UPDATE pb_playbook_versions SET status='archived' WHERE tenant_id=$1 AND playbook_id=$2`, tid, pid)
 	author := usernameFromContext(c)
-	database.DB.Exec(`INSERT INTO pb_playbook_versions (tenant_id,playbook_id,version,author,status,changelog) VALUES ($1,$2,$3,$4,'active','Published from workflow builder')`,
-		tid, pid, newVer, author)
+	var newVer string
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT version FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, pid, tid).Scan(&cur.Version)
+		parts := strings.Split(cur.Version, ".")
+		minor := 0
+		if len(parts) >= 2 {
+			minor, _ = strconv.Atoi(parts[1])
+		}
+		newVer = fmt.Sprintf("%s.%d.0", parts[0], minor+1)
+		tx.Exec(`UPDATE pb_playbooks SET status='active', version=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, newVer, pid, tid)
+		tx.Exec(`UPDATE pb_playbook_versions SET status='archived' WHERE tenant_id=$1 AND playbook_id=$2`, tid, pid)
+		tx.Exec(`INSERT INTO pb_playbook_versions (tenant_id,playbook_id,version,author,status,changelog) VALUES ($1,$2,$3,$4,'active','Published from workflow builder')`,
+			tid, pid, newVer, author)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "version": newVer})
 }
 
@@ -312,7 +335,9 @@ func GetPBWorkflow(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	pid, _ := strconv.Atoi(c.Param("id"))
 	var wf string
-	database.DB.QueryRow(`SELECT workflow::text FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, pid, tid).Scan(&wf)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT workflow::text FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, pid, tid).Scan(&wf)
+	})
 	if wf == "" {
 		wf = `{"nodes":[],"edges":[]}`
 	}
@@ -325,7 +350,10 @@ func PatchPBWorkflow(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	pid, _ := strconv.Atoi(c.Param("id"))
 	body, _ := c.GetRawData()
-	database.DB.Exec(`UPDATE pb_playbooks SET workflow=$1::jsonb, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, string(body), pid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE pb_playbooks SET workflow=$1::jsonb, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, string(body), pid, tid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -343,29 +371,40 @@ func PostPBExecute(c *gin.Context) {
 		body.TriggerType = "manual"
 	}
 	var workflowJSON string
-	if err := database.DB.QueryRow(`SELECT workflow::text FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, pid, tid).Scan(&workflowJSON); err != nil {
+	var id int
+	analyst := usernameFromContext(c)
+	execID := fmt.Sprintf("EX-%d-%06d", time.Now().Year(), time.Now().UnixNano()%1000000)
+	fetchErr := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`SELECT workflow::text FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, pid, tid).Scan(&workflowJSON); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(`INSERT INTO pb_executions (tenant_id,playbook_id,execution_id,status,trigger_type,analyst)
+			VALUES($1,$2,$3,'running',$4,$5) RETURNING id`, tid, pid, execID, body.TriggerType, analyst).Scan(&id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE pb_playbooks SET execution_count=execution_count+1, updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, pid, tid)
+		return err
+	})
+	if fetchErr != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "playbook not found"})
 		return
 	}
-	analyst := usernameFromContext(c)
-	execID := fmt.Sprintf("EX-%d-%06d", time.Now().Year(), time.Now().UnixNano()%1000000)
-	var id int
-	database.DB.QueryRow(`INSERT INTO pb_executions (tenant_id,playbook_id,execution_id,status,trigger_type,analyst)
-		VALUES($1,$2,$3,'running',$4,$5) RETURNING id`, tid, pid, execID, body.TriggerType, analyst).Scan(&id)
-	database.DB.Exec(`UPDATE pb_playbooks SET execution_count=execution_count+1, updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, pid, tid)
 
 	status, steps, durationS, failedStep := runPBWorkflow(tid, pid, execID, workflowJSON, false)
 	stepLog, _ := json.Marshal(steps)
-	if status == "pending" {
-		database.DB.Exec(`UPDATE pb_executions SET status=$1, duration_s=$2, failed_step=$3, step_log=$4::jsonb WHERE id=$5 AND tenant_id=$6`,
-			status, durationS, failedStep, string(stepLog), id, tid)
-	} else {
-		database.DB.Exec(`UPDATE pb_executions SET status=$1, ended_at=NOW(), duration_s=$2, failed_step=$3, step_log=$4::jsonb WHERE id=$5 AND tenant_id=$6`,
-			status, durationS, failedStep, string(stepLog), id, tid)
-	}
-	if status == "success" {
-		database.DB.Exec(`UPDATE pb_playbooks SET avg_runtime_s=(avg_runtime_s*success_count+$1)/(success_count+1), success_count=success_count+1 WHERE id=$2 AND tenant_id=$3`, durationS, pid, tid)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		if status == "pending" {
+			tx.Exec(`UPDATE pb_executions SET status=$1, duration_s=$2, failed_step=$3, step_log=$4::jsonb WHERE id=$5 AND tenant_id=$6`,
+				status, durationS, failedStep, string(stepLog), id, tid)
+		} else {
+			tx.Exec(`UPDATE pb_executions SET status=$1, ended_at=NOW(), duration_s=$2, failed_step=$3, step_log=$4::jsonb WHERE id=$5 AND tenant_id=$6`,
+				status, durationS, failedStep, string(stepLog), id, tid)
+		}
+		if status == "success" {
+			tx.Exec(`UPDATE pb_playbooks SET avg_runtime_s=(avg_runtime_s*success_count+$1)/(success_count+1), success_count=success_count+1 WHERE id=$2 AND tenant_id=$3`, durationS, pid, tid)
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "execution_id": execID, "ok": true, "status": status})
 }
 
@@ -380,7 +419,9 @@ func PostPBDryRun(c *gin.Context) {
 	c.ShouldBindJSON(&body)
 	workflowJSON := string(body.Workflow)
 	if workflowJSON == "" || workflowJSON == "null" {
-		database.DB.QueryRow(`SELECT workflow::text FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, pid, tid).Scan(&workflowJSON)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT workflow::text FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, pid, tid).Scan(&workflowJSON)
+		})
 	}
 	status, steps, durationS, _ := runPBWorkflow(tid, pid, "", workflowJSON, true)
 	passed, failed := 0, 0
@@ -410,12 +451,6 @@ func GetPBVersions(c *gin.Context) {
 	createPBTables()
 	tid := tenantIDFromContext(c)
 	pid, _ := strconv.Atoi(c.Param("id"))
-	rows, err := database.DB.Query(`SELECT version,author,published_at,status,changelog FROM pb_playbook_versions WHERE tenant_id=$1 AND playbook_id=$2 ORDER BY published_at DESC`, tid, pid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Ver struct {
 		Version     string    `json:"version"`
 		Author      string    `json:"author"`
@@ -424,11 +459,23 @@ func GetPBVersions(c *gin.Context) {
 		Changelog   string    `json:"changelog"`
 	}
 	list := []Ver{}
-	for rows.Next() {
-		var v Ver
-		if rows.Scan(&v.Version, &v.Author, &v.PublishedAt, &v.Status, &v.Changelog) == nil {
-			list = append(list, v)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT version,author,published_at,status,changelog FROM pb_playbook_versions WHERE tenant_id=$1 AND playbook_id=$2 ORDER BY published_at DESC`, tid, pid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var v Ver
+			if rows.Scan(&v.Version, &v.Author, &v.PublishedAt, &v.Status, &v.Changelog) == nil {
+				list = append(list, v)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, list)
 }
@@ -438,9 +485,6 @@ func GetPBExecutions(c *gin.Context) {
 	createPBTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, _ := database.DB.Query(`SELECT e.id,e.execution_id,e.status,e.trigger_type,e.analyst,e.started_at,e.ended_at,e.duration_s,e.failed_step,e.is_dry_run,p.name
-		FROM pb_executions e LEFT JOIN pb_playbooks p ON e.playbook_id=p.id
-		WHERE e.tenant_id=$1 ORDER BY e.created_at DESC LIMIT $2`, tid, limit)
 	type Exec struct {
 		ID           int     `json:"id"`
 		ExecutionID  string  `json:"execution_id"`
@@ -455,18 +499,21 @@ func GetPBExecutions(c *gin.Context) {
 		IsDryRun     bool    `json:"is_dry_run"`
 	}
 	list := []Exec{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e Exec
-			if rows.Scan(&e.ID, &e.ExecutionID, &e.Status, &e.TriggerType, &e.Analyst, &e.StartedAt, &e.EndedAt, &e.DurationS, &e.FailedStep, &e.IsDryRun, &e.PlaybookName) == nil {
-				list = append(list, e)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT e.id,e.execution_id,e.status,e.trigger_type,e.analyst,e.started_at,e.ended_at,e.duration_s,e.failed_step,e.is_dry_run,p.name
+			FROM pb_executions e LEFT JOIN pb_playbooks p ON e.playbook_id=p.id
+			WHERE e.tenant_id=$1 ORDER BY e.created_at DESC LIMIT $2`, tid, limit)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e Exec
+				if rows.Scan(&e.ID, &e.ExecutionID, &e.Status, &e.TriggerType, &e.Analyst, &e.StartedAt, &e.EndedAt, &e.DurationS, &e.FailedStep, &e.IsDryRun, &e.PlaybookName) == nil {
+					list = append(list, e)
+				}
 			}
 		}
-	}
-	if list == nil {
-		list = []Exec{}
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, list)
 }
 
@@ -489,8 +536,10 @@ func GetPBExecutionByID(c *gin.Context) {
 		IsDryRun    bool    `json:"is_dry_run"`
 	}
 	var e Exec
-	err := database.DB.QueryRow(`SELECT id,execution_id,status,trigger_type,analyst,started_at,ended_at,duration_s,failed_step,step_log::text,is_dry_run
-		FROM pb_executions WHERE id=$1 AND tenant_id=$2`, eid, tid).Scan(&e.ID, &e.ExecutionID, &e.Status, &e.TriggerType, &e.Analyst, &e.StartedAt, &e.EndedAt, &e.DurationS, &e.FailedStep, &e.StepLog, &e.IsDryRun)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT id,execution_id,status,trigger_type,analyst,started_at,ended_at,duration_s,failed_step,step_log::text,is_dry_run
+			FROM pb_executions WHERE id=$1 AND tenant_id=$2`, eid, tid).Scan(&e.ID, &e.ExecutionID, &e.Status, &e.TriggerType, &e.Analyst, &e.StartedAt, &e.EndedAt, &e.DurationS, &e.FailedStep, &e.StepLog, &e.IsDryRun)
+	})
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
@@ -502,13 +551,6 @@ func GetPBExecutionByID(c *gin.Context) {
 func GetPBApprovals(c *gin.Context) {
 	createPBTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`SELECT a.id,a.execution_id,a.action,a.policy,a.status,a.requestor,COALESCE(a.approver,''),COALESCE(a.notes,''),a.created_at,COALESCE(p.name,'')
-		FROM pb_approvals a LEFT JOIN pb_playbooks p ON a.playbook_id=p.id
-		WHERE a.tenant_id=$1 ORDER BY a.created_at DESC LIMIT 50`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
 	type Approval struct {
 		ID           int    `json:"id"`
 		ExecutionID  string `json:"execution_id"`
@@ -522,7 +564,13 @@ func GetPBApprovals(c *gin.Context) {
 		CreatedAt    string `json:"created_at"`
 	}
 	list := []Approval{}
-	if rows != nil {
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT a.id,a.execution_id,a.action,a.policy,a.status,a.requestor,COALESCE(a.approver,''),COALESCE(a.notes,''),a.created_at,COALESCE(p.name,'')
+			FROM pb_approvals a LEFT JOIN pb_playbooks p ON a.playbook_id=p.id
+			WHERE a.tenant_id=$1 ORDER BY a.created_at DESC LIMIT 50`, tid)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var a Approval
@@ -530,9 +578,11 @@ func GetPBApprovals(c *gin.Context) {
 				list = append(list, a)
 			}
 		}
-	}
-	if list == nil {
-		list = []Approval{}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, list)
 }
@@ -548,8 +598,11 @@ func PostPBApprovalDecision(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&body)
 	approver := usernameFromContext(c)
-	database.DB.Exec(`UPDATE pb_approvals SET status=$1, approver=$2, notes=$3, decided_at=NOW() WHERE id=$4 AND tenant_id=$5`,
-		body.Decision, approver, body.Notes, aid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE pb_approvals SET status=$1, approver=$2, notes=$3, decided_at=NOW() WHERE id=$4 AND tenant_id=$5`,
+			body.Decision, approver, body.Notes, aid, tid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -559,21 +612,9 @@ func GetPBAnalytics(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var total, success, failed int
 	var avgRuntime float64
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='success'`, tid).Scan(&success)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='failed'`, tid).Scan(&failed)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(duration_s),0) FROM pb_executions WHERE tenant_id=$1 AND status IN ('success','failed')`, tid).Scan(&avgRuntime)
 	successRate := 0.0
-	if total > 0 {
-		successRate = float64(success) / float64(total) * 100
-	}
 	var totalPB, activePB int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=$1`, tid).Scan(&totalPB)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=$1 AND status='active'`, tid).Scan(&activePB)
 	automationCov := 0.0
-	if totalPB > 0 {
-		automationCov = float64(activePB) / float64(totalPB) * 100
-	}
 
 	type usageRow struct {
 		Name        string  `json:"name"`
@@ -581,40 +622,14 @@ func GetPBAnalytics(c *gin.Context) {
 		SuccessRate float64 `json:"success_rate"`
 	}
 	mostUsed := []usageRow{}
-	uRows, _ := database.DB.Query(`
-		SELECT name, execution_count, CASE WHEN execution_count>0 THEN success_count::float/execution_count*100 ELSE 0 END
-		FROM pb_playbooks WHERE tenant_id=$1 AND execution_count>0 ORDER BY execution_count DESC LIMIT 5`, tid)
-	if uRows != nil {
-		defer uRows.Close()
-		for uRows.Next() {
-			var r usageRow
-			if uRows.Scan(&r.Name, &r.Runs, &r.SuccessRate) == nil {
-				mostUsed = append(mostUsed, r)
-			}
-		}
-	}
 
 	var manualCount, automatedCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND trigger_type='manual'`, tid).Scan(&manualCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND trigger_type!='manual'`, tid).Scan(&automatedCount)
 
 	type failedStepRow struct {
 		Step  string `json:"step"`
 		Count int    `json:"count"`
 	}
 	failedSteps := []failedStepRow{}
-	fRows, _ := database.DB.Query(`
-		SELECT failed_step, COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='failed' AND failed_step != ''
-		GROUP BY failed_step ORDER BY COUNT(*) DESC LIMIT 5`, tid)
-	if fRows != nil {
-		defer fRows.Close()
-		for fRows.Next() {
-			var r failedStepRow
-			if fRows.Scan(&r.Step, &r.Count) == nil {
-				failedSteps = append(failedSteps, r)
-			}
-		}
-	}
 
 	type trendRow struct {
 		Date    string `json:"date"`
@@ -622,14 +637,60 @@ func GetPBAnalytics(c *gin.Context) {
 		Success int    `json:"success"`
 	}
 	trend := []trendRow{}
-	for i := 7; i >= 0; i-- {
-		d := time.Now().AddDate(0, 0, -i)
-		dayStr := d.Format("2006-01-02")
-		var runs, succ int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND DATE(created_at)=$2`, tid, dayStr).Scan(&runs)
-		database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND DATE(created_at)=$2 AND status='success'`, tid, dayStr).Scan(&succ)
-		trend = append(trend, trendRow{Date: d.Format("01-02"), Runs: runs, Success: succ})
-	}
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='success'`, tid).Scan(&success)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='failed'`, tid).Scan(&failed)
+		tx.QueryRow(`SELECT COALESCE(AVG(duration_s),0) FROM pb_executions WHERE tenant_id=$1 AND status IN ('success','failed')`, tid).Scan(&avgRuntime)
+		if total > 0 {
+			successRate = float64(success) / float64(total) * 100
+		}
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=$1`, tid).Scan(&totalPB)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=$1 AND status='active'`, tid).Scan(&activePB)
+		if totalPB > 0 {
+			automationCov = float64(activePB) / float64(totalPB) * 100
+		}
+
+		uRows, _ := tx.Query(`
+			SELECT name, execution_count, CASE WHEN execution_count>0 THEN success_count::float/execution_count*100 ELSE 0 END
+			FROM pb_playbooks WHERE tenant_id=$1 AND execution_count>0 ORDER BY execution_count DESC LIMIT 5`, tid)
+		if uRows != nil {
+			defer uRows.Close()
+			for uRows.Next() {
+				var r usageRow
+				if uRows.Scan(&r.Name, &r.Runs, &r.SuccessRate) == nil {
+					mostUsed = append(mostUsed, r)
+				}
+			}
+		}
+
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND trigger_type='manual'`, tid).Scan(&manualCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND trigger_type!='manual'`, tid).Scan(&automatedCount)
+
+		fRows, _ := tx.Query(`
+			SELECT failed_step, COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='failed' AND failed_step != ''
+			GROUP BY failed_step ORDER BY COUNT(*) DESC LIMIT 5`, tid)
+		if fRows != nil {
+			defer fRows.Close()
+			for fRows.Next() {
+				var r failedStepRow
+				if fRows.Scan(&r.Step, &r.Count) == nil {
+					failedSteps = append(failedSteps, r)
+				}
+			}
+		}
+
+		for i := 7; i >= 0; i-- {
+			d := time.Now().AddDate(0, 0, -i)
+			dayStr := d.Format("2006-01-02")
+			var runs, succ int
+			tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND DATE(created_at)=$2`, tid, dayStr).Scan(&runs)
+			tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND DATE(created_at)=$2 AND status='success'`, tid, dayStr).Scan(&succ)
+			trend = append(trend, trendRow{Date: d.Format("01-02"), Runs: runs, Success: succ})
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"success_rate":        successRate,
@@ -682,9 +743,11 @@ func PostPBInstall(c *gin.Context) {
 	mid := c.Param("mid")
 	author := usernameFromContext(c)
 	var id int
-	database.DB.QueryRow(`INSERT INTO pb_playbooks (tenant_id,name,description,category,author,status,tags)
-		VALUES($1,$2,$3,'marketplace',$4,'draft',$5) RETURNING id`,
-		tid, mid+" (Installed)", "Installed from XCloak Marketplace", author, mid).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO pb_playbooks (tenant_id,name,description,category,author,status,tags)
+			VALUES($1,$2,$3,'marketplace',$4,'draft',$5) RETURNING id`,
+			tid, mid+" (Installed)", "Installed from XCloak Marketplace", author, mid).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "playbook_id": id})
 }
 
@@ -692,9 +755,6 @@ func PostPBInstall(c *gin.Context) {
 func GetPBSchedules(c *gin.Context) {
 	createPBTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT s.id,s.playbook_id,s.playbook_name,s.schedule_type,s.cron_expr,s.enabled,s.last_run,s.next_run,p.name
-		FROM pb_schedules s LEFT JOIN pb_playbooks p ON s.playbook_id=p.id
-		WHERE s.tenant_id=$1 ORDER BY s.created_at DESC LIMIT 50`, tid)
 	type Sched struct {
 		ID           int     `json:"id"`
 		PlaybookID   int     `json:"playbook_id"`
@@ -706,22 +766,25 @@ func GetPBSchedules(c *gin.Context) {
 		NextRun      *string `json:"next_run"`
 	}
 	list := []Sched{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var s Sched
-			var pbName string
-			if rows.Scan(&s.ID, &s.PlaybookID, &s.PlaybookName, &s.ScheduleType, &s.CronExpr, &s.Enabled, &s.LastRun, &s.NextRun, &pbName) == nil {
-				if s.PlaybookName == "" {
-					s.PlaybookName = pbName
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT s.id,s.playbook_id,s.playbook_name,s.schedule_type,s.cron_expr,s.enabled,s.last_run,s.next_run,p.name
+			FROM pb_schedules s LEFT JOIN pb_playbooks p ON s.playbook_id=p.id
+			WHERE s.tenant_id=$1 ORDER BY s.created_at DESC LIMIT 50`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var s Sched
+				var pbName string
+				if rows.Scan(&s.ID, &s.PlaybookID, &s.PlaybookName, &s.ScheduleType, &s.CronExpr, &s.Enabled, &s.LastRun, &s.NextRun, &pbName) == nil {
+					if s.PlaybookName == "" {
+						s.PlaybookName = pbName
+					}
+					list = append(list, s)
 				}
-				list = append(list, s)
 			}
 		}
-	}
-	if list == nil {
-		list = []Sched{}
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, list)
 }
 
@@ -736,10 +799,12 @@ func PostPBSchedule(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&body)
 	var pbName string
-	database.DB.QueryRow(`SELECT name FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, body.PlaybookID, tid).Scan(&pbName)
 	var id int
-	database.DB.QueryRow(`INSERT INTO pb_schedules (tenant_id,playbook_id,playbook_name,schedule_type,cron_expr)
-		VALUES($1,$2,$3,$4,$5) RETURNING id`, tid, body.PlaybookID, pbName, body.ScheduleType, body.CronExpr).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT name FROM pb_playbooks WHERE id=$1 AND tenant_id=$2`, body.PlaybookID, tid).Scan(&pbName)
+		return tx.QueryRow(`INSERT INTO pb_schedules (tenant_id,playbook_id,playbook_name,schedule_type,cron_expr)
+			VALUES($1,$2,$3,$4,$5) RETURNING id`, tid, body.PlaybookID, pbName, body.ScheduleType, body.CronExpr).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
@@ -748,7 +813,10 @@ func DeletePBSchedule(c *gin.Context) {
 	createPBTables()
 	tid := tenantIDFromContext(c)
 	sid, _ := strconv.Atoi(c.Param("sid"))
-	database.DB.Exec(`DELETE FROM pb_schedules WHERE id=$1 AND tenant_id=$2`, sid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM pb_schedules WHERE id=$1 AND tenant_id=$2`, sid, tid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -833,14 +901,7 @@ func PostPBReport(c *gin.Context) {
 
 	var total, success int
 	var avgRuntime float64
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='success'`, tid).Scan(&success)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(duration_s),0) FROM pb_executions WHERE tenant_id=$1 AND status IN ('success','failed')`, tid).Scan(&avgRuntime)
 	successRate := 0.0
-	if total > 0 {
-		successRate = float64(success) / float64(total) * 100
-	}
-	analystHoursSaved := float64(success) * 0.5
 
 	type topPB struct {
 		Name        string  `json:"name"`
@@ -848,18 +909,30 @@ func PostPBReport(c *gin.Context) {
 		SuccessRate float64 `json:"success_rate"`
 	}
 	topPlaybooks := []topPB{}
-	tRows, _ := database.DB.Query(`
-		SELECT name, execution_count, CASE WHEN execution_count>0 THEN success_count::float/execution_count*100 ELSE 0 END
-		FROM pb_playbooks WHERE tenant_id=$1 AND execution_count>0 ORDER BY execution_count DESC LIMIT 5`, tid)
-	if tRows != nil {
-		defer tRows.Close()
-		for tRows.Next() {
-			var r topPB
-			if tRows.Scan(&r.Name, &r.Runs, &r.SuccessRate) == nil {
-				topPlaybooks = append(topPlaybooks, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM pb_executions WHERE tenant_id=$1 AND status='success'`, tid).Scan(&success)
+		tx.QueryRow(`SELECT COALESCE(AVG(duration_s),0) FROM pb_executions WHERE tenant_id=$1 AND status IN ('success','failed')`, tid).Scan(&avgRuntime)
+		if total > 0 {
+			successRate = float64(success) / float64(total) * 100
+		}
+
+		tRows, _ := tx.Query(`
+			SELECT name, execution_count, CASE WHEN execution_count>0 THEN success_count::float/execution_count*100 ELSE 0 END
+			FROM pb_playbooks WHERE tenant_id=$1 AND execution_count>0 ORDER BY execution_count DESC LIMIT 5`, tid)
+		if tRows != nil {
+			defer tRows.Close()
+			for tRows.Next() {
+				var r topPB
+				if tRows.Scan(&r.Name, &r.Runs, &r.SuccessRate) == nil {
+					topPlaybooks = append(topPlaybooks, r)
+				}
 			}
 		}
-	}
+		return nil
+	})
+	analystHoursSaved := float64(success) * 0.5
 
 	prompt := fmt.Sprintf(`You are a SOAR platform reporting assistant. Write a %s report for a security team based on these REAL metrics for this period: %d total playbook executions, %d successful, %.1f%% success rate, %.1fs average execution time, %.1f estimated analyst hours saved. Top playbooks by run count: %v. Respond as a JSON object with fields: executive_summary (2-3 sentences, grounded only in the numbers given, no invented incidents or figures), recommendations (a JSON array of up to 3 short actionable strings based on the real data given — if there isn't enough data, say so instead of inventing findings).`,
 		body.ReportType, total, success, successRate, avgRuntime, analystHoursSaved, topPlaybooks)

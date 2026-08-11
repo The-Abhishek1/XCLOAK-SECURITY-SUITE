@@ -45,8 +45,9 @@ type fimFileEntry struct {
 }
 
 type fimScanPayload struct {
-	AgentID int            `json:"agent_id"`
-	Files   []fimFileEntry `json:"files"`
+	AgentID    int            `json:"agent_id"`
+	Files      []fimFileEntry `json:"files"`
+	WatchPaths []string       `json:"watch_paths"`
 }
 
 type fimTaskPayload struct {
@@ -75,7 +76,11 @@ func RunFIMScan(agentID int, taskPayload []byte) {
 		files = append(files, entries...)
 	}
 
-	payload := fimScanPayload{AgentID: agentID, Files: files}
+	// WatchPaths tells the server the scope of this scan, so it only flags
+	// baseline entries as "deleted" when they actually fell within scope —
+	// otherwise a scoped/custom scan (e.g. watch_paths override) would make
+	// every other baselined file look deleted by comparison.
+	payload := fimScanPayload{AgentID: agentID, Files: files, WatchPaths: paths}
 	body, _ := json.Marshal(payload)
 
 	resp, err := authPost("/api/agents/fim", body)

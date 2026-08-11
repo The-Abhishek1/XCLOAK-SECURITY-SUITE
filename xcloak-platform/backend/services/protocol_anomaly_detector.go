@@ -15,6 +15,8 @@ package services
 //   7. SMTP exfil — SMTP to non-standard ports, unauthenticated relays
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -38,14 +40,10 @@ func StartProtocolAnomalyScheduler() {
 }
 
 func runProtoSweepAll() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active=true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil { return }
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		if rows.Scan(&id) == nil {
-			RunProtocolAnomalyForTenant(id)
-		}
+	for _, id := range tenantIDs {
+		RunProtocolAnomalyForTenant(id)
 	}
 }
 
@@ -62,9 +60,10 @@ func RunProtocolAnomalyForTenant(tenantID int) {
 // ── 1. DNS tunneling ──────────────────────────────────────────────────────────
 
 func detectDNSTunneling(tenantID int) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	// Agents with unusually long subdomain labels in NCE SNI/host fields
 	// (DNS tunnel data is encoded in subdomain labels, so labels become very long)
-	rows, err := database.DB.Query(`
+	rows, err := tx.Query(`
 		SELECT agent_id, sni, http_host
 		FROM network_connect_events
 		WHERE tenant_id = $1
@@ -72,7 +71,7 @@ func detectDNSTunneling(tenantID int) {
 		  AND (LENGTH(sni) > 52 OR LENGTH(http_host) > 52)
 		  AND (sni LIKE '%.%' OR http_host LIKE '%.%')
 	`, tenantID)
-	if err != nil { return }
+	if err != nil { return err }
 	defer rows.Close()
 
 	for rows.Next() {
@@ -98,7 +97,7 @@ func detectDNSTunneling(tenantID int) {
 	}
 
 	// Agents with very high DNS query rate (event count) to many unique domains
-	queryRows, err := database.DB.Query(`
+	queryRows, err := tx.Query(`
 		SELECT agent_id, COUNT(DISTINCT sni) AS unique_sni_count
 		FROM network_connect_events
 		WHERE tenant_id = $1
@@ -107,7 +106,7 @@ func detectDNSTunneling(tenantID int) {
 		GROUP BY agent_id
 		HAVING COUNT(DISTINCT sni) > 200
 	`, tenantID)
-	if err != nil { return }
+	if err != nil { return err }
 	defer queryRows.Close()
 
 	for queryRows.Next() {
@@ -119,6 +118,8 @@ func detectDNSTunneling(tenantID int) {
 				"unique_domains": count, "window": "10min", "reason": "query_rate",
 			}, 65)
 	}
+	return nil
+	})
 }
 
 // ── 2. Protocol on wrong port ─────────────────────────────────────────────────
@@ -138,8 +139,9 @@ var expectedPorts = map[string][]string{
 }
 
 func detectProtoOnWrongPort(tenantID int) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	// Query endpoint_logs for connections whose parsed protocol doesn't match port
-	rows, err := database.DB.Query(`
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(COALESCE(el.parsed_fields->>'protocol', el.parsed_fields->>'app_proto', '')) AS proto,
 		       COALESCE(el.parsed_fields->>'dst_port', el.parsed_fields->>'port', '0') AS port,
@@ -151,7 +153,7 @@ func detectProtoOnWrongPort(tenantID int) {
 		  AND el.parsed_fields->>'protocol' IS NOT NULL
 		  AND el.parsed_fields->>'dst_port' IS NOT NULL
 	`, tenantID)
-	if err != nil { return }
+	if err != nil { return err }
 	defer rows.Close()
 
 	for rows.Next() {
@@ -188,13 +190,16 @@ func detectProtoOnWrongPort(tenantID int) {
 				"expected_ports": expected, "reason": "wrong_port",
 			}, score)
 	}
+	return nil
+	})
 }
 
 // ── 3. ICMP tunnel detection ──────────────────────────────────────────────────
 
 func detectICMPTunnel(tenantID int) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	// Very large ICMP payloads indicate data tunneling over ping
-	rows, err := database.DB.Query(`
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       COALESCE(el.parsed_fields->>'bytes', '0')::int AS payload_bytes,
 		       COALESCE(el.parsed_fields->>'dst_ip', '') AS dst
@@ -205,7 +210,7 @@ func detectICMPTunnel(tenantID int) {
 		  AND lower(COALESCE(el.parsed_fields->>'protocol','')) = 'icmp'
 		  AND (el.parsed_fields->>'bytes')::int > 1000
 	`, tenantID)
-	if err != nil { return }
+	if err != nil { return err }
 	defer rows.Close()
 
 	for rows.Next() {
@@ -226,13 +231,16 @@ func detectICMPTunnel(tenantID int) {
 				"payload_bytes": payloadBytes, "dst": dst, "reason": "large_icmp",
 			}, score)
 	}
+	return nil
+	})
 }
 
 // ── 4. HTTP CONNECT tunnel abuse ──────────────────────────────────────────────
 
 func detectHTTPConnectAbuse(tenantID int) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	// CONNECT requests to internal addresses (RFC 1918) are suspicious
-	rows, err := database.DB.Query(`
+	rows, err := tx.Query(`
 		SELECT agent_id, http_host, http_path, remote_address
 		FROM network_connect_events
 		WHERE tenant_id = $1
@@ -246,7 +254,7 @@ func detectHTTPConnectAbuse(tenantID int) {
 		    OR http_host LIKE '172.31.%'
 		  )
 	`, tenantID)
-	if err != nil { return }
+	if err != nil { return err }
 	defer rows.Close()
 
 	for rows.Next() {
@@ -260,14 +268,17 @@ func detectHTTPConnectAbuse(tenantID int) {
 				"host": host, "path": path, "remote": remote, "reason": "connect_internal",
 			}, 80)
 	}
+	return nil
+	})
 }
 
 // ── 5. Excessive DNS over TCP ─────────────────────────────────────────────────
 
 func detectExcessiveDNSTCP(tenantID int) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	// DNS-over-TCP is normal for large responses but unusual in high volume
 	// (> 30 TCP connections to port 53 in 10 minutes suggests tunneling)
-	rows, err := database.DB.Query(`
+	rows, err := tx.Query(`
 		SELECT agent_id, COUNT(*) AS tcp53_count
 		FROM network_connect_events
 		WHERE tenant_id = $1
@@ -277,7 +288,7 @@ func detectExcessiveDNSTCP(tenantID int) {
 		GROUP BY agent_id
 		HAVING COUNT(*) > 30
 	`, tenantID)
-	if err != nil { return }
+	if err != nil { return err }
 	defer rows.Close()
 
 	for rows.Next() {
@@ -290,13 +301,16 @@ func detectExcessiveDNSTCP(tenantID int) {
 				"tcp53_count": count, "window": "10min", "reason": "dns_tcp_flood",
 			}, 75)
 	}
+	return nil
+	})
 }
 
 // ── 6. SMTP exfiltration ──────────────────────────────────────────────────────
 
 func detectSMTPExfil(tenantID int) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	// SMTP connections to non-standard SMTP ports from non-mail servers
-	rows, err := database.DB.Query(`
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       COALESCE(el.parsed_fields->>'dst_ip','') AS dst,
 		       COALESCE(el.parsed_fields->>'dst_port','') AS port
@@ -307,7 +321,7 @@ func detectSMTPExfil(tenantID int) {
 		  AND lower(COALESCE(el.parsed_fields->>'protocol','')) = 'smtp'
 		  AND el.parsed_fields->>'dst_port' NOT IN ('25','465','587')
 	`, tenantID)
-	if err != nil { return }
+	if err != nil { return err }
 	defer rows.Close()
 
 	for rows.Next() {
@@ -321,28 +335,34 @@ func detectSMTPExfil(tenantID int) {
 				"dst": dst, "port": port, "reason": "smtp_wrong_port",
 			}, 65)
 	}
+	return nil
+	})
 }
 
 // ── Shared helper ─────────────────────────────────────────────────────────────
 
 func recordProtoFinding(agentID, tenantID int, findingType, severity, desc, indicator, mitre string, ctx map[string]interface{}, score int) {
-	var existing int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM dpi_findings
-		WHERE agent_id=$1 AND finding_type=$2 AND indicator=$3
-		  AND detected_at > NOW() - INTERVAL '30 minutes'
-	`, agentID, findingType, truncate(indicator, 255)).Scan(&existing)
-	if existing > 0 { return }
+	alertFired := false
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		var existing int
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM dpi_findings
+			WHERE agent_id=$1 AND finding_type=$2 AND indicator=$3
+			  AND detected_at > NOW() - INTERVAL '30 minutes'
+		`, agentID, findingType, truncate(indicator, 255)).Scan(&existing)
+		if existing > 0 { return nil }
 
-	ctxJSON, _ := json.Marshal(ctx)
-	alertFired := score >= 70
-	database.DB.Exec(`
-		INSERT INTO dpi_findings
-		  (agent_id, tenant_id, finding_type, severity, score, indicator,
-		   description, mitre_technique, raw_context, alert_fired)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-	`, agentID, tenantID, findingType, severity, score, truncate(indicator, 255),
-		desc, mitre, ctxJSON, alertFired)
+		ctxJSON, _ := json.Marshal(ctx)
+		alertFired = score >= 70
+		tx.Exec(`
+			INSERT INTO dpi_findings
+			  (agent_id, tenant_id, finding_type, severity, score, indicator,
+			   description, mitre_technique, raw_context, alert_fired)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+		`, agentID, tenantID, findingType, severity, score, truncate(indicator, 255),
+			desc, mitre, ctxJSON, alertFired)
+		return nil
+	})
 
 	if alertFired {
 		log.Printf("[PROTO] agent=%d type=%s sev=%s: %s", agentID, findingType, severity, truncate(desc, 100))

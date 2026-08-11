@@ -21,6 +21,8 @@ package services
 // Runs every 5 minutes. Alert dedup TTL: 15 minutes per (agentID, pattern, subject).
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -45,17 +47,13 @@ func StartPrivEscScheduler() {
 }
 
 func runPrivEscDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectWindowsPrivEsc(tid)
-			detectLinuxPrivEsc(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectWindowsPrivEsc(tid)
+		detectLinuxPrivEsc(tid)
 	}
 }
 
@@ -75,8 +73,9 @@ var winPrivEscEventIDs = []struct {
 }
 
 func detectWindowsPrivEsc(tenantID int) {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 	for _, ev := range winPrivEscEventIDs {
-		rows, err := database.DB.Query(`
+		rows, err := tx.Query(`
 			SELECT el.agent_id,
 			       el.log_message,
 			       el.parsed_fields->>'user' AS username
@@ -123,6 +122,8 @@ func detectWindowsPrivEsc(tenantID int) {
 		}
 		rows.Close()
 	}
+	return nil
+	})
 }
 
 // ── Linux: syslog patterns ────────────────────────────────────────────────────
@@ -188,7 +189,8 @@ var linuxPrivEscPatterns = []linuxPrivEscPattern{
 }
 
 func detectLinuxPrivEsc(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id, el.log_message, el.parsed_fields->>'user' AS username
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
@@ -197,7 +199,7 @@ func detectLinuxPrivEsc(tenantID int) {
 		LIMIT 2000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -242,6 +244,8 @@ func detectLinuxPrivEsc(tenantID int) {
 			break // one pattern match per log line is enough
 		}
 	}
+	return nil
+	})
 }
 
 func truncateLog(s string, n int) string {

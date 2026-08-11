@@ -30,9 +30,13 @@ type FIMAlert struct {
 }
 
 // FIMScanPayload is sent from the agent after scanning watched paths.
+// WatchPaths is the scope the agent was asked to scan this run (default list,
+// or a custom override) — used to tell real deletions apart from paths that
+// simply fell outside a scoped scan.
 type FIMScanPayload struct {
-	AgentID int            `json:"agent_id"`
-	Files   []FIMFileEntry `json:"files"`
+	AgentID    int            `json:"agent_id"`
+	Files      []FIMFileEntry `json:"files"`
+	WatchPaths []string       `json:"watch_paths"`
 }
 
 type FIMFileEntry struct {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strings"
@@ -87,18 +88,21 @@ func GetOTDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var sites, plcs, hmis, rtus, ewss, scadaServers, totalAssets, criticalAlerts, activeIncidents int
 	var riskScore float64
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT site) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&sites)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='plc'`, tid).Scan(&plcs)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='hmi'`, tid).Scan(&hmis)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='rtu'`, tid).Scan(&rtus)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='engineering_workstation'`, tid).Scan(&ewss)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='scada_server'`, tid).Scan(&scadaServers)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&criticalAlerts)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_incidents WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeIncidents)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&riskScore)
 	var industrial_zones int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_zones WHERE tenant_id=$1`, tid).Scan(&industrial_zones)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(DISTINCT site) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&sites)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='plc'`, tid).Scan(&plcs)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='hmi'`, tid).Scan(&hmis)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='rtu'`, tid).Scan(&rtus)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='engineering_workstation'`, tid).Scan(&ewss)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='scada_server'`, tid).Scan(&scadaServers)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&criticalAlerts)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_incidents WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeIncidents)
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&riskScore)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_zones WHERE tenant_id=$1`, tid).Scan(&industrial_zones)
+		return nil
+	})
 	networkHealth := 94
 	if criticalAlerts > 5 {
 		networkHealth = 72
@@ -146,7 +150,6 @@ func GetOTAssets(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY risk_score DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
 	type Asset struct {
 		ID          int    `json:"id"`
 		Name        string `json:"name"`
@@ -167,7 +170,11 @@ func GetOTAssets(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	assets := []Asset{}
-	if err == nil {
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var a Asset
@@ -176,7 +183,8 @@ func GetOTAssets(c *gin.Context) {
 				assets = append(assets, a)
 			}
 		}
-	}
+		return nil
+	})
 	if assets == nil {
 		assets = []Asset{}
 	}
@@ -187,8 +195,6 @@ func GetOTAssets(c *gin.Context) {
 func GetOTTopology(c *gin.Context) {
 	createOTICSTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id, name, asset_type, ip, zone, purdue_level, is_online, risk_score
-		FROM ot_assets WHERE tenant_id=$1 LIMIT 50`, tid)
 	type Node struct {
 		ID          int    `json:"id"`
 		Name        string `json:"name"`
@@ -200,18 +206,6 @@ func GetOTTopology(c *gin.Context) {
 		RiskScore   int    `json:"risk_score"`
 	}
 	nodes := []Node{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var n Node
-			if rows.Scan(&n.ID, &n.Name, &n.AssetType, &n.IP, &n.Zone, &n.PurdueLevel, &n.IsOnline, &n.RiskScore) == nil {
-				nodes = append(nodes, n)
-			}
-		}
-	}
-	if nodes == nil {
-		nodes = []Node{}
-	}
 
 	type Link struct {
 		Src      string `json:"src"`
@@ -220,18 +214,37 @@ func GetOTTopology(c *gin.Context) {
 		Active   bool   `json:"active"`
 	}
 	links := []Link{}
-	linkRows, _ := database.DB.Query(`
-		SELECT src_ip, dst_ip, protocol, bool_or(created_at > NOW() - INTERVAL '1 hour') AS active
-		FROM ot_traffic WHERE tenant_id=$1
-		GROUP BY src_ip, dst_ip, protocol LIMIT 50`, tid)
-	if linkRows != nil {
-		defer linkRows.Close()
-		for linkRows.Next() {
-			var l Link
-			if linkRows.Scan(&l.Src, &l.Dst, &l.Protocol, &l.Active) == nil {
-				links = append(links, l)
+
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, name, asset_type, ip, zone, purdue_level, is_online, risk_score
+			FROM ot_assets WHERE tenant_id=$1 LIMIT 50`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var n Node
+				if rows.Scan(&n.ID, &n.Name, &n.AssetType, &n.IP, &n.Zone, &n.PurdueLevel, &n.IsOnline, &n.RiskScore) == nil {
+					nodes = append(nodes, n)
+				}
 			}
 		}
+
+		linkRows, _ := tx.Query(`
+			SELECT src_ip, dst_ip, protocol, bool_or(created_at > NOW() - INTERVAL '1 hour') AS active
+			FROM ot_traffic WHERE tenant_id=$1
+			GROUP BY src_ip, dst_ip, protocol LIMIT 50`, tid)
+		if linkRows != nil {
+			defer linkRows.Close()
+			for linkRows.Next() {
+				var l Link
+				if linkRows.Scan(&l.Src, &l.Dst, &l.Protocol, &l.Active) == nil {
+					links = append(links, l)
+				}
+			}
+		}
+		return nil
+	})
+	if nodes == nil {
+		nodes = []Node{}
 	}
 	c.JSON(http.StatusOK, gin.H{"nodes": nodes, "links": links})
 }
@@ -240,25 +253,11 @@ func GetOTTopology(c *gin.Context) {
 func GetOTProtocols(c *gin.Context) {
 	createOTICSTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT protocol, COUNT(*) as count
-		FROM ot_traffic WHERE tenant_id=$1 GROUP BY protocol ORDER BY count DESC LIMIT 20`, tid)
 	type ProtoStat struct {
 		Protocol string `json:"protocol"`
 		Count    int    `json:"count"`
 	}
 	stats := []ProtoStat{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var s ProtoStat
-			if rows.Scan(&s.Protocol, &s.Count) == nil {
-				stats = append(stats, s)
-			}
-		}
-	}
-	if stats == nil {
-		stats = []ProtoStat{}
-	}
 
 	type Session struct {
 		Src      string `json:"src"`
@@ -269,22 +268,41 @@ func GetOTProtocols(c *gin.Context) {
 		Anomaly  string `json:"anomaly,omitempty"`
 	}
 	sessions := []Session{}
-	sRows, _ := database.DB.Query(`
-		SELECT src_ip, dst_ip, protocol, COUNT(*) AS packets, MAX(created_at) AS last_seen, bool_or(is_authorized=false) AS unauthorized
-		FROM ot_traffic WHERE tenant_id=$1
-		GROUP BY src_ip, dst_ip, protocol ORDER BY packets DESC LIMIT 20`, tid)
-	if sRows != nil {
-		defer sRows.Close()
-		for sRows.Next() {
-			var s Session
-			var unauthorized bool
-			if sRows.Scan(&s.Src, &s.Dst, &s.Protocol, &s.Packets, &s.LastSeen, &unauthorized) == nil {
-				if unauthorized {
-					s.Anomaly = "unauthorized_source"
+
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT protocol, COUNT(*) as count
+			FROM ot_traffic WHERE tenant_id=$1 GROUP BY protocol ORDER BY count DESC LIMIT 20`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var s ProtoStat
+				if rows.Scan(&s.Protocol, &s.Count) == nil {
+					stats = append(stats, s)
 				}
-				sessions = append(sessions, s)
 			}
 		}
+
+		sRows, _ := tx.Query(`
+			SELECT src_ip, dst_ip, protocol, COUNT(*) AS packets, MAX(created_at) AS last_seen, bool_or(is_authorized=false) AS unauthorized
+			FROM ot_traffic WHERE tenant_id=$1
+			GROUP BY src_ip, dst_ip, protocol ORDER BY packets DESC LIMIT 20`, tid)
+		if sRows != nil {
+			defer sRows.Close()
+			for sRows.Next() {
+				var s Session
+				var unauthorized bool
+				if sRows.Scan(&s.Src, &s.Dst, &s.Protocol, &s.Packets, &s.LastSeen, &unauthorized) == nil {
+					if unauthorized {
+						s.Anomaly = "unauthorized_source"
+					}
+					sessions = append(sessions, s)
+				}
+			}
+		}
+		return nil
+	})
+	if stats == nil {
+		stats = []ProtoStat{}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -317,7 +335,6 @@ func GetOTTraffic(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
 	type Traffic struct {
 		ID           int    `json:"id"`
 		SrcIP        string `json:"src_ip"`
@@ -332,7 +349,11 @@ func GetOTTraffic(c *gin.Context) {
 		CreatedAt    string `json:"created_at"`
 	}
 	traffic := []Traffic{}
-	if err == nil {
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var t Traffic
@@ -341,7 +362,8 @@ func GetOTTraffic(c *gin.Context) {
 				traffic = append(traffic, t)
 			}
 		}
-	}
+		return nil
+	})
 	if traffic == nil {
 		traffic = []Traffic{}
 	}
@@ -364,7 +386,6 @@ func GetOTAlerts(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
 	type Alert struct {
 		ID          int    `json:"id"`
 		AssetID     int    `json:"asset_id"`
@@ -378,22 +399,26 @@ func GetOTAlerts(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	alerts := []Alert{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var a Alert
-			if rows.Scan(&a.ID, &a.AssetID, &a.AlertType, &a.Title, &a.Description, &a.Severity, &a.Protocol, &a.SrcIP, &a.Status, &a.CreatedAt) == nil {
-				alerts = append(alerts, a)
+	var total, open, critical int
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var a Alert
+				if rows.Scan(&a.ID, &a.AssetID, &a.AlertType, &a.Title, &a.Description, &a.Severity, &a.Protocol, &a.SrcIP, &a.Status, &a.CreatedAt) == nil {
+					alerts = append(alerts, a)
+				}
 			}
 		}
-	}
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND status='open'`, tid).Scan(&open)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&critical)
+		return nil
+	})
 	if alerts == nil {
 		alerts = []Alert{}
 	}
-	var total, open, critical int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND status='open'`, tid).Scan(&open)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&critical)
 	c.JSON(http.StatusOK, gin.H{"alerts": alerts, "total": total, "open": open, "critical": critical})
 }
 
@@ -401,8 +426,6 @@ func GetOTAlerts(c *gin.Context) {
 func GetOTDeviceStatus(c *gin.Context) {
 	createOTICSTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id, name, asset_type, firmware, ip, zone, is_online, uptime_hours, last_seen
-		FROM ot_assets WHERE tenant_id=$1 ORDER BY is_online DESC, last_seen DESC LIMIT 50`, tid)
 	type Device struct {
 		ID          int    `json:"id"`
 		Name        string `json:"name"`
@@ -415,20 +438,6 @@ func GetOTDeviceStatus(c *gin.Context) {
 		LastSeen    string `json:"last_seen"`
 	}
 	devices := []Device{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var d Device
-			if rows.Scan(&d.ID, &d.Name, &d.AssetType, &d.Firmware, &d.IP, &d.Zone, &d.IsOnline, &d.UptimeHours, &d.LastSeen) == nil {
-				devices = append(devices, d)
-			}
-		}
-	}
-	if devices == nil {
-		devices = []Device{}
-	}
-	fwRows, _ := database.DB.Query(`SELECT id, asset_id, firmware_version, previous_version, changed_at, changed_by, is_authorized
-		FROM ot_firmware WHERE tenant_id=$1 ORDER BY changed_at DESC LIMIT 20`, tid)
 	type FWChange struct {
 		ID              int    `json:"id"`
 		AssetID         int    `json:"asset_id"`
@@ -439,14 +448,34 @@ func GetOTDeviceStatus(c *gin.Context) {
 		IsAuthorized    bool   `json:"is_authorized"`
 	}
 	fwChanges := []FWChange{}
-	if fwRows != nil {
-		defer fwRows.Close()
-		for fwRows.Next() {
-			var f FWChange
-			if fwRows.Scan(&f.ID, &f.AssetID, &f.FirmwareVersion, &f.PreviousVersion, &f.ChangedAt, &f.ChangedBy, &f.IsAuthorized) == nil {
-				fwChanges = append(fwChanges, f)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, name, asset_type, firmware, ip, zone, is_online, uptime_hours, last_seen
+			FROM ot_assets WHERE tenant_id=$1 ORDER BY is_online DESC, last_seen DESC LIMIT 50`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var d Device
+				if rows.Scan(&d.ID, &d.Name, &d.AssetType, &d.Firmware, &d.IP, &d.Zone, &d.IsOnline, &d.UptimeHours, &d.LastSeen) == nil {
+					devices = append(devices, d)
+				}
 			}
 		}
+
+		fwRows, _ := tx.Query(`SELECT id, asset_id, firmware_version, previous_version, changed_at, changed_by, is_authorized
+			FROM ot_firmware WHERE tenant_id=$1 ORDER BY changed_at DESC LIMIT 20`, tid)
+		if fwRows != nil {
+			defer fwRows.Close()
+			for fwRows.Next() {
+				var f FWChange
+				if fwRows.Scan(&f.ID, &f.AssetID, &f.FirmwareVersion, &f.PreviousVersion, &f.ChangedAt, &f.ChangedBy, &f.IsAuthorized) == nil {
+					fwChanges = append(fwChanges, f)
+				}
+			}
+		}
+		return nil
+	})
+	if devices == nil {
+		devices = []Device{}
 	}
 	if fwChanges == nil {
 		fwChanges = []FWChange{}
@@ -459,8 +488,6 @@ func GetOTThreatDetection(c *gin.Context) {
 	createOTICSTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, _ := database.DB.Query(`SELECT id, alert_type, title, description, severity, protocol, src_ip, status, created_at
-		FROM ot_alerts WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
 	type Threat struct {
 		ID          int    `json:"id"`
 		AlertType   string `json:"alert_type"`
@@ -473,15 +500,20 @@ func GetOTThreatDetection(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	threats := []Threat{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var t Threat
-			if rows.Scan(&t.ID, &t.AlertType, &t.Title, &t.Description, &t.Severity, &t.Protocol, &t.SrcIP, &t.Status, &t.CreatedAt) == nil {
-				threats = append(threats, t)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, alert_type, title, description, severity, protocol, src_ip, status, created_at
+			FROM ot_alerts WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var t Threat
+				if rows.Scan(&t.ID, &t.AlertType, &t.Title, &t.Description, &t.Severity, &t.Protocol, &t.SrcIP, &t.Status, &t.CreatedAt) == nil {
+					threats = append(threats, t)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if threats == nil {
 		threats = []Threat{}
 	}
@@ -500,9 +532,6 @@ func GetOTDPI(c *gin.Context) {
 	createOTICSTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, _ := database.DB.Query(`SELECT id, src_ip, dst_ip, protocol, function_code, operation,
-		register_addr, value, is_authorized, severity, created_at
-		FROM ot_traffic WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
 	type DPIEntry struct {
 		ID           int    `json:"id"`
 		SrcIP        string `json:"src_ip"`
@@ -517,16 +546,22 @@ func GetOTDPI(c *gin.Context) {
 		CreatedAt    string `json:"created_at"`
 	}
 	entries := []DPIEntry{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e DPIEntry
-			if rows.Scan(&e.ID, &e.SrcIP, &e.DstIP, &e.Protocol, &e.FunctionCode, &e.Operation,
-				&e.RegisterAddr, &e.Value, &e.IsAuthorized, &e.Severity, &e.CreatedAt) == nil {
-				entries = append(entries, e)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, src_ip, dst_ip, protocol, function_code, operation,
+			register_addr, value, is_authorized, severity, created_at
+			FROM ot_traffic WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e DPIEntry
+				if rows.Scan(&e.ID, &e.SrcIP, &e.DstIP, &e.Protocol, &e.FunctionCode, &e.Operation,
+					&e.RegisterAddr, &e.Value, &e.IsAuthorized, &e.Severity, &e.CreatedAt) == nil {
+					entries = append(entries, e)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if entries == nil {
 		entries = []DPIEntry{}
 	}
@@ -538,41 +573,44 @@ func GetOTRiskAssessment(c *gin.Context) {
 	createOTICSTables()
 	tid := tenantIDFromContext(c)
 	var total, internetExposed, unsupportedFirmware, missingSegmentation int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND purdue_level=0`, tid).Scan(&internetExposed)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND firmware LIKE '%-eol'`, tid).Scan(&unsupportedFirmware)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_zones WHERE tenant_id=$1 AND (firewall_policy='' OR firewall_policy IS NULL)`, tid).Scan(&missingSegmentation)
-
 	criticalAssets := []map[string]interface{}{}
-	rows, err := database.DB.Query(`
-		SELECT name, asset_type, ip, purdue_level, firmware, criticality, risk_score
-		FROM ot_assets WHERE tenant_id=$1 AND risk_score>=60 ORDER BY risk_score DESC LIMIT 10`, tid)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var name, atype, ip, firmware, criticality string
-			var purdue, risk int
-			if rows.Scan(&name, &atype, &ip, &purdue, &firmware, &criticality, &risk) == nil {
-				reasons := []string{}
-				if purdue == 0 {
-					reasons = append(reasons, "internet-reachable (Purdue level 0)")
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND purdue_level=0`, tid).Scan(&internetExposed)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND firmware LIKE '%-eol'`, tid).Scan(&unsupportedFirmware)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_zones WHERE tenant_id=$1 AND (firewall_policy='' OR firewall_policy IS NULL)`, tid).Scan(&missingSegmentation)
+
+		rows, err := tx.Query(`
+			SELECT name, asset_type, ip, purdue_level, firmware, criticality, risk_score
+			FROM ot_assets WHERE tenant_id=$1 AND risk_score>=60 ORDER BY risk_score DESC LIMIT 10`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var name, atype, ip, firmware, criticality string
+				var purdue, risk int
+				if rows.Scan(&name, &atype, &ip, &purdue, &firmware, &criticality, &risk) == nil {
+					reasons := []string{}
+					if purdue == 0 {
+						reasons = append(reasons, "internet-reachable (Purdue level 0)")
+					}
+					if strings.HasSuffix(firmware, "-eol") {
+						reasons = append(reasons, "running end-of-life firmware ("+firmware+")")
+					}
+					if criticality == "critical" || criticality == "high" {
+						reasons = append(reasons, criticality+" criticality asset")
+					}
+					reason := strings.Join(reasons, "; ")
+					if reason == "" {
+						reason = "elevated risk score"
+					}
+					criticalAssets = append(criticalAssets, map[string]interface{}{
+						"name": name, "type": atype, "ip": ip, "risk": risk, "reason": reason,
+					})
 				}
-				if strings.HasSuffix(firmware, "-eol") {
-					reasons = append(reasons, "running end-of-life firmware ("+firmware+")")
-				}
-				if criticality == "critical" || criticality == "high" {
-					reasons = append(reasons, criticality+" criticality asset")
-				}
-				reason := strings.Join(reasons, "; ")
-				if reason == "" {
-					reason = "elevated risk score"
-				}
-				criticalAssets = append(criticalAssets, map[string]interface{}{
-					"name": name, "type": atype, "ip": ip, "risk": risk, "reason": reason,
-				})
 			}
 		}
-	}
+		return nil
+	})
 
 	findings := []map[string]interface{}{}
 	if internetExposed > 0 {
@@ -609,9 +647,6 @@ func GetOTVulnerabilities(c *gin.Context) {
 	createOTICSTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, _ := database.DB.Query(`SELECT id, asset_id, cve_id, cvss, severity, title,
-		vendor_advisory, patch_available, requires_maintenance_window, created_at
-		FROM ot_vulnerabilities WHERE tenant_id=$1 ORDER BY cvss DESC LIMIT $2`, tid, limit)
 	type Vuln struct {
 		ID                        int     `json:"id"`
 		AssetID                   int     `json:"asset_id"`
@@ -625,23 +660,29 @@ func GetOTVulnerabilities(c *gin.Context) {
 		CreatedAt                 string  `json:"created_at"`
 	}
 	vulns := []Vuln{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var v Vuln
-			if rows.Scan(&v.ID, &v.AssetID, &v.CVEID, &v.CVSS, &v.Severity, &v.Title,
-				&v.VendorAdvisory, &v.PatchAvailable, &v.RequiresMaintenanceWindow, &v.CreatedAt) == nil {
-				vulns = append(vulns, v)
+	var critical, high, patchable int
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, asset_id, cve_id, cvss, severity, title,
+			vendor_advisory, patch_available, requires_maintenance_window, created_at
+			FROM ot_vulnerabilities WHERE tenant_id=$1 ORDER BY cvss DESC LIMIT $2`, tid, limit)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var v Vuln
+				if rows.Scan(&v.ID, &v.AssetID, &v.CVEID, &v.CVSS, &v.Severity, &v.Title,
+					&v.VendorAdvisory, &v.PatchAvailable, &v.RequiresMaintenanceWindow, &v.CreatedAt) == nil {
+					vulns = append(vulns, v)
+				}
 			}
 		}
-	}
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_vulnerabilities WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&critical)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_vulnerabilities WHERE tenant_id=$1 AND severity='high'`, tid).Scan(&high)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_vulnerabilities WHERE tenant_id=$1 AND patch_available=true`, tid).Scan(&patchable)
+		return nil
+	})
 	if vulns == nil {
 		vulns = []Vuln{}
 	}
-	var critical, high, patchable int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_vulnerabilities WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&critical)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_vulnerabilities WHERE tenant_id=$1 AND severity='high'`, tid).Scan(&high)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_vulnerabilities WHERE tenant_id=$1 AND patch_available=true`, tid).Scan(&patchable)
 	c.JSON(http.StatusOK, gin.H{"vulns": vulns, "critical": critical, "high": high, "patchable": patchable})
 }
 
@@ -649,8 +690,6 @@ func GetOTVulnerabilities(c *gin.Context) {
 func GetOTZones(c *gin.Context) {
 	createOTICSTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id, name, purdue_level, asset_count, allowed_protocols, firewall_policy, risk_score
-		FROM ot_zones WHERE tenant_id=$1 ORDER BY purdue_level`, tid)
 	type Zone struct {
 		ID               int    `json:"id"`
 		Name             string `json:"name"`
@@ -661,15 +700,20 @@ func GetOTZones(c *gin.Context) {
 		RiskScore        int    `json:"risk_score"`
 	}
 	zones := []Zone{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var z Zone
-			if rows.Scan(&z.ID, &z.Name, &z.PurdueLevel, &z.AssetCount, &z.AllowedProtocols, &z.FirewallPolicy, &z.RiskScore) == nil {
-				zones = append(zones, z)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, name, purdue_level, asset_count, allowed_protocols, firewall_policy, risk_score
+			FROM ot_zones WHERE tenant_id=$1 ORDER BY purdue_level`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var z Zone
+				if rows.Scan(&z.ID, &z.Name, &z.PurdueLevel, &z.AssetCount, &z.AllowedProtocols, &z.FirewallPolicy, &z.RiskScore) == nil {
+					zones = append(zones, z)
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if zones == nil {
 		zones = []Zone{}
 	}
@@ -697,8 +741,6 @@ func GetOTZones(c *gin.Context) {
 func GetOTBaseline(c *gin.Context) {
 	createOTICSTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id, baseline_type, description, learned_at, is_active
-		FROM ot_baselines WHERE tenant_id=$1 ORDER BY learned_at DESC LIMIT 50`, tid)
 	type Baseline struct {
 		ID           int    `json:"id"`
 		BaselineType string `json:"baseline_type"`
@@ -707,18 +749,6 @@ func GetOTBaseline(c *gin.Context) {
 		IsActive     bool   `json:"is_active"`
 	}
 	baselines := []Baseline{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var b Baseline
-			if rows.Scan(&b.ID, &b.BaselineType, &b.Description, &b.LearnedAt, &b.IsActive) == nil {
-				baselines = append(baselines, b)
-			}
-		}
-	}
-	if baselines == nil {
-		baselines = []Baseline{}
-	}
 
 	type catRow struct {
 		Type    string `json:"type"`
@@ -726,33 +756,53 @@ func GetOTBaseline(c *gin.Context) {
 		Items   int    `json:"items"`
 	}
 	categories := []catRow{}
-	catRows, _ := database.DB.Query(`
-		SELECT baseline_type, bool_or(is_active), COUNT(*)
-		FROM ot_baselines WHERE tenant_id=$1 GROUP BY baseline_type ORDER BY baseline_type`, tid)
-	if catRows != nil {
-		defer catRows.Close()
-		for catRows.Next() {
-			var r catRow
-			if catRows.Scan(&r.Type, &r.Learned, &r.Items) == nil {
-				categories = append(categories, r)
-			}
-		}
-	}
 
 	deviations := []map[string]interface{}{}
-	devRows, _ := database.DB.Query(`
-		SELECT alert_type, title, severity, created_at FROM ot_alerts
-		WHERE tenant_id=$1 AND status='open' ORDER BY created_at DESC LIMIT 10`, tid)
-	if devRows != nil {
-		defer devRows.Close()
-		for devRows.Next() {
-			var atype, title, severity, createdAt string
-			if devRows.Scan(&atype, &title, &severity, &createdAt) == nil {
-				deviations = append(deviations, map[string]interface{}{
-					"type": atype, "detail": title, "severity": severity, "time": createdAt,
-				})
+
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, baseline_type, description, learned_at, is_active
+			FROM ot_baselines WHERE tenant_id=$1 ORDER BY learned_at DESC LIMIT 50`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var b Baseline
+				if rows.Scan(&b.ID, &b.BaselineType, &b.Description, &b.LearnedAt, &b.IsActive) == nil {
+					baselines = append(baselines, b)
+				}
 			}
 		}
+
+		catRows, _ := tx.Query(`
+			SELECT baseline_type, bool_or(is_active), COUNT(*)
+			FROM ot_baselines WHERE tenant_id=$1 GROUP BY baseline_type ORDER BY baseline_type`, tid)
+		if catRows != nil {
+			defer catRows.Close()
+			for catRows.Next() {
+				var r catRow
+				if catRows.Scan(&r.Type, &r.Learned, &r.Items) == nil {
+					categories = append(categories, r)
+				}
+			}
+		}
+
+		devRows, _ := tx.Query(`
+			SELECT alert_type, title, severity, created_at FROM ot_alerts
+			WHERE tenant_id=$1 AND status='open' ORDER BY created_at DESC LIMIT 10`, tid)
+		if devRows != nil {
+			defer devRows.Close()
+			for devRows.Next() {
+				var atype, title, severity, createdAt string
+				if devRows.Scan(&atype, &title, &severity, &createdAt) == nil {
+					deviations = append(deviations, map[string]interface{}{
+						"type": atype, "detail": title, "severity": severity, "time": createdAt,
+					})
+				}
+			}
+		}
+		return nil
+	})
+	if baselines == nil {
+		baselines = []Baseline{}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -771,27 +821,30 @@ func GetOTThreatIntel(c *gin.Context) {
 	// against IPs seen in real OT traffic/assets. Only emit a match when a
 	// real row exists — no placeholder rows.
 	iocMatches := []map[string]interface{}{}
-	rows, err := database.DB.Query(`
-		SELECT DISTINCT i.type, i.indicator, i.hit_count
-		FROM iocs i
-		WHERE i.tenant_id=$1 AND i.enabled=true AND i.type='ip'
-		AND (
-			EXISTS (SELECT 1 FROM ot_assets a WHERE a.tenant_id=$1 AND a.ip=i.indicator)
-			OR EXISTS (SELECT 1 FROM ot_traffic t WHERE t.tenant_id=$1 AND (t.src_ip=i.indicator OR t.dst_ip=i.indicator))
-		)
-		ORDER BY i.hit_count DESC LIMIT 10`, tid)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var itype, indicator string
-			var hits int
-			if rows.Scan(&itype, &indicator, &hits) == nil {
-				iocMatches = append(iocMatches, map[string]interface{}{
-					"type": itype, "value": indicator, "hits": hits,
-				})
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT DISTINCT i.type, i.indicator, i.hit_count
+			FROM iocs i
+			WHERE i.tenant_id=$1 AND i.enabled=true AND i.type='ip'
+			AND (
+				EXISTS (SELECT 1 FROM ot_assets a WHERE a.tenant_id=$1 AND a.ip=i.indicator)
+				OR EXISTS (SELECT 1 FROM ot_traffic t WHERE t.tenant_id=$1 AND (t.src_ip=i.indicator OR t.dst_ip=i.indicator))
+			)
+			ORDER BY i.hit_count DESC LIMIT 10`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var itype, indicator string
+				var hits int
+				if rows.Scan(&itype, &indicator, &hits) == nil {
+					iocMatches = append(iocMatches, map[string]interface{}{
+						"type": itype, "value": indicator, "hits": hits,
+					})
+				}
 			}
 		}
-	}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"ioc_matches": iocMatches,
@@ -822,8 +875,6 @@ func GetOTTimeline(c *gin.Context) {
 	createOTICSTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, _ := database.DB.Query(`SELECT id, alert_type, title, severity, src_ip, status, created_at
-		FROM ot_alerts WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
 	type TLEvent struct {
 		ID        int    `json:"id"`
 		EventType string `json:"event_type"`
@@ -834,16 +885,21 @@ func GetOTTimeline(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 	}
 	events := []TLEvent{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id int
-			var alertType, title, severity, srcIP, status, createdAt string
-			if rows.Scan(&id, &alertType, &title, &severity, &srcIP, &status, &createdAt) == nil {
-				events = append(events, TLEvent{ID: id, EventType: alertType, Title: title, Severity: severity, Source: srcIP, Status: status, CreatedAt: createdAt})
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`SELECT id, alert_type, title, severity, src_ip, status, created_at
+			FROM ot_alerts WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id int
+				var alertType, title, severity, srcIP, status, createdAt string
+				if rows.Scan(&id, &alertType, &title, &severity, &srcIP, &status, &createdAt) == nil {
+					events = append(events, TLEvent{ID: id, EventType: alertType, Title: title, Severity: severity, Source: srcIP, Status: status, CreatedAt: createdAt})
+				}
 			}
 		}
-	}
+		return nil
+	})
 	if events == nil {
 		events = []TLEvent{}
 	}
@@ -855,7 +911,6 @@ func GetOTCompliance(c *gin.Context) {
 	createOTICSTables()
 	createFCETables()
 	tid := tenantIDFromContext(c)
-	db := database.DB
 
 	type fwRow struct {
 		Name   string `json:"name"`
@@ -865,21 +920,9 @@ func GetOTCompliance(c *gin.Context) {
 		Total  int    `json:"total"`
 		Status string `json:"status"`
 	}
-	frows, _ := db.Query(`SELECT name, overall_score, passed_controls, failed_controls, total_controls, compliance_status
-		FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE ORDER BY overall_score ASC`, tid)
 	frameworks := []fwRow{}
-	if frows != nil {
-		defer frows.Close()
-		for frows.Next() {
-			var r fwRow
-			if frows.Scan(&r.Name, &r.Score, &r.Passed, &r.Failed, &r.Total, &r.Status) == nil {
-				frameworks = append(frameworks, r)
-			}
-		}
-	}
 
 	var overallScore float64
-	db.QueryRow(`SELECT COALESCE(AVG(overall_score),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&overallScore)
 
 	type ctrlRow struct {
 		Control   string `json:"control"`
@@ -887,20 +930,38 @@ func GetOTCompliance(c *gin.Context) {
 		Severity  string `json:"severity"`
 		Framework string `json:"framework"`
 	}
-	crows, _ := db.Query(`SELECT c.control_id, c.name, c.risk_level, f.name
-		FROM fce_controls c JOIN fce_frameworks f ON f.id=c.framework_id
-		WHERE c.tenant_id=$1 AND c.assessment_status='failed'
-		ORDER BY CASE c.risk_level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END LIMIT 20`, tid)
 	failedControls := []ctrlRow{}
-	if crows != nil {
-		defer crows.Close()
-		for crows.Next() {
-			var r ctrlRow
-			if crows.Scan(&r.Control, &r.Title, &r.Severity, &r.Framework) == nil {
-				failedControls = append(failedControls, r)
+
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		frows, _ := tx.Query(`SELECT name, overall_score, passed_controls, failed_controls, total_controls, compliance_status
+			FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE ORDER BY overall_score ASC`, tid)
+		if frows != nil {
+			defer frows.Close()
+			for frows.Next() {
+				var r fwRow
+				if frows.Scan(&r.Name, &r.Score, &r.Passed, &r.Failed, &r.Total, &r.Status) == nil {
+					frameworks = append(frameworks, r)
+				}
 			}
 		}
-	}
+
+		tx.QueryRow(`SELECT COALESCE(AVG(overall_score),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&overallScore)
+
+		crows, _ := tx.Query(`SELECT c.control_id, c.name, c.risk_level, f.name
+			FROM fce_controls c JOIN fce_frameworks f ON f.id=c.framework_id
+			WHERE c.tenant_id=$1 AND c.assessment_status='failed'
+			ORDER BY CASE c.risk_level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END LIMIT 20`, tid)
+		if crows != nil {
+			defer crows.Close()
+			for crows.Next() {
+				var r ctrlRow
+				if crows.Scan(&r.Control, &r.Title, &r.Severity, &r.Framework) == nil {
+					failedControls = append(failedControls, r)
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"overall_score":   int(overallScore),
@@ -915,40 +976,43 @@ func GetOTAttackPaths(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	riskAssets := []map[string]interface{}{}
-	rows, err := database.DB.Query(`
-		SELECT name, asset_type, ip, zone, purdue_level, criticality, risk_score
-		FROM ot_assets WHERE tenant_id=$1 ORDER BY risk_score DESC LIMIT 5`, tid)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var name, atype, ip, zone, criticality string
-			var purdue, risk int
-			if rows.Scan(&name, &atype, &ip, &zone, &purdue, &criticality, &risk) == nil {
-				riskAssets = append(riskAssets, map[string]interface{}{
-					"name": name, "asset_type": atype, "ip": ip, "zone": zone,
-					"purdue_level": purdue, "criticality": criticality, "risk_score": risk,
-				})
-			}
-		}
-	}
-
 	exposedVulns := []map[string]interface{}{}
-	vRows, err := database.DB.Query(`
-		SELECT v.cve_id, v.cvss, v.severity, a.name
-		FROM ot_vulnerabilities v JOIN ot_assets a ON a.id=v.asset_id AND a.tenant_id=v.tenant_id
-		WHERE v.tenant_id=$1 AND a.purdue_level<=1 ORDER BY v.cvss DESC LIMIT 5`, tid)
-	if err == nil {
-		defer vRows.Close()
-		for vRows.Next() {
-			var cve, severity, assetName string
-			var cvss float64
-			if vRows.Scan(&cve, &cvss, &severity, &assetName) == nil {
-				exposedVulns = append(exposedVulns, map[string]interface{}{
-					"cve_id": cve, "cvss": cvss, "severity": severity, "asset": assetName,
-				})
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT name, asset_type, ip, zone, purdue_level, criticality, risk_score
+			FROM ot_assets WHERE tenant_id=$1 ORDER BY risk_score DESC LIMIT 5`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var name, atype, ip, zone, criticality string
+				var purdue, risk int
+				if rows.Scan(&name, &atype, &ip, &zone, &purdue, &criticality, &risk) == nil {
+					riskAssets = append(riskAssets, map[string]interface{}{
+						"name": name, "asset_type": atype, "ip": ip, "zone": zone,
+						"purdue_level": purdue, "criticality": criticality, "risk_score": risk,
+					})
+				}
 			}
 		}
-	}
+
+		vRows, err := tx.Query(`
+			SELECT v.cve_id, v.cvss, v.severity, a.name
+			FROM ot_vulnerabilities v JOIN ot_assets a ON a.id=v.asset_id AND a.tenant_id=v.tenant_id
+			WHERE v.tenant_id=$1 AND a.purdue_level<=1 ORDER BY v.cvss DESC LIMIT 5`, tid)
+		if err == nil {
+			defer vRows.Close()
+			for vRows.Next() {
+				var cve, severity, assetName string
+				var cvss float64
+				if vRows.Scan(&cve, &cvss, &severity, &assetName) == nil {
+					exposedVulns = append(exposedVulns, map[string]interface{}{
+						"cve_id": cve, "cvss": cvss, "severity": severity, "asset": assetName,
+					})
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"risk_assets":           riskAssets,
@@ -965,12 +1029,6 @@ func GetOTAnalytics(c *gin.Context) {
 		Count int    `json:"count"`
 	}
 	trend := []TrendPoint{}
-	for i := 13; i >= 0; i-- {
-		d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
-		var cnt int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt)
-		trend = append(trend, TrendPoint{Date: d, Count: cnt})
-	}
 	type plcRow struct {
 		Name      string `json:"name"`
 		Commands  int    `json:"commands"`
@@ -979,59 +1037,70 @@ func GetOTAnalytics(c *gin.Context) {
 		Anomalies int    `json:"anomalies"`
 	}
 	mostActivePLCs := []plcRow{}
-	plcRows, _ := database.DB.Query(`
-		SELECT a.name,
-			COUNT(*) AS commands,
-			COUNT(*) FILTER (WHERE t.operation='write') AS writes,
-			COUNT(*) FILTER (WHERE t.operation='read') AS reads,
-			COUNT(*) FILTER (WHERE t.is_authorized=false) AS anomalies
-		FROM ot_traffic t JOIN ot_assets a ON a.ip=t.dst_ip AND a.tenant_id=t.tenant_id
-		WHERE t.tenant_id=$1 AND a.asset_type IN ('plc','rtu')
-		GROUP BY a.name ORDER BY commands DESC LIMIT 5`, tid)
-	if plcRows != nil {
-		defer plcRows.Close()
-		for plcRows.Next() {
-			var r plcRow
-			if plcRows.Scan(&r.Name, &r.Commands, &r.Writes, &r.Reads, &r.Anomalies) == nil {
-				mostActivePLCs = append(mostActivePLCs, r)
-			}
-		}
-	}
-
 	type protoRow struct {
 		Protocol string `json:"protocol"`
 		Percent  int    `json:"percent"`
 	}
 	protocolDistribution := []protoRow{}
-	var totalTraffic int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_traffic WHERE tenant_id=$1`, tid).Scan(&totalTraffic)
-	if totalTraffic > 0 {
-		protoRows, _ := database.DB.Query(`
-			SELECT protocol, COUNT(*) FROM ot_traffic WHERE tenant_id=$1
-			GROUP BY protocol ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-		if protoRows != nil {
-			defer protoRows.Close()
-			for protoRows.Next() {
-				var proto string
-				var cnt int
-				if protoRows.Scan(&proto, &cnt) == nil {
-					protocolDistribution = append(protocolDistribution, protoRow{Protocol: proto, Percent: cnt * 100 / totalTraffic})
-				}
-			}
-		}
-	}
-
 	type dayRow struct {
 		Day   string `json:"day"`
 		Count int    `json:"count"`
 	}
 	configChanges := []dayRow{}
-	for i := 6; i >= 0; i-- {
-		d := time.Now().AddDate(0, 0, -i)
-		var cnt int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM ot_firmware WHERE tenant_id=$1 AND DATE(changed_at)=$2`, tid, d.Format("2006-01-02")).Scan(&cnt)
-		configChanges = append(configChanges, dayRow{Day: d.Format("Mon"), Count: cnt})
-	}
+
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		for i := 13; i >= 0; i-- {
+			d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
+			var cnt int
+			tx.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt)
+			trend = append(trend, TrendPoint{Date: d, Count: cnt})
+		}
+
+		plcRows, _ := tx.Query(`
+			SELECT a.name,
+				COUNT(*) AS commands,
+				COUNT(*) FILTER (WHERE t.operation='write') AS writes,
+				COUNT(*) FILTER (WHERE t.operation='read') AS reads,
+				COUNT(*) FILTER (WHERE t.is_authorized=false) AS anomalies
+			FROM ot_traffic t JOIN ot_assets a ON a.ip=t.dst_ip AND a.tenant_id=t.tenant_id
+			WHERE t.tenant_id=$1 AND a.asset_type IN ('plc','rtu')
+			GROUP BY a.name ORDER BY commands DESC LIMIT 5`, tid)
+		if plcRows != nil {
+			defer plcRows.Close()
+			for plcRows.Next() {
+				var r plcRow
+				if plcRows.Scan(&r.Name, &r.Commands, &r.Writes, &r.Reads, &r.Anomalies) == nil {
+					mostActivePLCs = append(mostActivePLCs, r)
+				}
+			}
+		}
+
+		var totalTraffic int
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_traffic WHERE tenant_id=$1`, tid).Scan(&totalTraffic)
+		if totalTraffic > 0 {
+			protoRows, _ := tx.Query(`
+				SELECT protocol, COUNT(*) FROM ot_traffic WHERE tenant_id=$1
+				GROUP BY protocol ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+			if protoRows != nil {
+				defer protoRows.Close()
+				for protoRows.Next() {
+					var proto string
+					var cnt int
+					if protoRows.Scan(&proto, &cnt) == nil {
+						protocolDistribution = append(protocolDistribution, protoRow{Protocol: proto, Percent: cnt * 100 / totalTraffic})
+					}
+				}
+			}
+		}
+
+		for i := 6; i >= 0; i-- {
+			d := time.Now().AddDate(0, 0, -i)
+			var cnt int
+			tx.QueryRow(`SELECT COUNT(*) FROM ot_firmware WHERE tenant_id=$1 AND DATE(changed_at)=$2`, tid, d.Format("2006-01-02")).Scan(&cnt)
+			configChanges = append(configChanges, dayRow{Day: d.Format("Mon"), Count: cnt})
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"alert_trend":           trend,
@@ -1096,11 +1165,13 @@ func PostOTResponse(c *gin.Context) {
 	switch body.Action {
 	case "create_incident":
 		var incidentID int
-		if err := database.DB.QueryRow(`
-			INSERT INTO ot_incidents (tenant_id, title, description, severity, status, affected_assets, response_mode)
-			VALUES ($1,$2,$3,'high','open',$4,$5) RETURNING id`,
-			tid, "OT Security Escalation: "+body.Target, body.Reason, body.Target, body.ResponseMode,
-		).Scan(&incidentID); err != nil {
+		if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`
+				INSERT INTO ot_incidents (tenant_id, title, description, severity, status, affected_assets, response_mode)
+				VALUES ($1,$2,$3,'high','open',$4,$5) RETURNING id`,
+				tid, "OT Security Escalation: "+body.Target, body.Reason, body.Target, body.ResponseMode,
+			).Scan(&incidentID)
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -1116,12 +1187,15 @@ func PostOTResponse(c *gin.Context) {
 		}
 		approvalID := fmt.Sprintf("AQ-%d-%06d", time.Now().Year(), time.Now().UnixNano()%1000000)
 		var reqID int
-		database.DB.QueryRow(`
-			INSERT INTO aq_requests (tenant_id, approval_id, request_type, action_category, severity, description, requested_action, target_asset, requester, is_emergency, policy, risk_level, due_at)
-			VALUES ($1,$2,'ot_response','ot_network',$3,$4,$5,$6,$7,$8,$9,$3,NOW()+INTERVAL '30 minutes') RETURNING id`,
-			tid, approvalID, severity, body.Reason, body.Action, body.Target, requester, isEmergency, policy,
-		).Scan(&reqID)
-		database.DB.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'created','Submitted from OT/ICS response panel')`, tid, reqID, approvalID, requester)
+		database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			tx.QueryRow(`
+				INSERT INTO aq_requests (tenant_id, approval_id, request_type, action_category, severity, description, requested_action, target_asset, requester, is_emergency, policy, risk_level, due_at)
+				VALUES ($1,$2,'ot_response','ot_network',$3,$4,$5,$6,$7,$8,$9,$3,NOW()+INTERVAL '30 minutes') RETURNING id`,
+				tid, approvalID, severity, body.Reason, body.Action, body.Target, requester, isEmergency, policy,
+			).Scan(&reqID)
+			tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'created','Submitted from OT/ICS response panel')`, tid, reqID, approvalID, requester)
+			return nil
+		})
 		msg := "Network path block request submitted for operator approval"
 		if isEmergency {
 			msg = "Emergency escalation submitted to the approval queue"
@@ -1146,10 +1220,13 @@ func PostOTReport(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&body)
 	var totalAssets, criticalAlerts, openVulns, activeIncidents int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&criticalAlerts)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_vulnerabilities WHERE tenant_id=$1`, tid).Scan(&openVulns)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM ot_incidents WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeIncidents)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&criticalAlerts)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_vulnerabilities WHERE tenant_id=$1`, tid).Scan(&openVulns)
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_incidents WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeIncidents)
+		return nil
+	})
 	prompt := fmt.Sprintf(`Generate an executive OT/ICS security report for an industrial environment.
 Stats: %d OT assets, %d critical alerts, %d open vulnerabilities, %d active incidents.
 Report type: %s

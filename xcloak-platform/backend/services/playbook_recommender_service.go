@@ -41,9 +41,17 @@ func RecommendPlaybooks(alertID, tenantID int) ([]models.PlaybookRecommendation,
 		SELECT COALESCE(MAX(confidence),0) FROM actor_alert_tags WHERE alert_id=$1`, alertID,
 	).Scan(&actorConfidence)
 
-	// Fetch all playbooks for the tenant
+	// Fetch all playbooks for the tenant. Note: the `playbooks` table (and its
+	// FK-linked playbook_actions/playbook_executions/playbook_recommendations)
+	// is a separate, older schema from the enterprise pb_playbooks table the
+	// actual /playbooks UI authors against — this query used to reference
+	// `description` and `is_active` columns that only exist on pb_playbooks,
+	// which crashed this endpoint with a raw SQL error on every call. Fixed
+	// to match the columns `playbooks` actually has; see TECHNICAL_AUDIT for
+	// the broader recommendation that playbook_recommendations be re-pointed
+	// at pb_playbooks so this reflects what users actually build.
 	rows, err := database.DB.Query(`
-		SELECT id, name, description FROM playbooks WHERE tenant_id=$1 AND is_active=true`, tenantID)
+		SELECT id, name FROM playbooks WHERE tenant_id=$1 AND enabled=true`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -53,15 +61,14 @@ func RecommendPlaybooks(alertID, tenantID int) ([]models.PlaybookRecommendation,
 
 	for rows.Next() {
 		var pbID int
-		var name, desc string
-		rows.Scan(&pbID, &name, &desc)
+		var name string
+		rows.Scan(&pbID, &name)
 
 		score := 0
 		reasons := []string{}
 
 		nameLower := strings.ToLower(name)
-		descLower := strings.ToLower(desc)
-		combined := nameLower + " " + descLower
+		combined := nameLower
 
 		// MITRE technique exact match
 		if mitreTechnique != "" && strings.Contains(combined, strings.ToLower(mitreTechnique)) {

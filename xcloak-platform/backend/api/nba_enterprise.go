@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -110,30 +112,6 @@ func GetNBAOverview(c *gin.Context) {
 	var exfilCount, c2Count, highRiskHosts int
 	var networkRiskScore float64
 
-	database.DB.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2`, tid, since).Scan(&totalFlows)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND state!='closed'`, tid, since).Scan(&activeConns)
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM network_anomalies
-		WHERE tenant_id=$1 AND detected_at>=$2 AND is_acknowledged=false`, tid, since).Scan(&suspiciousConns)
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM network_anomalies
-		WHERE tenant_id=$1 AND detected_at>=$2 AND anomaly_type='beacon'`, tid, since).Scan(&beaconingCount)
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM network_anomalies
-		WHERE tenant_id=$1 AND detected_at>=$2 AND anomaly_type='lateral_movement'`, tid, since).Scan(&lateralCount)
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM network_anomalies
-		WHERE tenant_id=$1 AND detected_at>=$2 AND anomaly_type IN ('volume_spike','exfiltration','rare_port') AND deviation_score>=70`, tid, since).Scan(&exfilCount)
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM network_anomalies
-		WHERE tenant_id=$1 AND detected_at>=$2 AND anomaly_type IN ('beacon','c2')`, tid, since).Scan(&c2Count)
-	database.DB.QueryRow(`
-		SELECT COUNT(DISTINCT agent_id) FROM network_anomalies
-		WHERE tenant_id=$1 AND detected_at>=$2 AND deviation_score>=70`, tid, since).Scan(&highRiskHosts)
-	database.DB.QueryRow(`
-		SELECT COALESCE(AVG(deviation_score::float),0) FROM network_anomalies
-		WHERE tenant_id=$1 AND detected_at>=$2`, tid, since).Scan(&networkRiskScore)
-
 	// top talkers by distinct remote_address count
 	type TopTalker struct {
 		Host       string `json:"host"`
@@ -143,24 +121,52 @@ func GetNBAOverview(c *gin.Context) {
 		AnomalyCount int  `json:"anomaly_count"`
 	}
 	topTalkers := []TopTalker{}
-	rows, _ := database.DB.Query(`
-		SELECT COALESCE(a.hostname,'Agent #'||nce.agent_id::text), nce.agent_id,
-		       COUNT(*) AS conn_count, COUNT(DISTINCT nce.remote_address) AS unique_ips,
-		       COUNT(DISTINCT na.id) AS anomaly_count
-		FROM network_connect_events nce
-		LEFT JOIN agents a ON a.id=nce.agent_id
-		LEFT JOIN network_anomalies na ON na.agent_id=nce.agent_id AND na.tenant_id=nce.tenant_id AND na.detected_at>=$2
-		WHERE nce.tenant_id=$1 AND nce.created_at>=$2
-		GROUP BY a.hostname, nce.agent_id
-		ORDER BY conn_count DESC LIMIT 10`, tid, since)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var t TopTalker
-			rows.Scan(&t.Host, &t.AgentID, &t.ConnCount, &t.UniqueIPs, &t.AnomalyCount)
-			topTalkers = append(topTalkers, t)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2`, tid, since).Scan(&totalFlows)
+		tx.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND state!='closed'`, tid, since).Scan(&activeConns)
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM network_anomalies
+			WHERE tenant_id=$1 AND detected_at>=$2 AND is_acknowledged=false`, tid, since).Scan(&suspiciousConns)
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM network_anomalies
+			WHERE tenant_id=$1 AND detected_at>=$2 AND anomaly_type='beacon'`, tid, since).Scan(&beaconingCount)
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM network_anomalies
+			WHERE tenant_id=$1 AND detected_at>=$2 AND anomaly_type='lateral_movement'`, tid, since).Scan(&lateralCount)
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM network_anomalies
+			WHERE tenant_id=$1 AND detected_at>=$2 AND anomaly_type IN ('volume_spike','exfiltration','rare_port') AND deviation_score>=70`, tid, since).Scan(&exfilCount)
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM network_anomalies
+			WHERE tenant_id=$1 AND detected_at>=$2 AND anomaly_type IN ('beacon','c2')`, tid, since).Scan(&c2Count)
+		tx.QueryRow(`
+			SELECT COUNT(DISTINCT agent_id) FROM network_anomalies
+			WHERE tenant_id=$1 AND detected_at>=$2 AND deviation_score>=70`, tid, since).Scan(&highRiskHosts)
+		tx.QueryRow(`
+			SELECT COALESCE(AVG(deviation_score::float),0) FROM network_anomalies
+			WHERE tenant_id=$1 AND detected_at>=$2`, tid, since).Scan(&networkRiskScore)
+
+		rows, _ := tx.Query(`
+			SELECT COALESCE(a.hostname,'Agent #'||nce.agent_id::text), nce.agent_id,
+			       COUNT(*) AS conn_count, COUNT(DISTINCT nce.remote_address) AS unique_ips,
+			       COUNT(DISTINCT na.id) AS anomaly_count
+			FROM network_connect_events nce
+			LEFT JOIN agents a ON a.id=nce.agent_id
+			LEFT JOIN network_anomalies na ON na.agent_id=nce.agent_id AND na.tenant_id=nce.tenant_id AND na.detected_at>=$2
+			WHERE nce.tenant_id=$1 AND nce.created_at>=$2
+			GROUP BY a.hostname, nce.agent_id
+			ORDER BY conn_count DESC LIMIT 10`, tid, since)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var t TopTalker
+				rows.Scan(&t.Host, &t.AgentID, &t.ConnCount, &t.UniqueIPs, &t.AnomalyCount)
+				topTalkers = append(topTalkers, t)
+			}
 		}
-	}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"total_flows":       totalFlows,
@@ -223,16 +229,17 @@ func GetNBAFlows(c *gin.Context) {
 		%s
 		ORDER BY nce.created_at DESC LIMIT $3`, strings.Join(conds, " "))
 
-	rows, err := database.DB.Query(q, args...)
+	flows := []Flow{}
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(q, args...)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
+		return err
 	}
 	defer rows.Close()
 
 	// Load suspicious IPs from anomalies
 	suspMap := map[string]bool{}
-	sr, _ := database.DB.Query(`SELECT DISTINCT dst_ip FROM network_anomalies WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '24 hours'`, tid)
+	sr, _ := tx.Query(`SELECT DISTINCT dst_ip FROM network_anomalies WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '24 hours'`, tid)
 	if sr != nil {
 		defer sr.Close()
 		for sr.Next() {
@@ -240,7 +247,6 @@ func GetNBAFlows(c *gin.Context) {
 		}
 	}
 
-	flows := []Flow{}
 	for rows.Next() {
 		var f Flow
 		var isExt bool
@@ -253,8 +259,11 @@ func GetNBAFlows(c *gin.Context) {
 		f.IsSuspicious = suspMap[dstIP]
 		flows = append(flows, f)
 	}
-	if flows == nil {
-		flows = []Flow{}
+	return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{"flows": flows, "total": len(flows)})
 }
@@ -278,78 +287,82 @@ func GetNBATrafficAnalysis(c *gin.Context) {
 	}
 
 	protocols := []ProtocolCount{}
-	pRows, _ := database.DB.Query(`
-		SELECT COALESCE(protocol,'unknown'), COUNT(*) AS cnt
-		FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2
-		GROUP BY protocol ORDER BY cnt DESC LIMIT 20`, tid, since)
-	if pRows != nil {
-		defer pRows.Close()
-		for pRows.Next() {
-			var p ProtocolCount; pRows.Scan(&p.Protocol, &p.Count); protocols = append(protocols, p)
-		}
-	}
-
 	topTalkers := []TalkerEntry{}
-	tRows, _ := database.DB.Query(`
-		SELECT COALESCE(a.hostname,'Agent #'||nce.agent_id::text),
-		       COUNT(*) AS conn_count,
-		       COUNT(DISTINCT CASE WHEN nce.remote_address NOT LIKE '10.%' AND nce.remote_address NOT LIKE '192.168.%' AND nce.remote_address NOT LIKE '172.%' THEN nce.remote_address END) AS ext
-		FROM network_connect_events nce
-		LEFT JOIN agents a ON a.id=nce.agent_id
-		WHERE nce.tenant_id=$1 AND nce.created_at>=$2
-		GROUP BY a.hostname, nce.agent_id ORDER BY conn_count DESC LIMIT 10`, tid, since)
-	if tRows != nil {
-		defer tRows.Close()
-		for tRows.Next() {
-			var t TalkerEntry; tRows.Scan(&t.Host, &t.ConnCount, &t.UniqueExt); topTalkers = append(topTalkers, t)
-		}
-	}
-
-	// E-W vs N-S
 	var ewCount, nsCount int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM network_connect_events
-		WHERE tenant_id=$1 AND created_at>=$2
-		  AND (remote_address LIKE '10.%' OR remote_address LIKE '192.168.%' OR remote_address LIKE '172.1%' OR remote_address LIKE '172.2%' OR remote_address LIKE '172.3%')`, tid, since).Scan(&ewCount)
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM network_connect_events
-		WHERE tenant_id=$1 AND created_at>=$2
-		  AND remote_address NOT LIKE '10.%' AND remote_address NOT LIKE '192.168.%' AND remote_address NOT LIKE '172.%' AND remote_address!=''`, tid, since).Scan(&nsCount)
-
-	// Hourly trend (last 12 hours)
 	type HourBucket struct {
 		Hour  string `json:"hour"`
 		Count int    `json:"count"`
 	}
 	trend := []HourBucket{}
-	hrRows, _ := database.DB.Query(`
-		SELECT to_char(date_trunc('hour', created_at), 'HH24:MI') AS hr, COUNT(*)
-		FROM network_connect_events
-		WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '12 hours'
-		GROUP BY hr ORDER BY hr`, tid)
-	if hrRows != nil {
-		defer hrRows.Close()
-		for hrRows.Next() {
-			var b HourBucket; hrRows.Scan(&b.Hour, &b.Count); trend = append(trend, b)
-		}
-	}
-
-	// Top unique destinations
 	type DestEntry struct {
 		RemoteAddr string `json:"remote_address"`
 		Count      int    `json:"count"`
 	}
 	topDests := []DestEntry{}
-	dRows, _ := database.DB.Query(`
-		SELECT remote_address, COUNT(*) AS cnt
-		FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND remote_address!=''
-		GROUP BY remote_address ORDER BY cnt DESC LIMIT 10`, tid, since)
-	if dRows != nil {
-		defer dRows.Close()
-		for dRows.Next() {
-			var d DestEntry; dRows.Scan(&d.RemoteAddr, &d.Count); topDests = append(topDests, d)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		pRows, _ := tx.Query(`
+			SELECT COALESCE(protocol,'unknown'), COUNT(*) AS cnt
+			FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2
+			GROUP BY protocol ORDER BY cnt DESC LIMIT 20`, tid, since)
+		if pRows != nil {
+			defer pRows.Close()
+			for pRows.Next() {
+				var p ProtocolCount; pRows.Scan(&p.Protocol, &p.Count); protocols = append(protocols, p)
+			}
 		}
-	}
+
+		tRows, _ := tx.Query(`
+			SELECT COALESCE(a.hostname,'Agent #'||nce.agent_id::text),
+			       COUNT(*) AS conn_count,
+			       COUNT(DISTINCT CASE WHEN nce.remote_address NOT LIKE '10.%' AND nce.remote_address NOT LIKE '192.168.%' AND nce.remote_address NOT LIKE '172.%' THEN nce.remote_address END) AS ext
+			FROM network_connect_events nce
+			LEFT JOIN agents a ON a.id=nce.agent_id
+			WHERE nce.tenant_id=$1 AND nce.created_at>=$2
+			GROUP BY a.hostname, nce.agent_id ORDER BY conn_count DESC LIMIT 10`, tid, since)
+		if tRows != nil {
+			defer tRows.Close()
+			for tRows.Next() {
+				var t TalkerEntry; tRows.Scan(&t.Host, &t.ConnCount, &t.UniqueExt); topTalkers = append(topTalkers, t)
+			}
+		}
+
+		// E-W vs N-S
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM network_connect_events
+			WHERE tenant_id=$1 AND created_at>=$2
+			  AND (remote_address LIKE '10.%' OR remote_address LIKE '192.168.%' OR remote_address LIKE '172.1%' OR remote_address LIKE '172.2%' OR remote_address LIKE '172.3%')`, tid, since).Scan(&ewCount)
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM network_connect_events
+			WHERE tenant_id=$1 AND created_at>=$2
+			  AND remote_address NOT LIKE '10.%' AND remote_address NOT LIKE '192.168.%' AND remote_address NOT LIKE '172.%' AND remote_address!=''`, tid, since).Scan(&nsCount)
+
+		// Hourly trend (last 12 hours)
+		hrRows, _ := tx.Query(`
+			SELECT to_char(date_trunc('hour', created_at), 'HH24:MI') AS hr, COUNT(*)
+			FROM network_connect_events
+			WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '12 hours'
+			GROUP BY hr ORDER BY hr`, tid)
+		if hrRows != nil {
+			defer hrRows.Close()
+			for hrRows.Next() {
+				var b HourBucket; hrRows.Scan(&b.Hour, &b.Count); trend = append(trend, b)
+			}
+		}
+
+		// Top unique destinations
+		dRows, _ := tx.Query(`
+			SELECT remote_address, COUNT(*) AS cnt
+			FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND remote_address!=''
+			GROUP BY remote_address ORDER BY cnt DESC LIMIT 10`, tid, since)
+		if dRows != nil {
+			defer dRows.Close()
+			for dRows.Next() {
+				var d DestEntry; dRows.Scan(&d.RemoteAddr, &d.Count); topDests = append(topDests, d)
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"protocols":         protocols,
@@ -371,16 +384,6 @@ func GetNBADNSAnalytics(c *gin.Context) {
 	since := time.Now().Add(-time.Duration(hours) * time.Hour)
 
 	var totalDNS, nxdomain, longQuery, dnsAnomalies int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM network_connect_events
-		WHERE tenant_id=$1 AND created_at>=$2 AND (
-		  remote_address LIKE '%:53' OR protocol ILIKE 'udp' AND remote_address LIKE '%:53'
-		  OR local_address LIKE '%:53' OR remote_address LIKE '%.53')`, tid, since).Scan(&totalDNS)
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM network_anomalies
-		WHERE tenant_id=$1 AND detected_at>=$2 AND anomaly_type='dns_tunnel'`, tid, since).Scan(&dnsAnomalies)
-
-	// DNS entries from anomaly descriptions
 	type DNSEntry struct {
 		AgentID    int    `json:"agent_id"`
 		Hostname   string `json:"hostname"`
@@ -390,42 +393,56 @@ func GetNBADNSAnalytics(c *gin.Context) {
 		DetectedAt string `json:"detected_at"`
 	}
 	dnsEvents := []DNSEntry{}
-	dr, _ := database.DB.Query(`
-		SELECT na.agent_id, COALESCE(a.hostname,''), na.anomaly_type,
-		       na.deviation_score, na.description,
-		       to_char(na.detected_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-		FROM network_anomalies na
-		LEFT JOIN agents a ON a.id=na.agent_id
-		WHERE na.tenant_id=$1 AND na.detected_at>=$2
-		  AND na.anomaly_type IN ('dns_tunnel','dga','dns_flood','new_destination')
-		ORDER BY na.detected_at DESC LIMIT 50`, tid, since)
-	if dr != nil {
-		defer dr.Close()
-		for dr.Next() {
-			var d DNSEntry
-			dr.Scan(&d.AgentID, &d.Hostname, &d.Type, &d.Score, &d.Desc, &d.DetectedAt)
-			dnsEvents = append(dnsEvents, d)
-		}
-	}
-	_ = nxdomain; _ = longQuery
-
-	// Top DNS destinations (port :53)
 	type DNSDest struct {
 		Dest  string `json:"dest"`
 		Count int    `json:"count"`
 	}
 	topDNSDests := []DNSDest{}
-	tdRows, _ := database.DB.Query(`
-		SELECT remote_address, COUNT(*) AS cnt
-		FROM network_connect_events
-		WHERE tenant_id=$1 AND created_at>=$2 AND remote_address LIKE '%:53'
-		GROUP BY remote_address ORDER BY cnt DESC LIMIT 10`, tid, since)
-	if tdRows != nil {
-		defer tdRows.Close()
-		for tdRows.Next() {
-			var d DNSDest; tdRows.Scan(&d.Dest, &d.Count); topDNSDests = append(topDNSDests, d)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM network_connect_events
+			WHERE tenant_id=$1 AND created_at>=$2 AND (
+			  remote_address LIKE '%:53' OR protocol ILIKE 'udp' AND remote_address LIKE '%:53'
+			  OR local_address LIKE '%:53' OR remote_address LIKE '%.53')`, tid, since).Scan(&totalDNS)
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM network_anomalies
+			WHERE tenant_id=$1 AND detected_at>=$2 AND anomaly_type='dns_tunnel'`, tid, since).Scan(&dnsAnomalies)
+
+		// DNS entries from anomaly descriptions
+		dr, _ := tx.Query(`
+			SELECT na.agent_id, COALESCE(a.hostname,''), na.anomaly_type,
+			       na.deviation_score, na.description,
+			       to_char(na.detected_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+			FROM network_anomalies na
+			LEFT JOIN agents a ON a.id=na.agent_id
+			WHERE na.tenant_id=$1 AND na.detected_at>=$2
+			  AND na.anomaly_type IN ('dns_tunnel','dga','dns_flood','new_destination')
+			ORDER BY na.detected_at DESC LIMIT 50`, tid, since)
+		if dr != nil {
+			defer dr.Close()
+			for dr.Next() {
+				var d DNSEntry
+				dr.Scan(&d.AgentID, &d.Hostname, &d.Type, &d.Score, &d.Desc, &d.DetectedAt)
+				dnsEvents = append(dnsEvents, d)
+			}
 		}
-	}
+
+		// Top DNS destinations (port :53)
+		tdRows, _ := tx.Query(`
+			SELECT remote_address, COUNT(*) AS cnt
+			FROM network_connect_events
+			WHERE tenant_id=$1 AND created_at>=$2 AND remote_address LIKE '%:53'
+			GROUP BY remote_address ORDER BY cnt DESC LIMIT 10`, tid, since)
+		if tdRows != nil {
+			defer tdRows.Close()
+			for tdRows.Next() {
+				var d DNSDest; tdRows.Scan(&d.Dest, &d.Count); topDNSDests = append(topDNSDests, d)
+			}
+		}
+		return nil
+	})
+	_ = nxdomain; _ = longQuery
 
 	c.JSON(http.StatusOK, gin.H{
 		"total_dns_queries": totalDNS,
@@ -445,16 +462,6 @@ func GetNBATLSAnalytics(c *gin.Context) {
 	since := time.Now().Add(-time.Duration(hours) * time.Hour)
 
 	var totalTLS, unknownTLS int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM network_connect_events
-		WHERE tenant_id=$1 AND created_at>=$2
-		  AND (remote_address LIKE '%:443' OR remote_address LIKE '%:8443' OR remote_address LIKE '%:993' OR remote_address LIKE '%:465')`, tid, since).Scan(&totalTLS)
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM network_connect_events
-		WHERE tenant_id=$1 AND created_at>=$2 AND remote_address LIKE '%:443'
-		  AND remote_address NOT LIKE '%.%'`, tid, since).Scan(&unknownTLS)
-
-	// JA3 fingerprints
 	type JA3Entry struct {
 		ID          int    `json:"id"`
 		Fingerprint string `json:"fingerprint"`
@@ -464,39 +471,53 @@ func GetNBATLSAnalytics(c *gin.Context) {
 		TenantWide  bool   `json:"tenant_wide"`
 	}
 	ja3Entries := []JA3Entry{}
-	jr, _ := database.DB.Query(`
-		SELECT id, hash, threat_name, severity, COALESCE(description,''), (tenant_id IS NULL)
-		FROM ja3_fingerprints WHERE tenant_id=$1 OR tenant_id IS NULL
-		ORDER BY severity DESC LIMIT 50`, tid)
-	if jr != nil {
-		defer jr.Close()
-		for jr.Next() {
-			var j JA3Entry
-			jr.Scan(&j.ID, &j.Fingerprint, &j.Label, &j.Severity, &j.Description, &j.TenantWide)
-			ja3Entries = append(ja3Entries, j)
-		}
-	}
-
-	// TLS connections to rare ports (excluding 443/8443)
 	type TLSConn struct {
 		Addr  string `json:"address"`
 		Count int    `json:"count"`
 		Host  string `json:"hostname"`
 	}
 	rareTLS := []TLSConn{}
-	rtr, _ := database.DB.Query(`
-		SELECT remote_address, COUNT(*), COALESCE(a.hostname,'')
-		FROM network_connect_events nce
-		LEFT JOIN agents a ON a.id=nce.agent_id
-		WHERE nce.tenant_id=$1 AND nce.created_at>=$2
-		  AND (remote_address LIKE '%:8080' OR remote_address LIKE '%:4444' OR remote_address LIKE '%:1337' OR remote_address LIKE '%:4443')
-		GROUP BY remote_address, a.hostname ORDER BY COUNT(*) DESC LIMIT 20`, tid, since)
-	if rtr != nil {
-		defer rtr.Close()
-		for rtr.Next() {
-			var t TLSConn; rtr.Scan(&t.Addr, &t.Count, &t.Host); rareTLS = append(rareTLS, t)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM network_connect_events
+			WHERE tenant_id=$1 AND created_at>=$2
+			  AND (remote_address LIKE '%:443' OR remote_address LIKE '%:8443' OR remote_address LIKE '%:993' OR remote_address LIKE '%:465')`, tid, since).Scan(&totalTLS)
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM network_connect_events
+			WHERE tenant_id=$1 AND created_at>=$2 AND remote_address LIKE '%:443'
+			  AND remote_address NOT LIKE '%.%'`, tid, since).Scan(&unknownTLS)
+
+		// JA3 fingerprints
+		jr, _ := tx.Query(`
+			SELECT id, hash, threat_name, severity, COALESCE(description,''), (tenant_id IS NULL)
+			FROM ja3_fingerprints WHERE tenant_id=$1 OR tenant_id IS NULL
+			ORDER BY severity DESC LIMIT 50`, tid)
+		if jr != nil {
+			defer jr.Close()
+			for jr.Next() {
+				var j JA3Entry
+				jr.Scan(&j.ID, &j.Fingerprint, &j.Label, &j.Severity, &j.Description, &j.TenantWide)
+				ja3Entries = append(ja3Entries, j)
+			}
 		}
-	}
+
+		// TLS connections to rare ports (excluding 443/8443)
+		rtr, _ := tx.Query(`
+			SELECT remote_address, COUNT(*), COALESCE(a.hostname,'')
+			FROM network_connect_events nce
+			LEFT JOIN agents a ON a.id=nce.agent_id
+			WHERE nce.tenant_id=$1 AND nce.created_at>=$2
+			  AND (remote_address LIKE '%:8080' OR remote_address LIKE '%:4444' OR remote_address LIKE '%:1337' OR remote_address LIKE '%:4443')
+			GROUP BY remote_address, a.hostname ORDER BY COUNT(*) DESC LIMIT 20`, tid, since)
+		if rtr != nil {
+			defer rtr.Close()
+			for rtr.Next() {
+				var t TLSConn; rtr.Scan(&t.Addr, &t.Count, &t.Host); rareTLS = append(rareTLS, t)
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"total_tls_connections": totalTLS,
@@ -528,33 +549,30 @@ func GetNBABeacons(c *gin.Context) {
 		DetectedAt  string `json:"detected_at"`
 	}
 
-	rows, _ := database.DB.Query(`
-		SELECT na.id, na.agent_id, COALESCE(a.hostname,'Agent #'||na.agent_id::text),
-		       COALESCE(na.dst_ip,''), na.dst_port, COALESCE(na.proto,''),
-		       na.deviation_score, na.description,
-		       to_char(na.detected_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-		FROM network_anomalies na
-		LEFT JOIN agents a ON a.id=na.agent_id
-		WHERE na.tenant_id=$1 AND na.detected_at>=$2
-		  AND na.anomaly_type IN ('beacon','c2','new_destination')
-		  AND na.deviation_score>=60
-		ORDER BY na.deviation_score DESC, na.detected_at DESC LIMIT 100`, tid, since)
-	if rows != nil {
-		defer rows.Close()
-	}
-
 	beacons := []Beacon{}
-	if rows != nil {
-		for rows.Next() {
-			var b Beacon
-			rows.Scan(&b.ID, &b.AgentID, &b.Hostname, &b.DstIP, &b.DstPort, &b.Proto,
-				&b.Score, &b.Description, &b.DetectedAt)
-			beacons = append(beacons, b)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT na.id, na.agent_id, COALESCE(a.hostname,'Agent #'||na.agent_id::text),
+			       COALESCE(na.dst_ip,''), na.dst_port, COALESCE(na.proto,''),
+			       na.deviation_score, na.description,
+			       to_char(na.detected_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+			FROM network_anomalies na
+			LEFT JOIN agents a ON a.id=na.agent_id
+			WHERE na.tenant_id=$1 AND na.detected_at>=$2
+			  AND na.anomaly_type IN ('beacon','c2','new_destination')
+			  AND na.deviation_score>=60
+			ORDER BY na.deviation_score DESC, na.detected_at DESC LIMIT 100`, tid, since)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var b Beacon
+				rows.Scan(&b.ID, &b.AgentID, &b.Hostname, &b.DstIP, &b.DstPort, &b.Proto,
+					&b.Score, &b.Description, &b.DetectedAt)
+				beacons = append(beacons, b)
+			}
 		}
-	}
-	if beacons == nil {
-		beacons = []Beacon{}
-	}
+		return nil
+	})
 
 	// Beacon stats
 	var total, highConf, uniqueC2 int
@@ -621,7 +639,19 @@ func GetNBALateralMovement(c *gin.Context) {
 		GROUP BY nce.agent_id, a.hostname, nce.remote_address, nce.protocol, nce.comm
 		ORDER BY COUNT(*) DESC LIMIT 50`, portList)
 
-	rows, err := database.DB.Query(q, tid, since)
+	type LateralAnomaly struct {
+		ID          int    `json:"id"`
+		AgentID     int    `json:"agent_id"`
+		Hostname    string `json:"hostname"`
+		DstIP       string `json:"dst_ip"`
+		Score       int    `json:"score"`
+		Description string `json:"description"`
+		DetectedAt  string `json:"detected_at"`
+	}
+	anomalies := []LateralAnomaly{}
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, err := tx.Query(q, tid, since)
 	if err == nil && rows != nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -635,22 +665,9 @@ func GetNBALateralMovement(c *gin.Context) {
 			events = append(events, e)
 		}
 	}
-	if events == nil {
-		events = []LateralEvent{}
-	}
 
 	// Also include any lateral_movement anomalies
-	type LateralAnomaly struct {
-		ID          int    `json:"id"`
-		AgentID     int    `json:"agent_id"`
-		Hostname    string `json:"hostname"`
-		DstIP       string `json:"dst_ip"`
-		Score       int    `json:"score"`
-		Description string `json:"description"`
-		DetectedAt  string `json:"detected_at"`
-	}
-	anomalies := []LateralAnomaly{}
-	ar, _ := database.DB.Query(`
+	ar, _ := tx.Query(`
 		SELECT na.id, na.agent_id, COALESCE(a.hostname,''),
 		       COALESCE(na.dst_ip,''), na.deviation_score, na.description,
 		       to_char(na.detected_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"')
@@ -667,9 +684,8 @@ func GetNBALateralMovement(c *gin.Context) {
 			anomalies = append(anomalies, a)
 		}
 	}
-	if anomalies == nil {
-		anomalies = []LateralAnomaly{}
-	}
+	return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"lateral_events":   events,
@@ -699,12 +715,20 @@ func GetNBAThreatIntel(c *gin.Context) {
 	}
 
 	hits := []TIHit{}
+	type IOCBlock struct {
+		IP         string `json:"ip"`
+		HitCount   int    `json:"hit_count"`
+		BlockedAt  string `json:"blocked_at"`
+	}
+	blocks := []IOCBlock{}
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
 	// Join network connections with the IOC table. Previously referenced
 	// columns (ioc_type, value, threat_type, confidence, is_shared,
 	// is_enabled) that don't exist on `iocs` (real: type, indicator,
 	// description, severity, shareable, enabled) — the query always errored
 	// and silently returned zero hits regardless of real IOC matches.
-	rows, _ := database.DB.Query(`
+	rows, _ := tx.Query(`
 		SELECT nce.agent_id, COALESCE(a.hostname,'Agent #'||nce.agent_id::text),
 		       nce.remote_address, COALESCE(nce.comm,''),
 		       i.type, i.indicator, COALESCE(i.description,''), i.severity,
@@ -730,20 +754,11 @@ func GetNBAThreatIntel(c *gin.Context) {
 			hits = append(hits, h)
 		}
 	}
-	if hits == nil {
-		hits = []TIHit{}
-	}
 
 	// IOC blocks. There is no separate `ioc_blocks` table — it doesn't exist
 	// in this schema — so this previously always errored and silently
 	// returned empty. Blocked IPs live in `iocs` itself.
-	type IOCBlock struct {
-		IP         string `json:"ip"`
-		HitCount   int    `json:"hit_count"`
-		BlockedAt  string `json:"blocked_at"`
-	}
-	blocks := []IOCBlock{}
-	br, _ := database.DB.Query(`
+	br, _ := tx.Query(`
 		SELECT indicator, hit_count, to_char(created_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 		FROM iocs WHERE tenant_id=$1 AND type='ip' AND enabled=true
 		ORDER BY hit_count DESC LIMIT 20`, tid)
@@ -753,9 +768,8 @@ func GetNBAThreatIntel(c *gin.Context) {
 			var b IOCBlock; br.Scan(&b.IP, &b.HitCount, &b.BlockedAt); blocks = append(blocks, b)
 		}
 	}
-	if blocks == nil {
-		blocks = []IOCBlock{}
-	}
+	return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"threat_intel_hits": hits,
@@ -783,19 +797,22 @@ func PostNBAAIInsights(c *gin.Context) {
 		AvgScore float64 `json:"avg_score"`
 	}
 	anomalies := []AnomalySummary{}
-	rows, _ := database.DB.Query(`
-		SELECT anomaly_type, COUNT(*), AVG(deviation_score)
-		FROM network_anomalies WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '24 hours'
-		GROUP BY anomaly_type ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var a AnomalySummary; rows.Scan(&a.Type, &a.Count, &a.AvgScore); anomalies = append(anomalies, a)
-		}
-	}
-
 	var connCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '1 hour'`, tid).Scan(&connCount)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT anomaly_type, COUNT(*), AVG(deviation_score)
+			FROM network_anomalies WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '24 hours'
+			GROUP BY anomaly_type ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var a AnomalySummary; rows.Scan(&a.Type, &a.Count, &a.AvgScore); anomalies = append(anomalies, a)
+			}
+		}
+
+		tx.QueryRow(`SELECT COUNT(*) FROM network_connect_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '1 hour'`, tid).Scan(&connCount)
+		return nil
+	})
 
 	summary, _ := json.Marshal(anomalies)
 	hostCtx := ""
@@ -930,12 +947,14 @@ func PostNBAResponseAction(c *gin.Context) {
 
 	case "create_incident":
 		var incidentID int
-		if err := database.DB.QueryRow(`
-			INSERT INTO incidents (tenant_id, title, description, severity, status)
-			VALUES ($1,$2,$3,'high','open') RETURNING id`,
-			tid, fmt.Sprintf("NBA Alert: %s", body.Reason),
-			fmt.Sprintf("Network behavior anomaly detected. IP: %s Domain: %s. %s", body.IP, body.Domain, body.Reason),
-		).Scan(&incidentID); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`
+				INSERT INTO incidents (tenant_id, title, description, severity, status)
+				VALUES ($1,$2,$3,'high','open') RETURNING id`,
+				tid, fmt.Sprintf("NBA Alert: %s", body.Reason),
+				fmt.Sprintf("Network behavior anomaly detected. IP: %s Domain: %s. %s", body.IP, body.Domain, body.Reason),
+			).Scan(&incidentID)
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create incident: " + err.Error()}); return
 		}
 		result = fmt.Sprintf("Incident #%d created", incidentID)
@@ -965,11 +984,14 @@ func PostNBAResponseAction(c *gin.Context) {
 		}
 		// Same real firewall_rules table incident_enterprise.go's block_ip
 		// action uses — an actually-enforced rule, not just an IOC entry.
-		if _, err := database.DB.Exec(
-			`INSERT INTO firewall_rules (tenant_id,name,direction,action,source_ip,enabled)
-			 VALUES ($1,$2,'inbound','block',$3,true) ON CONFLICT DO NOTHING`,
-			tid, "NBA block: "+body.IP, body.IP,
-		); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(
+				`INSERT INTO firewall_rules (tenant_id,name,direction,action,source_ip,enabled)
+				 VALUES ($1,$2,'inbound','block',$3,true) ON CONFLICT DO NOTHING`,
+				tid, "NBA block: "+body.IP, body.IP,
+			)
+			return err
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create firewall rule: " + err.Error()}); return
 		}
 		result = fmt.Sprintf("Firewall rule created blocking %s", body.IP)
@@ -1019,16 +1041,19 @@ func GetNBAMitreMapping(c *gin.Context) {
 		MaxScore    int    `json:"max_score"`
 	}
 	anomalyCounts := []AnomalyCount{}
-	rows, _ := database.DB.Query(`
-		SELECT anomaly_type, COUNT(*), MAX(deviation_score)
-		FROM network_anomalies WHERE tenant_id=$1 AND detected_at>=$2
-		GROUP BY anomaly_type ORDER BY COUNT(*) DESC`, tid, since)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var a AnomalyCount; rows.Scan(&a.AnomalyType, &a.Count, &a.MaxScore); anomalyCounts = append(anomalyCounts, a)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT anomaly_type, COUNT(*), MAX(deviation_score)
+			FROM network_anomalies WHERE tenant_id=$1 AND detected_at>=$2
+			GROUP BY anomaly_type ORDER BY COUNT(*) DESC`, tid, since)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var a AnomalyCount; rows.Scan(&a.AnomalyType, &a.Count, &a.MaxScore); anomalyCounts = append(anomalyCounts, a)
+			}
 		}
-	}
+		return nil
+	})
 
 	type MITREEntry struct {
 		TechniqueID   string   `json:"technique_id"`
@@ -1109,29 +1134,31 @@ func GetNBAProtocolBreakdown(c *gin.Context) {
 
 	riskyPorts := map[string]bool{"4444": true, "1337": true, "31337": true, "4445": true, "9999": true, "6666": true, "6667": true}
 
-	rows, _ := database.DB.Query(`
-		SELECT split_part(remote_address,':',2) AS port, COUNT(*) AS cnt
-		FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND remote_address LIKE '%:%'
-		GROUP BY port ORDER BY cnt DESC LIMIT 30`, tid, since)
-
 	entries := []ProtoEntry{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var port string; var cnt int
-			rows.Scan(&port, &cnt)
-			label := portToProto[port]
-			if label == "" {
-				label = "Port " + port
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT split_part(remote_address,':',2) AS port, COUNT(*) AS cnt
+			FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2 AND remote_address LIKE '%:%'
+			GROUP BY port ORDER BY cnt DESC LIMIT 30`, tid, since)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var port string; var cnt int
+				rows.Scan(&port, &cnt)
+				label := portToProto[port]
+				if label == "" {
+					label = "Port " + port
+				}
+				entries = append(entries, ProtoEntry{
+					Name:    label,
+					Port:    port,
+					Count:   cnt,
+					IsRisky: riskyPorts[port],
+				})
 			}
-			entries = append(entries, ProtoEntry{
-				Name:    label,
-				Port:    port,
-				Count:   cnt,
-				IsRisky: riskyPorts[port],
-			})
 		}
-	}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{"protocols": entries, "hours": hours})
 }
@@ -1175,7 +1202,8 @@ func GetNBAHostTimeline(c *gin.Context) {
 		LEFT JOIN agents a ON a.id=nce.agent_id
 		WHERE nce.tenant_id=$1 AND nce.created_at>=$2 %s
 		ORDER BY nce.created_at DESC LIMIT $3`, hostCond)
-	rows, _ := database.DB.Query(q, args...)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	rows, _ := tx.Query(q, args...)
 	if rows != nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -1202,7 +1230,7 @@ func GetNBAHostTimeline(c *gin.Context) {
 		LEFT JOIN agents a ON a.id=na.agent_id
 		WHERE na.tenant_id=$1 AND na.detected_at>=$2 %s
 		ORDER BY na.detected_at DESC LIMIT 50`, hostCond2)
-	ar, _ := database.DB.Query(q2, args2...)
+	ar, _ := tx.Query(q2, args2...)
 	if ar != nil {
 		defer ar.Close()
 		for ar.Next() {
@@ -1212,9 +1240,8 @@ func GetNBAHostTimeline(c *gin.Context) {
 			events = append(events, e)
 		}
 	}
-	if events == nil {
-		events = []TimelineEvent{}
-	}
+	return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{"events": events, "total": len(events), "host": host})
 }
@@ -1233,38 +1260,12 @@ func GetNBAAnalytics(c *gin.Context) {
 		Count       int    `json:"count"`
 	}
 	geoDistribution := []GeoEntry{}
-	gr, _ := database.DB.Query(`
-		SELECT COALESCE(ec.country,'Unknown'), COALESCE(ec.country_code,'XX'), COUNT(*) AS cnt
-		FROM endpoint_connections ec
-		WHERE ec.tenant_id=$1 AND ec.collected_at>=$2
-		  AND ec.country!='' AND ec.country IS NOT NULL
-		GROUP BY ec.country, ec.country_code ORDER BY cnt DESC LIMIT 15`, tid, since)
-	if gr != nil {
-		defer gr.Close()
-		for gr.Next() {
-			var g GeoEntry; gr.Scan(&g.Country, &g.CountryCode, &g.Count); geoDistribution = append(geoDistribution, g)
-		}
-	}
-
 	type AnomalyTrend struct {
 		Hour  string `json:"hour"`
 		Count int    `json:"count"`
 		Avg   int    `json:"avg_score"`
 	}
 	anomalyTrend := []AnomalyTrend{}
-	atr, _ := database.DB.Query(`
-		SELECT to_char(date_trunc('hour', detected_at), 'HH24:MI'),
-		       COUNT(*), COALESCE(AVG(deviation_score)::int,0)
-		FROM network_anomalies WHERE tenant_id=$1 AND detected_at>=$2
-		GROUP BY date_trunc('hour', detected_at)
-		ORDER BY date_trunc('hour', detected_at)`, tid, since)
-	if atr != nil {
-		defer atr.Close()
-		for atr.Next() {
-			var a AnomalyTrend; atr.Scan(&a.Hour, &a.Count, &a.Avg); anomalyTrend = append(anomalyTrend, a)
-		}
-	}
-
 	type HostRisk struct {
 		Hostname     string `json:"hostname"`
 		AgentID      int    `json:"agent_id"`
@@ -1272,21 +1273,6 @@ func GetNBAAnalytics(c *gin.Context) {
 		MaxScore     int    `json:"max_score"`
 	}
 	mostSuspicious := []HostRisk{}
-	hsr, _ := database.DB.Query(`
-		SELECT COALESCE(a.hostname,'Agent #'||na.agent_id::text), na.agent_id,
-		       COUNT(*), MAX(na.deviation_score)
-		FROM network_anomalies na
-		LEFT JOIN agents a ON a.id=na.agent_id
-		WHERE na.tenant_id=$1 AND na.detected_at>=$2
-		GROUP BY a.hostname, na.agent_id ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
-	if hsr != nil {
-		defer hsr.Close()
-		for hsr.Next() {
-			var h HostRisk; hsr.Scan(&h.Hostname, &h.AgentID, &h.AnomalyCount, &h.MaxScore)
-			mostSuspicious = append(mostSuspicious, h)
-		}
-	}
-
 	// Beacon frequency by host
 	type BeaconFreq struct {
 		Hostname string `json:"hostname"`
@@ -1294,30 +1280,81 @@ func GetNBAAnalytics(c *gin.Context) {
 		MaxScore int    `json:"max_score"`
 	}
 	beaconFrequency := []BeaconFreq{}
-	bfr, _ := database.DB.Query(`
-		SELECT COALESCE(a.hostname,'Agent #'||na.agent_id::text),
-		       COUNT(*), MAX(na.deviation_score)
-		FROM network_anomalies na
-		LEFT JOIN agents a ON a.id=na.agent_id
-		WHERE na.tenant_id=$1 AND na.detected_at>=$2 AND na.anomaly_type IN ('beacon','c2')
-		GROUP BY a.hostname, na.agent_id ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
-	if bfr != nil {
-		defer bfr.Close()
-		for bfr.Next() {
-			var b BeaconFreq; bfr.Scan(&b.Hostname, &b.Count, &b.MaxScore); beaconFrequency = append(beaconFrequency, b)
-		}
-	}
-
 	var totalConns, uniqueHosts, blockedIPs int
-	database.DB.QueryRow(`SELECT COUNT(*), COUNT(DISTINCT agent_id) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2`, tid, since).Scan(&totalConns, &uniqueHosts)
-	// `ioc_blocks` doesn't exist anywhere in this schema (confirmed via `\d
-	// ioc_blocks`; the same missing-table bug already found and fixed
-	// elsewhere in this file and on the Behavioral Detection/Threat Intel
-	// pages) — this query always failed outright, silently zeroing
-	// "blocked_ips" for every tenant, forever. The real mechanism NBA/DPI's
-	// own block_ip response actions use is `repositories.CreateIOC`, which
-	// creates an enabled `iocs` row — count those instead.
-	database.DB.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND type='ip' AND enabled=true`, tid).Scan(&blockedIPs)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		gr, _ := tx.Query(`
+			SELECT COALESCE(ec.country,'Unknown'), COALESCE(ec.country_code,'XX'), COUNT(*) AS cnt
+			FROM endpoint_connections ec
+			WHERE ec.tenant_id=$1 AND ec.collected_at>=$2
+			  AND ec.country!='' AND ec.country IS NOT NULL
+			GROUP BY ec.country, ec.country_code ORDER BY cnt DESC LIMIT 15`, tid, since)
+		if gr != nil {
+			defer gr.Close()
+			for gr.Next() {
+				var g GeoEntry
+				gr.Scan(&g.Country, &g.CountryCode, &g.Count)
+				geoDistribution = append(geoDistribution, g)
+			}
+		}
+
+		atr, _ := tx.Query(`
+			SELECT to_char(date_trunc('hour', detected_at), 'HH24:MI'),
+			       COUNT(*), COALESCE(AVG(deviation_score)::int,0)
+			FROM network_anomalies WHERE tenant_id=$1 AND detected_at>=$2
+			GROUP BY date_trunc('hour', detected_at)
+			ORDER BY date_trunc('hour', detected_at)`, tid, since)
+		if atr != nil {
+			defer atr.Close()
+			for atr.Next() {
+				var a AnomalyTrend
+				atr.Scan(&a.Hour, &a.Count, &a.Avg)
+				anomalyTrend = append(anomalyTrend, a)
+			}
+		}
+
+		hsr, _ := tx.Query(`
+			SELECT COALESCE(a.hostname,'Agent #'||na.agent_id::text), na.agent_id,
+			       COUNT(*), MAX(na.deviation_score)
+			FROM network_anomalies na
+			LEFT JOIN agents a ON a.id=na.agent_id
+			WHERE na.tenant_id=$1 AND na.detected_at>=$2
+			GROUP BY a.hostname, na.agent_id ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
+		if hsr != nil {
+			defer hsr.Close()
+			for hsr.Next() {
+				var h HostRisk
+				hsr.Scan(&h.Hostname, &h.AgentID, &h.AnomalyCount, &h.MaxScore)
+				mostSuspicious = append(mostSuspicious, h)
+			}
+		}
+
+		bfr, _ := tx.Query(`
+			SELECT COALESCE(a.hostname,'Agent #'||na.agent_id::text),
+			       COUNT(*), MAX(na.deviation_score)
+			FROM network_anomalies na
+			LEFT JOIN agents a ON a.id=na.agent_id
+			WHERE na.tenant_id=$1 AND na.detected_at>=$2 AND na.anomaly_type IN ('beacon','c2')
+			GROUP BY a.hostname, na.agent_id ORDER BY COUNT(*) DESC LIMIT 10`, tid, since)
+		if bfr != nil {
+			defer bfr.Close()
+			for bfr.Next() {
+				var b BeaconFreq
+				bfr.Scan(&b.Hostname, &b.Count, &b.MaxScore)
+				beaconFrequency = append(beaconFrequency, b)
+			}
+		}
+
+		tx.QueryRow(`SELECT COUNT(*), COUNT(DISTINCT agent_id) FROM network_connect_events WHERE tenant_id=$1 AND created_at>=$2`, tid, since).Scan(&totalConns, &uniqueHosts)
+		// `ioc_blocks` doesn't exist anywhere in this schema (confirmed via `\d
+		// ioc_blocks`; the same missing-table bug already found and fixed
+		// elsewhere in this file and on the Behavioral Detection/Threat Intel
+		// pages) — this query always failed outright, silently zeroing
+		// "blocked_ips" for every tenant, forever. The real mechanism NBA/DPI's
+		// own block_ip response actions use is `repositories.CreateIOC`, which
+		// creates an enabled `iocs` row — count those instead.
+		tx.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND type='ip' AND enabled=true`, tid).Scan(&blockedIPs)
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"total_connections":      totalConns,

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -41,8 +43,18 @@ func Login(c *gin.Context) {
 	// username doesn't exist, policy is left at repositories' defaults
 	// (effectively unrestricted) rather than erroring differently, so this
 	// lookup can't be used to enumerate valid usernames.
+	//
+	// Reused below for the userID/role/tenantID/passwordChangedAt this
+	// handler used to re-fetch with a second raw query — that query (like
+	// this one) has to run before the user's tenant is known, which is
+	// exactly what GetUserByUsernameOrEmail's auth_find_user() bypass
+	// exists for; a plain SELECT against the RLS-protected users table
+	// can't do this pre-auth lookup at all.
+	preAuthUser, _ := repositories.GetUserByUsernameOrEmail(req.Username)
 	var policyTenantID int
-	database.DB.QueryRow(`SELECT tenant_id FROM users WHERE username=$1 OR email=$1`, req.Username).Scan(&policyTenantID)
+	if preAuthUser != nil {
+		policyTenantID = preAuthUser.TenantID
+	}
 	policy, _ := repositories.GetSecurityPolicy(policyTenantID)
 
 	if allowlist, err := services.ParseIPAllowlist(policy.IPAllowlist); err == nil && !services.IsIPAllowed(c.ClientIP(), allowlist) {
@@ -69,9 +81,12 @@ func Login(c *gin.Context) {
 	var userID, tenantID int
 	var role string
 	var passwordChangedAt time.Time
-	database.DB.QueryRow(
-		`SELECT id, role, tenant_id, password_changed_at FROM users WHERE username=$1 OR email=$1`, req.Username,
-	).Scan(&userID, &role, &tenantID, &passwordChangedAt)
+	if preAuthUser != nil {
+		userID = preAuthUser.ID
+		role = preAuthUser.Role
+		tenantID = preAuthUser.TenantID
+		passwordChangedAt = preAuthUser.PasswordChangedAt
+	}
 
 	// Password expiry — a tenant that requires periodic password rotation
 	// (password_expiry_days > 0) rejects login once that window has passed,
@@ -176,14 +191,17 @@ func RefreshToken(c *gin.Context) {
 	tenantID := int(claims["tenant_id"].(float64))
 
 	// Verify the user and tenant are still active before issuing a new token.
+	// tenantID here comes from a validated JWT claim, so it's a trusted scope
+	// for the users lookup below (not user-supplied input).
 	var isActive bool
-	var tenantActive bool
-	if err := database.DB.QueryRow(
-		`SELECT is_active FROM users WHERE id=$1`, userID,
-	).Scan(&isActive); err != nil || !isActive {
+	if err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT is_active FROM users WHERE id=$1`, userID).Scan(&isActive)
+	}); err != nil || !isActive {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "account no longer active"})
 		return
 	}
+	// tenants itself carries no tenant_id column and was never RLS-protected.
+	var tenantActive bool
 	if err := database.DB.QueryRow(
 		`SELECT is_active FROM tenants WHERE id=$1`, tenantID,
 	).Scan(&tenantActive); err != nil || !tenantActive {
@@ -393,6 +411,7 @@ func SSODiscover(c *gin.Context) {
 // UpdateProfile — PATCH /api/auth/profile
 func UpdateProfile(c *gin.Context) {
 	userID := int(c.MustGet("user_id").(float64))
+	tid := tenantIDFromContext(c)
 
 	var body struct {
 		Email string `json:"email"`
@@ -402,9 +421,10 @@ func UpdateProfile(c *gin.Context) {
 		return
 	}
 
-	_, err := database.DB.Exec(
-		`UPDATE users SET email=$1 WHERE id=$2`, body.Email, userID,
-	)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE users SET email=$1 WHERE id=$2`, body.Email, userID)
+		return err
+	})
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return

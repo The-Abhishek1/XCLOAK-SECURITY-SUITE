@@ -1,6 +1,8 @@
 package repositories
 
 import (
+	"context"
+	"database/sql"
 	"time"
 
 	"xcloak-platform/database"
@@ -143,9 +145,12 @@ func IncrementCorrelationRuleMatchCount(id int) error {
 // GetTenantIDByAgentID resolves the owning tenant for an agent — the
 // correlation evaluator only has an agent_id (from the alert), not a
 // trusted tenant_id, the same reasoning CreateAlert/CreateIncident use.
+// Routed through the resolve_agent_tenant() SECURITY DEFINER function since
+// agents is RLS-protected and this is exactly the pre-tenant-known lookup
+// that can't be scoped by the tenant it's trying to discover.
 func GetTenantIDByAgentID(agentID int) (int, error) {
 	var tenantID int
-	err := database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id = $1`, agentID).Scan(&tenantID)
+	err := database.DB.QueryRow(`SELECT resolve_agent_tenant($1)`, agentID).Scan(&tenantID)
 	return tenantID, err
 }
 
@@ -154,15 +159,21 @@ func GetTenantIDByAgentID(agentID int) (int, error) {
 // rule_name substring / mitre_technique) — the building block for
 // "event_count" correlation rules (N+ occurrences within a window).
 func CountRecentMatchingAlerts(agentID int, severity, ruleNamePattern, mitreTechnique string, windowMinutes int) (int, error) {
+	tenantID, err := GetTenantIDByAgentID(agentID)
+	if err != nil {
+		return 0, err
+	}
 	var count int
-	err := database.DB.QueryRow(`
-		SELECT COUNT(*) FROM alerts
-		WHERE agent_id = $1
-		  AND created_at > now() - ($2 || ' minutes')::interval
-		  AND ($3 = '' OR severity = $3)
-		  AND ($4 = '' OR rule_name ILIKE '%' || $4 || '%')
-		  AND ($5 = '' OR mitre_technique = $5)
-	`, agentID, windowMinutes, severity, ruleNamePattern, mitreTechnique).Scan(&count)
+	err = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT COUNT(*) FROM alerts
+			WHERE agent_id = $1
+			  AND created_at > now() - ($2 || ' minutes')::interval
+			  AND ($3 = '' OR severity = $3)
+			  AND ($4 = '' OR rule_name ILIKE '%' || $4 || '%')
+			  AND ($5 = '' OR mitre_technique = $5)
+		`, agentID, windowMinutes, severity, ruleNamePattern, mitreTechnique).Scan(&count)
+	})
 	return count, err
 }
 
@@ -171,25 +182,31 @@ func CountRecentMatchingAlerts(agentID int, severity, ruleNamePattern, mitreTech
 // building block for "temporal"/"temporal_ordered" correlation rules
 // (do all of these stage patterns appear within the window, and in order?).
 func RecentRuleFirstSeen(agentID int, windowMinutes int) (map[string]time.Time, error) {
-	rows, err := database.DB.Query(`
-		SELECT rule_name, MIN(created_at)
-		FROM alerts
-		WHERE agent_id = $1 AND created_at > now() - ($2 || ' minutes')::interval
-		GROUP BY rule_name
-	`, agentID, windowMinutes)
+	tenantID, err := GetTenantIDByAgentID(agentID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
 	out := map[string]time.Time{}
-	for rows.Next() {
-		var name string
-		var t time.Time
-		if err := rows.Scan(&name, &t); err != nil {
-			return nil, err
+	err = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT rule_name, MIN(created_at)
+			FROM alerts
+			WHERE agent_id = $1 AND created_at > now() - ($2 || ' minutes')::interval
+			GROUP BY rule_name
+		`, agentID, windowMinutes)
+		if err != nil {
+			return err
 		}
-		out[name] = t
-	}
-	return out, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			var t time.Time
+			if err := rows.Scan(&name, &t); err != nil {
+				return err
+			}
+			out[name] = t
+		}
+		return rows.Err()
+	})
+	return out, err
 }

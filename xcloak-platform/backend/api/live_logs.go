@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -82,7 +84,9 @@ func LiveLogsWS(c *gin.Context) {
 
 	// Check if there are any logs; if not, auto-dispatch collect_auth_logs.
 	var logCount int
-	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM endpoint_logs WHERE agent_id = $1`, agentID).Scan(&logCount); err != nil {
+	if err := database.WithTenantTx(c.Request.Context(), claims.TenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT COUNT(*) FROM endpoint_logs WHERE agent_id = $1`, agentID).Scan(&logCount)
+	}); err != nil {
 		slog.Error("live-logs: log count query failed", "agent_id", agentID, "err", err)
 	}
 
@@ -96,16 +100,19 @@ func LiveLogsWS(c *gin.Context) {
 
 	// Send last 50 historical logs immediately.
 	var lastID int
-	histRows, err := database.DB.Query(`
-		SELECT id, log_source, log_message, COALESCE(parsed_fields::text, '{}'),
-		       COALESCE(collected_at, NOW())
-		FROM endpoint_logs
-		WHERE agent_id = $1
-		ORDER BY id DESC
-		LIMIT 50
-	`, agentID)
+	database.WithTenantTx(c.Request.Context(), claims.TenantID, func(tx *sql.Tx) error {
+		histRows, err := tx.Query(`
+			SELECT id, log_source, log_message, COALESCE(parsed_fields::text, '{}'),
+			       COALESCE(collected_at, NOW())
+			FROM endpoint_logs
+			WHERE agent_id = $1
+			ORDER BY id DESC
+			LIMIT 50
+		`, agentID)
+		if err != nil {
+			return err
+		}
 
-	if err == nil {
 		hist := []wsLogEntry{}
 		for histRows.Next() {
 			var e wsLogEntry
@@ -127,7 +134,8 @@ func LiveLogsWS(c *gin.Context) {
 				lastID = hist[i].ID
 			}
 		}
-	}
+		return nil
+	})
 
 	// Poll for new logs every 2s, heartbeat every 20s.
 	logTicker  := time.NewTicker(2 * time.Second)
@@ -159,35 +167,41 @@ func LiveLogsWS(c *gin.Context) {
 			}
 
 		case <-logTicker.C:
-			rows, err := database.DB.Query(`
-				SELECT id, log_source, log_message, COALESCE(parsed_fields::text, '{}'),
-				       COALESCE(collected_at, NOW())
-				FROM endpoint_logs
-				WHERE agent_id = $1 AND id > $2
-				ORDER BY id ASC
-				LIMIT 50
-			`, agentID, lastID)
-
-			if err != nil {
-				continue
-			}
-
-			for rows.Next() {
-				var e wsLogEntry
-				var collectedAt time.Time
-				if scanErr := rows.Scan(&e.ID, &e.Source, &e.Message, &e.ParsedFields, &collectedAt); scanErr == nil {
-					e.TS = collectedAt.UTC().Format(time.RFC3339)
-					if isViewer {
-						e.ParsedFields = maskParsedFieldsPII(e.ParsedFields)
-					}
-					if err := conn.WriteJSON(e); err != nil {
-						rows.Close()
-						return
-					}
-					lastID = e.ID
+			var writeErr error
+			database.WithTenantTx(context.Background(), claims.TenantID, func(tx *sql.Tx) error {
+				rows, err := tx.Query(`
+					SELECT id, log_source, log_message, COALESCE(parsed_fields::text, '{}'),
+					       COALESCE(collected_at, NOW())
+					FROM endpoint_logs
+					WHERE agent_id = $1 AND id > $2
+					ORDER BY id ASC
+					LIMIT 50
+				`, agentID, lastID)
+				if err != nil {
+					return err
 				}
+				defer rows.Close()
+
+				for rows.Next() {
+					var e wsLogEntry
+					var collectedAt time.Time
+					if scanErr := rows.Scan(&e.ID, &e.Source, &e.Message, &e.ParsedFields, &collectedAt); scanErr == nil {
+						e.TS = collectedAt.UTC().Format(time.RFC3339)
+						if isViewer {
+							e.ParsedFields = maskParsedFieldsPII(e.ParsedFields)
+						}
+						if err := conn.WriteJSON(e); err != nil {
+							writeErr = err
+							return nil
+						}
+						lastID = e.ID
+					}
+				}
+				return nil
+			})
+			if writeErr != nil {
+				return
 			}
-			rows.Close()
 		}
 	}
 }

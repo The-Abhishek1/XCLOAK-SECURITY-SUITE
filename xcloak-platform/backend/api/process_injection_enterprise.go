@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -72,13 +74,16 @@ func GetPIDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var injAlerts, activeInjections, suspProcs, protProcs, memMods, highRiskHosts int
 	var detectCoverage float64
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pi_alerts WHERE tenant_id=$1 AND status='open'`, tid).Scan(&injAlerts)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&activeInjections)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pi_processes WHERE tenant_id=$1 AND risk_score>60`, tid).Scan(&suspProcs)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pi_processes WHERE tenant_id=$1 AND signature!=''`, tid).Scan(&protProcs)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND is_suspicious=true`, tid).Scan(&memMods)
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT hostname) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&highRiskHosts)
-	database.DB.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(13,0),0) FROM (SELECT DISTINCT technique FROM pi_injections WHERE tenant_id=$1) t`, tid).Scan(&detectCoverage)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_alerts WHERE tenant_id=$1 AND status='open'`, tid).Scan(&injAlerts)
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&activeInjections)
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_processes WHERE tenant_id=$1 AND risk_score>60`, tid).Scan(&suspProcs)
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_processes WHERE tenant_id=$1 AND signature!=''`, tid).Scan(&protProcs)
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND is_suspicious=true`, tid).Scan(&memMods)
+		tx.QueryRow(`SELECT COUNT(DISTINCT hostname) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&highRiskHosts)
+		tx.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(13,0),0) FROM (SELECT DISTINCT technique FROM pi_injections WHERE tenant_id=$1) t`, tid).Scan(&detectCoverage)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"injection_alerts":     injAlerts,
 		"active_injections":    activeInjections,
@@ -115,7 +120,6 @@ func GetPIProcesses(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY risk_score DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
 	type Process struct {
 		ID             int    `json:"id"`
 		AgentID        string `json:"agent_id"`
@@ -134,7 +138,11 @@ func GetPIProcesses(c *gin.Context) {
 		CreatedAt      string `json:"created_at"`
 	}
 	procs := []Process{}
-	if err == nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var p Process
@@ -143,7 +151,8 @@ func GetPIProcesses(c *gin.Context) {
 				procs = append(procs, p)
 			}
 		}
-	}
+		return rows.Err()
+	})
 	if procs == nil {
 		procs = []Process{}
 	}
@@ -163,7 +172,6 @@ func GetPIProcessTree(c *gin.Context) {
 		args = append(args, hostname)
 	}
 	q += " ORDER BY ppid, pid LIMIT 200"
-	rows, _ := database.DB.Query(q, args...)
 	type Node struct {
 		ID        int    `json:"id"`
 		Name      string `json:"name"`
@@ -175,7 +183,11 @@ func GetPIProcessTree(c *gin.Context) {
 		Children  []int  `json:"children"`
 	}
 	nodes := []Node{}
-	if rows != nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var n Node
@@ -184,7 +196,8 @@ func GetPIProcessTree(c *gin.Context) {
 				nodes = append(nodes, n)
 			}
 		}
-	}
+		return rows.Err()
+	})
 	if nodes == nil {
 		nodes = []Node{}
 	}
@@ -213,7 +226,6 @@ func GetPIInjections(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
 	type Injection struct {
 		ID             int    `json:"id"`
 		SrcPID         int    `json:"src_pid"`
@@ -230,22 +242,26 @@ func GetPIInjections(c *gin.Context) {
 		CreatedAt      string `json:"created_at"`
 	}
 	injections := []Injection{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var inj Injection
-			if rows.Scan(&inj.ID, &inj.SrcPID, &inj.SrcName, &inj.DstPID, &inj.DstName, &inj.Technique,
-				&inj.APICall, &inj.Hostname, &inj.SHA256, &inj.Severity, &inj.Status, &inj.MITRETechnique, &inj.CreatedAt) == nil {
-				injections = append(injections, inj)
+	var total, critical int
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var inj Injection
+				if rows.Scan(&inj.ID, &inj.SrcPID, &inj.SrcName, &inj.DstPID, &inj.DstName, &inj.Technique,
+					&inj.APICall, &inj.Hostname, &inj.SHA256, &inj.Severity, &inj.Status, &inj.MITRETechnique, &inj.CreatedAt) == nil {
+					injections = append(injections, inj)
+				}
 			}
 		}
-	}
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&critical)
+		return nil
+	})
 	if injections == nil {
 		injections = []Injection{}
 	}
-	var total, critical int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&critical)
 	c.JSON(http.StatusOK, gin.H{"injections": injections, "total": total, "critical": critical})
 }
 
@@ -254,9 +270,6 @@ func GetPIMemory(c *gin.Context) {
 	createProcessInjectionTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, _ := database.DB.Query(`SELECT id, pid, process_name, hostname, region_type, base_addr,
-		size_bytes, protection, is_executable, is_suspicious, entropy, contains_shellcode, is_backed, created_at
-		FROM pi_memory WHERE tenant_id=$1 ORDER BY is_suspicious DESC, entropy DESC LIMIT $2`, tid, limit)
 	type MemRegion struct {
 		ID                int     `json:"id"`
 		PID               int     `json:"pid"`
@@ -274,23 +287,29 @@ func GetPIMemory(c *gin.Context) {
 		CreatedAt         string  `json:"created_at"`
 	}
 	regions := []MemRegion{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r MemRegion
-			if rows.Scan(&r.ID, &r.PID, &r.ProcessName, &r.Hostname, &r.RegionType, &r.BaseAddr,
-				&r.SizeBytes, &r.Protection, &r.IsExecutable, &r.IsSuspicious, &r.Entropy, &r.ContainsShellcode, &r.IsBacked, &r.CreatedAt) == nil {
-				regions = append(regions, r)
+	var rwxCount, shellcodeCount, unbacked int
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, pid, process_name, hostname, region_type, base_addr,
+			size_bytes, protection, is_executable, is_suspicious, entropy, contains_shellcode, is_backed, created_at
+			FROM pi_memory WHERE tenant_id=$1 ORDER BY is_suspicious DESC, entropy DESC LIMIT $2`, tid, limit)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var r MemRegion
+				if rows.Scan(&r.ID, &r.PID, &r.ProcessName, &r.Hostname, &r.RegionType, &r.BaseAddr,
+					&r.SizeBytes, &r.Protection, &r.IsExecutable, &r.IsSuspicious, &r.Entropy, &r.ContainsShellcode, &r.IsBacked, &r.CreatedAt) == nil {
+					regions = append(regions, r)
+				}
 			}
 		}
-	}
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND protection='RWX'`, tid).Scan(&rwxCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND contains_shellcode=true`, tid).Scan(&shellcodeCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND is_backed=false`, tid).Scan(&unbacked)
+		return nil
+	})
 	if regions == nil {
 		regions = []MemRegion{}
 	}
-	var rwxCount, shellcodeCount, unbacked int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND protection='RWX'`, tid).Scan(&rwxCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND contains_shellcode=true`, tid).Scan(&shellcodeCount)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND is_backed=false`, tid).Scan(&unbacked)
 	c.JSON(http.StatusOK, gin.H{"regions": regions, "rwx_pages": rwxCount, "shellcode": shellcodeCount, "unbacked": unbacked})
 }
 
@@ -321,8 +340,6 @@ func GetPIAPICalls(c *gin.Context) {
 	createProcessInjectionTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, _ := database.DB.Query(`SELECT id, pid, process_name, target_pid, api_name, parameters, hostname, is_suspicious, created_at
-		FROM pi_api_calls WHERE tenant_id=$1 ORDER BY is_suspicious DESC, created_at DESC LIMIT $2`, tid, limit)
 	type APICall struct {
 		ID           int    `json:"id"`
 		PID          int    `json:"pid"`
@@ -335,7 +352,12 @@ func GetPIAPICalls(c *gin.Context) {
 		CreatedAt    string `json:"created_at"`
 	}
 	calls := []APICall{}
-	if rows != nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, pid, process_name, target_pid, api_name, parameters, hostname, is_suspicious, created_at
+			FROM pi_api_calls WHERE tenant_id=$1 ORDER BY is_suspicious DESC, created_at DESC LIMIT $2`, tid, limit)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var call APICall
@@ -343,7 +365,8 @@ func GetPIAPICalls(c *gin.Context) {
 				calls = append(calls, call)
 			}
 		}
-	}
+		return rows.Err()
+	})
 	if calls == nil {
 		calls = []APICall{}
 	}
@@ -365,11 +388,14 @@ func GetPIBehavioral(c *gin.Context) {
 	// Real behavioral detections: an injection event's src->dst process
 	// pair (already tracked, real) is itself the behavioral parent/child
 	// signal — no separate detection table needed.
-	rows, err := database.DB.Query(`
-		SELECT id, src_name, dst_name, api_call, severity, mitre_technique, hostname
-		FROM pi_injections WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
 	detections := []map[string]interface{}{}
-	if err == nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, src_name, dst_name, api_call, severity, mitre_technique, hostname
+			FROM pi_injections WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var id int
@@ -381,7 +407,8 @@ func GetPIBehavioral(c *gin.Context) {
 				})
 			}
 		}
-	}
+		return rows.Err()
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"detections": detections,
 	})
@@ -396,12 +423,15 @@ func GetPIThreatIntel(c *gin.Context) {
 	// process hashes against the real iocs table. Only emit a match when a
 	// real row for this tenant exists — no placeholder rows.
 	malwareMatches := []map[string]interface{}{}
-	rows, err := database.DB.Query(`
-		SELECT DISTINCT p.sha256, p.name, i.severity, i.hit_count
-		FROM pi_processes p JOIN iocs i ON i.tenant_id=p.tenant_id AND i.indicator=p.sha256
-		WHERE p.tenant_id=$1 AND p.sha256 != '' AND i.enabled=true AND i.type IN ('sha256','hash','md5')
-		LIMIT 20`, tid)
-	if err == nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT DISTINCT p.sha256, p.name, i.severity, i.hit_count
+			FROM pi_processes p JOIN iocs i ON i.tenant_id=p.tenant_id AND i.indicator=p.sha256
+			WHERE p.tenant_id=$1 AND p.sha256 != '' AND i.enabled=true AND i.type IN ('sha256','hash','md5')
+			LIMIT 20`, tid)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var sha256, name, severity string
@@ -412,7 +442,8 @@ func GetPIThreatIntel(c *gin.Context) {
 				})
 			}
 		}
-	}
+		return rows.Err()
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"malware_matches": malwareMatches,
@@ -424,8 +455,6 @@ func GetPITimeline(c *gin.Context) {
 	createProcessInjectionTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, _ := database.DB.Query(`SELECT id, title, description, technique, severity, mitre_technique, hostname, status, created_at
-		FROM pi_alerts WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
 	type TLEvent struct {
 		ID             int    `json:"id"`
 		Title          string `json:"title"`
@@ -438,7 +467,12 @@ func GetPITimeline(c *gin.Context) {
 		CreatedAt      string `json:"created_at"`
 	}
 	events := []TLEvent{}
-	if rows != nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, title, description, technique, severity, mitre_technique, hostname, status, created_at
+			FROM pi_alerts WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var e TLEvent
@@ -446,7 +480,8 @@ func GetPITimeline(c *gin.Context) {
 				events = append(events, e)
 			}
 		}
-	}
+		return rows.Err()
+	})
 	if events == nil {
 		events = []TLEvent{}
 	}
@@ -459,8 +494,11 @@ func GetPIMITREMap(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	counts := map[string]int{}
-	rows, _ := database.DB.Query(`SELECT mitre_technique, COUNT(*) FROM pi_injections WHERE tenant_id=$1 GROUP BY mitre_technique`, tid)
-	if rows != nil {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT mitre_technique, COUNT(*) FROM pi_injections WHERE tenant_id=$1 GROUP BY mitre_technique`, tid)
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var t string
@@ -469,7 +507,8 @@ func GetPIMITREMap(c *gin.Context) {
 				counts[t] = n
 			}
 		}
-	}
+		return rows.Err()
+	})
 
 	subTechniqueNames := []struct{ id, name string }{
 		{"T1055.001", "Dynamic-link Library Injection"},
@@ -526,92 +565,97 @@ func GetPIAnalytics(c *gin.Context) {
 		Count int    `json:"count"`
 	}
 	trend := []TrendPoint{}
-	for i := 13; i >= 0; i-- {
-		d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
-		var cnt int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt)
-		trend = append(trend, TrendPoint{Date: d, Count: cnt})
-	}
 	type techRow struct {
 		Technique string `json:"technique"`
 		Count     int    `json:"count"`
 		Severity  string `json:"severity"`
 	}
 	topTechniques := []techRow{}
-	techRows, _ := database.DB.Query(`
-		SELECT technique, COUNT(*), MODE() WITHIN GROUP (ORDER BY severity)
-		FROM pi_injections WHERE tenant_id=$1 AND technique != ''
-		GROUP BY technique ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if techRows != nil {
-		defer techRows.Close()
-		for techRows.Next() {
-			var r techRow
-			if techRows.Scan(&r.Technique, &r.Count, &r.Severity) == nil {
-				topTechniques = append(topTechniques, r)
-			}
-		}
-	}
-
 	type procRow struct {
 		Process string `json:"process"`
 		Count   int    `json:"count"`
 		Risk    string `json:"risk"`
 	}
 	targetedProcesses := []procRow{}
-	procRows, _ := database.DB.Query(`
-		SELECT dst_name, COUNT(*), MODE() WITHIN GROUP (ORDER BY severity)
-		FROM pi_injections WHERE tenant_id=$1 AND dst_name != ''
-		GROUP BY dst_name ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if procRows != nil {
-		defer procRows.Close()
-		for procRows.Next() {
-			var r procRow
-			if procRows.Scan(&r.Process, &r.Count, &r.Risk) == nil {
-				targetedProcesses = append(targetedProcesses, r)
-			}
-		}
-	}
-
 	type apiRow struct {
 		API   string `json:"api"`
 		Count int    `json:"count"`
 	}
 	usedAPIs := []apiRow{}
-	apiRows, _ := database.DB.Query(`
-		SELECT api_call, COUNT(*) FROM pi_injections WHERE tenant_id=$1 AND api_call != ''
-		GROUP BY api_call ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if apiRows != nil {
-		defer apiRows.Close()
-		for apiRows.Next() {
-			var r apiRow
-			if apiRows.Scan(&r.API, &r.Count) == nil {
-				usedAPIs = append(usedAPIs, r)
-			}
-		}
-	}
-
 	type hostRow struct {
 		Hostname       string `json:"hostname"`
 		InjectionCount int    `json:"injection_count"`
 		Risk           int    `json:"risk"`
 	}
 	highRiskHosts := []hostRow{}
-	hostRows, _ := database.DB.Query(`
-		SELECT i.hostname, COUNT(*), COALESCE(AVG(p.risk_score),0)
-		FROM pi_injections i LEFT JOIN pi_processes p ON p.tenant_id=i.tenant_id AND p.hostname=i.hostname
-		WHERE i.tenant_id=$1 AND i.hostname != ''
-		GROUP BY i.hostname ORDER BY COUNT(*) DESC LIMIT 10`, tid)
-	if hostRows != nil {
-		defer hostRows.Close()
-		for hostRows.Next() {
-			var r hostRow
-			var risk float64
-			if hostRows.Scan(&r.Hostname, &r.InjectionCount, &risk) == nil {
-				r.Risk = int(risk)
-				highRiskHosts = append(highRiskHosts, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		for i := 13; i >= 0; i-- {
+			d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
+			var cnt int
+			tx.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt)
+			trend = append(trend, TrendPoint{Date: d, Count: cnt})
+		}
+
+		techRows, _ := tx.Query(`
+			SELECT technique, COUNT(*), MODE() WITHIN GROUP (ORDER BY severity)
+			FROM pi_injections WHERE tenant_id=$1 AND technique != ''
+			GROUP BY technique ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if techRows != nil {
+			defer techRows.Close()
+			for techRows.Next() {
+				var r techRow
+				if techRows.Scan(&r.Technique, &r.Count, &r.Severity) == nil {
+					topTechniques = append(topTechniques, r)
+				}
 			}
 		}
-	}
+
+		procRows, _ := tx.Query(`
+			SELECT dst_name, COUNT(*), MODE() WITHIN GROUP (ORDER BY severity)
+			FROM pi_injections WHERE tenant_id=$1 AND dst_name != ''
+			GROUP BY dst_name ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if procRows != nil {
+			defer procRows.Close()
+			for procRows.Next() {
+				var r procRow
+				if procRows.Scan(&r.Process, &r.Count, &r.Risk) == nil {
+					targetedProcesses = append(targetedProcesses, r)
+				}
+			}
+		}
+
+		apiRows, _ := tx.Query(`
+			SELECT api_call, COUNT(*) FROM pi_injections WHERE tenant_id=$1 AND api_call != ''
+			GROUP BY api_call ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if apiRows != nil {
+			defer apiRows.Close()
+			for apiRows.Next() {
+				var r apiRow
+				if apiRows.Scan(&r.API, &r.Count) == nil {
+					usedAPIs = append(usedAPIs, r)
+				}
+			}
+		}
+
+		hostRows, _ := tx.Query(`
+			SELECT i.hostname, COUNT(*), COALESCE(AVG(p.risk_score),0)
+			FROM pi_injections i LEFT JOIN pi_processes p ON p.tenant_id=i.tenant_id AND p.hostname=i.hostname
+			WHERE i.tenant_id=$1 AND i.hostname != ''
+			GROUP BY i.hostname ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+		if hostRows != nil {
+			defer hostRows.Close()
+			for hostRows.Next() {
+				var r hostRow
+				var risk float64
+				if hostRows.Scan(&r.Hostname, &r.InjectionCount, &risk) == nil {
+					r.Risk = int(risk)
+					highRiskHosts = append(highRiskHosts, r)
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"injection_trend":         trend,
@@ -678,7 +722,9 @@ func PostPIResponse(c *gin.Context) {
 			return 0, fmt.Errorf("hostname required to resolve which agent to dispatch to")
 		}
 		var agentID int
-		err := database.DB.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, hostname).Scan(&agentID)
+		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, hostname).Scan(&agentID)
+		})
 		if err != nil {
 			return 0, fmt.Errorf("no agent found with hostname '%s'", hostname)
 		}
@@ -743,9 +789,12 @@ func PostPIReport(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&body)
 	var totalInjections, criticalAlerts, affectedHosts int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&totalInjections)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM pi_alerts WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&criticalAlerts)
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT hostname) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&affectedHosts)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&totalInjections)
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_alerts WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&criticalAlerts)
+		tx.QueryRow(`SELECT COUNT(DISTINCT hostname) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&affectedHosts)
+		return nil
+	})
 	prompt := fmt.Sprintf(`Generate an executive process injection and memory forensics security report.
 Stats: %d injection events, %d critical alerts, %d affected hosts.
 Report type: %s

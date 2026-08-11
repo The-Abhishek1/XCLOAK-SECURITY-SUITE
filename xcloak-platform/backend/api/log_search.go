@@ -137,7 +137,7 @@ func RunSavedLogSearch(c *gin.Context) {
 			result.Logs[i].ParsedFields = maskParsedFieldsPII(result.Logs[i].ParsedFields)
 		}
 	}
-	services.IncrementSearchRunCount(found.ID)
+	services.IncrementSearchRunCount(found.ID, tenantID)
 	c.JSON(200, result)
 }
 

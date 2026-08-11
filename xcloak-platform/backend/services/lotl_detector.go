@@ -26,6 +26,8 @@ package services
 // Runs every 5 minutes. Alert dedup TTL: 15 minutes per (agentID, pattern, subject).
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -129,18 +131,14 @@ func StartLotLScheduler() {
 }
 
 func runLotLDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectSuspiciousProcessChains(tid)
-			detectLOLBinAbuse(tid)
-			detectEncodedPowerShell(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectSuspiciousProcessChains(tid)
+		detectLOLBinAbuse(tid)
+		detectEncodedPowerShell(tid)
 	}
 }
 
@@ -148,7 +146,8 @@ func runLotLDetection() {
 
 func detectSuspiciousProcessChains(tenantID int) {
 	// Use EventID 4688 rows that have ParentImage populated.
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(el.parsed_fields->>'parent_image') AS parent,
 		       lower(el.parsed_fields->>'process')      AS child,
@@ -162,7 +161,7 @@ func detectSuspiciousProcessChains(tenantID int) {
 		LIMIT 3000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -203,12 +202,15 @@ func detectSuspiciousProcessChains(tenantID int) {
 			break
 		}
 	}
+	return nil
+	})
 }
 
 // ── 2. LOLBin command-line signatures ────────────────────────────────────────
 
 func detectLOLBinAbuse(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(el.parsed_fields->>'process')     AS proc,
 		       lower(el.parsed_fields->>'command_line') AS cmdline,
@@ -220,7 +222,7 @@ func detectLOLBinAbuse(tenantID int) {
 		LIMIT 3000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -263,12 +265,15 @@ func detectLOLBinAbuse(tenantID int) {
 			break
 		}
 	}
+	return nil
+	})
 }
 
 // ── 3. Encoded PowerShell ─────────────────────────────────────────────────────
 
 func detectEncodedPowerShell(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(el.parsed_fields->>'command_line') AS cmdline,
 		       el.log_message
@@ -280,7 +285,7 @@ func detectEncodedPowerShell(tenantID int) {
 		LIMIT 2000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -316,6 +321,8 @@ func detectEncodedPowerShell(tenantID int) {
 			break
 		}
 	}
+	return nil
+	})
 }
 
 // exeName extracts the basename from a full Windows/Unix path.

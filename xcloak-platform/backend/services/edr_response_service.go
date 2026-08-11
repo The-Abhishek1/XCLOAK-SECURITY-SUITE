@@ -20,6 +20,8 @@ package services
 // aborting when a step fails.
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -54,11 +56,14 @@ func DispatchMemoryDump(agentID, tenantID, pid int, label string) (int, error) {
 
 	// Look up the new task ID so the caller can track it.
 	var taskID int
-	database.DB.QueryRow(`
-		SELECT id FROM agent_tasks
-		WHERE agent_id=$1 AND task_type='memory_dump'
-		ORDER BY created_at DESC LIMIT 1
-	`, agentID).Scan(&taskID)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			SELECT id FROM agent_tasks
+			WHERE agent_id=$1 AND task_type='memory_dump'
+			ORDER BY created_at DESC LIMIT 1
+		`, agentID).Scan(&taskID)
+		return nil
+	})
 
 	LogEvent("MEMORY_DUMP_DISPATCHED",
 		fmt.Sprintf("agent #%d pid=%d label=%q task=%d", agentID, pid, label, taskID),
@@ -89,11 +94,14 @@ func DispatchProcessSnapshot(agentID, tenantID int, collectionID int) (int, erro
 		return 0, err
 	}
 	var taskID int
-	database.DB.QueryRow(`
-		SELECT id FROM agent_tasks
-		WHERE agent_id=$1 AND task_type='process_snapshot'
-		ORDER BY created_at DESC LIMIT 1
-	`, agentID).Scan(&taskID)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			SELECT id FROM agent_tasks
+			WHERE agent_id=$1 AND task_type='process_snapshot'
+			ORDER BY created_at DESC LIMIT 1
+		`, agentID).Scan(&taskID)
+		return nil
+	})
 	return taskID, nil
 }
 
@@ -211,23 +219,28 @@ func CreateRemediationPlan(incidentID *int, agentID, tenantID int, label, userna
 	}
 
 	var planID int
-	err := database.DB.QueryRow(`
-		INSERT INTO remediation_plans (incident_id, tenant_id, agent_id, label, created_by, status)
-		VALUES ($1,$2,$3,$4,$5,'pending') RETURNING id
-	`, incidentID, tenantID, agentID, label, username).Scan(&planID)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`
+			INSERT INTO remediation_plans (incident_id, tenant_id, agent_id, label, created_by, status)
+			VALUES ($1,$2,$3,$4,$5,'pending') RETURNING id
+		`, incidentID, tenantID, agentID, label, username).Scan(&planID); err != nil {
+			return err
+		}
+
+		for i, s := range steps {
+			payloadJSON, _ := json.Marshal(s.Payload)
+			_, err := tx.Exec(`
+				INSERT INTO remediation_steps (plan_id, step_order, action_type, payload, status)
+				VALUES ($1,$2,$3,$4,'pending')
+			`, planID, i, s.ActionType, payloadJSON)
+			if err != nil {
+				log.Printf("[Remediation] insert step %d for plan %d: %v", i, planID, err)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, err
-	}
-
-	for i, s := range steps {
-		payloadJSON, _ := json.Marshal(s.Payload)
-		_, err := database.DB.Exec(`
-			INSERT INTO remediation_steps (plan_id, step_order, action_type, payload, status)
-			VALUES ($1,$2,$3,$4,'pending')
-		`, planID, i, s.ActionType, payloadJSON)
-		if err != nil {
-			log.Printf("[Remediation] insert step %d for plan %d: %v", i, planID, err)
-		}
 	}
 
 	LogEvent("REMEDIATION_PLAN_CREATED",
@@ -239,30 +252,35 @@ func CreateRemediationPlan(incidentID *int, agentID, tenantID int, label, userna
 // GetRemediationPlan loads a plan with all its steps.
 func GetRemediationPlan(planID, tenantID int) (*models.RemediationPlan, error) {
 	var p models.RemediationPlan
-	err := database.DB.QueryRow(`
-		SELECT id, incident_id, tenant_id, agent_id, label, created_by, status, created_at, completed_at
-		FROM remediation_plans WHERE id=$1 AND tenant_id=$2
-	`, planID, tenantID).Scan(
-		&p.ID, &p.IncidentID, &p.TenantID, &p.AgentID, &p.Label,
-		&p.CreatedBy, &p.Status, &p.CreatedAt, &p.CompletedAt,
-	)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`
+			SELECT id, incident_id, tenant_id, agent_id, label, created_by, status, created_at, completed_at
+			FROM remediation_plans WHERE id=$1 AND tenant_id=$2
+		`, planID, tenantID).Scan(
+			&p.ID, &p.IncidentID, &p.TenantID, &p.AgentID, &p.Label,
+			&p.CreatedBy, &p.Status, &p.CreatedAt, &p.CompletedAt,
+		); err != nil {
+			return err
+		}
+
+		rows, err := tx.Query(`
+			SELECT id, plan_id, step_order, action_type, payload, status, task_id, result, executed_at, completed_at
+			FROM remediation_steps WHERE plan_id=$1 ORDER BY step_order
+		`, planID)
+		if err != nil {
+			return nil
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s models.RemediationStep
+			rows.Scan(&s.ID, &s.PlanID, &s.StepOrder, &s.ActionType, &s.Payload,
+				&s.Status, &s.TaskID, &s.Result, &s.ExecutedAt, &s.CompletedAt)
+			p.Steps = append(p.Steps, s)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-
-	rows, err := database.DB.Query(`
-		SELECT id, plan_id, step_order, action_type, payload, status, task_id, result, executed_at, completed_at
-		FROM remediation_steps WHERE plan_id=$1 ORDER BY step_order
-	`, planID)
-	if err != nil {
-		return &p, nil
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var s models.RemediationStep
-		rows.Scan(&s.ID, &s.PlanID, &s.StepOrder, &s.ActionType, &s.Payload,
-			&s.Status, &s.TaskID, &s.Result, &s.ExecutedAt, &s.CompletedAt)
-		p.Steps = append(p.Steps, s)
 	}
 	return &p, nil
 }
@@ -270,39 +288,40 @@ func GetRemediationPlan(planID, tenantID int) (*models.RemediationPlan, error) {
 // ListRemediationPlans returns plans for an incident (or all plans for a
 // tenant if incidentID is 0), newest first.
 func ListRemediationPlans(incidentID, tenantID int) ([]models.RemediationPlan, error) {
-	var rows interface {
-		Next() bool
-		Scan(dest ...any) error
-		Close() error
-		Err() error
-	}
-	var err error
-	if incidentID > 0 {
-		rows, err = database.DB.Query(`
-			SELECT id, incident_id, tenant_id, agent_id, label, created_by, status, created_at, completed_at
-			FROM remediation_plans
-			WHERE tenant_id=$1 AND incident_id=$2
-			ORDER BY created_at DESC LIMIT 50
-		`, tenantID, incidentID)
-	} else {
-		rows, err = database.DB.Query(`
-			SELECT id, incident_id, tenant_id, agent_id, label, created_by, status, created_at, completed_at
-			FROM remediation_plans
-			WHERE tenant_id=$1
-			ORDER BY created_at DESC LIMIT 50
-		`, tenantID)
-	}
+	out := []models.RemediationPlan{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		var rows *sql.Rows
+		var err error
+		if incidentID > 0 {
+			rows, err = tx.Query(`
+				SELECT id, incident_id, tenant_id, agent_id, label, created_by, status, created_at, completed_at
+				FROM remediation_plans
+				WHERE tenant_id=$1 AND incident_id=$2
+				ORDER BY created_at DESC LIMIT 50
+			`, tenantID, incidentID)
+		} else {
+			rows, err = tx.Query(`
+				SELECT id, incident_id, tenant_id, agent_id, label, created_by, status, created_at, completed_at
+				FROM remediation_plans
+				WHERE tenant_id=$1
+				ORDER BY created_at DESC LIMIT 50
+			`, tenantID)
+		}
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var p models.RemediationPlan
+			rows.Scan(&p.ID, &p.IncidentID, &p.TenantID, &p.AgentID, &p.Label,
+				&p.CreatedBy, &p.Status, &p.CreatedAt, &p.CompletedAt)
+			out = append(out, p)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-
-	out := []models.RemediationPlan{}
-	for rows.Next() {
-		var p models.RemediationPlan
-		rows.Scan(&p.ID, &p.IncidentID, &p.TenantID, &p.AgentID, &p.Label,
-			&p.CreatedBy, &p.Status, &p.CreatedAt, &p.CompletedAt)
-		out = append(out, p)
 	}
 	return out, nil
 }
@@ -321,7 +340,10 @@ func ExecuteRemediationPlan(planID, tenantID int, username string) error {
 		return fmt.Errorf("plan already completed")
 	}
 
-	database.DB.Exec(`UPDATE remediation_plans SET status='running' WHERE id=$1`, planID)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.Exec(`UPDATE remediation_plans SET status='running' WHERE id=$1`, planID)
+		return nil
+	})
 	LogEvent("REMEDIATION_PLAN_STARTED",
 		fmt.Sprintf("plan #%d by %s", planID, username), username)
 
@@ -337,39 +359,51 @@ func runRemediationPlan(plan *models.RemediationPlan) {
 			continue
 		}
 
-		taskID, stepErr := dispatchRemediationStep(plan.AgentID, s)
+		taskID, stepErr := dispatchRemediationStep(plan.AgentID, plan.TenantID, s)
 		now := time.Now()
 		s.ExecutedAt = &now
 
 		if stepErr != nil {
 			failed = true
-			database.DB.Exec(`
-				UPDATE remediation_steps SET status='failed', result=$1, executed_at=NOW()
-				WHERE id=$2
-			`, stepErr.Error(), s.ID)
+			database.WithTenantTx(context.Background(), plan.TenantID, func(tx *sql.Tx) error {
+				tx.Exec(`
+					UPDATE remediation_steps SET status='failed', result=$1, executed_at=NOW()
+					WHERE id=$2
+				`, stepErr.Error(), s.ID)
+				return nil
+			})
 			log.Printf("[Remediation] plan #%d step #%d failed: %v", plan.ID, s.ID, stepErr)
 			continue
 		}
 
-		database.DB.Exec(`
-			UPDATE remediation_steps SET status='dispatched', task_id=$1, executed_at=NOW()
-			WHERE id=$2
-		`, taskID, s.ID)
+		database.WithTenantTx(context.Background(), plan.TenantID, func(tx *sql.Tx) error {
+			tx.Exec(`
+				UPDATE remediation_steps SET status='dispatched', task_id=$1, executed_at=NOW()
+				WHERE id=$2
+			`, taskID, s.ID)
+			return nil
+		})
 
 		// Poll for task completion (up to 5 minutes per step).
-		completed := waitForTask(taskID, 5*time.Minute)
+		completed := waitForTask(taskID, plan.TenantID, 5*time.Minute)
 		completedAt := time.Now()
 		if completed {
-			database.DB.Exec(`
-				UPDATE remediation_steps SET status='completed', completed_at=$1
-				WHERE id=$2
-			`, completedAt, s.ID)
+			database.WithTenantTx(context.Background(), plan.TenantID, func(tx *sql.Tx) error {
+				tx.Exec(`
+					UPDATE remediation_steps SET status='completed', completed_at=$1
+					WHERE id=$2
+				`, completedAt, s.ID)
+				return nil
+			})
 		} else {
 			failed = true
-			database.DB.Exec(`
-				UPDATE remediation_steps SET status='failed', result='timed out waiting for agent', completed_at=$1
-				WHERE id=$2
-			`, completedAt, s.ID)
+			database.WithTenantTx(context.Background(), plan.TenantID, func(tx *sql.Tx) error {
+				tx.Exec(`
+					UPDATE remediation_steps SET status='failed', result='timed out waiting for agent', completed_at=$1
+					WHERE id=$2
+				`, completedAt, s.ID)
+				return nil
+			})
 		}
 	}
 
@@ -379,14 +413,16 @@ func runRemediationPlan(plan *models.RemediationPlan) {
 	}
 	// Check if any step is still pending (was skipped due to earlier failure).
 	var pendingCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM remediation_steps WHERE plan_id=$1 AND status='pending'`, plan.ID).Scan(&pendingCount)
-	if pendingCount > 0 {
-		finalStatus = "partial"
-	}
-
-	database.DB.Exec(`
-		UPDATE remediation_plans SET status=$1, completed_at=NOW() WHERE id=$2
-	`, finalStatus, plan.ID)
+	database.WithTenantTx(context.Background(), plan.TenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM remediation_steps WHERE plan_id=$1 AND status='pending'`, plan.ID).Scan(&pendingCount)
+		if pendingCount > 0 {
+			finalStatus = "partial"
+		}
+		tx.Exec(`
+			UPDATE remediation_plans SET status=$1, completed_at=NOW() WHERE id=$2
+		`, finalStatus, plan.ID)
+		return nil
+	})
 	log.Printf("[Remediation] plan #%d finished: %s", plan.ID, finalStatus)
 }
 
@@ -395,15 +431,17 @@ func runRemediationPlan(plan *models.RemediationPlan) {
 func ExecuteStep(planID, stepID, tenantID int, username string) error {
 	var s models.RemediationStep
 	var agentID int
-	err := database.DB.QueryRow(`
-		SELECT rs.id, rs.plan_id, rs.step_order, rs.action_type, rs.payload, rs.status,
-		       rp.agent_id
-		FROM remediation_steps rs
-		JOIN remediation_plans rp ON rp.id = rs.plan_id
-		WHERE rs.id=$1 AND rs.plan_id=$2 AND rp.tenant_id=$3
-	`, stepID, planID, tenantID).Scan(
-		&s.ID, &s.PlanID, &s.StepOrder, &s.ActionType, &s.Payload, &s.Status, &agentID,
-	)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT rs.id, rs.plan_id, rs.step_order, rs.action_type, rs.payload, rs.status,
+			       rp.agent_id
+			FROM remediation_steps rs
+			JOIN remediation_plans rp ON rp.id = rs.plan_id
+			WHERE rs.id=$1 AND rs.plan_id=$2 AND rp.tenant_id=$3
+		`, stepID, planID, tenantID).Scan(
+			&s.ID, &s.PlanID, &s.StepOrder, &s.ActionType, &s.Payload, &s.Status, &agentID,
+		)
+	})
 	if err != nil {
 		return fmt.Errorf("step not found")
 	}
@@ -411,16 +449,22 @@ func ExecuteStep(planID, stepID, tenantID int, username string) error {
 		return fmt.Errorf("step is not in a dispatchable state (%s)", s.Status)
 	}
 
-	taskID, dispErr := dispatchRemediationStep(agentID, &s)
+	taskID, dispErr := dispatchRemediationStep(agentID, tenantID, &s)
 	if dispErr != nil {
-		database.DB.Exec(`UPDATE remediation_steps SET status='failed', result=$1 WHERE id=$2`,
-			dispErr.Error(), stepID)
+		database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+			tx.Exec(`UPDATE remediation_steps SET status='failed', result=$1 WHERE id=$2`,
+				dispErr.Error(), stepID)
+			return nil
+		})
 		return dispErr
 	}
-	database.DB.Exec(`
-		UPDATE remediation_steps SET status='dispatched', task_id=$1, executed_at=NOW()
-		WHERE id=$2
-	`, taskID, stepID)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.Exec(`
+			UPDATE remediation_steps SET status='dispatched', task_id=$1, executed_at=NOW()
+			WHERE id=$2
+		`, taskID, stepID)
+		return nil
+	})
 	LogEvent("REMEDIATION_STEP_DISPATCHED",
 		fmt.Sprintf("plan #%d step #%d (%s) task #%d by %s", planID, stepID, s.ActionType, taskID, username),
 		username)
@@ -429,7 +473,7 @@ func ExecuteStep(planID, stepID, tenantID int, username string) error {
 
 // dispatchRemediationStep translates a step into an AgentTask and either queues
 // it for approval (destructive) or dispatches it immediately.
-func dispatchRemediationStep(agentID int, s *models.RemediationStep) (int, error) {
+func dispatchRemediationStep(agentID, tenantID int, s *models.RemediationStep) (int, error) {
 	task := models.AgentTask{
 		AgentID:  agentID,
 		TaskType: s.ActionType,
@@ -447,20 +491,26 @@ func dispatchRemediationStep(agentID int, s *models.RemediationStep) (int, error
 	}
 
 	var taskID int
-	database.DB.QueryRow(`
-		SELECT id FROM agent_tasks WHERE agent_id=$1 AND task_type=$2
-		ORDER BY created_at DESC LIMIT 1
-	`, agentID, s.ActionType).Scan(&taskID)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			SELECT id FROM agent_tasks WHERE agent_id=$1 AND task_type=$2
+			ORDER BY created_at DESC LIMIT 1
+		`, agentID, s.ActionType).Scan(&taskID)
+		return nil
+	})
 	return taskID, nil
 }
 
 // waitForTask polls until the task reaches a terminal state or the deadline.
-func waitForTask(taskID int, timeout time.Duration) bool {
+func waitForTask(taskID, tenantID int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		time.Sleep(10 * time.Second)
 		var status string
-		database.DB.QueryRow(`SELECT status FROM agent_tasks WHERE id=$1`, taskID).Scan(&status)
+		database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+			tx.QueryRow(`SELECT status FROM agent_tasks WHERE id=$1`, taskID).Scan(&status)
+			return nil
+		})
 		if status == "completed" {
 			return true
 		}
@@ -473,14 +523,17 @@ func waitForTask(taskID int, timeout time.Duration) bool {
 
 // SyncRemediationStepStatus is called from the task-completion webhook to keep
 // the step record in sync with the underlying agent task result.
-func SyncRemediationStepStatus(taskID int, status, result string) {
+func SyncRemediationStepStatus(taskID, tenantID int, status, result string) {
 	if status != "completed" && status != "failed" {
 		return
 	}
 	stepStatus := status
-	database.DB.Exec(`
-		UPDATE remediation_steps
-		SET status=$1, result=$2, completed_at=NOW()
-		WHERE task_id=$3 AND status='dispatched'
-	`, stepStatus, result, taskID)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.Exec(`
+			UPDATE remediation_steps
+			SET status=$1, result=$2, completed_at=NOW()
+			WHERE task_id=$3 AND status='dispatched'
+		`, stepStatus, result, taskID)
+		return nil
+	})
 }

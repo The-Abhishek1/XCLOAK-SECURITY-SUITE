@@ -51,7 +51,8 @@ func CorrelateAlert(alert models.Alert) {
 	if err != nil {
 		// Unique constraint hit = incident already open. Add a timeline event
 		// to the existing one so analysts can see the alert count grow.
-		existingID, lookupErr := repositories.GetIncidentIDByFingerprint(fingerprint)
+		tid, _ := repositories.GetTenantIDByAgentID(alert.AgentID)
+		existingID, lookupErr := repositories.GetIncidentIDByFingerprint(tid, fingerprint)
 		if lookupErr == nil && existingID > 0 {
 			CreateIncidentEvent(models.IncidentEvent{
 				IncidentID: existingID,
@@ -511,7 +512,8 @@ func fireCorrelationIncident(rule repositories.EnabledCorrelationRule, alert mod
 		Fingerprint: fingerprint,
 	})
 	if err != nil {
-		existingID, lookupErr := repositories.GetIncidentIDByFingerprint(fingerprint)
+		tid, _ := repositories.GetTenantIDByAgentID(alert.AgentID)
+		existingID, lookupErr := repositories.GetIncidentIDByFingerprint(tid, fingerprint)
 		if lookupErr == nil && existingID > 0 {
 			CreateIncidentEvent(models.IncidentEvent{
 				IncidentID: existingID,

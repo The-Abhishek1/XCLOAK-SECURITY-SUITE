@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -90,46 +92,10 @@ func GetThreatHuntDashboard(c *gin.Context) {
 	createThreatHuntTables()
 
 	var total, draft, active, completed, archived, scheduled, continuous int
-	database.DB.QueryRow(`
-		SELECT COUNT(*),
-		       COUNT(*) FILTER (WHERE status = 'draft'),
-		       COUNT(*) FILTER (WHERE status = 'active'),
-		       COUNT(*) FILTER (WHERE status = 'completed'),
-		       COUNT(*) FILTER (WHERE status = 'archived'),
-		       COUNT(*) FILTER (WHERE schedule_type != 'manual' AND schedule_type != ''),
-		       COUNT(*) FILTER (WHERE is_continuous)
-		FROM threat_hunts WHERE tenant_id = $1`, tid).
-		Scan(&total, &draft, &active, &completed, &archived, &scheduled, &continuous)
-
 	var iocHunts, ttpHunts, actorHunts int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FILTER (WHERE category = 'ioc'),
-		       COUNT(*) FILTER (WHERE category = 'ttp'),
-		       COUNT(*) FILTER (WHERE category = 'actor')
-		FROM threat_hunts WHERE tenant_id = $1`, tid).
-		Scan(&iocHunts, &ttpHunts, &actorHunts)
-
 	var totalRuns, successfulRuns int
-	database.DB.QueryRow(`
-		SELECT COALESCE(SUM(run_count),0), COALESCE(SUM(success_count),0)
-		FROM threat_hunts WHERE tenant_id = $1`, tid).
-		Scan(&totalRuns, &successfulRuns)
-	successRate := 0.0
-	if totalRuns > 0 {
-		successRate = float64(successfulRuns) / float64(totalRuns) * 100
-	}
-
 	var totalFindings, critFindings, highFindings, openFindings int
-	database.DB.QueryRow(`
-		SELECT COUNT(*),
-		       COUNT(*) FILTER (WHERE severity = 'critical'),
-		       COUNT(*) FILTER (WHERE severity = 'high'),
-		       COUNT(*) FILTER (WHERE status = 'open')
-		FROM threat_hunt_findings WHERE tenant_id = $1`, tid).
-		Scan(&totalFindings, &critFindings, &highFindings, &openFindings)
-
 	var newFindings int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM threat_hunt_findings WHERE tenant_id = $1 AND created_at > NOW() - INTERVAL '24 hours'`, tid).Scan(&newFindings)
 
 	type recentHunt struct {
 		ID       int    `json:"id"`
@@ -139,47 +105,91 @@ func GetThreatHuntDashboard(c *gin.Context) {
 		HitCount int    `json:"hit_count"`
 		RunAt    string `json:"run_at"`
 	}
-	rows, _ := database.DB.Query(`
-		SELECT id, name, category, status, hit_count, COALESCE(last_run_at::text, created_at::text)
-		FROM threat_hunts WHERE tenant_id = $1 AND last_run_at IS NOT NULL
-		ORDER BY last_run_at DESC LIMIT 10`, tid)
 	recent := []recentHunt{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var h recentHunt
-			if rows.Scan(&h.ID, &h.Name, &h.Category, &h.Status, &h.HitCount, &h.RunAt) == nil {
-				recent = append(recent, h)
-			}
-		}
-	}
-	if recent == nil {
-		recent = []recentHunt{}
-	}
 
 	type trendPt struct {
 		Date     string `json:"date"`
 		Hunts    int    `json:"hunts"`
 		Findings int    `json:"findings"`
 	}
-	trendRows, _ := database.DB.Query(`
-		SELECT DATE_TRUNC('day', created_at)::date, COUNT(*), COALESCE(SUM(hit_count),0)
-		FROM threat_hunts WHERE tenant_id = $1 AND created_at > NOW() - INTERVAL '30 days'
-		GROUP BY 1 ORDER BY 1`, tid)
 	trend := []trendPt{}
-	if trendRows != nil {
-		defer trendRows.Close()
-		for trendRows.Next() {
-			var d time.Time
-			var tp trendPt
-			if trendRows.Scan(&d, &tp.Hunts, &tp.Findings) == nil {
-				tp.Date = d.Format("2006-01-02")
-				trend = append(trend, tp)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			SELECT COUNT(*),
+			       COUNT(*) FILTER (WHERE status = 'draft'),
+			       COUNT(*) FILTER (WHERE status = 'active'),
+			       COUNT(*) FILTER (WHERE status = 'completed'),
+			       COUNT(*) FILTER (WHERE status = 'archived'),
+			       COUNT(*) FILTER (WHERE schedule_type != 'manual' AND schedule_type != ''),
+			       COUNT(*) FILTER (WHERE is_continuous)
+			FROM threat_hunts WHERE tenant_id = $1`, tid).
+			Scan(&total, &draft, &active, &completed, &archived, &scheduled, &continuous)
+
+		tx.QueryRow(`
+			SELECT COUNT(*) FILTER (WHERE category = 'ioc'),
+			       COUNT(*) FILTER (WHERE category = 'ttp'),
+			       COUNT(*) FILTER (WHERE category = 'actor')
+			FROM threat_hunts WHERE tenant_id = $1`, tid).
+			Scan(&iocHunts, &ttpHunts, &actorHunts)
+
+		tx.QueryRow(`
+			SELECT COALESCE(SUM(run_count),0), COALESCE(SUM(success_count),0)
+			FROM threat_hunts WHERE tenant_id = $1`, tid).
+			Scan(&totalRuns, &successfulRuns)
+
+		tx.QueryRow(`
+			SELECT COUNT(*),
+			       COUNT(*) FILTER (WHERE severity = 'critical'),
+			       COUNT(*) FILTER (WHERE severity = 'high'),
+			       COUNT(*) FILTER (WHERE status = 'open')
+			FROM threat_hunt_findings WHERE tenant_id = $1`, tid).
+			Scan(&totalFindings, &critFindings, &highFindings, &openFindings)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM threat_hunt_findings WHERE tenant_id = $1 AND created_at > NOW() - INTERVAL '24 hours'`, tid).Scan(&newFindings)
+
+		rows, _ := tx.Query(`
+			SELECT id, name, category, status, hit_count, COALESCE(last_run_at::text, created_at::text)
+			FROM threat_hunts WHERE tenant_id = $1 AND last_run_at IS NOT NULL
+			ORDER BY last_run_at DESC LIMIT 10`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var h recentHunt
+				if rows.Scan(&h.ID, &h.Name, &h.Category, &h.Status, &h.HitCount, &h.RunAt) == nil {
+					recent = append(recent, h)
+				}
 			}
 		}
+
+		trendRows, _ := tx.Query(`
+			SELECT DATE_TRUNC('day', created_at)::date, COUNT(*), COALESCE(SUM(hit_count),0)
+			FROM threat_hunts WHERE tenant_id = $1 AND created_at > NOW() - INTERVAL '30 days'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if trendRows != nil {
+			defer trendRows.Close()
+			for trendRows.Next() {
+				var d time.Time
+				var tp trendPt
+				if trendRows.Scan(&d, &tp.Hunts, &tp.Findings) == nil {
+					tp.Date = d.Format("2006-01-02")
+					trend = append(trend, tp)
+				}
+			}
+		}
+		return nil
+	})
+
+	if recent == nil {
+		recent = []recentHunt{}
 	}
 	if trend == nil {
 		trend = []trendPt{}
+	}
+
+	successRate := 0.0
+	if totalRuns > 0 {
+		successRate = float64(successfulRuns) / float64(totalRuns) * 100
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -224,13 +234,6 @@ func GetThreatHuntLibrary(c *gin.Context) {
 		where += fmt.Sprintf(" AND status = $%d", len(args))
 	}
 
-	rows, _ := database.DB.Query(`
-		SELECT id, name, description, category, sub_category, author, priority, status, risk_level,
-		       mitre_techniques, hit_count, run_count, success_count, false_positive_count,
-		       is_continuous, schedule_type, assigned_analyst, review_status, version,
-		       COALESCE(last_run_at::text,''), created_at
-		FROM threat_hunts `+where+` ORDER BY updated_at DESC`, args...)
-
 	type huntRow struct {
 		ID              int     `json:"id"`
 		Name            string  `json:"name"`
@@ -256,23 +259,32 @@ func GetThreatHuntLibrary(c *gin.Context) {
 		CreatedAt       string  `json:"created_at"`
 	}
 	hunts := []huntRow{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var h huntRow
-			var createdAt time.Time
-			if rows.Scan(&h.ID, &h.Name, &h.Description, &h.Category, &h.SubCategory, &h.Author,
-				&h.Priority, &h.Status, &h.RiskLevel, &h.MitreTechniques, &h.HitCount, &h.RunCount,
-				&h.SuccessCount, &h.FPCount, &h.IsContinuous, &h.ScheduleType, &h.AssignedAnalyst,
-				&h.ReviewStatus, &h.Version, &h.LastRunAt, &createdAt) == nil {
-				if h.RunCount > 0 {
-					h.SuccessRate = float64(h.SuccessCount) / float64(h.RunCount) * 100
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT id, name, description, category, sub_category, author, priority, status, risk_level,
+			       mitre_techniques, hit_count, run_count, success_count, false_positive_count,
+			       is_continuous, schedule_type, assigned_analyst, review_status, version,
+			       COALESCE(last_run_at::text,''), created_at
+			FROM threat_hunts `+where+` ORDER BY updated_at DESC`, args...)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var h huntRow
+				var createdAt time.Time
+				if rows.Scan(&h.ID, &h.Name, &h.Description, &h.Category, &h.SubCategory, &h.Author,
+					&h.Priority, &h.Status, &h.RiskLevel, &h.MitreTechniques, &h.HitCount, &h.RunCount,
+					&h.SuccessCount, &h.FPCount, &h.IsContinuous, &h.ScheduleType, &h.AssignedAnalyst,
+					&h.ReviewStatus, &h.Version, &h.LastRunAt, &createdAt) == nil {
+					if h.RunCount > 0 {
+						h.SuccessRate = float64(h.SuccessCount) / float64(h.RunCount) * 100
+					}
+					h.CreatedAt = createdAt.Format(time.RFC3339)
+					hunts = append(hunts, h)
 				}
-				h.CreatedAt = createdAt.Format(time.RFC3339)
-				hunts = append(hunts, h)
 			}
 		}
-	}
+		return nil
+	})
 	if hunts == nil {
 		hunts = []huntRow{}
 	}
@@ -338,20 +350,22 @@ func PostThreatHunt(c *gin.Context) {
 	}
 
 	var id int
-	err := database.DB.QueryRow(`
-		INSERT INTO threat_hunts (
-			tenant_id, name, description, category, sub_category, author, priority, status,
-			risk_level, mitre_techniques, hypothesis, objective, expected_findings,
-			success_criteria, scope, query_type, query_text, schedule_type, cron_schedule,
-			is_continuous, continuous_interval, assigned_analyst
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
-		RETURNING id`,
-		tid, body.Name, body.Description, body.Category, body.SubCategory, user,
-		body.Priority, body.Status, body.RiskLevel, body.MitreTechniques,
-		body.Hypothesis, body.Objective, body.ExpectedFindings, body.SuccessCriteria,
-		body.Scope, body.QueryType, body.QueryText, body.ScheduleType, body.CronSchedule,
-		body.IsContinuous, body.ContinuousInterval, body.AssignedAnalyst,
-	).Scan(&id)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO threat_hunts (
+				tenant_id, name, description, category, sub_category, author, priority, status,
+				risk_level, mitre_techniques, hypothesis, objective, expected_findings,
+				success_criteria, scope, query_type, query_text, schedule_type, cron_schedule,
+				is_continuous, continuous_interval, assigned_analyst
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+			RETURNING id`,
+			tid, body.Name, body.Description, body.Category, body.SubCategory, user,
+			body.Priority, body.Status, body.RiskLevel, body.MitreTechniques,
+			body.Hypothesis, body.Objective, body.ExpectedFindings, body.SuccessCriteria,
+			body.Scope, body.QueryType, body.QueryText, body.ScheduleType, body.CronSchedule,
+			body.IsContinuous, body.ContinuousInterval, body.AssignedAnalyst,
+		).Scan(&id)
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -399,21 +413,23 @@ func GetThreatHunt(c *gin.Context) {
 		UpdatedAt          string  `json:"updated_at"`
 	}
 	var createdAt, updatedAt time.Time
-	err := database.DB.QueryRow(`
-		SELECT id, name, description, category, sub_category, author, priority, status, risk_level,
-		       mitre_techniques, hypothesis, objective, expected_findings, success_criteria,
-		       scope, query_type, query_text, schedule_type, cron_schedule, is_continuous,
-		       continuous_interval, assigned_analyst, review_status, hit_count, run_count,
-		       success_count, false_positive_count, version,
-		       COALESCE(last_run_at::text,''), created_at, updated_at
-		FROM threat_hunts WHERE id = $1 AND tenant_id = $2`, id, tid).
-		Scan(&h.ID, &h.Name, &h.Description, &h.Category, &h.SubCategory, &h.Author,
-			&h.Priority, &h.Status, &h.RiskLevel, &h.MitreTechniques, &h.Hypothesis,
-			&h.Objective, &h.ExpectedFindings, &h.SuccessCriteria, &h.Scope,
-			&h.QueryType, &h.QueryText, &h.ScheduleType, &h.CronSchedule, &h.IsContinuous,
-			&h.ContinuousInterval, &h.AssignedAnalyst, &h.ReviewStatus, &h.HitCount,
-			&h.RunCount, &h.SuccessCount, &h.FPCount, &h.Version, &h.LastRunAt,
-			&createdAt, &updatedAt)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT id, name, description, category, sub_category, author, priority, status, risk_level,
+			       mitre_techniques, hypothesis, objective, expected_findings, success_criteria,
+			       scope, query_type, query_text, schedule_type, cron_schedule, is_continuous,
+			       continuous_interval, assigned_analyst, review_status, hit_count, run_count,
+			       success_count, false_positive_count, version,
+			       COALESCE(last_run_at::text,''), created_at, updated_at
+			FROM threat_hunts WHERE id = $1 AND tenant_id = $2`, id, tid).
+			Scan(&h.ID, &h.Name, &h.Description, &h.Category, &h.SubCategory, &h.Author,
+				&h.Priority, &h.Status, &h.RiskLevel, &h.MitreTechniques, &h.Hypothesis,
+				&h.Objective, &h.ExpectedFindings, &h.SuccessCriteria, &h.Scope,
+				&h.QueryType, &h.QueryText, &h.ScheduleType, &h.CronSchedule, &h.IsContinuous,
+				&h.ContinuousInterval, &h.AssignedAnalyst, &h.ReviewStatus, &h.HitCount,
+				&h.RunCount, &h.SuccessCount, &h.FPCount, &h.Version, &h.LastRunAt,
+				&createdAt, &updatedAt)
+	})
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "hunt not found"})
 		return
@@ -459,10 +475,13 @@ func PatchThreatHunt(c *gin.Context) {
 		return
 	}
 	args = append(args, id, tid)
-	_, err := database.DB.Exec(
-		fmt.Sprintf("UPDATE threat_hunts SET %s WHERE id = $%d AND tenant_id = $%d",
-			strings.Join(setClauses, ", "), len(args)-1, len(args)),
-		args...)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			fmt.Sprintf("UPDATE threat_hunts SET %s WHERE id = $%d AND tenant_id = $%d",
+				strings.Join(setClauses, ", "), len(args)-1, len(args)),
+			args...)
+		return err
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -474,7 +493,10 @@ func PatchThreatHunt(c *gin.Context) {
 func DeleteThreatHunt(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	id, _ := strconv.Atoi(c.Param("id"))
-	database.DB.Exec(`UPDATE threat_hunts SET status = 'archived', updated_at = NOW() WHERE id = $1 AND tenant_id = $2`, id, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE threat_hunts SET status = 'archived', updated_at = NOW() WHERE id = $1 AND tenant_id = $2`, id, tid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -484,10 +506,12 @@ func PostThreatHuntExecute(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 
 	var name, queryType, queryText, mitreTechnique string
-	err := database.DB.QueryRow(`
-		SELECT name, query_type, query_text, mitre_techniques
-		FROM threat_hunts WHERE id = $1 AND tenant_id = $2`, id, tid).
-		Scan(&name, &queryType, &queryText, &mitreTechnique)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT name, query_type, query_text, mitre_techniques
+			FROM threat_hunts WHERE id = $1 AND tenant_id = $2`, id, tid).
+			Scan(&name, &queryType, &queryText, &mitreTechnique)
+	})
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "hunt not found"})
 		return
@@ -526,59 +550,62 @@ func PostThreatHuntExecute(c *gin.Context) {
 		hits = result.Hits
 	}
 
-	// Update hunt stats
-	if svcErr == nil {
-		database.DB.Exec(`
-			UPDATE threat_hunts SET
-				run_count = run_count + 1,
-				hit_count = hit_count + $1,
-				success_count = success_count + $2,
-				last_run_at = NOW(),
-				status = CASE WHEN status = 'draft' THEN 'active' ELSE status END,
-				updated_at = NOW()
-			WHERE id = $3 AND tenant_id = $4`,
-			hits, boolToInt(hits > 0), id, tid)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Update hunt stats
+		if svcErr == nil {
+			tx.Exec(`
+				UPDATE threat_hunts SET
+					run_count = run_count + 1,
+					hit_count = hit_count + $1,
+					success_count = success_count + $2,
+					last_run_at = NOW(),
+					status = CASE WHEN status = 'draft' THEN 'active' ELSE status END,
+					updated_at = NOW()
+				WHERE id = $3 AND tenant_id = $4`,
+				hits, boolToInt(hits > 0), id, tid)
+		}
 
-	// Create findings from hits
-	if hits > 0 && result != nil {
-		mitreFirstTech := ""
-		if mitreTechnique != "" {
-			parts := strings.Split(mitreTechnique, ",")
-			if len(parts) > 0 {
-				mitreFirstTech = strings.TrimSpace(parts[0])
+		// Create findings from hits
+		if hits > 0 && result != nil {
+			mitreFirstTech := ""
+			if mitreTechnique != "" {
+				parts := strings.Split(mitreTechnique, ",")
+				if len(parts) > 0 {
+					mitreFirstTech = strings.TrimSpace(parts[0])
+				}
+			}
+			for i, hit := range result.Results {
+				if i >= 50 { // cap findings per run
+					break
+				}
+				var data map[string]interface{}
+				_ = json.Unmarshal(hit.Result, &data)
+				hostname, _ := data["hostname"].(string)
+				username, _ := data["username"].(string)
+				if hostname == "" {
+					hostname = fmt.Sprintf("agent-%d", hit.AgentID)
+				}
+
+				sev := "medium"
+				if hits >= 10 {
+					sev = "high"
+				} else if hits >= 20 {
+					sev = "critical"
+				}
+
+				tx.Exec(`
+					INSERT INTO threat_hunt_findings
+					(tenant_id, hunt_id, hunt_name, severity, confidence, risk, title, description,
+					 mitre_technique, affected_host, affected_user, ioc_value)
+					VALUES ($1,$2,$3,$4,'medium',$4,$5,$6,$7,$8,$9,$10)`,
+					tid, id, name, sev,
+					fmt.Sprintf("%s — hit in %s", name, hostname),
+					fmt.Sprintf("Hunt '%s' matched on %s (agent %d)", name, queryText, hit.AgentID),
+					mitreFirstTech, hostname, username, queryText)
 			}
 		}
-		for i, hit := range result.Results {
-			if i >= 50 { // cap findings per run
-				break
-			}
-			var data map[string]interface{}
-			_ = json.Unmarshal(hit.Result, &data)
-			hostname, _ := data["hostname"].(string)
-			username, _ := data["username"].(string)
-			if hostname == "" {
-				hostname = fmt.Sprintf("agent-%d", hit.AgentID)
-			}
-
-			sev := "medium"
-			if hits >= 10 {
-				sev = "high"
-			} else if hits >= 20 {
-				sev = "critical"
-			}
-
-			database.DB.Exec(`
-				INSERT INTO threat_hunt_findings
-				(tenant_id, hunt_id, hunt_name, severity, confidence, risk, title, description,
-				 mitre_technique, affected_host, affected_user, ioc_value)
-				VALUES ($1,$2,$3,$4,'medium',$4,$5,$6,$7,$8,$9,$10)`,
-				tid, id, name, sev,
-				fmt.Sprintf("%s — hit in %s", name, hostname),
-				fmt.Sprintf("Hunt '%s' matched on %s (agent %d)", name, queryText, hit.AgentID),
-				mitreFirstTech, hostname, username, queryText)
-		}
-	}
+		return nil
+	})
 
 	if svcErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": svcErr.Error()})
@@ -623,11 +650,6 @@ func GetThreatHuntFindings(c *gin.Context) {
 		where += fmt.Sprintf(" AND status = $%d", len(args))
 	}
 
-	rows, _ := database.DB.Query(`
-		SELECT id, hunt_id, hunt_name, severity, confidence, risk, title, description,
-		       mitre_technique, affected_host, affected_user, ioc_value, status, created_at
-		FROM threat_hunt_findings `+where+` ORDER BY created_at DESC LIMIT 200`, args...)
-
 	type finding struct {
 		ID             int    `json:"id"`
 		HuntID         int    `json:"hunt_id"`
@@ -645,20 +667,24 @@ func GetThreatHuntFindings(c *gin.Context) {
 		CreatedAt      string `json:"created_at"`
 	}
 	findings := []finding{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var f finding
-			if rows.Scan(&f.ID, &f.HuntID, &f.HuntName, &f.Severity, &f.Confidence, &f.Risk,
-				&f.Title, &f.Description, &f.MitreTechnique, &f.AffectedHost, &f.AffectedUser,
-				&f.IOCValue, &f.Status, &f.CreatedAt) == nil {
-				findings = append(findings, f)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT id, hunt_id, hunt_name, severity, confidence, risk, title, description,
+			       mitre_technique, affected_host, affected_user, ioc_value, status, created_at
+			FROM threat_hunt_findings `+where+` ORDER BY created_at DESC LIMIT 200`, args...)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var f finding
+				if rows.Scan(&f.ID, &f.HuntID, &f.HuntName, &f.Severity, &f.Confidence, &f.Risk,
+					&f.Title, &f.Description, &f.MitreTechnique, &f.AffectedHost, &f.AffectedUser,
+					&f.IOCValue, &f.Status, &f.CreatedAt) == nil {
+					findings = append(findings, f)
+				}
 			}
 		}
-	}
-	if findings == nil {
-		findings = []finding{}
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, findings)
 }
 
@@ -672,8 +698,11 @@ func PostThreatHuntFindingAck(c *gin.Context) {
 	if err := c.ShouldBindJSON(&body); err != nil || body.Status == "" {
 		body.Status = "acknowledged"
 	}
-	database.DB.Exec(`UPDATE threat_hunt_findings SET status = $1 WHERE id = $2 AND tenant_id = $3`,
-		body.Status, fid, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(`UPDATE threat_hunt_findings SET status = $1 WHERE id = $2 AND tenant_id = $3`,
+			body.Status, fid, tid)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -744,76 +773,70 @@ func GetThreatHuntMetrics(c *gin.Context) {
 		TotalHits   int     `json:"total_hits"`
 		SuccessRate float64 `json:"success_rate"`
 	}
-	cRows, _ := database.DB.Query(`
-		SELECT category, COUNT(*), COALESCE(SUM(hit_count),0),
-		       COALESCE(SUM(success_count)::float/NULLIF(SUM(run_count),0)*100, 0)
-		FROM threat_hunts WHERE tenant_id = $1
-		GROUP BY category ORDER BY 2 DESC`, tid)
 	byCat := []catStat{}
-	if cRows != nil {
-		defer cRows.Close()
-		for cRows.Next() {
-			var cs catStat
-			if cRows.Scan(&cs.Category, &cs.Total, &cs.TotalHits, &cs.SuccessRate) == nil {
-				byCat = append(byCat, cs)
-			}
-		}
-	}
-	if byCat == nil {
-		byCat = []catStat{}
-	}
-
 	type analystStat struct {
 		Analyst     string  `json:"analyst"`
 		HuntCount   int     `json:"hunt_count"`
 		TotalHits   int     `json:"total_hits"`
 		SuccessRate float64 `json:"success_rate"`
 	}
-	aRows, _ := database.DB.Query(`
-		SELECT COALESCE(NULLIF(assigned_analyst,''), author), COUNT(*), COALESCE(SUM(hit_count),0),
-		       COALESCE(SUM(success_count)::float/NULLIF(SUM(run_count),0)*100, 0)
-		FROM threat_hunts WHERE tenant_id = $1
-		GROUP BY 1 ORDER BY 2 DESC LIMIT 10`, tid)
 	byAnalyst := []analystStat{}
-	if aRows != nil {
-		defer aRows.Close()
-		for aRows.Next() {
-			var as analystStat
-			if aRows.Scan(&as.Analyst, &as.HuntCount, &as.TotalHits, &as.SuccessRate) == nil {
-				byAnalyst = append(byAnalyst, as)
-			}
-		}
-	}
-	if byAnalyst == nil {
-		byAnalyst = []analystStat{}
-	}
-
 	type dailyPt struct {
 		Date     string `json:"date"`
 		Hunts    int    `json:"hunts"`
 		Findings int    `json:"findings"`
 	}
-	dRows, _ := database.DB.Query(`
-		SELECT DATE_TRUNC('day', thf.created_at)::date, COUNT(DISTINCT th.id), COUNT(thf.id)
-		FROM threat_hunt_findings thf
-		JOIN threat_hunts th ON th.id = thf.hunt_id
-		WHERE thf.tenant_id = $1 AND thf.created_at > NOW() - INTERVAL '30 days'
-		GROUP BY 1 ORDER BY 1`, tid)
 	daily := []dailyPt{}
-	if dRows != nil {
-		defer dRows.Close()
-		for dRows.Next() {
-			var d time.Time
-			var dp dailyPt
-			if dRows.Scan(&d, &dp.Hunts, &dp.Findings) == nil {
-				dp.Date = d.Format("2006-01-02")
-				daily = append(daily, dp)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		cRows, _ := tx.Query(`
+			SELECT category, COUNT(*), COALESCE(SUM(hit_count),0),
+			       COALESCE(SUM(success_count)::float/NULLIF(SUM(run_count),0)*100, 0)
+			FROM threat_hunts WHERE tenant_id = $1
+			GROUP BY category ORDER BY 2 DESC`, tid)
+		if cRows != nil {
+			defer cRows.Close()
+			for cRows.Next() {
+				var cs catStat
+				if cRows.Scan(&cs.Category, &cs.Total, &cs.TotalHits, &cs.SuccessRate) == nil {
+					byCat = append(byCat, cs)
+				}
 			}
 		}
-	}
-	if daily == nil {
-		daily = []dailyPt{}
-	}
+
+		aRows, _ := tx.Query(`
+			SELECT COALESCE(NULLIF(assigned_analyst,''), author), COUNT(*), COALESCE(SUM(hit_count),0),
+			       COALESCE(SUM(success_count)::float/NULLIF(SUM(run_count),0)*100, 0)
+			FROM threat_hunts WHERE tenant_id = $1
+			GROUP BY 1 ORDER BY 2 DESC LIMIT 10`, tid)
+		if aRows != nil {
+			defer aRows.Close()
+			for aRows.Next() {
+				var as analystStat
+				if aRows.Scan(&as.Analyst, &as.HuntCount, &as.TotalHits, &as.SuccessRate) == nil {
+					byAnalyst = append(byAnalyst, as)
+				}
+			}
+		}
+
+		dRows, _ := tx.Query(`
+			SELECT DATE_TRUNC('day', thf.created_at)::date, COUNT(DISTINCT th.id), COUNT(thf.id)
+			FROM threat_hunt_findings thf
+			JOIN threat_hunts th ON th.id = thf.hunt_id
+			WHERE thf.tenant_id = $1 AND thf.created_at > NOW() - INTERVAL '30 days'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if dRows != nil {
+			defer dRows.Close()
+			for dRows.Next() {
+				var d time.Time
+				var dp dailyPt
+				if dRows.Scan(&d, &dp.Hunts, &dp.Findings) == nil {
+					dp.Date = d.Format("2006-01-02")
+					daily = append(daily, dp)
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"by_category": byCat,
@@ -832,22 +855,25 @@ func GetThreatHuntCategories(c *gin.Context) {
 		cnt int
 	}
 	countMap := map[string]map[string]int{}
-	rows, _ := database.DB.Query(`
-		SELECT category, COALESCE(NULLIF(sub_category,''), 'other'), COUNT(*)
-		FROM threat_hunts WHERE tenant_id = $1 GROUP BY 1,2`, tid)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var cat, sub string
-			var cnt int
-			if rows.Scan(&cat, &sub, &cnt) == nil {
-				if countMap[cat] == nil {
-					countMap[cat] = map[string]int{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT category, COALESCE(NULLIF(sub_category,''), 'other'), COUNT(*)
+			FROM threat_hunts WHERE tenant_id = $1 GROUP BY 1,2`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var cat, sub string
+				var cnt int
+				if rows.Scan(&cat, &sub, &cnt) == nil {
+					if countMap[cat] == nil {
+						countMap[cat] = map[string]int{}
+					}
+					countMap[cat][sub] += cnt
 				}
-				countMap[cat][sub] += cnt
 			}
 		}
-	}
+		return nil
+	})
 
 	type SubCat struct {
 		Key   string `json:"key"`
@@ -918,39 +944,42 @@ func GetThreatHuntMITRECoverage(c *gin.Context) {
 	// threat_hunts.mitre_techniques is a comma-separated string, not a
 	// column SQL can GROUP BY directly — split in Go and weight by run_count
 	// (mirrors Hunt Workbench's "count of runs against this technique").
-	rows, _ := database.DB.Query(`
-		SELECT mitre_techniques, run_count FROM threat_hunts
-		WHERE tenant_id = $1 AND mitre_techniques != ''`, tid)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var techs string
-			var runCount int
-			if rows.Scan(&techs, &runCount) == nil {
-				for _, t := range strings.Split(techs, ",") {
-					t = strings.TrimSpace(t)
-					if t != "" {
-						coveredSet[t] += runCount
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT mitre_techniques, run_count FROM threat_hunts
+			WHERE tenant_id = $1 AND mitre_techniques != ''`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var techs string
+				var runCount int
+				if rows.Scan(&techs, &runCount) == nil {
+					for _, t := range strings.Split(techs, ",") {
+						t = strings.TrimSpace(t)
+						if t != "" {
+							coveredSet[t] += runCount
+						}
 					}
 				}
 			}
 		}
-	}
 
-	// Each finding is direct evidence of a hit against its technique.
-	fRows, _ := database.DB.Query(`
-		SELECT mitre_technique, COUNT(*) FROM threat_hunt_findings
-		WHERE tenant_id = $1 AND mitre_technique != '' GROUP BY mitre_technique`, tid)
-	if fRows != nil {
-		defer fRows.Close()
-		for fRows.Next() {
-			var tech string
-			var cnt int
-			if fRows.Scan(&tech, &cnt) == nil {
-				coveredSet[tech] += cnt
+		// Each finding is direct evidence of a hit against its technique.
+		fRows, _ := tx.Query(`
+			SELECT mitre_technique, COUNT(*) FROM threat_hunt_findings
+			WHERE tenant_id = $1 AND mitre_technique != '' GROUP BY mitre_technique`, tid)
+		if fRows != nil {
+			defer fRows.Close()
+			for fRows.Next() {
+				var tech string
+				var cnt int
+				if fRows.Scan(&tech, &cnt) == nil {
+					coveredSet[tech] += cnt
+				}
 			}
 		}
-	}
+		return nil
+	})
 
 	tactics, overallPct, coveredCount, totalCount := buildMITRECoverage(coveredSet)
 
@@ -976,12 +1005,15 @@ func PostThreatHuntSchedule(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	database.DB.Exec(`
-		UPDATE threat_hunts SET
-			schedule_type = $1, cron_schedule = $2, is_continuous = $3,
-			continuous_interval = $4, updated_at = NOW()
-		WHERE id = $5 AND tenant_id = $6`,
-		body.ScheduleType, body.CronSchedule, body.IsContinuous, body.ContinuousInterval, id, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(`
+			UPDATE threat_hunts SET
+				schedule_type = $1, cron_schedule = $2, is_continuous = $3,
+				continuous_interval = $4, updated_at = NOW()
+			WHERE id = $5 AND tenant_id = $6`,
+			body.ScheduleType, body.CronSchedule, body.IsContinuous, body.ContinuousInterval, id, tid)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -999,10 +1031,13 @@ func PostThreatHuntExport(c *gin.Context) {
 
 	var name, category, hypothesis, mitre, queryText string
 	var hitCount, runCount int
-	database.DB.QueryRow(`
-		SELECT name, category, hypothesis, mitre_techniques, query_text, hit_count, run_count
-		FROM threat_hunts WHERE id = $1 AND tenant_id = $2`, body.HuntID, tid).
-		Scan(&name, &category, &hypothesis, &mitre, &queryText, &hitCount, &runCount)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			SELECT name, category, hypothesis, mitre_techniques, query_text, hit_count, run_count
+			FROM threat_hunts WHERE id = $1 AND tenant_id = $2`, body.HuntID, tid).
+			Scan(&name, &category, &hypothesis, &mitre, &queryText, &hitCount, &runCount)
+		return nil
+	})
 
 	switch body.Format {
 	case "csv":
@@ -1061,7 +1096,9 @@ func PostThreatHuntResponse(c *gin.Context) {
 	switch body.Action {
 	case "isolate_host":
 		var agentID int
-		err := database.DB.QueryRow(`SELECT id FROM agents WHERE hostname = $1 AND tenant_id = $2`, body.Target, tid).Scan(&agentID)
+		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT id FROM agents WHERE hostname = $1 AND tenant_id = $2`, body.Target, tid).Scan(&agentID)
+		})
 		if err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no agent found with hostname '" + body.Target + "'"})
 			return
@@ -1097,12 +1134,14 @@ func PostThreatHuntResponse(c *gin.Context) {
 
 	case "open_incident":
 		var incidentID int
-		if err := database.DB.QueryRow(`
-			INSERT INTO incidents (tenant_id, title, description, severity, status)
-			VALUES ($1,$2,$3,'high','open') RETURNING id`,
-			tid, fmt.Sprintf("Threat Hunt Finding: %s", body.Target),
-			fmt.Sprintf("Escalated from threat hunt #%d, finding #%d. %s", body.HuntID, body.FindingID, body.Reason),
-		).Scan(&incidentID); err != nil {
+		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`
+				INSERT INTO incidents (tenant_id, title, description, severity, status)
+				VALUES ($1,$2,$3,'high','open') RETURNING id`,
+				tid, fmt.Sprintf("Threat Hunt Finding: %s", body.Target),
+				fmt.Sprintf("Escalated from threat hunt #%d, finding #%d. %s", body.HuntID, body.FindingID, body.Reason),
+			).Scan(&incidentID)
+		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create incident: " + err.Error()})
 			return
 		}
@@ -1154,10 +1193,13 @@ func PostThreatHuntComment(c *gin.Context) {
 		return
 	}
 	var cid int
-	database.DB.QueryRow(`
-		INSERT INTO threat_hunt_comments (tenant_id, hunt_id, author, content)
-		VALUES ($1,$2,$3,$4) RETURNING id`,
-		tid, id, user, body.Content).Scan(&cid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`
+			INSERT INTO threat_hunt_comments (tenant_id, hunt_id, author, content)
+			VALUES ($1,$2,$3,$4) RETURNING id`,
+			tid, id, user, body.Content).Scan(&cid)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{"id": cid})
 }
 
@@ -1172,22 +1214,22 @@ func GetThreatHuntComments(c *gin.Context) {
 		Content   string `json:"content"`
 		CreatedAt string `json:"created_at"`
 	}
-	rows, _ := database.DB.Query(`
-		SELECT id, author, content, created_at
-		FROM threat_hunt_comments WHERE tenant_id = $1 AND hunt_id = $2
-		ORDER BY created_at ASC`, tid, id)
 	comments := []comment{}
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var co comment
-			if rows.Scan(&co.ID, &co.Author, &co.Content, &co.CreatedAt) == nil {
-				comments = append(comments, co)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT id, author, content, created_at
+			FROM threat_hunt_comments WHERE tenant_id = $1 AND hunt_id = $2
+			ORDER BY created_at ASC`, tid, id)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var co comment
+				if rows.Scan(&co.ID, &co.Author, &co.Content, &co.CreatedAt) == nil {
+					comments = append(comments, co)
+				}
 			}
 		}
-	}
-	if comments == nil {
-		comments = []comment{}
-	}
+		return nil
+	})
 	c.JSON(http.StatusOK, comments)
 }

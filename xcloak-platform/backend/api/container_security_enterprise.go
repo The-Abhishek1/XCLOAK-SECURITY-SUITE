@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strings"
@@ -101,20 +102,23 @@ func GetContainerDashboard(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
 	var clusters, nodes, pods, namespaces, containers, criticalFindings, vulnerableImages, runtimeAlerts int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&clusters)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_nodes WHERE tenant_id=$1`, tid).Scan(&nodes)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1`, tid).Scan(&pods)
-	database.DB.QueryRow(`SELECT COUNT(DISTINCT namespace) FROM k8s_pods WHERE tenant_id=$1`, tid).Scan(&namespaces)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND status='running'`, tid).Scan(&containers)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_runtime_alerts WHERE tenant_id=$1 AND status='open' AND severity='critical'`, tid).Scan(&criticalFindings)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1 AND cve_critical>0`, tid).Scan(&vulnerableImages)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_runtime_alerts WHERE tenant_id=$1 AND status='open'`, tid).Scan(&runtimeAlerts)
 	var avgRisk, avgCompliance float64
-	database.DB.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgRisk)
-	database.DB.QueryRow(`SELECT COALESCE(AVG(compliance_score),75) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgCompliance)
 	var privilegedPods, noLimits int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND is_privileged=true`, tid).Scan(&privilegedPods)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND has_resource_limits=false`, tid).Scan(&noLimits)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&clusters)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_nodes WHERE tenant_id=$1`, tid).Scan(&nodes)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1`, tid).Scan(&pods)
+		tx.QueryRow(`SELECT COUNT(DISTINCT namespace) FROM k8s_pods WHERE tenant_id=$1`, tid).Scan(&namespaces)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND status='running'`, tid).Scan(&containers)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_runtime_alerts WHERE tenant_id=$1 AND status='open' AND severity='critical'`, tid).Scan(&criticalFindings)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1 AND cve_critical>0`, tid).Scan(&vulnerableImages)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_runtime_alerts WHERE tenant_id=$1 AND status='open'`, tid).Scan(&runtimeAlerts)
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgRisk)
+		tx.QueryRow(`SELECT COALESCE(AVG(compliance_score),75) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgCompliance)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND is_privileged=true`, tid).Scan(&privilegedPods)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND has_resource_limits=false`, tid).Scan(&noLimits)
+		return nil
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"clusters":             clusters,
 		"nodes":                nodes,
@@ -135,15 +139,6 @@ func GetContainerDashboard(c *gin.Context) {
 func GetK8sClusters(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`
-		SELECT id, name, provider, k8s_version, node_count, status, region,
-			risk_score, compliance_score, last_scan, created_at
-		FROM k8s_clusters WHERE tenant_id=$1 ORDER BY risk_score DESC`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Cluster struct {
 		ID              int    `json:"id"`
 		Name            string `json:"name"`
@@ -158,13 +153,28 @@ func GetK8sClusters(c *gin.Context) {
 		CreatedAt       string `json:"created_at"`
 	}
 	clusters := []Cluster{}
-	for rows.Next() {
-		var cl Cluster
-		if rows.Scan(&cl.ID, &cl.Name, &cl.Provider, &cl.K8sVersion, &cl.NodeCount,
-			&cl.Status, &cl.Region, &cl.RiskScore, &cl.ComplianceScore,
-			&cl.LastScan, &cl.CreatedAt) == nil {
-			clusters = append(clusters, cl)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, name, provider, k8s_version, node_count, status, region,
+				risk_score, compliance_score, last_scan, created_at
+			FROM k8s_clusters WHERE tenant_id=$1 ORDER BY risk_score DESC`, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var cl Cluster
+			if rows.Scan(&cl.ID, &cl.Name, &cl.Provider, &cl.K8sVersion, &cl.NodeCount,
+				&cl.Status, &cl.Region, &cl.RiskScore, &cl.ComplianceScore,
+				&cl.LastScan, &cl.CreatedAt) == nil {
+				clusters = append(clusters, cl)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if clusters == nil {
 		clusters = []Cluster{}
@@ -189,12 +199,6 @@ func GetK8sNodes(c *gin.Context) {
 		q += " ORDER BY risk_score DESC LIMIT $2"
 		args = append(args, limit)
 	}
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Node struct {
 		ID            int    `json:"id"`
 		ClusterID     int    `json:"cluster_id"`
@@ -212,13 +216,25 @@ func GetK8sNodes(c *gin.Context) {
 		CreatedAt     string `json:"created_at"`
 	}
 	nodes := []Node{}
-	for rows.Next() {
-		var n Node
-		if rows.Scan(&n.ID, &n.ClusterID, &n.Name, &n.OS, &n.Kernel, &n.CPUCores,
-			&n.MemoryGB, &n.PodCount, &n.Runtime, &n.RiskScore, &n.VulnCount,
-			&n.Status, &n.LastHeartbeat, &n.CreatedAt) == nil {
-			nodes = append(nodes, n)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var n Node
+			if rows.Scan(&n.ID, &n.ClusterID, &n.Name, &n.OS, &n.Kernel, &n.CPUCores,
+				&n.MemoryGB, &n.PodCount, &n.Runtime, &n.RiskScore, &n.VulnCount,
+				&n.Status, &n.LastHeartbeat, &n.CreatedAt) == nil {
+				nodes = append(nodes, n)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if nodes == nil {
 		nodes = []Node{}
@@ -252,12 +268,6 @@ func GetK8sPods(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY risk_score DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Pod struct {
 		ID                int    `json:"id"`
 		ClusterID         int    `json:"cluster_id"`
@@ -278,14 +288,26 @@ func GetK8sPods(c *gin.Context) {
 		CreatedAt         string `json:"created_at"`
 	}
 	pods := []Pod{}
-	for rows.Next() {
-		var p Pod
-		if rows.Scan(&p.ID, &p.ClusterID, &p.Namespace, &p.Name, &p.Image, &p.Status,
-			&p.IsPrivileged, &p.HostNetwork, &p.HostPID, &p.HostIPC, &p.RunAsRoot,
-			&p.ReadOnlyFS, &p.HasResourceLimits, &p.Capabilities, &p.Volumes,
-			&p.RiskScore, &p.CreatedAt) == nil {
-			pods = append(pods, p)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var p Pod
+			if rows.Scan(&p.ID, &p.ClusterID, &p.Namespace, &p.Name, &p.Image, &p.Status,
+				&p.IsPrivileged, &p.HostNetwork, &p.HostPID, &p.HostIPC, &p.RunAsRoot,
+				&p.ReadOnlyFS, &p.HasResourceLimits, &p.Capabilities, &p.Volumes,
+				&p.RiskScore, &p.CreatedAt) == nil {
+				pods = append(pods, p)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if pods == nil {
 		pods = []Pod{}
@@ -303,24 +325,30 @@ func GetK8sNamespaces(c *gin.Context) {
 		Privileged int     `json:"privileged_pods"`
 		RiskScore  float64 `json:"risk_score"`
 	}
-	rows, err := database.DB.Query(`
-		SELECT namespace,
-			COUNT(*) as pod_count,
-			SUM(CASE WHEN is_privileged THEN 1 ELSE 0 END) as privileged,
-			COALESCE(AVG(risk_score),0) as avg_risk
-		FROM k8s_pods WHERE tenant_id=$1 GROUP BY namespace ORDER BY avg_risk DESC
-	`, tid)
+	ns := []NSRow{}
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT namespace,
+				COUNT(*) as pod_count,
+				SUM(CASE WHEN is_privileged THEN 1 ELSE 0 END) as privileged,
+				COALESCE(AVG(risk_score),0) as avg_risk
+			FROM k8s_pods WHERE tenant_id=$1 GROUP BY namespace ORDER BY avg_risk DESC
+		`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r NSRow
+			if rows.Scan(&r.Namespace, &r.PodCount, &r.Privileged, &r.RiskScore) == nil {
+				ns = append(ns, r)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
-	}
-	defer rows.Close()
-	ns := []NSRow{}
-	for rows.Next() {
-		var r NSRow
-		if rows.Scan(&r.Namespace, &r.PodCount, &r.Privileged, &r.RiskScore) == nil {
-			ns = append(ns, r)
-		}
 	}
 	if ns == nil {
 		ns = []NSRow{}
@@ -346,12 +374,6 @@ func GetK8sImages(c *gin.Context) {
 		q += " ORDER BY risk_score DESC LIMIT $2"
 		args = append(args, limit)
 	}
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Img struct {
 		ID             int    `json:"id"`
 		Image          string `json:"image"`
@@ -374,14 +396,26 @@ func GetK8sImages(c *gin.Context) {
 		CreatedAt      string `json:"created_at"`
 	}
 	imgs := []Img{}
-	for rows.Next() {
-		var im Img
-		if rows.Scan(&im.ID, &im.Image, &im.Registry, &im.Tag, &im.BaseImage, &im.OS,
-			&im.SizeMB, &im.CVECritical, &im.CVEHigh, &im.CVEMedium, &im.CVELow,
-			&im.HasSecrets, &im.MalwareFound, &im.SignatureValid, &im.SBOMAvailable,
-			&im.AgeDays, &im.RiskScore, &im.LastScanned, &im.CreatedAt) == nil {
-			imgs = append(imgs, im)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var im Img
+			if rows.Scan(&im.ID, &im.Image, &im.Registry, &im.Tag, &im.BaseImage, &im.OS,
+				&im.SizeMB, &im.CVECritical, &im.CVEHigh, &im.CVEMedium, &im.CVELow,
+				&im.HasSecrets, &im.MalwareFound, &im.SignatureValid, &im.SBOMAvailable,
+				&im.AgeDays, &im.RiskScore, &im.LastScanned, &im.CreatedAt) == nil {
+				imgs = append(imgs, im)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if imgs == nil {
 		imgs = []Img{}
@@ -394,28 +428,31 @@ func GetSupplyChain(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
 	var total, signed, sbom, oldBase int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1 AND signature_valid=true`, tid).Scan(&signed)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1 AND sbom_available=true`, tid).Scan(&sbom)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1 AND age_days>180`, tid).Scan(&oldBase)
+	registries := []map[string]interface{}{}
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1 AND signature_valid=true`, tid).Scan(&signed)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1 AND sbom_available=true`, tid).Scan(&sbom)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1 AND age_days>180`, tid).Scan(&oldBase)
+
+		registryRows, err := tx.Query(`SELECT registry, COUNT(*) FROM k8s_images WHERE tenant_id=$1 GROUP BY registry ORDER BY COUNT(*) DESC`, tid)
+		if err == nil {
+			defer registryRows.Close()
+			for registryRows.Next() {
+				var reg string
+				var cnt int
+				if registryRows.Scan(&reg, &cnt) == nil {
+					registries = append(registries, map[string]interface{}{
+						"registry": reg, "trusted": trustedRegistries[reg], "images": cnt,
+					})
+				}
+			}
+		}
+		return nil
+	})
 	realTotal := total
 	if total == 0 {
 		total = 1
-	}
-
-	registryRows, err := database.DB.Query(`SELECT registry, COUNT(*) FROM k8s_images WHERE tenant_id=$1 GROUP BY registry ORDER BY COUNT(*) DESC`, tid)
-	registries := []map[string]interface{}{}
-	if err == nil {
-		defer registryRows.Close()
-		for registryRows.Next() {
-			var reg string
-			var cnt int
-			if registryRows.Scan(&reg, &cnt) == nil {
-				registries = append(registries, map[string]interface{}{
-					"registry": reg, "trusted": trustedRegistries[reg], "images": cnt,
-				})
-			}
-		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -457,12 +494,6 @@ func GetRuntimeAlerts(c *gin.Context) {
 	}
 	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", i)
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Alert struct {
 		ID             int    `json:"id"`
 		ClusterID      int    `json:"cluster_id"`
@@ -480,13 +511,25 @@ func GetRuntimeAlerts(c *gin.Context) {
 		CreatedAt      string `json:"created_at"`
 	}
 	alerts := []Alert{}
-	for rows.Next() {
-		var a Alert
-		if rows.Scan(&a.ID, &a.ClusterID, &a.Namespace, &a.PodName, &a.ContainerName,
-			&a.AlertType, &a.Severity, &a.Description, &a.Process, &a.Command,
-			&a.SourceIP, &a.MITRETechnique, &a.Status, &a.CreatedAt) == nil {
-			alerts = append(alerts, a)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var a Alert
+			if rows.Scan(&a.ID, &a.ClusterID, &a.Namespace, &a.PodName, &a.ContainerName,
+				&a.AlertType, &a.Severity, &a.Description, &a.Process, &a.Command,
+				&a.SourceIP, &a.MITRETechnique, &a.Status, &a.CreatedAt) == nil {
+				alerts = append(alerts, a)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if alerts == nil {
 		alerts = []Alert{}
@@ -498,16 +541,6 @@ func GetRuntimeAlerts(c *gin.Context) {
 func GetK8sRBAC(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`
-		SELECT id, cluster_id, kind, name, namespace, subject, permissions,
-			finding_type, severity, description, created_at
-		FROM k8s_rbac_findings WHERE tenant_id=$1 ORDER BY severity DESC, created_at DESC LIMIT 50
-	`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type RBAC struct {
 		ID          int    `json:"id"`
 		ClusterID   int    `json:"cluster_id"`
@@ -522,22 +555,38 @@ func GetK8sRBAC(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	findings := []RBAC{}
-	for rows.Next() {
-		var r RBAC
-		if rows.Scan(&r.ID, &r.ClusterID, &r.Kind, &r.Name, &r.Namespace, &r.Subject,
-			&r.Permissions, &r.FindingType, &r.Severity, &r.Description, &r.CreatedAt) == nil {
-			findings = append(findings, r)
+	var total, clusterRoles, bindings, excessive, wildcard int
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, cluster_id, kind, name, namespace, subject, permissions,
+				finding_type, severity, description, created_at
+			FROM k8s_rbac_findings WHERE tenant_id=$1 ORDER BY severity DESC, created_at DESC LIMIT 50
+		`, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var r RBAC
+			if rows.Scan(&r.ID, &r.ClusterID, &r.Kind, &r.Name, &r.Namespace, &r.Subject,
+				&r.Permissions, &r.FindingType, &r.Severity, &r.Description, &r.CreatedAt) == nil {
+				findings = append(findings, r)
+			}
+		}
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_rbac_findings WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_rbac_findings WHERE tenant_id=$1 AND kind='ClusterRole'`, tid).Scan(&clusterRoles)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_rbac_findings WHERE tenant_id=$1 AND kind='ClusterRoleBinding'`, tid).Scan(&bindings)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_rbac_findings WHERE tenant_id=$1 AND finding_type='excessive_permissions'`, tid).Scan(&excessive)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_rbac_findings WHERE tenant_id=$1 AND finding_type='wildcard_permissions'`, tid).Scan(&wildcard)
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if findings == nil {
 		findings = []RBAC{}
 	}
-	var total, clusterRoles, bindings, excessive, wildcard int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_rbac_findings WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_rbac_findings WHERE tenant_id=$1 AND kind='ClusterRole'`, tid).Scan(&clusterRoles)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_rbac_findings WHERE tenant_id=$1 AND kind='ClusterRoleBinding'`, tid).Scan(&bindings)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_rbac_findings WHERE tenant_id=$1 AND finding_type='excessive_permissions'`, tid).Scan(&excessive)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_rbac_findings WHERE tenant_id=$1 AND finding_type='wildcard_permissions'`, tid).Scan(&wildcard)
 	c.JSON(http.StatusOK, gin.H{
 		"findings":      findings,
 		"total":         total,
@@ -553,7 +602,9 @@ func GetK8sSecrets(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
 	var totalSecrets int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND volumes LIKE '%secret%'`, tid).Scan(&totalSecrets)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND volumes LIKE '%secret%'`, tid).Scan(&totalSecrets)
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"total_secrets": totalSecrets,
 		"providers": []map[string]interface{}{
@@ -570,16 +621,6 @@ func GetK8sSecrets(c *gin.Context) {
 func GetNetworkPolicies(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`
-		SELECT id, cluster_id, namespace, name, policy_type, direction,
-			status, pod_selector, peer, port, created_at
-		FROM k8s_network_policies WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50
-	`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type NP struct {
 		ID          int    `json:"id"`
 		ClusterID   int    `json:"cluster_id"`
@@ -594,12 +635,28 @@ func GetNetworkPolicies(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	policies := []NP{}
-	for rows.Next() {
-		var p NP
-		if rows.Scan(&p.ID, &p.ClusterID, &p.Namespace, &p.Name, &p.PolicyType,
-			&p.Direction, &p.Status, &p.PodSelector, &p.Peer, &p.Port, &p.CreatedAt) == nil {
-			policies = append(policies, p)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, cluster_id, namespace, name, policy_type, direction,
+				status, pod_selector, peer, port, created_at
+			FROM k8s_network_policies WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50
+		`, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var p NP
+			if rows.Scan(&p.ID, &p.ClusterID, &p.Namespace, &p.Name, &p.PolicyType,
+				&p.Direction, &p.Status, &p.PodSelector, &p.Peer, &p.Port, &p.CreatedAt) == nil {
+				policies = append(policies, p)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if policies == nil {
 		policies = []NP{}
@@ -611,16 +668,6 @@ func GetNetworkPolicies(c *gin.Context) {
 func GetAdmissionControl(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(`
-		SELECT id, cluster_id, namespace, workload, kind, violation_type,
-			severity, description, action, created_at
-		FROM k8s_admission_violations WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50
-	`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type AV struct {
 		ID            int    `json:"id"`
 		ClusterID     int    `json:"cluster_id"`
@@ -634,12 +681,28 @@ func GetAdmissionControl(c *gin.Context) {
 		CreatedAt     string `json:"created_at"`
 	}
 	violations := []AV{}
-	for rows.Next() {
-		var v AV
-		if rows.Scan(&v.ID, &v.ClusterID, &v.Namespace, &v.Workload, &v.Kind,
-			&v.ViolationType, &v.Severity, &v.Description, &v.Action, &v.CreatedAt) == nil {
-			violations = append(violations, v)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, cluster_id, namespace, workload, kind, violation_type,
+				severity, description, action, created_at
+			FROM k8s_admission_violations WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50
+		`, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var v AV
+			if rows.Scan(&v.ID, &v.ClusterID, &v.Namespace, &v.Workload, &v.Kind,
+				&v.ViolationType, &v.Severity, &v.Description, &v.Action, &v.CreatedAt) == nil {
+				violations = append(violations, v)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if violations == nil {
 		violations = []AV{}
@@ -652,32 +715,35 @@ func GetContainerCompliance(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
 	var avgCompliance float64
-	database.DB.QueryRow(`SELECT COALESCE(AVG(compliance_score),75) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgCompliance)
-
 	var total, denied, allowed int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_admission_violations WHERE tenant_id=$1`, tid).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_admission_violations WHERE tenant_id=$1 AND action='denied'`, tid).Scan(&denied)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_admission_violations WHERE tenant_id=$1 AND action='allowed'`, tid).Scan(&allowed)
-
 	var critical, high, medium, low int
-	database.DB.QueryRow(`SELECT COUNT(*) FILTER (WHERE severity='critical'), COUNT(*) FILTER (WHERE severity='high'), COUNT(*) FILTER (WHERE severity='medium'), COUNT(*) FILTER (WHERE severity='low') FROM k8s_admission_violations WHERE tenant_id=$1`, tid).Scan(&critical, &high, &medium, &low)
-
-	rows, err := database.DB.Query(`
-		SELECT workload, kind, violation_type, severity, description, action, created_at
-		FROM k8s_admission_violations WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 20`, tid)
 	violations := []map[string]interface{}{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var workload, kind, vtype, severity, desc, action, createdAt string
-			if rows.Scan(&workload, &kind, &vtype, &severity, &desc, &action, &createdAt) == nil {
-				violations = append(violations, map[string]interface{}{
-					"workload": workload, "kind": kind, "violation_type": vtype,
-					"severity": severity, "description": desc, "action": action, "created_at": createdAt,
-				})
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COALESCE(AVG(compliance_score),75) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgCompliance)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_admission_violations WHERE tenant_id=$1`, tid).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_admission_violations WHERE tenant_id=$1 AND action='denied'`, tid).Scan(&denied)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_admission_violations WHERE tenant_id=$1 AND action='allowed'`, tid).Scan(&allowed)
+
+		tx.QueryRow(`SELECT COUNT(*) FILTER (WHERE severity='critical'), COUNT(*) FILTER (WHERE severity='high'), COUNT(*) FILTER (WHERE severity='medium'), COUNT(*) FILTER (WHERE severity='low') FROM k8s_admission_violations WHERE tenant_id=$1`, tid).Scan(&critical, &high, &medium, &low)
+
+		rows, err := tx.Query(`
+			SELECT workload, kind, violation_type, severity, description, action, created_at
+			FROM k8s_admission_violations WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 20`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var workload, kind, vtype, severity, desc, action, createdAt string
+				if rows.Scan(&workload, &kind, &vtype, &severity, &desc, &action, &createdAt) == nil {
+					violations = append(violations, map[string]interface{}{
+						"workload": workload, "kind": kind, "violation_type": vtype,
+						"severity": severity, "description": desc, "action": action, "created_at": createdAt,
+					})
+				}
 			}
 		}
-	}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"overall_score":    int(avgCompliance),
@@ -697,33 +763,36 @@ func GetContainerThreatIntel(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	maliciousImages := []map[string]interface{}{}
-	miRows, err := database.DB.Query(`SELECT image, tag, registry FROM k8s_images WHERE tenant_id=$1 AND malware_found=true LIMIT 10`, tid)
-	if err == nil {
-		defer miRows.Close()
-		for miRows.Next() {
-			var image, tag, registry string
-			if miRows.Scan(&image, &tag, &registry) == nil {
-				maliciousImages = append(maliciousImages, map[string]interface{}{
-					"image": image, "tag": tag, "registry": registry,
-				})
-			}
-		}
-	}
-
 	iocMatches := []map[string]interface{}{}
-	iocRows, err := database.DB.Query(`SELECT indicator, type, hit_count FROM iocs WHERE tenant_id=$1 AND type='image' AND enabled=true ORDER BY hit_count DESC LIMIT 10`, tid)
-	if err == nil {
-		defer iocRows.Close()
-		for iocRows.Next() {
-			var indicator, itype string
-			var hits int
-			if iocRows.Scan(&indicator, &itype, &hits) == nil {
-				iocMatches = append(iocMatches, map[string]interface{}{
-					"type": itype, "value": indicator, "hits": hits,
-				})
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		miRows, err := tx.Query(`SELECT image, tag, registry FROM k8s_images WHERE tenant_id=$1 AND malware_found=true LIMIT 10`, tid)
+		if err == nil {
+			defer miRows.Close()
+			for miRows.Next() {
+				var image, tag, registry string
+				if miRows.Scan(&image, &tag, &registry) == nil {
+					maliciousImages = append(maliciousImages, map[string]interface{}{
+						"image": image, "tag": tag, "registry": registry,
+					})
+				}
 			}
 		}
-	}
+
+		iocRows, err := tx.Query(`SELECT indicator, type, hit_count FROM iocs WHERE tenant_id=$1 AND type='image' AND enabled=true ORDER BY hit_count DESC LIMIT 10`, tid)
+		if err == nil {
+			defer iocRows.Close()
+			for iocRows.Next() {
+				var indicator, itype string
+				var hits int
+				if iocRows.Scan(&indicator, &itype, &hits) == nil {
+					iocMatches = append(iocMatches, map[string]interface{}{
+						"type": itype, "value": indicator, "hits": hits,
+					})
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"malicious_images": maliciousImages,
@@ -743,16 +812,6 @@ func GetContainerTimeline(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	rows, err := database.DB.Query(`
-		SELECT id, namespace, pod_name, alert_type, severity, description, created_at
-		FROM k8s_runtime_alerts WHERE tenant_id=$1
-		ORDER BY created_at DESC LIMIT $2
-	`, tid, limit)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type Event struct {
 		ID          int    `json:"id"`
 		Namespace   string `json:"namespace"`
@@ -763,11 +822,27 @@ func GetContainerTimeline(c *gin.Context) {
 		CreatedAt   string `json:"created_at"`
 	}
 	events := []Event{}
-	for rows.Next() {
-		var e Event
-		if rows.Scan(&e.ID, &e.Namespace, &e.PodName, &e.EventType, &e.Severity, &e.Description, &e.CreatedAt) == nil {
-			events = append(events, e)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, namespace, pod_name, alert_type, severity, description, created_at
+			FROM k8s_runtime_alerts WHERE tenant_id=$1
+			ORDER BY created_at DESC LIMIT $2
+		`, tid, limit)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var e Event
+			if rows.Scan(&e.ID, &e.Namespace, &e.PodName, &e.EventType, &e.Severity, &e.Description, &e.CreatedAt) == nil {
+				events = append(events, e)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if events == nil {
 		events = []Event{}
@@ -787,12 +862,6 @@ func GetContainerVulns(c *gin.Context) {
 	_ = severity
 	q += " ORDER BY cve_critical DESC, cve_high DESC LIMIT $2"
 	args = append(args, limit)
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 	type VulnImage struct {
 		ID          int    `json:"id"`
 		Image       string `json:"image"`
@@ -804,11 +873,23 @@ func GetContainerVulns(c *gin.Context) {
 		LastScanned string `json:"last_scanned"`
 	}
 	vulns := []VulnImage{}
-	for rows.Next() {
-		var v VulnImage
-		if rows.Scan(&v.ID, &v.Image, &v.CVECritical, &v.CVEHigh, &v.CVEMedium, &v.CVELow, &v.RiskScore, &v.LastScanned) == nil {
-			vulns = append(vulns, v)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(q, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var v VulnImage
+			if rows.Scan(&v.ID, &v.Image, &v.CVECritical, &v.CVEHigh, &v.CVEMedium, &v.CVELow, &v.RiskScore, &v.LastScanned) == nil {
+				vulns = append(vulns, v)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if vulns == nil {
 		vulns = []VulnImage{}
@@ -822,43 +903,46 @@ func GetContainerAttackPaths(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	riskPods := []map[string]interface{}{}
-	podRows, err := database.DB.Query(`
-		SELECT name, namespace, image, is_privileged, run_as_root, host_network, risk_score
-		FROM k8s_pods WHERE tenant_id=$1 AND (is_privileged=true OR run_as_root=true OR host_network=true)
-		ORDER BY risk_score DESC LIMIT 5`, tid)
-	if err == nil {
-		defer podRows.Close()
-		for podRows.Next() {
-			var name, namespace, image string
-			var privileged, root, hostNet bool
-			var risk int
-			if podRows.Scan(&name, &namespace, &image, &privileged, &root, &hostNet, &risk) == nil {
-				riskPods = append(riskPods, map[string]interface{}{
-					"name": name, "namespace": namespace, "image": image,
-					"is_privileged": privileged, "run_as_root": root, "host_network": hostNet,
-					"risk_score": risk,
-				})
-			}
-		}
-	}
-
 	riskRBAC := []map[string]interface{}{}
-	rbacRows, err := database.DB.Query(`
-		SELECT kind, name, subject, finding_type, severity, description
-		FROM k8s_rbac_findings WHERE tenant_id=$1 AND finding_type IN ('excessive_permissions','wildcard_permissions')
-		ORDER BY severity DESC LIMIT 5`, tid)
-	if err == nil {
-		defer rbacRows.Close()
-		for rbacRows.Next() {
-			var kind, name, subject, findingType, severity, desc string
-			if rbacRows.Scan(&kind, &name, &subject, &findingType, &severity, &desc) == nil {
-				riskRBAC = append(riskRBAC, map[string]interface{}{
-					"kind": kind, "name": name, "subject": subject,
-					"finding_type": findingType, "severity": severity, "description": desc,
-				})
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		podRows, err := tx.Query(`
+			SELECT name, namespace, image, is_privileged, run_as_root, host_network, risk_score
+			FROM k8s_pods WHERE tenant_id=$1 AND (is_privileged=true OR run_as_root=true OR host_network=true)
+			ORDER BY risk_score DESC LIMIT 5`, tid)
+		if err == nil {
+			defer podRows.Close()
+			for podRows.Next() {
+				var name, namespace, image string
+				var privileged, root, hostNet bool
+				var risk int
+				if podRows.Scan(&name, &namespace, &image, &privileged, &root, &hostNet, &risk) == nil {
+					riskPods = append(riskPods, map[string]interface{}{
+						"name": name, "namespace": namespace, "image": image,
+						"is_privileged": privileged, "run_as_root": root, "host_network": hostNet,
+						"risk_score": risk,
+					})
+				}
 			}
 		}
-	}
+
+		rbacRows, err := tx.Query(`
+			SELECT kind, name, subject, finding_type, severity, description
+			FROM k8s_rbac_findings WHERE tenant_id=$1 AND finding_type IN ('excessive_permissions','wildcard_permissions')
+			ORDER BY severity DESC LIMIT 5`, tid)
+		if err == nil {
+			defer rbacRows.Close()
+			for rbacRows.Next() {
+				var kind, name, subject, findingType, severity, desc string
+				if rbacRows.Scan(&kind, &name, &subject, &findingType, &severity, &desc) == nil {
+					riskRBAC = append(riskRBAC, map[string]interface{}{
+						"kind": kind, "name": name, "subject": subject,
+						"finding_type": findingType, "severity": severity, "description": desc,
+					})
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"risk_pods": riskPods,
@@ -871,68 +955,71 @@ func GetContainerAnalytics(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
 	var totalPods, privilegedPods int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1`, tid).Scan(&totalPods)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND is_privileged=true`, tid).Scan(&privilegedPods)
 	type TrendPoint struct {
 		Date  string `json:"date"`
 		Count int    `json:"count"`
 	}
 	trend := []TrendPoint{}
-	for i := 13; i >= 0; i-- {
-		d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
-		var cnt int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_runtime_alerts WHERE tenant_id=$1 AND DATE(created_at)=$2`, tid, d).Scan(&cnt)
-		trend = append(trend, TrendPoint{Date: d, Count: cnt})
-	}
 	topImages := []map[string]interface{}{}
-	imgRows, err := database.DB.Query(`
-		SELECT image, cve_critical, cve_high, risk_score FROM k8s_images
-		WHERE tenant_id=$1 ORDER BY cve_critical DESC, cve_high DESC LIMIT 5`, tid)
-	if err == nil {
-		defer imgRows.Close()
-		for imgRows.Next() {
-			var image string
-			var cveCritical, cveHigh, risk int
-			if imgRows.Scan(&image, &cveCritical, &cveHigh, &risk) == nil {
-				topImages = append(topImages, map[string]interface{}{
-					"image": image, "cve_critical": cveCritical, "cve_high": cveHigh, "risk": risk,
-				})
-			}
-		}
-	}
-
 	alertByType := []map[string]interface{}{}
-	atRows, err := database.DB.Query(`
-		SELECT alert_type, COUNT(*) FROM k8s_runtime_alerts
-		WHERE tenant_id=$1 GROUP BY alert_type ORDER BY COUNT(*) DESC`, tid)
-	if err == nil {
-		defer atRows.Close()
-		for atRows.Next() {
-			var atype string
-			var cnt int
-			if atRows.Scan(&atype, &cnt) == nil {
-				alertByType = append(alertByType, map[string]interface{}{"type": atype, "count": cnt})
-			}
-		}
-	}
-
 	nsRisk := []map[string]interface{}{}
-	nsRows, err := database.DB.Query(`
-		SELECT namespace, COUNT(*), COALESCE(AVG(risk_score),0)
-		FROM k8s_pods WHERE tenant_id=$1 GROUP BY namespace ORDER BY AVG(risk_score) DESC`, tid)
-	if err == nil {
-		defer nsRows.Close()
-		for nsRows.Next() {
-			var namespace string
-			var pods int
-			var risk float64
-			if nsRows.Scan(&namespace, &pods, &risk) == nil {
-				nsRisk = append(nsRisk, map[string]interface{}{
-					"namespace": namespace, "risk": int(risk), "pods": pods,
-				})
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1`, tid).Scan(&totalPods)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND is_privileged=true`, tid).Scan(&privilegedPods)
+		for i := 13; i >= 0; i-- {
+			d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
+			var cnt int
+			tx.QueryRow(`SELECT COUNT(*) FROM k8s_runtime_alerts WHERE tenant_id=$1 AND DATE(created_at)=$2`, tid, d).Scan(&cnt)
+			trend = append(trend, TrendPoint{Date: d, Count: cnt})
+		}
+		imgRows, err := tx.Query(`
+			SELECT image, cve_critical, cve_high, risk_score FROM k8s_images
+			WHERE tenant_id=$1 ORDER BY cve_critical DESC, cve_high DESC LIMIT 5`, tid)
+		if err == nil {
+			defer imgRows.Close()
+			for imgRows.Next() {
+				var image string
+				var cveCritical, cveHigh, risk int
+				if imgRows.Scan(&image, &cveCritical, &cveHigh, &risk) == nil {
+					topImages = append(topImages, map[string]interface{}{
+						"image": image, "cve_critical": cveCritical, "cve_high": cveHigh, "risk": risk,
+					})
+				}
 			}
 		}
-	}
+
+		atRows, err := tx.Query(`
+			SELECT alert_type, COUNT(*) FROM k8s_runtime_alerts
+			WHERE tenant_id=$1 GROUP BY alert_type ORDER BY COUNT(*) DESC`, tid)
+		if err == nil {
+			defer atRows.Close()
+			for atRows.Next() {
+				var atype string
+				var cnt int
+				if atRows.Scan(&atype, &cnt) == nil {
+					alertByType = append(alertByType, map[string]interface{}{"type": atype, "count": cnt})
+				}
+			}
+		}
+
+		nsRows, err := tx.Query(`
+			SELECT namespace, COUNT(*), COALESCE(AVG(risk_score),0)
+			FROM k8s_pods WHERE tenant_id=$1 GROUP BY namespace ORDER BY AVG(risk_score) DESC`, tid)
+		if err == nil {
+			defer nsRows.Close()
+			for nsRows.Next() {
+				var namespace string
+				var pods int
+				var risk float64
+				if nsRows.Scan(&namespace, &pods, &risk) == nil {
+					nsRisk = append(nsRisk, map[string]interface{}{
+						"namespace": namespace, "risk": int(risk), "pods": pods,
+					})
+				}
+			}
+		}
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"total_pods":            totalPods,
@@ -968,8 +1055,16 @@ func PostContainerResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "namespace and pod_name required"})
 			return
 		}
-		res, _ := database.DB.Exec(`UPDATE k8s_pods SET status='terminated' WHERE tenant_id=$1 AND namespace=$2 AND name=$3`, tid, body.Namespace, body.PodName)
-		if n, _ := res.RowsAffected(); n == 0 {
+		var affected int64
+		database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE k8s_pods SET status='terminated' WHERE tenant_id=$1 AND namespace=$2 AND name=$3`, tid, body.Namespace, body.PodName)
+			if err != nil {
+				return err
+			}
+			affected, _ = res.RowsAffected()
+			return nil
+		})
+		if affected == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no matching pod found"})
 			return
 		}
@@ -979,8 +1074,16 @@ func PostContainerResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "namespace and pod_name required"})
 			return
 		}
-		res, _ := database.DB.Exec(`DELETE FROM k8s_pods WHERE tenant_id=$1 AND namespace=$2 AND name=$3`, tid, body.Namespace, body.PodName)
-		if n, _ := res.RowsAffected(); n == 0 {
+		var affected int64
+		database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`DELETE FROM k8s_pods WHERE tenant_id=$1 AND namespace=$2 AND name=$3`, tid, body.Namespace, body.PodName)
+			if err != nil {
+				return err
+			}
+			affected, _ = res.RowsAffected()
+			return nil
+		})
+		if affected == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no matching pod found"})
 			return
 		}
@@ -990,8 +1093,16 @@ func PostContainerResponse(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "node_name required"})
 			return
 		}
-		res, _ := database.DB.Exec(`UPDATE k8s_nodes SET status='cordoned' WHERE tenant_id=$1 AND name=$2`, tid, body.NodeName)
-		if n, _ := res.RowsAffected(); n == 0 {
+		var affected int64
+		database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE k8s_nodes SET status='cordoned' WHERE tenant_id=$1 AND name=$2`, tid, body.NodeName)
+			if err != nil {
+				return err
+			}
+			affected, _ = res.RowsAffected()
+			return nil
+		})
+		if affected == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no matching node found"})
 			return
 		}
@@ -1066,11 +1177,14 @@ func PostContainerReport(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&body)
 	var clusters, nodes, pods, vulnImages, runtimeAlerts int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&clusters)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_nodes WHERE tenant_id=$1`, tid).Scan(&nodes)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1`, tid).Scan(&pods)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1 AND cve_critical>0`, tid).Scan(&vulnImages)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM k8s_runtime_alerts WHERE tenant_id=$1 AND status='open'`, tid).Scan(&runtimeAlerts)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&clusters)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_nodes WHERE tenant_id=$1`, tid).Scan(&nodes)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1`, tid).Scan(&pods)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1 AND cve_critical>0`, tid).Scan(&vulnImages)
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_runtime_alerts WHERE tenant_id=$1 AND status='open'`, tid).Scan(&runtimeAlerts)
+		return nil
+	})
 	prompt := fmt.Sprintf(`Generate an executive Kubernetes/container security report.
 Stats: %d clusters, %d nodes, %d pods, %d images with critical CVEs, %d open runtime alerts.
 Report type: %s

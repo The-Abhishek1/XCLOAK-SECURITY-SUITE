@@ -71,6 +71,8 @@ package services
 // Runs every 5 minutes. Alert dedup TTL: 30 minutes per (provider, event, user).
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -188,22 +190,19 @@ func StartCloudSecurityScheduler() {
 }
 
 func runCloudSecurityDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectCloudEvents(tid)
-			detectCloudReconnaissance(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectCloudEvents(tid)
+		detectCloudReconnaissance(tid)
 	}
 }
 
 func detectCloudEvents(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'cloud_provider'        AS provider,
 		       lower(el.parsed_fields->>'cloud_event_name') AS event_name,
@@ -219,7 +218,7 @@ func detectCloudEvents(tenantID int) {
 		LIMIT 2000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -262,6 +261,8 @@ func detectCloudEvents(tenantID int) {
 			break
 		}
 	}
+	return nil
+	})
 }
 
 // detectCloudReconnaissance fires a compound alert when the same cloud user
@@ -269,7 +270,8 @@ func detectCloudEvents(tenantID int) {
 // of post-compromise enumeration regardless of whether any individual call
 // matches a specific signature.
 func detectCloudReconnaissance(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT
 			el.agent_id,
 			el.parsed_fields->>'cloud_provider' AS provider,
@@ -284,7 +286,7 @@ func detectCloudReconnaissance(tenantID int) {
 		HAVING COUNT(DISTINCT lower(el.parsed_fields->>'cloud_event_name')) >= 3
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -323,6 +325,8 @@ func detectCloudReconnaissance(tenantID int) {
 			Fingerprint:    fmt.Sprintf("cloudrecon-%s-%s", provider, cloudUser),
 		})
 	}
+	return nil
+	})
 }
 
 func cloudTactic(mitre string) string {

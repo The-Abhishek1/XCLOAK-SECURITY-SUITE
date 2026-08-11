@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -103,41 +105,47 @@ func createSRTables() {
 }
 
 func srAudit(tid int, scriptID, scriptName, action, actor, details string) {
-	database.DB.Exec(
-		`INSERT INTO sr_audit (tenant_id,action,script_id,script_name,actor,details) VALUES ($1,$2,$3,$4,$5,$6)`,
-		tid, action, scriptID, scriptName, actor, details,
-	)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(
+			`INSERT INTO sr_audit (tenant_id,action,script_id,script_name,actor,details) VALUES ($1,$2,$3,$4,$5,$6)`,
+			tid, action, scriptID, scriptName, actor, details,
+		)
+		return nil
+	})
 }
 
 // ── Dashboard ──────────────────────────────────────────────────────────────
 
 func GetSRDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	row := func(q string) int {
-		var n int
-		database.DB.QueryRow(q, tid).Scan(&n)
-		return n
-	}
-	// Postgres AVG() over an integer column returns numeric, not integer —
-	// scanning that into a plain Go int fails and QueryRow's error return
-	// was discarded here, so avg_execution_time silently stayed 0 forever
-	// regardless of how much real execution_time data existed. float64 is
-	// the scannable type (matches the same AVG-into-float64 idiom already
-	// used elsewhere in this codebase, e.g. GetAIAssistant's avgLatency).
-	var avgTime float64
-	database.DB.QueryRow(`SELECT COALESCE(AVG(execution_time),0) FROM sr_executions WHERE tenant_id=$1 AND execution_time IS NOT NULL`, tid).Scan(&avgTime)
+	result := gin.H{}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		row := func(q string) int {
+			var n int
+			tx.QueryRow(q, tid).Scan(&n)
+			return n
+		}
+		// Postgres AVG() over an integer column returns numeric, not integer —
+		// scanning that into a plain Go int fails and QueryRow's error return
+		// was discarded here, so avg_execution_time silently stayed 0 forever
+		// regardless of how much real execution_time data existed. float64 is
+		// the scannable type (matches the same AVG-into-float64 idiom already
+		// used elsewhere in this codebase, e.g. GetAIAssistant's avgLatency).
+		var avgTime float64
+		tx.QueryRow(`SELECT COALESCE(AVG(execution_time),0) FROM sr_executions WHERE tenant_id=$1 AND execution_time IS NOT NULL`, tid).Scan(&avgTime)
 
-	c.JSON(http.StatusOK, gin.H{
-		"total_scripts":         row(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=$1`),
-		"active_scripts":        row(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=$1 AND status='active'`),
-		"running_jobs":          row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='running'`),
-		"scheduled_jobs":        row(`SELECT COUNT(*) FROM sr_schedules WHERE tenant_id=$1 AND enabled=1`),
-		"successful_executions": row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='success'`),
-		"failed_executions":     row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='failed'`),
-		"avg_execution_time":    avgTime,
-		"pending_approvals":     row(`SELECT COUNT(*) FROM sr_approvals WHERE tenant_id=$1 AND decision='pending'`),
-		"managed_endpoints":     row(`SELECT COUNT(DISTINCT target) FROM sr_executions WHERE tenant_id=$1`),
+		result["total_scripts"] = row(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=$1`)
+		result["active_scripts"] = row(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=$1 AND status='active'`)
+		result["running_jobs"] = row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='running'`)
+		result["scheduled_jobs"] = row(`SELECT COUNT(*) FROM sr_schedules WHERE tenant_id=$1 AND enabled=1`)
+		result["successful_executions"] = row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='success'`)
+		result["failed_executions"] = row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='failed'`)
+		result["avg_execution_time"] = avgTime
+		result["pending_approvals"] = row(`SELECT COUNT(*) FROM sr_approvals WHERE tenant_id=$1 AND decision='pending'`)
+		result["managed_endpoints"] = row(`SELECT COUNT(DISTINCT target) FROM sr_executions WHERE tenant_id=$1`)
+		return nil
 	})
+	c.JSON(http.StatusOK, result)
 }
 
 // ── Script Library ─────────────────────────────────────────────────────────
@@ -171,26 +179,28 @@ func GetSRScripts(c *gin.Context) {
 	query += fmt.Sprintf(" ORDER BY last_modified DESC LIMIT $%d", i)
 	args = append(args, limit)
 
-	rows, err := database.DB.Query(query, args...)
-	if err != nil {
-		c.JSON(http.StatusOK, []interface{}{})
-		return
-	}
-	defer rows.Close()
 	out := []map[string]interface{}{}
-	for rows.Next() {
-		var id int
-		var sid, name, desc, cat2, lang2, ver, author, st, tags string
-		var reqApproval int
-		var lastMod, createdAt time.Time
-		rows.Scan(&id, &sid, &name, &desc, &cat2, &lang2, &ver, &author, &st, &tags, &reqApproval, &lastMod, &createdAt)
-		out = append(out, map[string]interface{}{
-			"id": id, "script_id": sid, "name": name, "description": desc,
-			"category": cat2, "language": lang2, "version": ver, "author": author,
-			"status": st, "tags": tags, "requires_approval": reqApproval == 1,
-			"last_modified": lastMod, "created_at": createdAt,
-		})
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int
+			var sid, name, desc, cat2, lang2, ver, author, st, tags string
+			var reqApproval int
+			var lastMod, createdAt time.Time
+			rows.Scan(&id, &sid, &name, &desc, &cat2, &lang2, &ver, &author, &st, &tags, &reqApproval, &lastMod, &createdAt)
+			out = append(out, map[string]interface{}{
+				"id": id, "script_id": sid, "name": name, "description": desc,
+				"category": cat2, "language": lang2, "version": ver, "author": author,
+				"status": st, "tags": tags, "requires_approval": reqApproval == 1,
+				"last_modified": lastMod, "created_at": createdAt,
+			})
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -200,10 +210,12 @@ func GetSRScript(c *gin.Context) {
 	var sid, name, desc, cat, lang, ver, author, st, content, tags, params string
 	var reqApproval, isSigned int
 	var lastMod, createdAt time.Time
-	err := database.DB.QueryRow(
-		`SELECT script_id,name,description,category,language,version,author,status,content,tags,parameters,requires_approval,is_signed,last_modified,created_at FROM sr_scripts WHERE id=$1 AND tenant_id=$2`,
-		id, tid,
-	).Scan(&sid, &name, &desc, &cat, &lang, &ver, &author, &st, &content, &tags, &params, &reqApproval, &isSigned, &lastMod, &createdAt)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`SELECT script_id,name,description,category,language,version,author,status,content,tags,parameters,requires_approval,is_signed,last_modified,created_at FROM sr_scripts WHERE id=$1 AND tenant_id=$2`,
+			id, tid,
+		).Scan(&sid, &name, &desc, &cat, &lang, &ver, &author, &st, &content, &tags, &params, &reqApproval, &isSigned, &lastMod, &createdAt)
+	})
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
@@ -260,10 +272,12 @@ func PostSRScript(c *gin.Context) {
 		reqApproval = 1
 	}
 	var id int
-	database.DB.QueryRow(
-		`INSERT INTO sr_scripts (tenant_id,script_id,name,description,category,language,version,author,content,tags,parameters,requires_approval) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-		tid, scriptID, b.Name, b.Description, b.Category, b.Language, b.Version, b.Author, b.Content, b.Tags, b.Parameters, reqApproval,
-	).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`INSERT INTO sr_scripts (tenant_id,script_id,name,description,category,language,version,author,content,tags,parameters,requires_approval) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+			tid, scriptID, b.Name, b.Description, b.Category, b.Language, b.Version, b.Author, b.Content, b.Tags, b.Parameters, reqApproval,
+		).Scan(&id)
+	})
 	srAudit(tid, scriptID, b.Name, "created", actor, fmt.Sprintf("Language: %s, Category: %s", b.Language, b.Category))
 	c.JSON(http.StatusOK, gin.H{"id": id, "script_id": scriptID})
 }
@@ -278,48 +292,55 @@ func PatchSRScript(c *gin.Context) {
 		return
 	}
 	var sid, name string
-	database.DB.QueryRow(`SELECT script_id,name FROM sr_scripts WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&sid, &name)
-
-	// The Code Editor's Save button always sends the full script object
-	// (name/description/language/category/version/content/tags/
-	// requires_approval) whether creating or updating — this handler used
-	// to only persist content/status/version, so editing a script's name,
-	// description, language, category, tags, or requires_approval flag was
-	// silently discarded on every save of an existing script.
+	var statusChanged string
 	contentChanged := false
-	if content, ok := b["content"].(string); ok {
-		database.DB.Exec(`UPDATE sr_scripts SET content=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, content, id, tid)
-		contentChanged = true
-	}
-	if status, ok := b["status"].(string); ok {
-		database.DB.Exec(`UPDATE sr_scripts SET status=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, status, id, tid)
-		srAudit(tid, sid, name, "status_changed", actor, fmt.Sprintf("New status: %s", status))
-	}
-	if ver, ok := b["version"].(string); ok {
-		database.DB.Exec(`UPDATE sr_scripts SET version=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, ver, id, tid)
-	}
-	if newName, ok := b["name"].(string); ok && newName != "" {
-		database.DB.Exec(`UPDATE sr_scripts SET name=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, newName, id, tid)
-		name = newName
-	}
-	if desc, ok := b["description"].(string); ok {
-		database.DB.Exec(`UPDATE sr_scripts SET description=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, desc, id, tid)
-	}
-	if lang, ok := b["language"].(string); ok && lang != "" {
-		database.DB.Exec(`UPDATE sr_scripts SET language=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, lang, id, tid)
-	}
-	if cat, ok := b["category"].(string); ok && cat != "" {
-		database.DB.Exec(`UPDATE sr_scripts SET category=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, cat, id, tid)
-	}
-	if tags, ok := b["tags"].(string); ok {
-		database.DB.Exec(`UPDATE sr_scripts SET tags=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, tags, id, tid)
-	}
-	if reqApproval, ok := b["requires_approval"].(bool); ok {
-		v := 0
-		if reqApproval {
-			v = 1
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT script_id,name FROM sr_scripts WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&sid, &name)
+
+		// The Code Editor's Save button always sends the full script object
+		// (name/description/language/category/version/content/tags/
+		// requires_approval) whether creating or updating — this handler used
+		// to only persist content/status/version, so editing a script's name,
+		// description, language, category, tags, or requires_approval flag was
+		// silently discarded on every save of an existing script.
+		if content, ok := b["content"].(string); ok {
+			tx.Exec(`UPDATE sr_scripts SET content=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, content, id, tid)
+			contentChanged = true
 		}
-		database.DB.Exec(`UPDATE sr_scripts SET requires_approval=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, v, id, tid)
+		if status, ok := b["status"].(string); ok {
+			tx.Exec(`UPDATE sr_scripts SET status=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, status, id, tid)
+			statusChanged = status
+		}
+		if ver, ok := b["version"].(string); ok {
+			tx.Exec(`UPDATE sr_scripts SET version=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, ver, id, tid)
+		}
+		if newName, ok := b["name"].(string); ok && newName != "" {
+			tx.Exec(`UPDATE sr_scripts SET name=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, newName, id, tid)
+			name = newName
+		}
+		if desc, ok := b["description"].(string); ok {
+			tx.Exec(`UPDATE sr_scripts SET description=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, desc, id, tid)
+		}
+		if lang, ok := b["language"].(string); ok && lang != "" {
+			tx.Exec(`UPDATE sr_scripts SET language=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, lang, id, tid)
+		}
+		if cat, ok := b["category"].(string); ok && cat != "" {
+			tx.Exec(`UPDATE sr_scripts SET category=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, cat, id, tid)
+		}
+		if tags, ok := b["tags"].(string); ok {
+			tx.Exec(`UPDATE sr_scripts SET tags=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, tags, id, tid)
+		}
+		if reqApproval, ok := b["requires_approval"].(bool); ok {
+			v := 0
+			if reqApproval {
+				v = 1
+			}
+			tx.Exec(`UPDATE sr_scripts SET requires_approval=$1,last_modified=NOW() WHERE id=$2 AND tenant_id=$3`, v, id, tid)
+		}
+		return nil
+	})
+	if statusChanged != "" {
+		srAudit(tid, sid, name, "status_changed", actor, fmt.Sprintf("New status: %s", statusChanged))
 	}
 	if contentChanged {
 		srAudit(tid, sid, name, "modified", actor, "Script content updated")
@@ -332,8 +353,11 @@ func DeleteSRScript(c *gin.Context) {
 	actor := usernameFromContext(c)
 	id, _ := strconv.Atoi(c.Param("id"))
 	var sid, name string
-	database.DB.QueryRow(`SELECT script_id,name FROM sr_scripts WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&sid, &name)
-	database.DB.Exec(`DELETE FROM sr_scripts WHERE id=$1 AND tenant_id=$2`, id, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT script_id,name FROM sr_scripts WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&sid, &name)
+		tx.Exec(`DELETE FROM sr_scripts WHERE id=$1 AND tenant_id=$2`, id, tid)
+		return nil
+	})
 	srAudit(tid, sid, name, "deleted", actor, "Script deleted from library")
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -383,10 +407,12 @@ func PostSRExecute(c *gin.Context) {
 	needsApproval := b.RequireApproval || b.RunAs == "root" || b.RunAs == "administrator" || b.TargetCount > 10
 	if needsApproval {
 		var appID int
-		database.DB.QueryRow(
-			`INSERT INTO sr_approvals (tenant_id,execution_id,script_id,script_name,target,run_as,requested_by,reason) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-			tid, execID, b.ScriptID, b.ScriptName, b.Target, b.RunAs, actor, "Execution requires approval",
-		).Scan(&appID)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(
+				`INSERT INTO sr_approvals (tenant_id,execution_id,script_id,script_name,target,run_as,requested_by,reason) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+				tid, execID, b.ScriptID, b.ScriptName, b.Target, b.RunAs, actor, "Execution requires approval",
+			).Scan(&appID)
+		})
 		srAudit(tid, b.ScriptID, b.ScriptName, "approval_required", actor, fmt.Sprintf("Target: %s, RunAs: %s", b.Target, b.RunAs))
 		c.JSON(http.StatusOK, gin.H{"execution_id": execID, "approval_required": true, "approval_id": appID})
 		return
@@ -394,10 +420,13 @@ func PostSRExecute(c *gin.Context) {
 
 	status, agentTaskID, failReason := services.DispatchScriptExecution(tid, b.ScriptID, b.Target, b.RunAs, params)
 
-	database.DB.Exec(
-		`INSERT INTO sr_executions (tenant_id,execution_id,script_id,script_name,target,target_count,status,agent_task_id,stderr,trigger_source,run_as,parameters,executed_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-		tid, execID, b.ScriptID, b.ScriptName, b.Target, b.TargetCount, status, nullableInt(agentTaskID), failReason, b.TriggerSource, b.RunAs, params, actor,
-	)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			`INSERT INTO sr_executions (tenant_id,execution_id,script_id,script_name,target,target_count,status,agent_task_id,stderr,trigger_source,run_as,parameters,executed_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+			tid, execID, b.ScriptID, b.ScriptName, b.Target, b.TargetCount, status, nullableInt(agentTaskID), failReason, b.TriggerSource, b.RunAs, params, actor,
+		)
+		return err
+	})
 	srAudit(tid, b.ScriptID, b.ScriptName, "executed", actor, fmt.Sprintf("Target: %s, RunAs: %s", b.Target, b.RunAs))
 
 	c.JSON(http.StatusOK, gin.H{"execution_id": execID, "approval_required": false, "status": status})
@@ -422,7 +451,9 @@ func syncExecutionFromAgentTask(tid, execRowID, agentTaskID int) {
 	var taskStatus string
 	var result *string
 	var completedAt *time.Time
-	err := database.DB.QueryRow(`SELECT status, result, completed_at FROM agent_tasks WHERE id=$1`, agentTaskID).Scan(&taskStatus, &result, &completedAt)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT status, result, completed_at FROM agent_tasks WHERE id=$1`, agentTaskID).Scan(&taskStatus, &result, &completedAt)
+	})
 	if err != nil || taskStatus == "pending" || taskStatus == "running" {
 		return
 	}
@@ -444,12 +475,15 @@ func syncExecutionFromAgentTask(tid, execRowID, agentTaskID int) {
 	// permanently regardless of how many scripts actually ran. Computed
 	// directly in SQL from this row's own started_at against the
 	// completed_at just read from the agent task.
-	database.DB.Exec(
-		`UPDATE sr_executions SET status=$1,exit_code=$2,stdout=$3,completed_at=$4,
-			execution_time=EXTRACT(EPOCH FROM ($4::timestamp - started_at))*1000
-			WHERE id=$5 AND tenant_id=$6 AND status='running'`,
-		newStatus, exitCode, stdout, completedAt, execRowID, tid,
-	)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(
+			`UPDATE sr_executions SET status=$1,exit_code=$2,stdout=$3,completed_at=$4,
+				execution_time=EXTRACT(EPOCH FROM ($4::timestamp - started_at))*1000
+				WHERE id=$5 AND tenant_id=$6 AND status='running'`,
+			newStatus, exitCode, stdout, completedAt, execRowID, tid,
+		)
+		return nil
+	})
 }
 
 // ── Execution History ──────────────────────────────────────────────────────
@@ -476,12 +510,6 @@ func GetSRExecutions(c *gin.Context) {
 	query += fmt.Sprintf(" ORDER BY started_at DESC LIMIT $%d", i)
 	args = append(args, limit)
 
-	rows, err := database.DB.Query(query, args...)
-	if err != nil {
-		c.JSON(http.StatusOK, []interface{}{})
-		return
-	}
-	defer rows.Close()
 	type execRow struct {
 		id, targetCount                                                  int
 		execID, scriptID, scriptName, target, st, trigSrc, runAs, execBy string
@@ -495,20 +523,31 @@ func GetSRExecutions(c *gin.Context) {
 	}
 	pending := []pendingRow{}
 	out := []map[string]interface{}{}
-	for rows.Next() {
-		var r execRow
-		rows.Scan(&r.id, &r.execID, &r.scriptID, &r.scriptName, &r.target, &r.targetCount, &r.st, &r.agentTaskID, &r.exitCode, &r.execTime, &r.trigSrc, &r.runAs, &r.execBy, &r.startedAt, &r.completedAt)
-		if r.st == "running" && r.agentTaskID != nil {
-			pending = append(pending, pendingRow{idx: len(out), id: r.id, agentTaskID: *r.agentTaskID})
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(query, args...)
+		if err != nil {
+			return err
 		}
-		out = append(out, map[string]interface{}{
-			"id": r.id, "execution_id": r.execID, "script_id": r.scriptID, "script_name": r.scriptName,
-			"target": r.target, "target_count": r.targetCount, "status": r.st, "exit_code": r.exitCode,
-			"execution_time": r.execTime, "trigger_source": r.trigSrc, "run_as": r.runAs,
-			"executed_by": r.execBy, "started_at": r.startedAt, "completed_at": r.completedAt,
-		})
+		defer rows.Close()
+		for rows.Next() {
+			var r execRow
+			rows.Scan(&r.id, &r.execID, &r.scriptID, &r.scriptName, &r.target, &r.targetCount, &r.st, &r.agentTaskID, &r.exitCode, &r.execTime, &r.trigSrc, &r.runAs, &r.execBy, &r.startedAt, &r.completedAt)
+			if r.st == "running" && r.agentTaskID != nil {
+				pending = append(pending, pendingRow{idx: len(out), id: r.id, agentTaskID: *r.agentTaskID})
+			}
+			out = append(out, map[string]interface{}{
+				"id": r.id, "execution_id": r.execID, "script_id": r.scriptID, "script_name": r.scriptName,
+				"target": r.target, "target_count": r.targetCount, "status": r.st, "exit_code": r.exitCode,
+				"execution_time": r.execTime, "trigger_source": r.trigSrc, "run_as": r.runAs,
+				"executed_by": r.execBy, "started_at": r.startedAt, "completed_at": r.completedAt,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusOK, []interface{}{})
+		return
 	}
-	rows.Close()
 	// syncExecutionFromAgentTask can flip a row from running to
 	// success/failed mid-request — without re-reading it, this response
 	// would keep showing "running" (and a null execution_time) for a job
@@ -519,8 +558,11 @@ func GetSRExecutions(c *gin.Context) {
 		var st string
 		var exitCode, execTime *int
 		var completedAt *time.Time
-		if database.DB.QueryRow(`SELECT status,exit_code,execution_time,completed_at FROM sr_executions WHERE id=$1 AND tenant_id=$2`, p.id, tid).
-			Scan(&st, &exitCode, &execTime, &completedAt) == nil {
+		scanErr := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT status,exit_code,execution_time,completed_at FROM sr_executions WHERE id=$1 AND tenant_id=$2`, p.id, tid).
+				Scan(&st, &exitCode, &execTime, &completedAt)
+		})
+		if scanErr == nil {
 			out[p.idx]["status"] = st
 			out[p.idx]["exit_code"] = exitCode
 			out[p.idx]["execution_time"] = execTime
@@ -540,10 +582,12 @@ func GetSRExecution(c *gin.Context) {
 	var startedAt time.Time
 	var completedAt *time.Time
 	var params string
-	err := database.DB.QueryRow(
-		`SELECT execution_id,script_id,script_name,target,target_count,status,agent_task_id,exit_code,COALESCE(stdout,''),COALESCE(stderr,''),execution_time,trigger_source,run_as,parameters,executed_by,started_at,completed_at FROM sr_executions WHERE id=$1 AND tenant_id=$2`,
-		id, tid,
-	).Scan(&execID, &scriptID, &scriptName, &target, &targetCount, &st, &agentTaskID, &exitCode, &stdout, &stderr, &execTime, &trigSrc, &runAs, &params, &execBy, &startedAt, &completedAt)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`SELECT execution_id,script_id,script_name,target,target_count,status,agent_task_id,exit_code,COALESCE(stdout,''),COALESCE(stderr,''),execution_time,trigger_source,run_as,parameters,executed_by,started_at,completed_at FROM sr_executions WHERE id=$1 AND tenant_id=$2`,
+			id, tid,
+		).Scan(&execID, &scriptID, &scriptName, &target, &targetCount, &st, &agentTaskID, &exitCode, &stdout, &stderr, &execTime, &trigSrc, &runAs, &params, &execBy, &startedAt, &completedAt)
+	})
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
@@ -555,9 +599,11 @@ func GetSRExecution(c *gin.Context) {
 		// pre-sync value captured above) even though syncExecutionFromAgentTask
 		// had just written a real value to the row — only a second request,
 		// landing after status was no longer "running", would ever see it.
-		database.DB.QueryRow(
-			`SELECT status,exit_code,COALESCE(stdout,''),completed_at,execution_time FROM sr_executions WHERE id=$1 AND tenant_id=$2`, id, tid,
-		).Scan(&st, &exitCode, &stdout, &completedAt, &execTime)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(
+				`SELECT status,exit_code,COALESCE(stdout,''),completed_at,execution_time FROM sr_executions WHERE id=$1 AND tenant_id=$2`, id, tid,
+			).Scan(&st, &exitCode, &stdout, &completedAt, &execTime)
+		})
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"execution_id": execID, "script_id": scriptID, "script_name": scriptName,
@@ -630,31 +676,33 @@ func stripJSONFences(s string) string {
 
 func GetSRSchedules(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	rows, err := database.DB.Query(
-		`SELECT id,name,script_id,script_name,schedule_type,cron_expr,target,run_as,enabled,last_run,next_run,created_by,created_at FROM sr_schedules WHERE tenant_id=$1 ORDER BY created_at DESC`,
-		tid,
-	)
-	if err != nil {
-		c.JSON(http.StatusOK, []interface{}{})
-		return
-	}
-	defer rows.Close()
 	out := []map[string]interface{}{}
-	for rows.Next() {
-		var id int
-		var name, sid, sname, schedType, target, runAs, createdBy string
-		var cronExpr *string
-		var enabled int
-		var lastRun, nextRun *time.Time
-		var createdAt time.Time
-		rows.Scan(&id, &name, &sid, &sname, &schedType, &cronExpr, &target, &runAs, &enabled, &lastRun, &nextRun, &createdBy, &createdAt)
-		out = append(out, map[string]interface{}{
-			"id": id, "name": name, "script_id": sid, "script_name": sname,
-			"schedule_type": schedType, "cron_expr": cronExpr, "target": target,
-			"run_as": runAs, "enabled": enabled == 1, "last_run": lastRun, "next_run": nextRun,
-			"created_by": createdBy, "created_at": createdAt,
-		})
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(
+			`SELECT id,name,script_id,script_name,schedule_type,cron_expr,target,run_as,enabled,last_run,next_run,created_by,created_at FROM sr_schedules WHERE tenant_id=$1 ORDER BY created_at DESC`,
+			tid,
+		)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int
+			var name, sid, sname, schedType, target, runAs, createdBy string
+			var cronExpr *string
+			var enabled int
+			var lastRun, nextRun *time.Time
+			var createdAt time.Time
+			rows.Scan(&id, &name, &sid, &sname, &schedType, &cronExpr, &target, &runAs, &enabled, &lastRun, &nextRun, &createdBy, &createdAt)
+			out = append(out, map[string]interface{}{
+				"id": id, "name": name, "script_id": sid, "script_name": sname,
+				"schedule_type": schedType, "cron_expr": cronExpr, "target": target,
+				"run_as": runAs, "enabled": enabled == 1, "last_run": lastRun, "next_run": nextRun,
+				"created_by": createdBy, "created_at": createdAt,
+			})
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -692,10 +740,12 @@ func PostSRSchedule(c *gin.Context) {
 		nextRun = time.Now().UTC().Add(time.Hour)
 	}
 	var id int
-	database.DB.QueryRow(
-		`INSERT INTO sr_schedules (tenant_id,name,script_id,script_name,schedule_type,cron_expr,target,run_as,parameters,next_run,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-		tid, b.Name, b.ScriptID, b.ScriptName, b.ScheduleType, b.CronExpr, b.Target, b.RunAs, b.Parameters, nextRun, actor,
-	).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`INSERT INTO sr_schedules (tenant_id,name,script_id,script_name,schedule_type,cron_expr,target,run_as,parameters,next_run,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+			tid, b.Name, b.ScriptID, b.ScriptName, b.ScheduleType, b.CronExpr, b.Target, b.RunAs, b.Parameters, nextRun, actor,
+		).Scan(&id)
+	})
 	srAudit(tid, b.ScriptID, b.ScriptName, "scheduled", actor, fmt.Sprintf("Schedule: %s, Target: %s", b.ScheduleType, b.Target))
 	c.JSON(http.StatusOK, gin.H{"id": id})
 }
@@ -712,7 +762,10 @@ func PatchSRSchedule(c *gin.Context) {
 		if *b.Enabled {
 			en = 1
 		}
-		database.DB.Exec(`UPDATE sr_schedules SET enabled=$1 WHERE id=$2 AND tenant_id=$3`, en, id, tid)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			tx.Exec(`UPDATE sr_schedules SET enabled=$1 WHERE id=$2 AND tenant_id=$3`, en, id, tid)
+			return nil
+		})
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -722,8 +775,11 @@ func DeleteSRSchedule(c *gin.Context) {
 	actor := usernameFromContext(c)
 	id, _ := strconv.Atoi(c.Param("id"))
 	var sid, sname string
-	database.DB.QueryRow(`SELECT script_id,script_name FROM sr_schedules WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&sid, &sname)
-	database.DB.Exec(`DELETE FROM sr_schedules WHERE id=$1 AND tenant_id=$2`, id, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT script_id,script_name FROM sr_schedules WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&sid, &sname)
+		tx.Exec(`DELETE FROM sr_schedules WHERE id=$1 AND tenant_id=$2`, id, tid)
+		return nil
+	})
 	srAudit(tid, sid, sname, "schedule_deleted", actor, "Scheduled job removed")
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -736,29 +792,31 @@ func GetSRApprovals(c *gin.Context) {
 	if decision == "" {
 		decision = "pending"
 	}
-	rows, err := database.DB.Query(
-		`SELECT id,execution_id,script_id,script_name,target,run_as,requested_by,reason,decision,decided_by,decided_at,created_at FROM sr_approvals WHERE tenant_id=$1 AND decision=$2 ORDER BY created_at DESC`,
-		tid, decision,
-	)
-	if err != nil {
-		c.JSON(http.StatusOK, []interface{}{})
-		return
-	}
-	defer rows.Close()
 	out := []map[string]interface{}{}
-	for rows.Next() {
-		var id int
-		var execID, sid, sname, target, runAs, requestedBy, reason, dec string
-		var decidedBy *string
-		var decidedAt *time.Time
-		var createdAt time.Time
-		rows.Scan(&id, &execID, &sid, &sname, &target, &runAs, &requestedBy, &reason, &dec, &decidedBy, &decidedAt, &createdAt)
-		out = append(out, map[string]interface{}{
-			"id": id, "execution_id": execID, "script_id": sid, "script_name": sname,
-			"target": target, "run_as": runAs, "requested_by": requestedBy, "reason": reason,
-			"decision": dec, "decided_by": decidedBy, "decided_at": decidedAt, "created_at": createdAt,
-		})
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(
+			`SELECT id,execution_id,script_id,script_name,target,run_as,requested_by,reason,decision,decided_by,decided_at,created_at FROM sr_approvals WHERE tenant_id=$1 AND decision=$2 ORDER BY created_at DESC`,
+			tid, decision,
+		)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int
+			var execID, sid, sname, target, runAs, requestedBy, reason, dec string
+			var decidedBy *string
+			var decidedAt *time.Time
+			var createdAt time.Time
+			rows.Scan(&id, &execID, &sid, &sname, &target, &runAs, &requestedBy, &reason, &dec, &decidedBy, &decidedAt, &createdAt)
+			out = append(out, map[string]interface{}{
+				"id": id, "execution_id": execID, "script_id": sid, "script_name": sname,
+				"target": target, "run_as": runAs, "requested_by": requestedBy, "reason": reason,
+				"decision": dec, "decided_by": decidedBy, "decided_at": decidedAt, "created_at": createdAt,
+			})
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -775,17 +833,23 @@ func PostSRApprove(c *gin.Context) {
 		return
 	}
 	var execID, sid, sname, target, runAs string
-	database.DB.QueryRow(`SELECT execution_id,script_id,script_name,target,run_as FROM sr_approvals WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&execID, &sid, &sname, &target, &runAs)
-	database.DB.Exec(
-		`UPDATE sr_approvals SET decision=$1,decided_by=$2,decided_at=NOW() WHERE id=$3 AND tenant_id=$4`,
-		b.Decision, actor, id, tid,
-	)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT execution_id,script_id,script_name,target,run_as FROM sr_approvals WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&execID, &sid, &sname, &target, &runAs)
+		tx.Exec(
+			`UPDATE sr_approvals SET decision=$1,decided_by=$2,decided_at=NOW() WHERE id=$3 AND tenant_id=$4`,
+			b.Decision, actor, id, tid,
+		)
+		return nil
+	})
 	if b.Decision == "approve" {
 		status, agentTaskID, failReason := services.DispatchScriptExecution(tid, sid, target, runAs, "{}")
-		database.DB.Exec(
-			`INSERT INTO sr_executions (tenant_id,execution_id,script_id,script_name,target,target_count,status,agent_task_id,stderr,trigger_source,run_as,parameters,executed_by,approval_id) VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8,'manual',$9,'{}',$10,$11)`,
-			tid, execID, sid, sname, target, status, nullableInt(agentTaskID), failReason, runAs, actor, id,
-		)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(
+				`INSERT INTO sr_executions (tenant_id,execution_id,script_id,script_name,target,target_count,status,agent_task_id,stderr,trigger_source,run_as,parameters,executed_by,approval_id) VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8,'manual',$9,'{}',$10,$11)`,
+				tid, execID, sid, sname, target, status, nullableInt(agentTaskID), failReason, runAs, actor, id,
+			)
+			return err
+		})
 		srAudit(tid, sid, sname, "approved", actor, fmt.Sprintf("Execution %s approved and started", execID))
 	} else {
 		srAudit(tid, sid, sname, "rejected", actor, fmt.Sprintf("Execution %s rejected", execID))
@@ -797,68 +861,78 @@ func PostSRApprove(c *gin.Context) {
 
 func GetSRAnalytics(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	row := func(q string) int {
-		var n int
-		database.DB.QueryRow(q, tid).Scan(&n)
-		return n
-	}
 
 	type scriptCount struct {
 		Name  string `json:"name"`
 		Count int    `json:"count"`
 	}
-	topScripts := []scriptCount{}
-	rows, _ := database.DB.Query(
-		`SELECT script_name,COUNT(*) c FROM sr_executions WHERE tenant_id=$1 GROUP BY script_name ORDER BY c DESC LIMIT 5`, tid,
-	)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var s scriptCount
-			rows.Scan(&s.Name, &s.Count)
-			topScripts = append(topScripts, s)
-		}
-	}
-
 	type catCount struct {
 		Category string `json:"category"`
 		Count    int    `json:"count"`
 	}
+	topScripts := []scriptCount{}
 	byCategory := []catCount{}
-	rows2, _ := database.DB.Query(
-		`SELECT category,COUNT(*) c FROM sr_scripts WHERE tenant_id=$1 GROUP BY category ORDER BY c DESC`, tid,
-	)
-	if rows2 != nil {
-		defer rows2.Close()
-		for rows2.Next() {
-			var r catCount
-			rows2.Scan(&r.Category, &r.Count)
-			byCategory = append(byCategory, r)
-		}
-	}
+	var total, success, failed, totalScripts, activeScripts int
+	var avgTime float64
+	trend := []map[string]interface{}{}
 
-	total := row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1`)
-	success := row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='success'`)
-	failed := row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='failed'`)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		row := func(q string) int {
+			var n int
+			tx.QueryRow(q, tid).Scan(&n)
+			return n
+		}
+
+		rows, _ := tx.Query(
+			`SELECT script_name,COUNT(*) c FROM sr_executions WHERE tenant_id=$1 GROUP BY script_name ORDER BY c DESC LIMIT 5`, tid,
+		)
+		if rows != nil {
+			for rows.Next() {
+				var s scriptCount
+				rows.Scan(&s.Name, &s.Count)
+				topScripts = append(topScripts, s)
+			}
+			rows.Close()
+		}
+
+		rows2, _ := tx.Query(
+			`SELECT category,COUNT(*) c FROM sr_scripts WHERE tenant_id=$1 GROUP BY category ORDER BY c DESC`, tid,
+		)
+		if rows2 != nil {
+			for rows2.Next() {
+				var r catCount
+				rows2.Scan(&r.Category, &r.Count)
+				byCategory = append(byCategory, r)
+			}
+			rows2.Close()
+		}
+
+		total = row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1`)
+		success = row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='success'`)
+		failed = row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='failed'`)
+
+		// See GetSRDashboard: AVG() over an integer column returns numeric, not
+		// integer, so this must scan into a float64 or the query's error
+		// (silently discarded via the un-checked Scan return) leaves avgTime
+		// at its zero value forever regardless of real data.
+		tx.QueryRow(`SELECT COALESCE(AVG(execution_time),0) FROM sr_executions WHERE tenant_id=$1 AND execution_time IS NOT NULL`, tid).Scan(&avgTime)
+
+		for i := 6; i >= 0; i-- {
+			d := time.Now().AddDate(0, 0, -i)
+			dateStr := d.Format("2006-01-02")
+			var cnt int
+			tx.QueryRow(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND started_at::date=$2::date`, tid, dateStr).Scan(&cnt)
+			trend = append(trend, map[string]interface{}{"date": dateStr, "count": cnt})
+		}
+
+		totalScripts = row(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=$1`)
+		activeScripts = row(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=$1 AND status='active'`)
+		return nil
+	})
+
 	successRate := 0
 	if total > 0 {
 		successRate = success * 100 / total
-	}
-
-	// See GetSRDashboard: AVG() over an integer column returns numeric, not
-	// integer, so this must scan into a float64 or the query's error
-	// (silently discarded via the un-checked Scan return) leaves avgTime
-	// at its zero value forever regardless of real data.
-	var avgTime float64
-	database.DB.QueryRow(`SELECT COALESCE(AVG(execution_time),0) FROM sr_executions WHERE tenant_id=$1 AND execution_time IS NOT NULL`, tid).Scan(&avgTime)
-
-	trend := []map[string]interface{}{}
-	for i := 6; i >= 0; i-- {
-		d := time.Now().AddDate(0, 0, -i)
-		dateStr := d.Format("2006-01-02")
-		var cnt int
-		database.DB.QueryRow(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND started_at::date=$2::date`, tid, dateStr).Scan(&cnt)
-		trend = append(trend, map[string]interface{}{"date": dateStr, "count": cnt})
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -867,8 +941,8 @@ func GetSRAnalytics(c *gin.Context) {
 		"failed":                      failed,
 		"success_rate":                successRate,
 		"avg_execution_time":          avgTime,
-		"total_scripts":               row(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=$1`),
-		"active_scripts":              row(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=$1 AND status='active'`),
+		"total_scripts":               totalScripts,
+		"active_scripts":              activeScripts,
 		"automation_time_saved_hours": (float64(success) * avgTime) / 3600000,
 		"most_executed":               topScripts,
 		"by_category":                 byCategory,
@@ -881,27 +955,29 @@ func GetSRAnalytics(c *gin.Context) {
 func GetSRAudit(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 200)
-	rows, err := database.DB.Query(
-		`SELECT id,action,script_id,script_name,actor,details,created_at FROM sr_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`,
-		tid, limit,
-	)
-	if err != nil {
-		c.JSON(http.StatusOK, []interface{}{})
-		return
-	}
-	defer rows.Close()
 	out := []map[string]interface{}{}
-	for rows.Next() {
-		var id int
-		var action, scriptName, actor string
-		var scriptID, details *string
-		var createdAt time.Time
-		rows.Scan(&id, &action, &scriptID, &scriptName, &actor, &details, &createdAt)
-		out = append(out, map[string]interface{}{
-			"id": id, "action": action, "script_id": scriptID, "script_name": scriptName,
-			"actor": actor, "details": details, "created_at": createdAt,
-		})
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(
+			`SELECT id,action,script_id,script_name,actor,details,created_at FROM sr_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`,
+			tid, limit,
+		)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int
+			var action, scriptName, actor string
+			var scriptID, details *string
+			var createdAt time.Time
+			rows.Scan(&id, &action, &scriptID, &scriptName, &actor, &details, &createdAt)
+			out = append(out, map[string]interface{}{
+				"id": id, "action": action, "script_id": scriptID, "script_name": scriptName,
+				"actor": actor, "details": details, "created_at": createdAt,
+			})
+		}
+		return nil
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -918,14 +994,22 @@ func PostSRReport(c *gin.Context) {
 		b.ReportType = "execution"
 	}
 
-	row := func(q string) int {
-		var n int
-		database.DB.QueryRow(q, tid).Scan(&n)
-		return n
-	}
-	total := row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1`)
-	success := row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='success'`)
-	failed := row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='failed'`)
+	var total, success, failed, totalScripts, unsignedScripts, pendingApprovals, scheduledJobs int
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		row := func(q string) int {
+			var n int
+			tx.QueryRow(q, tid).Scan(&n)
+			return n
+		}
+		total = row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1`)
+		success = row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='success'`)
+		failed = row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='failed'`)
+		totalScripts = row(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=$1`)
+		unsignedScripts = row(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=$1 AND is_signed=0 AND status='active'`)
+		pendingApprovals = row(`SELECT COUNT(*) FROM sr_approvals WHERE tenant_id=$1 AND decision='pending'`)
+		scheduledJobs = row(`SELECT COUNT(*) FROM sr_schedules WHERE tenant_id=$1`)
+		return nil
+	})
 	successRate := 0
 	if total > 0 {
 		successRate = success * 100 / total
@@ -942,11 +1026,6 @@ func PostSRReport(c *gin.Context) {
 	if !ok {
 		title = "Script Runner Report"
 	}
-
-	totalScripts := row(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=$1`)
-	unsignedScripts := row(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=$1 AND is_signed=0 AND status='active'`)
-	pendingApprovals := row(`SELECT COUNT(*) FROM sr_approvals WHERE tenant_id=$1 AND decision='pending'`)
-	scheduledJobs := row(`SELECT COUNT(*) FROM sr_schedules WHERE tenant_id=$1`)
 
 	// recommendations used to be 4 fixed strings returned regardless of
 	// report_type or any real data — grounded in this tenant's own

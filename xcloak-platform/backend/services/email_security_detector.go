@@ -24,6 +24,8 @@ package services
 // Runs every 5 minutes.  Alert dedup TTL: 30 minutes per (tenant, rule, sender).
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -89,16 +91,12 @@ func StartEmailSecurityScheduler() {
 }
 
 func runEmailSecurityDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectEmailThreats(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectEmailThreats(tid)
 	}
 }
 
@@ -112,7 +110,8 @@ func detectEmailThreats(tenantID int) {
 
 // detectPhishingAttachments — email subject/body contains dangerous file extension.
 func detectPhishingAttachments(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'email_from'    AS sender,
 		       el.parsed_fields->>'email_to'      AS recipient,
@@ -125,7 +124,7 @@ func detectPhishingAttachments(tenantID int) {
 		LIMIT 1000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -167,11 +166,14 @@ func detectPhishingAttachments(tenantID int) {
 			}
 		}
 	}
+	return nil
+	})
 }
 
 // detectBECThemes — BEC trigger words in subject/body.
 func detectBECThemes(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'email_from' AS sender,
 		       el.parsed_fields->>'email_to'   AS recipient,
@@ -183,7 +185,7 @@ func detectBECThemes(tenantID int) {
 		LIMIT 1000
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -220,6 +222,8 @@ func detectBECThemes(tenantID int) {
 			}
 		}
 	}
+	return nil
+	})
 }
 
 // detectCredentialPhishing is merged into detectBECThemes above (same query).
@@ -227,7 +231,8 @@ func detectCredentialPhishing(_ int) {}
 
 // detectMassOutbound — single sender to ≥20 distinct recipients in 5 min.
 func detectMassOutbound(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'email_from' AS sender,
 		       COUNT(DISTINCT el.parsed_fields->>'email_to') AS rcpt_count
@@ -239,7 +244,7 @@ func detectMassOutbound(tenantID int) {
 		HAVING COUNT(DISTINCT el.parsed_fields->>'email_to') >= 20
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -259,11 +264,14 @@ func detectMassOutbound(tenantID int) {
 		log.Printf("[Email] %s", msg)
 		createEmailAlert(agentID, tenantID, "high", "Mass Outbound Email — Possible Spam/BEC", msg, "T1114.002", "Email Collection")
 	}
+	return nil
+	})
 }
 
 // detectLookalikeDomains — sender domain within edit-distance ≤2 of a well-known brand.
 func detectLookalikeDomains(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT DISTINCT ON (el.parsed_fields->>'email_from')
 		       el.agent_id,
 		       el.parsed_fields->>'email_from' AS sender,
@@ -275,7 +283,7 @@ func detectLookalikeDomains(tenantID int) {
 		LIMIT 500
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -308,6 +316,8 @@ func detectLookalikeDomains(tenantID int) {
 			}
 		}
 	}
+	return nil
+	})
 }
 
 func emailDomain(addr string) string {

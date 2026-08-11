@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
@@ -20,13 +21,15 @@ func HashToken(token string) string {
 }
 
 func CreateSession(s models.Session) error {
-	_, err := database.DB.Exec(`
-		INSERT INTO sessions (tenant_id, user_id, username, ip_address, user_agent, token_hash, expires_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)
-		ON CONFLICT (token_hash) DO NOTHING`,
-		s.TenantID, s.UserID, s.Username, s.IPAddress, s.UserAgent,
-		HashToken(s.TokenHash), s.ExpiresAt)
-	return err
+	return database.WithTenantTx(context.Background(), s.TenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO sessions (tenant_id, user_id, username, ip_address, user_agent, token_hash, expires_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)
+			ON CONFLICT (token_hash) DO NOTHING`,
+			s.TenantID, s.UserID, s.Username, s.IPAddress, s.UserAgent,
+			HashToken(s.TokenHash), s.ExpiresAt)
+		return err
+	})
 }
 
 func TouchSession(tokenRaw string) {

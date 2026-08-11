@@ -15,6 +15,8 @@ package services
 // CEF, LEEF, JSON, and syslog formats.
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"time"
@@ -47,73 +49,73 @@ func StartCredentialAttackScheduler() {
 }
 
 func runCredentialAttackDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectBruteForcePerIP(tid)
-			detectPasswordSpray(tid)
-			detectCredentialStuffing(tid)
-			detectBruteForceSuccess(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectBruteForcePerIP(tid)
+		detectPasswordSpray(tid)
+		detectCredentialStuffing(tid)
+		detectBruteForceSuccess(tid)
 	}
 }
 
 // ── 1. SSH/RDP brute force — many failures from same src_ip to same agent ──
 
 func detectBruteForcePerIP(tenantID int) {
-	rows, err := database.DB.Query(`
-		SELECT el.agent_id,
-		       el.parsed_fields->>'src_ip' AS src_ip,
-		       COUNT(*)                    AS fail_count
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.parsed_fields->>'auth_result' = 'failure'
-		  AND el.created_at > NOW() - INTERVAL '`+credBruteWindow+`'
-		GROUP BY el.agent_id, src_ip
-		HAVING COUNT(*) >= $2
-	`, tenantID, credBruteThreshold)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT el.agent_id,
+			       el.parsed_fields->>'src_ip' AS src_ip,
+			       COUNT(*)                    AS fail_count
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
+			WHERE el.parsed_fields->>'auth_result' = 'failure'
+			  AND el.created_at > NOW() - INTERVAL '`+credBruteWindow+`'
+			GROUP BY el.agent_id, src_ip
+			HAVING COUNT(*) >= $2
+		`, tenantID, credBruteThreshold)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
 
-	for rows.Next() {
-		var agentID, failCount int
-		var srcIP string
-		if rows.Scan(&agentID, &srcIP, &failCount) != nil {
-			continue
+		for rows.Next() {
+			var agentID, failCount int
+			var srcIP string
+			if rows.Scan(&agentID, &srcIP, &failCount) != nil {
+				continue
+			}
+			key := fmt.Sprintf("%d:bruteforce:%s:%d", tenantID, srcIP, agentID)
+			if credDedup.touched(key) {
+				continue
+			}
+			credDedup.touch(key)
+			msg := fmt.Sprintf("Brute force detected: %d auth failures from %s to agent %d in %s",
+				failCount, srcIP, agentID, credBruteWindow)
+			log.Printf("[CredAttack] %s", msg)
+			CreateAlert(models.Alert{
+				AgentID:        agentID,
+				TenantID:       tenantID,
+				Severity:       "high",
+				RuleName:       "Brute Force Attack — Source IP",
+				LogMessage:     msg,
+				MitreTactic:    "Credential Access",
+				MitreTechnique: "T1110.001",
+				MitreName:      "Password Guessing",
+				Fingerprint:    fmt.Sprintf("cred-bruteforce-%d-%s", agentID, srcIP),
+			})
 		}
-		key := fmt.Sprintf("%d:bruteforce:%s:%d", tenantID, srcIP, agentID)
-		if credDedup.touched(key) {
-			continue
-		}
-		credDedup.touch(key)
-		msg := fmt.Sprintf("Brute force detected: %d auth failures from %s to agent %d in %s",
-			failCount, srcIP, agentID, credBruteWindow)
-		log.Printf("[CredAttack] %s", msg)
-		CreateAlert(models.Alert{
-			AgentID:        agentID,
-			TenantID:       tenantID,
-			Severity:       "high",
-			RuleName:       "Brute Force Attack — Source IP",
-			LogMessage:     msg,
-			MitreTactic:    "Credential Access",
-			MitreTechnique: "T1110.001",
-			MitreName:      "Password Guessing",
-			Fingerprint:    fmt.Sprintf("cred-bruteforce-%d-%s", agentID, srcIP),
-		})
-	}
+		return nil
+	})
 }
 
 // ── 2. Password spray — one src_ip tries many distinct usernames ─────────────
 
 func detectPasswordSpray(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'src_ip'   AS src_ip,
 		       COUNT(DISTINCT el.parsed_fields->>'user') AS user_count
@@ -127,7 +129,7 @@ func detectPasswordSpray(tenantID int) {
 		HAVING COUNT(DISTINCT el.parsed_fields->>'user') >= $2
 	`, tenantID, credSprayThreshold)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -157,12 +159,15 @@ func detectPasswordSpray(tenantID int) {
 			Fingerprint:    fmt.Sprintf("cred-spray-%s", srcIP),
 		})
 	}
+	return nil
+	})
 }
 
 // ── 3. Credential stuffing — one username targeted by many distinct IPs ──────
 
 func detectCredentialStuffing(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'user'    AS username,
 		       COUNT(DISTINCT el.parsed_fields->>'src_ip') AS ip_count
@@ -176,7 +181,7 @@ func detectCredentialStuffing(tenantID int) {
 		HAVING COUNT(DISTINCT el.parsed_fields->>'src_ip') >= $2
 	`, tenantID, credStuffThreshold)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -206,13 +211,16 @@ func detectCredentialStuffing(tenantID int) {
 			Fingerprint:    fmt.Sprintf("cred-stuffing-%s", username),
 		})
 	}
+	return nil
+	})
 }
 
 // ── 4. Brute-force success — src_ip had failures then a success ───────────────
 
 func detectBruteForceSuccess(tenantID int) {
 	// Find src_ips that had both failures AND a success in the same window.
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		WITH auth_events AS (
 			SELECT el.agent_id,
 			       el.parsed_fields->>'src_ip'      AS src_ip,
@@ -233,7 +241,7 @@ func detectBruteForceSuccess(tenantID int) {
 		   AND SUM(CASE WHEN result='success' THEN 1 ELSE 0 END) >= 1
 	`, tenantID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -268,4 +276,6 @@ func detectBruteForceSuccess(tenantID int) {
 			Fingerprint:    fmt.Sprintf("cred-brutesucc-%s", srcIP),
 		})
 	}
+	return nil
+	})
 }

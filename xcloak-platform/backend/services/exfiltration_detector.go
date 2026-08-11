@@ -23,6 +23,8 @@ package services
 //   c. Regex fallback on endpoint_logs.log_message  (\bbytes[=:]\s*(\d+))
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"regexp"
@@ -72,16 +74,12 @@ func StartExfilScheduler() {
 }
 
 func runExfilAll() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		if rows.Scan(&id) == nil {
-			DetectExfilForTenant(id)
-		}
+	for _, id := range tenantIDs {
+		DetectExfilForTenant(id)
 	}
 }
 
@@ -107,52 +105,55 @@ func detectVolumeFlood(tenantID int, window string, threshHigh, threshCrit int64
 
 	candidates := []row{}
 
-	logRows, err := database.DB.Query(fmt.Sprintf(`
-		SELECT el.agent_id,
-		       el.parsed_fields->>'dst_ip'               AS dst_ip,
-		       SUM((el.parsed_fields->>'bytes_sent')::bigint) AS total_bytes
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id
-		WHERE a.tenant_id = $1
-		  AND el.collected_at > NOW() - INTERVAL '%s'
-		  AND el.parsed_fields->>'bytes_sent' IS NOT NULL
-		  AND el.parsed_fields->>'dst_ip'     IS NOT NULL
-		GROUP BY el.agent_id, dst_ip
-		HAVING SUM((el.parsed_fields->>'bytes_sent')::bigint) > $2
-		ORDER BY total_bytes DESC
-	`, window), tenantID, threshHigh)
-	if err == nil {
-		defer logRows.Close()
-		for logRows.Next() {
-			var r row
-			if logRows.Scan(&r.agentID, &r.dstIP, &r.bytesSent) == nil && !isPrivateIP(r.dstIP) {
-				candidates = append(candidates, r)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		logRows, err := tx.Query(fmt.Sprintf(`
+			SELECT el.agent_id,
+			       el.parsed_fields->>'dst_ip'               AS dst_ip,
+			       SUM((el.parsed_fields->>'bytes_sent')::bigint) AS total_bytes
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id
+			WHERE a.tenant_id = $1
+			  AND el.collected_at > NOW() - INTERVAL '%s'
+			  AND el.parsed_fields->>'bytes_sent' IS NOT NULL
+			  AND el.parsed_fields->>'dst_ip'     IS NOT NULL
+			GROUP BY el.agent_id, dst_ip
+			HAVING SUM((el.parsed_fields->>'bytes_sent')::bigint) > $2
+			ORDER BY total_bytes DESC
+		`, window), tenantID, threshHigh)
+		if err == nil {
+			for logRows.Next() {
+				var r row
+				if logRows.Scan(&r.agentID, &r.dstIP, &r.bytesSent) == nil && !isPrivateIP(r.dstIP) {
+					candidates = append(candidates, r)
+				}
 			}
+			logRows.Close()
 		}
-	}
 
-	// Query 2: NCE bytes_sent (eBPF-reported, available after migration 000036)
-	nceRows, err := database.DB.Query(fmt.Sprintf(`
-		SELECT agent_id,
-		       split_part(remote_address, ':', 1) AS dst_ip,
-		       SUM(bytes_sent)                    AS total_bytes
-		FROM network_connect_events
-		WHERE tenant_id  = $1
-		  AND created_at > NOW() - INTERVAL '%s'
-		  AND bytes_sent > 0
-		GROUP BY agent_id, dst_ip
-		HAVING SUM(bytes_sent) > $2
-		ORDER BY total_bytes DESC
-	`, window), tenantID, threshHigh)
-	if err == nil {
-		defer nceRows.Close()
-		for nceRows.Next() {
-			var r row
-			if nceRows.Scan(&r.agentID, &r.dstIP, &r.bytesSent) == nil && !isPrivateIP(r.dstIP) {
-				candidates = append(candidates, r)
+		// Query 2: NCE bytes_sent (eBPF-reported, available after migration 000036)
+		nceRows, err := tx.Query(fmt.Sprintf(`
+			SELECT agent_id,
+			       split_part(remote_address, ':', 1) AS dst_ip,
+			       SUM(bytes_sent)                    AS total_bytes
+			FROM network_connect_events
+			WHERE tenant_id  = $1
+			  AND created_at > NOW() - INTERVAL '%s'
+			  AND bytes_sent > 0
+			GROUP BY agent_id, dst_ip
+			HAVING SUM(bytes_sent) > $2
+			ORDER BY total_bytes DESC
+		`, window), tenantID, threshHigh)
+		if err == nil {
+			for nceRows.Next() {
+				var r row
+				if nceRows.Scan(&r.agentID, &r.dstIP, &r.bytesSent) == nil && !isPrivateIP(r.dstIP) {
+					candidates = append(candidates, r)
+				}
 			}
+			nceRows.Close()
 		}
-	}
+		return nil
+	})
 
 	// Dedup by (agentID, dstIP) — take highest bytes across both sources
 	seen := map[string]row{}
@@ -184,7 +185,8 @@ func detectVolumeFlood(tenantID int, window string, threshHigh, threshCrit int64
 
 // detectCloudStorage flags large transfers to known cloud-storage endpoints.
 func detectCloudStorage(tenantID int) {
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'dst_ip'               AS dst_ip,
 		       el.log_message,
@@ -198,7 +200,7 @@ func detectCloudStorage(tenantID int) {
 		HAVING SUM((el.parsed_fields->>'bytes_sent')::bigint) > $2
 	`, tenantID, exfilCloudThreshold)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -225,6 +227,8 @@ func detectCloudStorage(tenantID int) {
 		log.Printf("[Exfil] cloud storage agent=%d dst=%s bytes=%.1fMB", agentID, dstIP, float64(totalBytes)/(1024*1024))
 		fireExfilAlert(agentID, tenantID, "Cloud Storage Exfiltration", "high", "T1567.002", desc, dedupKey)
 	}
+	return nil
+	})
 }
 
 // detectOffHoursTransfer flags significant outbound transfers during off-hours
@@ -236,7 +240,8 @@ func detectOffHoursTransfer(tenantID int) {
 		return // business hours — skip
 	}
 
-	rows, err := database.DB.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'dst_ip'               AS dst_ip,
 		       SUM((el.parsed_fields->>'bytes_sent')::bigint) AS total_bytes
@@ -250,7 +255,7 @@ func detectOffHoursTransfer(tenantID int) {
 		HAVING SUM((el.parsed_fields->>'bytes_sent')::bigint) > $2
 	`, tenantID, exfilOffHours)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
@@ -273,6 +278,8 @@ func detectOffHoursTransfer(tenantID int) {
 		log.Printf("[Exfil] off-hours agent=%d dst=%s bytes=%.1fMB", agentID, dstIP, float64(totalBytes)/(1024*1024))
 		fireExfilAlert(agentID, tenantID, "Off-Hours Data Transfer", "medium", "T1048.003", desc, dedupKey)
 	}
+	return nil
+	})
 }
 
 // ExtractBytesFromLogMessage is a regex fallback for log sources that embed
@@ -300,23 +307,28 @@ func isCloudStorageDomain(logMsg, dstIP string) bool {
 }
 
 func recordExfilAnomaly(agentID, tenantID int, anomalyType, dstIP string, bytesSent int64, severity, desc, dedupWindow string) bool {
-	var existing int
-	database.DB.QueryRow(fmt.Sprintf(`
-		SELECT COUNT(*) FROM network_anomalies
-		WHERE agent_id=$1 AND anomaly_type=$2 AND dst_ip=$3
-		  AND detected_at > NOW() - INTERVAL '%s'
-	`, dedupWindow), agentID, anomalyType, dstIP).Scan(&existing)
-	if existing > 0 {
-		return false
-	}
+	inserted := false
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		var existing int
+		tx.QueryRow(fmt.Sprintf(`
+			SELECT COUNT(*) FROM network_anomalies
+			WHERE agent_id=$1 AND anomaly_type=$2 AND dst_ip=$3
+			  AND detected_at > NOW() - INTERVAL '%s'
+		`, dedupWindow), agentID, anomalyType, dstIP).Scan(&existing)
+		if existing > 0 {
+			return nil
+		}
 
-	database.DB.Exec(`
-		INSERT INTO network_anomalies
-		  (agent_id, tenant_id, anomaly_type, dst_ip, dst_port, proto, deviation_score, description)
-		VALUES ($1,$2,$3,$4,0,'tcp',$5,$6)
-	`, agentID, tenantID, anomalyType, dstIP,
-		int(min64(100, bytesSent/(1024*1024))), desc)
-	return true
+		tx.Exec(`
+			INSERT INTO network_anomalies
+			  (agent_id, tenant_id, anomaly_type, dst_ip, dst_port, proto, deviation_score, description)
+			VALUES ($1,$2,$3,$4,0,'tcp',$5,$6)
+		`, agentID, tenantID, anomalyType, dstIP,
+			int(min64(100, bytesSent/(1024*1024))), desc)
+		inserted = true
+		return nil
+	})
+	return inserted
 }
 
 func fireExfilAlert(agentID, tenantID int, ruleName, severity, technique, desc, fingerprint string) {

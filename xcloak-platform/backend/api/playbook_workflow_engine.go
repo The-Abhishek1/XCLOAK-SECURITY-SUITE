@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -128,7 +130,10 @@ func dispatchPBAction(tid int, label, target string, dryRun bool) (status, messa
 			return "skipped", "no target hostname configured on this node"
 		}
 		var agentID int
-		if err := database.DB.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, target).Scan(&agentID); err != nil {
+		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, target).Scan(&agentID)
+		})
+		if err != nil {
 			return "skipped", fmt.Sprintf("no agent found with hostname '%s'", target)
 		}
 		if dryRun {
@@ -146,17 +151,27 @@ func dispatchPBAction(tid int, label, target string, dryRun bool) (status, messa
 		}
 		if dryRun {
 			var exists bool
-			database.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM ad_users WHERE tenant_id=$1 AND sam_account ILIKE $2)`, tid, target).Scan(&exists)
+			database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+				return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM ad_users WHERE tenant_id=$1 AND sam_account ILIKE $2)`, tid, target).Scan(&exists)
+			})
 			if !exists {
 				return "skipped", fmt.Sprintf("no AD user found with sam_account '%s'", target)
 			}
 			return "ok", fmt.Sprintf("would disable AD user %s", target)
 		}
-		res, err := database.DB.Exec(`UPDATE ad_users SET is_enabled=false WHERE tenant_id=$1 AND sam_account ILIKE $2`, tid, target)
+		var affected int64
+		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE ad_users SET is_enabled=false WHERE tenant_id=$1 AND sam_account ILIKE $2`, tid, target)
+			if err != nil {
+				return err
+			}
+			affected, err = res.RowsAffected()
+			return err
+		})
 		if err != nil {
 			return "failed", err.Error()
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		if affected == 0 {
 			return "skipped", fmt.Sprintf("no AD user found with sam_account '%s'", target)
 		}
 		return "ok", fmt.Sprintf("disabled AD user %s", target)
@@ -180,10 +195,14 @@ func dispatchPBAction(tid int, label, target string, dryRun bool) (status, messa
 		if dryRun {
 			return "ok", fmt.Sprintf("would add a deny rule for %s", target)
 		}
-		if _, err := database.DB.Exec(`
-			INSERT INTO firewall_rules (tenant_id, name, source_ip, action, enabled, group_name, description, created_by)
-			VALUES ($1,$2,$3,'deny',true,'playbook','Created by playbook execution','pb-engine')`,
-			tid, fmt.Sprintf("Playbook block %s", target), target); err != nil {
+		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`
+				INSERT INTO firewall_rules (tenant_id, name, source_ip, action, enabled, group_name, description, created_by)
+				VALUES ($1,$2,$3,'deny',true,'playbook','Created by playbook execution','pb-engine')`,
+				tid, fmt.Sprintf("Playbook block %s", target), target)
+			return err
+		})
+		if err != nil {
 			return "failed", err.Error()
 		}
 		return "ok", fmt.Sprintf("added deny firewall rule for %s", target)
@@ -229,8 +248,11 @@ func runPBWorkflow(tid, pid int, execID, workflowJSON string, dryRun bool) (stat
 			json.Unmarshal(n.Config, &cfg)
 			if cfg.Policy != "" && cfg.Policy != "automatic" {
 				if !dryRun {
-					database.DB.Exec(`INSERT INTO pb_approvals (tenant_id,playbook_id,execution_id,action,policy,requestor) VALUES ($1,$2,$3,$4,$5,$6)`,
-						tid, pid, execID, label, cfg.Policy, "pb-engine")
+					database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+						tx.Exec(`INSERT INTO pb_approvals (tenant_id,playbook_id,execution_id,action,policy,requestor) VALUES ($1,$2,$3,$4,$5,$6)`,
+							tid, pid, execID, label, cfg.Policy, "pb-engine")
+						return nil
+					})
 				}
 				steps = append(steps, pbStepResult{Step: label, NodeType: n.Type, Status: "pending", Message: fmt.Sprintf("halted at approval gate (%s) — execution does not auto-resume once approved", cfg.Policy), DurationMs: time.Since(stepStart).Milliseconds()})
 				status = "pending"

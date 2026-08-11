@@ -106,6 +106,7 @@ func dispatchSyslogMessage(raw, srcIP string) {
 
 	log := models.Log{
 		AgentID:     agentID,
+		TenantID:    src.TenantID,
 		LogSource:   src.Name,
 		LogMessage:  raw,
 		CollectedAt: time.Now(),

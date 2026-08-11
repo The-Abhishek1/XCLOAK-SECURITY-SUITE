@@ -67,13 +67,19 @@ func GetUserByUsername(
 
 // GetUserByUsernameOrEmail looks up a user by username OR email (whichever matches).
 // Used by Login so callers can supply either field.
+// GetUserByUsernameOrEmail looks up a user before their tenant is known —
+// which is inherent to login (you can't scope-by-tenant a query whose whole
+// purpose is to discover which tenant a username belongs to). Routed through
+// the auth_find_user() SECURITY DEFINER function rather than a raw SELECT
+// against users, which is RLS-protected like every other tenant-scoped
+// table: a plain query here would return zero rows for every login attempt
+// since app.tenant_id can't be set before this lookup resolves it.
 func GetUserByUsernameOrEmail(usernameOrEmail string) (*models.User, error) {
 	var user models.User
 	err := database.DB.QueryRow(`
-		SELECT id, username, email, password_hash, role, tenant_id, is_platform_admin, is_active
-		FROM users
-		WHERE username = $1 OR email = $1
-		LIMIT 1
+		SELECT id, username, email, password_hash, role, tenant_id, is_platform_admin, is_active,
+		       totp_enabled, password_changed_at
+		FROM auth_find_user($1)
 	`, usernameOrEmail).Scan(
 		&user.ID,
 		&user.Username,
@@ -83,6 +89,8 @@ func GetUserByUsernameOrEmail(usernameOrEmail string) (*models.User, error) {
 		&user.TenantID,
 		&user.IsPlatformAdmin,
 		&user.IsActive,
+		&user.TotpEnabled,
+		&user.PasswordChangedAt,
 	)
 	if err != nil {
 		return nil, err

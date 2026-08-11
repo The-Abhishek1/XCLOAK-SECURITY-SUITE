@@ -1,6 +1,9 @@
 package repositories
 
 import (
+	"context"
+	"database/sql"
+
 	"xcloak-platform/database"
 	"xcloak-platform/models"
 )
@@ -18,34 +21,34 @@ func SaveLogs(logs []models.Log) error {
 		return nil
 	}
 
-	tx, err := database.DB.Begin()
+	// A batch is always from one agent/source, so it always belongs to one
+	// tenant — every caller (ReceiveLogs, IngestLogs, syslog receiver,
+	// mobile ingest) already sets TenantID identically across the whole
+	// slice, so the first entry's tenant scopes the whole transaction.
+	err := database.WithTenantTx(context.Background(), logs[0].TenantID, func(tx *sql.Tx) error {
+		for _, log := range logs {
+			pf := log.ParsedFields
+			if pf == "" {
+				pf = "{}"
+			}
+			_, err := tx.Exec(`
+				INSERT INTO endpoint_logs
+				  (agent_id, tenant_id, log_source, log_message, parsed_fields)
+				VALUES ($1, $2, $3, $4, $5::jsonb)
+			`,
+				log.AgentID,
+				log.TenantID,
+				log.LogSource,
+				log.LogMessage,
+				pf,
+			)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	for _, log := range logs {
-		pf := log.ParsedFields
-		if pf == "" {
-			pf = "{}"
-		}
-		_, err := tx.Exec(`
-			INSERT INTO endpoint_logs
-			  (agent_id, tenant_id, log_source, log_message, parsed_fields)
-			VALUES ($1, $2, $3, $4, $5::jsonb)
-		`,
-			log.AgentID,
-			log.TenantID,
-			log.LogSource,
-			log.LogMessage,
-			pf,
-		)
-		if err != nil {
-			return err
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
 		return err
 	}
 

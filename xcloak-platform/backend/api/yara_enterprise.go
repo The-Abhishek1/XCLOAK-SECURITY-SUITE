@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,39 +23,16 @@ import (
 
 func GetYaraDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	db := database.DB
 
 	var total, enabled, disabled int
 	var matchesToday, matchesWeek, matchesTotal int
 	var filesDetected, agentsTriggered int
-
-	db.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN enabled THEN 1 ELSE 0 END), SUM(CASE WHEN NOT enabled THEN 1 ELSE 0 END) FROM yara_rules WHERE tenant_id=$1`, tid).
-		Scan(&total, &enabled, &disabled)
-
-	db.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&matchesToday)
-	db.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&matchesWeek)
-	db.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1`, tid).Scan(&matchesTotal)
-	db.QueryRow(`SELECT COUNT(DISTINCT file_path) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&filesDetected)
-	db.QueryRow(`SELECT COUNT(DISTINCT agent_id) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&agentsTriggered)
 
 	type SevCount struct {
 		Severity string `json:"severity"`
 		Count    int    `json:"count"`
 	}
 	sevBreakdown := []SevCount{}
-	srows, err := db.Query(`SELECT severity, COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days' GROUP BY severity ORDER BY 2 DESC`, tid)
-	if err == nil {
-		defer srows.Close()
-		for srows.Next() {
-			var sc SevCount
-			if srows.Scan(&sc.Severity, &sc.Count) == nil {
-				sevBreakdown = append(sevBreakdown, sc)
-			}
-		}
-	}
-	if sevBreakdown == nil {
-		sevBreakdown = []SevCount{}
-	}
 
 	type TopRule struct {
 		RuleName string `json:"rule_name"`
@@ -62,45 +41,12 @@ func GetYaraDashboard(c *gin.Context) {
 		Severity string `json:"severity"`
 	}
 	topRules := []TopRule{}
-	tr, err := db.Query(`
-		SELECT rule_name, severity, COUNT(*) matches,
-		       COUNT(*) FILTER (WHERE created_at>=NOW()-INTERVAL '24 hours') matches_24h
-		FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'
-		GROUP BY rule_name, severity ORDER BY matches DESC LIMIT 10`, tid)
-	if err == nil {
-		defer tr.Close()
-		for tr.Next() {
-			var r TopRule
-			if tr.Scan(&r.RuleName, &r.Severity, &r.Matches, &r.Matches24h) == nil {
-				topRules = append(topRules, r)
-			}
-		}
-	}
-	if topRules == nil {
-		topRules = []TopRule{}
-	}
 
 	type DayMatch struct {
 		Date  string `json:"date"`
 		Count int    `json:"count"`
 	}
 	trend := []DayMatch{}
-	trows, err := db.Query(`
-		SELECT DATE(created_at AT TIME ZONE 'UTC'), COUNT(*)
-		FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '14 days'
-		GROUP BY 1 ORDER BY 1`, tid)
-	if err == nil {
-		defer trows.Close()
-		for trows.Next() {
-			var d DayMatch
-			if trows.Scan(&d.Date, &d.Count) == nil {
-				trend = append(trend, d)
-			}
-		}
-	}
-	if trend == nil {
-		trend = []DayMatch{}
-	}
 
 	type RecentMatch struct {
 		RuleName  string `json:"rule_name"`
@@ -110,17 +56,81 @@ func GetYaraDashboard(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 	}
 	recent := []RecentMatch{}
-	rrows, err := db.Query(`
-		SELECT rule_name, file_path, severity, agent_id, created_at::TEXT
-		FROM yara_matches WHERE tenant_id=$1 ORDER BY id DESC LIMIT 8`, tid)
-	if err == nil {
-		defer rrows.Close()
-		for rrows.Next() {
-			var rm RecentMatch
-			if rrows.Scan(&rm.RuleName, &rm.FilePath, &rm.Severity, &rm.AgentID, &rm.CreatedAt) == nil {
-				recent = append(recent, rm)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN enabled THEN 1 ELSE 0 END), SUM(CASE WHEN NOT enabled THEN 1 ELSE 0 END) FROM yara_rules WHERE tenant_id=$1`, tid).
+			Scan(&total, &enabled, &disabled)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&matchesToday)
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&matchesWeek)
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1`, tid).Scan(&matchesTotal)
+		tx.QueryRow(`SELECT COUNT(DISTINCT file_path) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&filesDetected)
+		tx.QueryRow(`SELECT COUNT(DISTINCT agent_id) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&agentsTriggered)
+
+		srows, err := tx.Query(`SELECT severity, COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days' GROUP BY severity ORDER BY 2 DESC`, tid)
+		if err == nil {
+			defer srows.Close()
+			for srows.Next() {
+				var sc SevCount
+				if srows.Scan(&sc.Severity, &sc.Count) == nil {
+					sevBreakdown = append(sevBreakdown, sc)
+				}
 			}
 		}
+
+		tr, err := tx.Query(`
+			SELECT rule_name, severity, COUNT(*) matches,
+			       COUNT(*) FILTER (WHERE created_at>=NOW()-INTERVAL '24 hours') matches_24h
+			FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'
+			GROUP BY rule_name, severity ORDER BY matches DESC LIMIT 10`, tid)
+		if err == nil {
+			defer tr.Close()
+			for tr.Next() {
+				var r TopRule
+				if tr.Scan(&r.RuleName, &r.Severity, &r.Matches, &r.Matches24h) == nil {
+					topRules = append(topRules, r)
+				}
+			}
+		}
+
+		trows, err := tx.Query(`
+			SELECT DATE(created_at AT TIME ZONE 'UTC'), COUNT(*)
+			FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '14 days'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if err == nil {
+			defer trows.Close()
+			for trows.Next() {
+				var d DayMatch
+				if trows.Scan(&d.Date, &d.Count) == nil {
+					trend = append(trend, d)
+				}
+			}
+		}
+
+		rrows, err := tx.Query(`
+			SELECT rule_name, file_path, severity, agent_id, created_at::TEXT
+			FROM yara_matches WHERE tenant_id=$1 ORDER BY id DESC LIMIT 8`, tid)
+		if err == nil {
+			defer rrows.Close()
+			for rrows.Next() {
+				var rm RecentMatch
+				if rrows.Scan(&rm.RuleName, &rm.FilePath, &rm.Severity, &rm.AgentID, &rm.CreatedAt) == nil {
+					recent = append(recent, rm)
+				}
+			}
+		}
+
+		return nil
+	})
+
+	if sevBreakdown == nil {
+		sevBreakdown = []SevCount{}
+	}
+	if topRules == nil {
+		topRules = []TopRule{}
+	}
+	if trend == nil {
+		trend = []DayMatch{}
 	}
 	if recent == nil {
 		recent = []RecentMatch{}
@@ -155,53 +165,13 @@ func GetYaraAnalytics(c *gin.Context) {
 		LastMatch  *string `json:"last_match"`
 		TopSev     string  `json:"top_severity"`
 	}
-	rows, err := database.DB.Query(`
-		SELECT rule_name,
-		       COUNT(*) total,
-		       COUNT(*) FILTER (WHERE created_at>=NOW()-INTERVAL '7 days')  last_7d,
-		       COUNT(*) FILTER (WHERE created_at>=NOW()-INTERVAL '24 hours') last_24h,
-		       MAX(created_at)::TEXT last_match,
-		       mode() WITHIN GROUP (ORDER BY severity) top_sev
-		FROM yara_matches WHERE tenant_id=$1
-		GROUP BY rule_name ORDER BY total DESC LIMIT 100`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	stats := []RuleStat{}
-	for rows.Next() {
-		var rs RuleStat
-		if rows.Scan(&rs.RuleName, &rs.Total, &rs.Last7d, &rs.Last24h, &rs.LastMatch, &rs.TopSev) == nil {
-			stats = append(stats, rs)
-		}
-	}
-	if stats == nil {
-		stats = []RuleStat{}
-	}
 
 	type DayTotal struct {
 		Date  string `json:"date"`
 		Count int    `json:"count"`
 	}
 	daily := []DayTotal{}
-	drows, err := database.DB.Query(`
-		SELECT DATE(created_at AT TIME ZONE 'UTC'), COUNT(*)
-		FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '30 days'
-		GROUP BY 1 ORDER BY 1`, tid)
-	if err == nil {
-		defer drows.Close()
-		for drows.Next() {
-			var d DayTotal
-			if drows.Scan(&d.Date, &d.Count) == nil {
-				daily = append(daily, d)
-			}
-		}
-	}
-	if daily == nil {
-		daily = []DayTotal{}
-	}
 
 	type AgentStat struct {
 		AgentID   int    `json:"agent_id"`
@@ -209,20 +179,71 @@ func GetYaraAnalytics(c *gin.Context) {
 		Matches   int    `json:"matches"`
 	}
 	agentStats := []AgentStat{}
-	arows, err := database.DB.Query(`
-		SELECT m.agent_id, COALESCE(a.hostname, a.name, 'Agent '||m.agent_id::text), COUNT(m.id)
-		FROM yara_matches m
-		LEFT JOIN agents a ON a.id=m.agent_id
-		WHERE m.tenant_id=$1 AND m.created_at>=NOW()-INTERVAL '7 days'
-		GROUP BY m.agent_id, 2 ORDER BY 3 DESC LIMIT 10`, tid)
-	if err == nil {
-		defer arows.Close()
-		for arows.Next() {
-			var as AgentStat
-			if arows.Scan(&as.AgentID, &as.AgentName, &as.Matches) == nil {
-				agentStats = append(agentStats, as)
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT rule_name,
+			       COUNT(*) total,
+			       COUNT(*) FILTER (WHERE created_at>=NOW()-INTERVAL '7 days')  last_7d,
+			       COUNT(*) FILTER (WHERE created_at>=NOW()-INTERVAL '24 hours') last_24h,
+			       MAX(created_at)::TEXT last_match,
+			       mode() WITHIN GROUP (ORDER BY severity) top_sev
+			FROM yara_matches WHERE tenant_id=$1
+			GROUP BY rule_name ORDER BY total DESC LIMIT 100`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var rs RuleStat
+			if rows.Scan(&rs.RuleName, &rs.Total, &rs.Last7d, &rs.Last24h, &rs.LastMatch, &rs.TopSev) == nil {
+				stats = append(stats, rs)
 			}
 		}
+
+		drows, err := tx.Query(`
+			SELECT DATE(created_at AT TIME ZONE 'UTC'), COUNT(*)
+			FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '30 days'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if err == nil {
+			defer drows.Close()
+			for drows.Next() {
+				var d DayTotal
+				if drows.Scan(&d.Date, &d.Count) == nil {
+					daily = append(daily, d)
+				}
+			}
+		}
+
+		arows, err := tx.Query(`
+			SELECT m.agent_id, COALESCE(a.hostname, a.name, 'Agent '||m.agent_id::text), COUNT(m.id)
+			FROM yara_matches m
+			LEFT JOIN agents a ON a.id=m.agent_id
+			WHERE m.tenant_id=$1 AND m.created_at>=NOW()-INTERVAL '7 days'
+			GROUP BY m.agent_id, 2 ORDER BY 3 DESC LIMIT 10`, tid)
+		if err == nil {
+			defer arows.Close()
+			for arows.Next() {
+				var as AgentStat
+				if arows.Scan(&as.AgentID, &as.AgentName, &as.Matches) == nil {
+					agentStats = append(agentStats, as)
+				}
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	if stats == nil {
+		stats = []RuleStat{}
+	}
+	if daily == nil {
+		daily = []DayTotal{}
 	}
 	if agentStats == nil {
 		agentStats = []AgentStat{}
@@ -272,27 +293,34 @@ func classifyYaraRule(content string) string {
 func GetYaraCategories(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
-	rows, err := database.DB.Query(`SELECT id, name, rule_content, enabled FROM yara_rules WHERE tenant_id=$1`, tid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	type CatItem struct {
 		ID      int    `json:"id"`
 		Name    string `json:"name"`
 		Enabled bool   `json:"enabled"`
 	}
 	catMap := map[string][]CatItem{}
-	for rows.Next() {
-		var id int
-		var name, content string
-		var enabled bool
-		if rows.Scan(&id, &name, &content, &enabled) == nil {
-			cat := classifyYaraRule(content)
-			catMap[cat] = append(catMap[cat], CatItem{ID: id, Name: name, Enabled: enabled})
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, name, rule_content, enabled FROM yara_rules WHERE tenant_id=$1`, tid)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var id int
+			var name, content string
+			var enabled bool
+			if rows.Scan(&id, &name, &content, &enabled) == nil {
+				cat := classifyYaraRule(content)
+				catMap[cat] = append(catMap[cat], CatItem{ID: id, Name: name, Enabled: enabled})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 
 	type CatGroup struct {
@@ -321,32 +349,12 @@ func GetYaraPerformance(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var totalMatches, matchesHour, matchesDay, matchesWeek int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1`, tid).Scan(&totalMatches)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '1 hour'`, tid).Scan(&matchesHour)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&matchesDay)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&matchesWeek)
 
 	type HourlyBucket struct {
 		Hour  string `json:"hour"`
 		Count int    `json:"count"`
 	}
 	hourly := []HourlyBucket{}
-	hrows, err := database.DB.Query(`
-		SELECT DATE_TRUNC('hour', created_at AT TIME ZONE 'UTC'), COUNT(*)
-		FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '24 hours'
-		GROUP BY 1 ORDER BY 1`, tid)
-	if err == nil {
-		defer hrows.Close()
-		for hrows.Next() {
-			var h HourlyBucket
-			if hrows.Scan(&h.Hour, &h.Count) == nil {
-				hourly = append(hourly, h)
-			}
-		}
-	}
-	if hourly == nil {
-		hourly = []HourlyBucket{}
-	}
 
 	type FileHit struct {
 		FilePath string `json:"file_path"`
@@ -354,18 +362,46 @@ func GetYaraPerformance(c *gin.Context) {
 		RuleNames string `json:"rule_names"`
 	}
 	topFiles := []FileHit{}
-	frows, err := database.DB.Query(`
-		SELECT file_path, COUNT(*), STRING_AGG(DISTINCT rule_name, ', ' ORDER BY rule_name) rule_names
-		FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'
-		GROUP BY file_path ORDER BY 2 DESC LIMIT 10`, tid)
-	if err == nil {
-		defer frows.Close()
-		for frows.Next() {
-			var fh FileHit
-			if frows.Scan(&fh.FilePath, &fh.Matches, &fh.RuleNames) == nil {
-				topFiles = append(topFiles, fh)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1`, tid).Scan(&totalMatches)
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '1 hour'`, tid).Scan(&matchesHour)
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&matchesDay)
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&matchesWeek)
+
+		hrows, err := tx.Query(`
+			SELECT DATE_TRUNC('hour', created_at AT TIME ZONE 'UTC'), COUNT(*)
+			FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '24 hours'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if err == nil {
+			defer hrows.Close()
+			for hrows.Next() {
+				var h HourlyBucket
+				if hrows.Scan(&h.Hour, &h.Count) == nil {
+					hourly = append(hourly, h)
+				}
 			}
 		}
+
+		frows, err := tx.Query(`
+			SELECT file_path, COUNT(*), STRING_AGG(DISTINCT rule_name, ', ' ORDER BY rule_name) rule_names
+			FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'
+			GROUP BY file_path ORDER BY 2 DESC LIMIT 10`, tid)
+		if err == nil {
+			defer frows.Close()
+			for frows.Next() {
+				var fh FileHit
+				if frows.Scan(&fh.FilePath, &fh.Matches, &fh.RuleNames) == nil {
+					topFiles = append(topFiles, fh)
+				}
+			}
+		}
+
+		return nil
+	})
+
+	if hourly == nil {
+		hourly = []HourlyBucket{}
 	}
 	if topFiles == nil {
 		topFiles = []FileHit{}
@@ -401,105 +437,109 @@ func GetYaraRelationships(c *gin.Context) {
 	nodes := []RelNode{}
 	edges := []RelEdge{}
 
-	// Top rules by recent matches
-	rows, err := database.DB.Query(`
-		SELECT rule_name, COUNT(*) cnt
-		FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'
-		GROUP BY rule_name ORDER BY cnt DESC LIMIT 12`, tid)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var name string
-			var cnt int
-			if rows.Scan(&name, &cnt) == nil {
-				nodes = append(nodes, RelNode{ID: "rule_" + name, Label: name, Type: "rule", Value: cnt})
-			}
-		}
-	}
-
-	// Agents involved
-	arows, err := database.DB.Query(`
-		SELECT DISTINCT m.agent_id, COALESCE(a.hostname, a.name, 'Agent '||m.agent_id::text), COUNT(m.id)
-		FROM yara_matches m
-		LEFT JOIN agents a ON a.id=m.agent_id
-		WHERE m.tenant_id=$1 AND m.created_at>=NOW()-INTERVAL '7 days'
-		GROUP BY m.agent_id, 2 ORDER BY 3 DESC LIMIT 8`, tid)
-	if err == nil {
-		defer arows.Close()
-		agentSeen := map[int]bool{}
-		for arows.Next() {
-			var agentID, cnt int
-			var agentName string
-			if arows.Scan(&agentID, &agentName, &cnt) == nil {
-				if !agentSeen[agentID] {
-					nodes = append(nodes, RelNode{ID: fmt.Sprintf("agent_%d", agentID), Label: agentName, Type: "agent", Value: cnt})
-					agentSeen[agentID] = true
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Top rules by recent matches
+		rows, err := tx.Query(`
+			SELECT rule_name, COUNT(*) cnt
+			FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'
+			GROUP BY rule_name ORDER BY cnt DESC LIMIT 12`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var name string
+				var cnt int
+				if rows.Scan(&name, &cnt) == nil {
+					nodes = append(nodes, RelNode{ID: "rule_" + name, Label: name, Type: "rule", Value: cnt})
 				}
 			}
 		}
-	}
 
-	// Rule → agent edges
-	erows, err := database.DB.Query(`
-		SELECT rule_name, agent_id, COUNT(*) cnt
-		FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'
-		GROUP BY rule_name, agent_id ORDER BY cnt DESC LIMIT 30`, tid)
-	if err == nil {
-		defer erows.Close()
-		for erows.Next() {
-			var ruleName string
-			var agentID, cnt int
-			if erows.Scan(&ruleName, &agentID, &cnt) == nil {
-				edges = append(edges, RelEdge{
-					Source: "rule_" + ruleName,
-					Target: fmt.Sprintf("agent_%d", agentID),
-					Weight: cnt,
-				})
-			}
-		}
-	}
-
-	// File nodes (top matched files)
-	frows, err := database.DB.Query(`
-		SELECT DISTINCT file_path, COUNT(*) cnt
-		FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'
-		GROUP BY file_path ORDER BY cnt DESC LIMIT 6`, tid)
-	if err == nil {
-		defer frows.Close()
-		for frows.Next() {
-			var fp string
-			var cnt int
-			if frows.Scan(&fp, &cnt) == nil {
-				short := fp
-				if idx := strings.LastIndex(fp, "/"); idx >= 0 {
-					short = fp[idx+1:]
-				} else if idx = strings.LastIndex(fp, "\\"); idx >= 0 {
-					short = fp[idx+1:]
+		// Agents involved
+		arows, err := tx.Query(`
+			SELECT DISTINCT m.agent_id, COALESCE(a.hostname, a.name, 'Agent '||m.agent_id::text), COUNT(m.id)
+			FROM yara_matches m
+			LEFT JOIN agents a ON a.id=m.agent_id
+			WHERE m.tenant_id=$1 AND m.created_at>=NOW()-INTERVAL '7 days'
+			GROUP BY m.agent_id, 2 ORDER BY 3 DESC LIMIT 8`, tid)
+		if err == nil {
+			defer arows.Close()
+			agentSeen := map[int]bool{}
+			for arows.Next() {
+				var agentID, cnt int
+				var agentName string
+				if arows.Scan(&agentID, &agentName, &cnt) == nil {
+					if !agentSeen[agentID] {
+						nodes = append(nodes, RelNode{ID: fmt.Sprintf("agent_%d", agentID), Label: agentName, Type: "agent", Value: cnt})
+						agentSeen[agentID] = true
+					}
 				}
-				nodes = append(nodes, RelNode{ID: "file_" + fp, Label: short, Type: "file", Value: cnt})
 			}
 		}
-	}
 
-	// Rule → file edges
-	rfrows, err := database.DB.Query(`
-		SELECT rule_name, file_path, COUNT(*) cnt
-		FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'
-		GROUP BY rule_name, file_path ORDER BY cnt DESC LIMIT 20`, tid)
-	if err == nil {
-		defer rfrows.Close()
-		for rfrows.Next() {
-			var ruleName, fp string
-			var cnt int
-			if rfrows.Scan(&ruleName, &fp, &cnt) == nil {
-				edges = append(edges, RelEdge{
-					Source: "rule_" + ruleName,
-					Target: "file_" + fp,
-					Weight: cnt,
-				})
+		// Rule → agent edges
+		erows, err := tx.Query(`
+			SELECT rule_name, agent_id, COUNT(*) cnt
+			FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'
+			GROUP BY rule_name, agent_id ORDER BY cnt DESC LIMIT 30`, tid)
+		if err == nil {
+			defer erows.Close()
+			for erows.Next() {
+				var ruleName string
+				var agentID, cnt int
+				if erows.Scan(&ruleName, &agentID, &cnt) == nil {
+					edges = append(edges, RelEdge{
+						Source: "rule_" + ruleName,
+						Target: fmt.Sprintf("agent_%d", agentID),
+						Weight: cnt,
+					})
+				}
 			}
 		}
-	}
+
+		// File nodes (top matched files)
+		frows, err := tx.Query(`
+			SELECT DISTINCT file_path, COUNT(*) cnt
+			FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'
+			GROUP BY file_path ORDER BY cnt DESC LIMIT 6`, tid)
+		if err == nil {
+			defer frows.Close()
+			for frows.Next() {
+				var fp string
+				var cnt int
+				if frows.Scan(&fp, &cnt) == nil {
+					short := fp
+					if idx := strings.LastIndex(fp, "/"); idx >= 0 {
+						short = fp[idx+1:]
+					} else if idx = strings.LastIndex(fp, "\\"); idx >= 0 {
+						short = fp[idx+1:]
+					}
+					nodes = append(nodes, RelNode{ID: "file_" + fp, Label: short, Type: "file", Value: cnt})
+				}
+			}
+		}
+
+		// Rule → file edges
+		rfrows, err := tx.Query(`
+			SELECT rule_name, file_path, COUNT(*) cnt
+			FROM yara_matches WHERE tenant_id=$1 AND created_at>=NOW()-INTERVAL '7 days'
+			GROUP BY rule_name, file_path ORDER BY cnt DESC LIMIT 20`, tid)
+		if err == nil {
+			defer rfrows.Close()
+			for rfrows.Next() {
+				var ruleName, fp string
+				var cnt int
+				if rfrows.Scan(&ruleName, &fp, &cnt) == nil {
+					edges = append(edges, RelEdge{
+						Source: "rule_" + ruleName,
+						Target: "file_" + fp,
+						Weight: cnt,
+					})
+				}
+			}
+		}
+
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{"nodes": nodes, "edges": edges})
 }
@@ -525,8 +565,11 @@ func PostYaraAI(c *gin.Context) {
 	ruleContent := body.RuleContent
 	ruleName := ""
 	if ruleContent == "" && body.RuleID > 0 {
-		database.DB.QueryRow(`SELECT name, rule_content FROM yara_rules WHERE id=$1 AND tenant_id=$2`, body.RuleID, tid).
-			Scan(&ruleName, &ruleContent)
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			tx.QueryRow(`SELECT name, rule_content FROM yara_rules WHERE id=$1 AND tenant_id=$2`, body.RuleID, tid).
+				Scan(&ruleName, &ruleContent)
+			return nil
+		})
 	}
 
 	var prompt string
@@ -675,12 +718,19 @@ func PostYaraBulk(c *gin.Context) {
 		return
 	}
 
-	result, err := database.DB.Exec(query, args...)
+	var affected int64
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		result, err := tx.Exec(query, args...)
+		if err != nil {
+			return err
+		}
+		affected, _ = result.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	affected, _ := result.RowsAffected()
 	c.JSON(http.StatusOK, gin.H{"affected": affected, "action": body.Action})
 }
 
@@ -702,34 +752,6 @@ func PostYaraExport(c *gin.Context) {
 		body.Format = "yar"
 	}
 
-	var rows interface {
-		Close() error
-		Next() bool
-		Scan(...interface{}) error
-	}
-	var err error
-
-	if len(body.RuleIDs) > 0 {
-		args := []interface{}{tid}
-		phs := make([]string, len(body.RuleIDs))
-		for i, id := range body.RuleIDs {
-			args = append(args, id)
-			phs[i] = fmt.Sprintf("$%d", i+2)
-		}
-		rows, err = database.DB.Query(
-			fmt.Sprintf(`SELECT id, name, description, rule_content, enabled, created_at FROM yara_rules WHERE tenant_id=$1 AND id IN (%s) ORDER BY id`, strings.Join(phs, ",")),
-			args...)
-	} else if body.All {
-		rows, err = database.DB.Query(`SELECT id, name, description, rule_content, enabled, created_at FROM yara_rules WHERE tenant_id=$1 ORDER BY id`, tid)
-	} else {
-		rows, err = database.DB.Query(`SELECT id, name, description, rule_content, enabled, created_at FROM yara_rules WHERE tenant_id=$1 AND enabled=true ORDER BY id`, tid)
-	}
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	type ExportRule struct {
 		ID          int       `json:"id"`
 		Name        string    `json:"name"`
@@ -739,11 +761,42 @@ func PostYaraExport(c *gin.Context) {
 		CreatedAt   time.Time `json:"created_at"`
 	}
 	rules := []ExportRule{}
-	for rows.Next() {
-		var r ExportRule
-		if rows.Scan(&r.ID, &r.Name, &r.Description, &r.RuleContent, &r.Enabled, &r.CreatedAt) == nil {
-			rules = append(rules, r)
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		var rows *sql.Rows
+		var err error
+
+		if len(body.RuleIDs) > 0 {
+			args := []interface{}{tid}
+			phs := make([]string, len(body.RuleIDs))
+			for i, id := range body.RuleIDs {
+				args = append(args, id)
+				phs[i] = fmt.Sprintf("$%d", i+2)
+			}
+			rows, err = tx.Query(
+				fmt.Sprintf(`SELECT id, name, description, rule_content, enabled, created_at FROM yara_rules WHERE tenant_id=$1 AND id IN (%s) ORDER BY id`, strings.Join(phs, ",")),
+				args...)
+		} else if body.All {
+			rows, err = tx.Query(`SELECT id, name, description, rule_content, enabled, created_at FROM yara_rules WHERE tenant_id=$1 ORDER BY id`, tid)
+		} else {
+			rows, err = tx.Query(`SELECT id, name, description, rule_content, enabled, created_at FROM yara_rules WHERE tenant_id=$1 AND enabled=true ORDER BY id`, tid)
 		}
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var r ExportRule
+			if rows.Scan(&r.ID, &r.Name, &r.Description, &r.RuleContent, &r.Enabled, &r.CreatedAt) == nil {
+				rules = append(rules, r)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	if rules == nil {
 		rules = []ExportRule{}
@@ -784,17 +837,8 @@ func GetYaraRuleDetail(c *gin.Context) {
 	var name, description, content string
 	var enabled bool
 	var createdAt time.Time
-	err = database.DB.QueryRow(`SELECT name, description, rule_content, enabled, created_at FROM yara_rules WHERE id=$1 AND tenant_id=$2`, id, tid).
-		Scan(&name, &description, &content, &enabled, &createdAt)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "rule not found"})
-		return
-	}
-
 	var matchCount, matchCount24h, matchCount7d int
 	var lastMatch *string
-	database.DB.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE created_at>=NOW()-INTERVAL '24 hours'), COUNT(*) FILTER (WHERE created_at>=NOW()-INTERVAL '7 days'), MAX(created_at)::TEXT FROM yara_matches WHERE rule_name=$1 AND tenant_id=$2`, name, tid).
-		Scan(&matchCount, &matchCount24h, &matchCount7d, &lastMatch)
 
 	type RecentHit struct {
 		FilePath  string `json:"file_path"`
@@ -804,15 +848,32 @@ func GetYaraRuleDetail(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 	}
 	recentHits := []RecentHit{}
-	rrows, err := database.DB.Query(`SELECT file_path, severity, agent_id, file_hash, created_at::TEXT FROM yara_matches WHERE rule_name=$1 AND tenant_id=$2 ORDER BY id DESC LIMIT 15`, name, tid)
-	if err == nil {
-		defer rrows.Close()
-		for rrows.Next() {
-			var rh RecentHit
-			if rrows.Scan(&rh.FilePath, &rh.Severity, &rh.AgentID, &rh.FileHash, &rh.CreatedAt) == nil {
-				recentHits = append(recentHits, rh)
+
+	err = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`SELECT name, description, rule_content, enabled, created_at FROM yara_rules WHERE id=$1 AND tenant_id=$2`, id, tid).
+			Scan(&name, &description, &content, &enabled, &createdAt); err != nil {
+			return err
+		}
+
+		tx.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE created_at>=NOW()-INTERVAL '24 hours'), COUNT(*) FILTER (WHERE created_at>=NOW()-INTERVAL '7 days'), MAX(created_at)::TEXT FROM yara_matches WHERE rule_name=$1 AND tenant_id=$2`, name, tid).
+			Scan(&matchCount, &matchCount24h, &matchCount7d, &lastMatch)
+
+		rrows, err := tx.Query(`SELECT file_path, severity, agent_id, file_hash, created_at::TEXT FROM yara_matches WHERE rule_name=$1 AND tenant_id=$2 ORDER BY id DESC LIMIT 15`, name, tid)
+		if err == nil {
+			defer rrows.Close()
+			for rrows.Next() {
+				var rh RecentHit
+				if rrows.Scan(&rh.FilePath, &rh.Severity, &rh.AgentID, &rh.FileHash, &rh.CreatedAt) == nil {
+					recentHits = append(recentHits, rh)
+				}
 			}
 		}
+
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "rule not found"})
+		return
 	}
 	if recentHits == nil {
 		recentHits = []RecentHit{}
@@ -857,8 +918,10 @@ func PostYaraMatchResponse(c *gin.Context) {
 
 	var agentID int
 	var filePath, ruleName string
-	err = database.DB.QueryRow(`SELECT agent_id, file_path, rule_name FROM yara_matches WHERE id=$1 AND tenant_id=$2`, id, tid).
-		Scan(&agentID, &filePath, &ruleName)
+	err = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT agent_id, file_path, rule_name FROM yara_matches WHERE id=$1 AND tenant_id=$2`, id, tid).
+			Scan(&agentID, &filePath, &ruleName)
+	})
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "match not found"})
 		return

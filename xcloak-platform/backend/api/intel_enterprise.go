@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strings"
@@ -22,72 +24,79 @@ func GetIntelOverview(c *gin.Context) {
 	var totalActors, totalFeeds, enabledFeeds, sigmaRules, yaraRules int
 	var highConfidence int
 
-	database.DB.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE enabled=true) FROM iocs WHERE tenant_id=$1`, tid).
-		Scan(&totalIOCs, &enabledIOCs)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL'24 hours'`, tid).
-		Scan(&newToday)
-	database.DB.QueryRow(`SELECT COALESCE(SUM(hit_count),0) FROM iocs WHERE tenant_id=$1`, tid).
-		Scan(&iocMatches)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND hit_count >= 3`, tid).
-		Scan(&highConfidence)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM threat_actors WHERE tenant_id=$1`, tid).
-		Scan(&totalActors)
-	database.DB.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE enabled=true) FROM threat_feeds WHERE tenant_id=$1`, tid).
-		Scan(&totalFeeds, &enabledFeeds)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND enabled=true`, tid).
-		Scan(&sigmaRules)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE tenant_id=$1 AND enabled=true`, tid).
-		Scan(&yaraRules)
-
-	// Trend: new IOCs per day for last 7 days
-	trendRows, _ := database.DB.Query(`
-		SELECT TO_CHAR(DATE_TRUNC('day', created_at),'YYYY-MM-DD'), COUNT(*)
-		FROM iocs
-		WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL'7 days'
-		GROUP BY 1 ORDER BY 1`, tid)
 	type DayBucket struct {
 		Day   string `json:"day"`
 		Count int    `json:"count"`
 	}
 	trend := []DayBucket{}
-	if trendRows != nil {
-		for trendRows.Next() {
-			var b DayBucket
-			trendRows.Scan(&b.Day, &b.Count)
-			trend = append(trend, b)
-		}
-		trendRows.Close()
-	}
-	if trend == nil {
-		trend = []DayBucket{}
-	}
 
-	// IOC matches in last N hours
-	var recentMatches int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM alerts
-		WHERE tenant_id=$1 AND created_at > NOW()-($2::int)*INTERVAL'1 hour'
-		AND rule_name ILIKE '%IOC%'`, tid, hours).Scan(&recentMatches)
-
-	// Feed health: count feeds with last_sync in past 25 hours
-	var healthyFeeds int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM threat_feeds WHERE tenant_id=$1 AND enabled=true AND last_sync > NOW()-INTERVAL'25 hours'`, tid).
-		Scan(&healthyFeeds)
-
-	// IOC type breakdown
-	typeRows, _ := database.DB.Query(`SELECT type, COUNT(*)::int FROM iocs WHERE tenant_id=$1 GROUP BY type ORDER BY 2 DESC`, tid)
 	type TypeBucket struct {
 		Type  string `json:"type"`
 		Count int    `json:"count"`
 	}
 	typeBreakdown := []TypeBucket{}
-	if typeRows != nil {
-		for typeRows.Next() {
-			var b TypeBucket
-			typeRows.Scan(&b.Type, &b.Count)
-			typeBreakdown = append(typeBreakdown, b)
+
+	var recentMatches int
+	var healthyFeeds int
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE enabled=true) FROM iocs WHERE tenant_id=$1`, tid).
+			Scan(&totalIOCs, &enabledIOCs)
+		tx.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL'24 hours'`, tid).
+			Scan(&newToday)
+		tx.QueryRow(`SELECT COALESCE(SUM(hit_count),0) FROM iocs WHERE tenant_id=$1`, tid).
+			Scan(&iocMatches)
+		tx.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id=$1 AND hit_count >= 3`, tid).
+			Scan(&highConfidence)
+		tx.QueryRow(`SELECT COUNT(*) FROM threat_actors WHERE tenant_id=$1`, tid).
+			Scan(&totalActors)
+		tx.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE enabled=true) FROM threat_feeds WHERE tenant_id=$1`, tid).
+			Scan(&totalFeeds, &enabledFeeds)
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND enabled=true`, tid).
+			Scan(&sigmaRules)
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE tenant_id=$1 AND enabled=true`, tid).
+			Scan(&yaraRules)
+
+		// Trend: new IOCs per day for last 7 days
+		trendRows, _ := tx.Query(`
+			SELECT TO_CHAR(DATE_TRUNC('day', created_at),'YYYY-MM-DD'), COUNT(*)
+			FROM iocs
+			WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL'7 days'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if trendRows != nil {
+			for trendRows.Next() {
+				var b DayBucket
+				trendRows.Scan(&b.Day, &b.Count)
+				trend = append(trend, b)
+			}
+			trendRows.Close()
 		}
-		typeRows.Close()
+
+		// IOC matches in last N hours
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM alerts
+			WHERE tenant_id=$1 AND created_at > NOW()-($2::int)*INTERVAL'1 hour'
+			AND rule_name ILIKE '%IOC%'`, tid, hours).Scan(&recentMatches)
+
+		// Feed health: count feeds with last_sync in past 25 hours
+		tx.QueryRow(`SELECT COUNT(*) FROM threat_feeds WHERE tenant_id=$1 AND enabled=true AND last_sync > NOW()-INTERVAL'25 hours'`, tid).
+			Scan(&healthyFeeds)
+
+		// IOC type breakdown
+		typeRows, _ := tx.Query(`SELECT type, COUNT(*)::int FROM iocs WHERE tenant_id=$1 GROUP BY type ORDER BY 2 DESC`, tid)
+		if typeRows != nil {
+			for typeRows.Next() {
+				var b TypeBucket
+				typeRows.Scan(&b.Type, &b.Count)
+				typeBreakdown = append(typeBreakdown, b)
+			}
+			typeRows.Close()
+		}
+		return nil
+	})
+
+	if trend == nil {
+		trend = []DayBucket{}
 	}
 	if typeBreakdown == nil {
 		typeBreakdown = []TypeBucket{}
@@ -116,12 +125,6 @@ func GetIntelOverview(c *gin.Context) {
 func GetIntelAnalytics(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
-	// Most matched IOCs
-	matchRows, _ := database.DB.Query(`
-		SELECT id, indicator, type, severity, hit_count, last_seen, description
-		FROM iocs
-		WHERE tenant_id=$1 AND hit_count > 0
-		ORDER BY hit_count DESC LIMIT 10`, tid)
 	type MatchedIOC struct {
 		ID          int        `json:"id"`
 		Indicator   string     `json:"indicator"`
@@ -132,28 +135,7 @@ func GetIntelAnalytics(c *gin.Context) {
 		Description string     `json:"description"`
 	}
 	topIOCs := []MatchedIOC{}
-	if matchRows != nil {
-		for matchRows.Next() {
-			var m MatchedIOC
-			matchRows.Scan(&m.ID, &m.Indicator, &m.Type, &m.Severity, &m.HitCount, &m.LastSeen, &m.Description)
-			topIOCs = append(topIOCs, m)
-		}
-		matchRows.Close()
-	}
-	if topIOCs == nil {
-		topIOCs = []MatchedIOC{}
-	}
 
-	// Top threat actors (by alert tags)
-	actorRows, _ := database.DB.Query(`
-		SELECT ta.id, ta.name, ta.motivation, ta.sophistication,
-		       COUNT(aat.id)::int AS alert_count
-		FROM threat_actors ta
-		LEFT JOIN actor_alert_tags aat ON aat.actor_id=ta.id AND aat.tenant_id=ta.tenant_id
-		WHERE ta.tenant_id=$1
-		GROUP BY ta.id, ta.name, ta.motivation, ta.sophistication
-		ORDER BY alert_count DESC, ta.name
-		LIMIT 10`, tid)
 	type ActorStat struct {
 		ID             int    `json:"id"`
 		Name           string `json:"name"`
@@ -162,50 +144,13 @@ func GetIntelAnalytics(c *gin.Context) {
 		AlertCount     int    `json:"alert_count"`
 	}
 	topActors := []ActorStat{}
-	if actorRows != nil {
-		for actorRows.Next() {
-			var a ActorStat
-			actorRows.Scan(&a.ID, &a.Name, &a.Motivation, &a.Sophistication, &a.AlertCount)
-			topActors = append(topActors, a)
-		}
-		actorRows.Close()
-	}
-	if topActors == nil {
-		topActors = []ActorStat{}
-	}
 
-	// IOC growth: new IOCs per week for last 4 weeks
-	growthRows, _ := database.DB.Query(`
-		SELECT TO_CHAR(DATE_TRUNC('week', created_at),'YYYY-MM-DD'), COUNT(*)::int
-		FROM iocs
-		WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL'28 days'
-		GROUP BY 1 ORDER BY 1`, tid)
 	type WeekBucket struct {
 		Week  string `json:"week"`
 		Count int    `json:"count"`
 	}
 	growth := []WeekBucket{}
-	if growthRows != nil {
-		for growthRows.Next() {
-			var b WeekBucket
-			growthRows.Scan(&b.Week, &b.Count)
-			growth = append(growth, b)
-		}
-		growthRows.Close()
-	}
-	if growth == nil {
-		growth = []WeekBucket{}
-	}
 
-	// Feed reliability: feeds sorted by IOC count proxy (counts IOCs from feed description)
-	feedRows, _ := database.DB.Query(`
-		SELECT tf.name, tf.enabled, tf.last_sync, tf.feed_type,
-		       COUNT(i.id)::int AS ioc_count
-		FROM threat_feeds tf
-		LEFT JOIN iocs i ON i.tenant_id=tf.tenant_id AND i.description ILIKE '%' || tf.name || '%'
-		WHERE tf.tenant_id=$1
-		GROUP BY tf.id, tf.name, tf.enabled, tf.last_sync, tf.feed_type
-		ORDER BY ioc_count DESC`, tid)
 	type FeedStat struct {
 		Name     string     `json:"name"`
 		Enabled  bool       `json:"enabled"`
@@ -215,33 +160,106 @@ func GetIntelAnalytics(c *gin.Context) {
 		Healthy  bool       `json:"healthy"`
 	}
 	feedStats := []FeedStat{}
-	if feedRows != nil {
-		for feedRows.Next() {
-			var f FeedStat
-			feedRows.Scan(&f.Name, &f.Enabled, &f.LastSync, &f.FeedType, &f.IOCCount)
-			f.Healthy = f.Enabled && f.LastSync != nil && time.Since(*f.LastSync) < 25*time.Hour
-			feedStats = append(feedStats, f)
-		}
-		feedRows.Close()
-	}
-	if feedStats == nil {
-		feedStats = []FeedStat{}
-	}
 
-	// Severity distribution
-	sevRows, _ := database.DB.Query(`SELECT severity, COUNT(*)::int FROM iocs WHERE tenant_id=$1 GROUP BY severity ORDER BY 2 DESC`, tid)
 	type SevBucket struct {
 		Severity string `json:"severity"`
 		Count    int    `json:"count"`
 	}
 	sevDist := []SevBucket{}
-	if sevRows != nil {
-		for sevRows.Next() {
-			var s SevBucket
-			sevRows.Scan(&s.Severity, &s.Count)
-			sevDist = append(sevDist, s)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Most matched IOCs
+		matchRows, _ := tx.Query(`
+			SELECT id, indicator, type, severity, hit_count, last_seen, description
+			FROM iocs
+			WHERE tenant_id=$1 AND hit_count > 0
+			ORDER BY hit_count DESC LIMIT 10`, tid)
+		if matchRows != nil {
+			for matchRows.Next() {
+				var m MatchedIOC
+				matchRows.Scan(&m.ID, &m.Indicator, &m.Type, &m.Severity, &m.HitCount, &m.LastSeen, &m.Description)
+				topIOCs = append(topIOCs, m)
+			}
+			matchRows.Close()
 		}
-		sevRows.Close()
+
+		// Top threat actors (by alert tags)
+		actorRows, _ := tx.Query(`
+			SELECT ta.id, ta.name, ta.motivation, ta.sophistication,
+			       COUNT(aat.id)::int AS alert_count
+			FROM threat_actors ta
+			LEFT JOIN actor_alert_tags aat ON aat.actor_id=ta.id AND aat.tenant_id=ta.tenant_id
+			WHERE ta.tenant_id=$1
+			GROUP BY ta.id, ta.name, ta.motivation, ta.sophistication
+			ORDER BY alert_count DESC, ta.name
+			LIMIT 10`, tid)
+		if actorRows != nil {
+			for actorRows.Next() {
+				var a ActorStat
+				actorRows.Scan(&a.ID, &a.Name, &a.Motivation, &a.Sophistication, &a.AlertCount)
+				topActors = append(topActors, a)
+			}
+			actorRows.Close()
+		}
+
+		// IOC growth: new IOCs per week for last 4 weeks
+		growthRows, _ := tx.Query(`
+			SELECT TO_CHAR(DATE_TRUNC('week', created_at),'YYYY-MM-DD'), COUNT(*)::int
+			FROM iocs
+			WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL'28 days'
+			GROUP BY 1 ORDER BY 1`, tid)
+		if growthRows != nil {
+			for growthRows.Next() {
+				var b WeekBucket
+				growthRows.Scan(&b.Week, &b.Count)
+				growth = append(growth, b)
+			}
+			growthRows.Close()
+		}
+
+		// Feed reliability: feeds sorted by IOC count proxy (counts IOCs from feed description)
+		feedRows, _ := tx.Query(`
+			SELECT tf.name, tf.enabled, tf.last_sync, tf.feed_type,
+			       COUNT(i.id)::int AS ioc_count
+			FROM threat_feeds tf
+			LEFT JOIN iocs i ON i.tenant_id=tf.tenant_id AND i.description ILIKE '%' || tf.name || '%'
+			WHERE tf.tenant_id=$1
+			GROUP BY tf.id, tf.name, tf.enabled, tf.last_sync, tf.feed_type
+			ORDER BY ioc_count DESC`, tid)
+		if feedRows != nil {
+			for feedRows.Next() {
+				var f FeedStat
+				feedRows.Scan(&f.Name, &f.Enabled, &f.LastSync, &f.FeedType, &f.IOCCount)
+				f.Healthy = f.Enabled && f.LastSync != nil && time.Since(*f.LastSync) < 25*time.Hour
+				feedStats = append(feedStats, f)
+			}
+			feedRows.Close()
+		}
+
+		// Severity distribution
+		sevRows, _ := tx.Query(`SELECT severity, COUNT(*)::int FROM iocs WHERE tenant_id=$1 GROUP BY severity ORDER BY 2 DESC`, tid)
+		if sevRows != nil {
+			for sevRows.Next() {
+				var s SevBucket
+				sevRows.Scan(&s.Severity, &s.Count)
+				sevDist = append(sevDist, s)
+			}
+			sevRows.Close()
+		}
+		return nil
+	})
+
+	if topIOCs == nil {
+		topIOCs = []MatchedIOC{}
+	}
+	if topActors == nil {
+		topActors = []ActorStat{}
+	}
+	if growth == nil {
+		growth = []WeekBucket{}
+	}
+	if feedStats == nil {
+		feedStats = []FeedStat{}
 	}
 	if sevDist == nil {
 		sevDist = []SevBucket{}
@@ -261,24 +279,6 @@ func GetIntelAnalytics(c *gin.Context) {
 func GetIntelCampaigns(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
-	// Synthesize campaigns from alert_clusters grouped by mitre_technique
-	rows, err := database.DB.Query(`
-		SELECT COALESCE(NULLIF(mitre_technique,''),'Unknown') AS technique,
-		       COUNT(*)::int AS cluster_count,
-		       SUM(alert_count)::int AS total_alerts,
-		       MAX(last_seen) AS latest,
-		       MIN(first_seen) AS earliest
-		FROM alert_clusters
-		WHERE tenant_id=$1
-		GROUP BY technique
-		ORDER BY total_alerts DESC
-		LIMIT 20`, tid)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	type Campaign struct {
 		Technique    string    `json:"technique"`
 		Name         string    `json:"name"`
@@ -289,16 +289,40 @@ func GetIntelCampaigns(c *gin.Context) {
 		Status       string    `json:"status"`
 	}
 	out := []Campaign{}
-	for rows.Next() {
-		var cp Campaign
-		rows.Scan(&cp.Technique, &cp.ClusterCount, &cp.TotalAlerts, &cp.Latest, &cp.Earliest)
-		cp.Name = campaignFromTechnique(cp.Technique)
-		if time.Since(cp.Latest) < 48*time.Hour {
-			cp.Status = "active"
-		} else {
-			cp.Status = "dormant"
+
+	// Synthesize campaigns from alert_clusters grouped by mitre_technique
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT COALESCE(NULLIF(mitre_technique,''),'Unknown') AS technique,
+			       COUNT(*)::int AS cluster_count,
+			       SUM(alert_count)::int AS total_alerts,
+			       MAX(last_seen) AS latest,
+			       MIN(first_seen) AS earliest
+			FROM alert_clusters
+			WHERE tenant_id=$1
+			GROUP BY technique
+			ORDER BY total_alerts DESC
+			LIMIT 20`, tid)
+		if err != nil {
+			return err
 		}
-		out = append(out, cp)
+		defer rows.Close()
+		for rows.Next() {
+			var cp Campaign
+			rows.Scan(&cp.Technique, &cp.ClusterCount, &cp.TotalAlerts, &cp.Latest, &cp.Earliest)
+			cp.Name = campaignFromTechnique(cp.Technique)
+			if time.Since(cp.Latest) < 48*time.Hour {
+				cp.Status = "active"
+			} else {
+				cp.Status = "dormant"
+			}
+			out = append(out, cp)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
 	}
 	if out == nil {
 		out = []Campaign{}
@@ -311,15 +335,6 @@ func GetIntelCampaigns(c *gin.Context) {
 func GetIntelMITRECoverage(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
-	// Sigma rule coverage per technique
-	sigmaRows, _ := database.DB.Query(`
-		SELECT COALESCE(NULLIF(mitre_technique,''),'Unknown'),
-		       COUNT(*)::int,
-		       COUNT(*) FILTER (WHERE enabled=true)::int
-		FROM sigma_rules
-		WHERE tenant_id=$1
-		GROUP BY mitre_technique
-		ORDER BY 2 DESC`, tid)
 	type TechBucket struct {
 		Technique string `json:"technique"`
 		Total     int    `json:"total"`
@@ -327,31 +342,50 @@ func GetIntelMITRECoverage(c *gin.Context) {
 		Source    string `json:"source"`
 	}
 	techniques := []TechBucket{}
-	if sigmaRows != nil {
-		for sigmaRows.Next() {
-			var b TechBucket
-			sigmaRows.Scan(&b.Technique, &b.Total, &b.Enabled)
-			b.Source = "sigma"
-			techniques = append(techniques, b)
-		}
-		sigmaRows.Close()
-	}
+	var coveredTactics int
 
-	// IOC technique coverage from actor tags
-	actorTechRows, _ := database.DB.Query(`
-		SELECT UNNEST(mitre_techniques), COUNT(*)::int
-		FROM threat_actors
-		WHERE tenant_id=$1 AND array_length(mitre_techniques,1) > 0
-		GROUP BY 1 ORDER BY 2 DESC LIMIT 20`, tid)
-	if actorTechRows != nil {
-		for actorTechRows.Next() {
-			var tech string
-			var cnt int
-			actorTechRows.Scan(&tech, &cnt)
-			techniques = append(techniques, TechBucket{Technique: tech, Total: cnt, Enabled: cnt, Source: "actor"})
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Sigma rule coverage per technique
+		sigmaRows, _ := tx.Query(`
+			SELECT COALESCE(NULLIF(mitre_technique,''),'Unknown'),
+			       COUNT(*)::int,
+			       COUNT(*) FILTER (WHERE enabled=true)::int
+			FROM sigma_rules
+			WHERE tenant_id=$1
+			GROUP BY mitre_technique
+			ORDER BY 2 DESC`, tid)
+		if sigmaRows != nil {
+			for sigmaRows.Next() {
+				var b TechBucket
+				sigmaRows.Scan(&b.Technique, &b.Total, &b.Enabled)
+				b.Source = "sigma"
+				techniques = append(techniques, b)
+			}
+			sigmaRows.Close()
 		}
-		actorTechRows.Close()
-	}
+
+		// IOC technique coverage from actor tags
+		actorTechRows, _ := tx.Query(`
+			SELECT UNNEST(mitre_techniques), COUNT(*)::int
+			FROM threat_actors
+			WHERE tenant_id=$1 AND array_length(mitre_techniques,1) > 0
+			GROUP BY 1 ORDER BY 2 DESC LIMIT 20`, tid)
+		if actorTechRows != nil {
+			for actorTechRows.Next() {
+				var tech string
+				var cnt int
+				actorTechRows.Scan(&tech, &cnt)
+				techniques = append(techniques, TechBucket{Technique: tech, Total: cnt, Enabled: cnt, Source: "actor"})
+			}
+			actorTechRows.Close()
+		}
+
+		// Tactic summary — see below for why mitre_tactic is used directly.
+		tx.QueryRow(`
+			SELECT COUNT(DISTINCT mitre_tactic) FROM sigma_rules
+			WHERE tenant_id=$1 AND mitre_tactic IS NOT NULL AND mitre_tactic != ''`, tid).Scan(&coveredTactics)
+		return nil
+	})
 
 	if techniques == nil {
 		techniques = []TechBucket{}
@@ -367,10 +401,6 @@ func GetIntelMITRECoverage(c *gin.Context) {
 	// (verified live: 45 real techniques, 0 covered_tactics before this
 	// fix). `sigma_rules` already has a real `mitre_tactic` column set
 	// alongside `mitre_technique` — use it directly instead of guessing.
-	var coveredTactics int
-	database.DB.QueryRow(`
-		SELECT COUNT(DISTINCT mitre_tactic) FROM sigma_rules
-		WHERE tenant_id=$1 AND mitre_tactic IS NOT NULL AND mitre_tactic != ''`, tid).Scan(&coveredTactics)
 
 	c.JSON(http.StatusOK, gin.H{
 		"techniques":      techniques,
@@ -399,106 +429,109 @@ func GetIntelRelationships(c *gin.Context) {
 	nodes := []GraphNode{}
 	edges := []GraphEdge{}
 
-	// Threat actor nodes
-	actorRows, _ := database.DB.Query(`
-		SELECT id, name, COALESCE(motivation,'unknown')
-		FROM threat_actors WHERE tenant_id=$1 LIMIT 10`, tid)
-	if actorRows != nil {
-		for actorRows.Next() {
-			var id int
-			var name, mot string
-			actorRows.Scan(&id, &name, &mot)
-			nodeID := fmt.Sprintf("actor_%d", id)
-			nodes = append(nodes, GraphNode{ID: nodeID, Label: name, Type: "actor", Count: 1})
-		}
-		actorRows.Close()
-	}
-
-	// Top IOC nodes
-	iocRows, _ := database.DB.Query(`
-		SELECT id, indicator, type, hit_count
-		FROM iocs WHERE tenant_id=$1 AND hit_count > 0
-		ORDER BY hit_count DESC LIMIT 12`, tid)
-	if iocRows != nil {
-		for iocRows.Next() {
-			var id, hits int
-			var indicator, iocType string
-			iocRows.Scan(&id, &indicator, &iocType, &hits)
-			nodeID := fmt.Sprintf("ioc_%d", id)
-			label := indicator
-			if len(label) > 20 {
-				label = label[:20] + "…"
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Threat actor nodes
+		actorRows, _ := tx.Query(`
+			SELECT id, name, COALESCE(motivation,'unknown')
+			FROM threat_actors WHERE tenant_id=$1 LIMIT 10`, tid)
+		if actorRows != nil {
+			for actorRows.Next() {
+				var id int
+				var name, mot string
+				actorRows.Scan(&id, &name, &mot)
+				nodeID := fmt.Sprintf("actor_%d", id)
+				nodes = append(nodes, GraphNode{ID: nodeID, Label: name, Type: "actor", Count: 1})
 			}
-			nodes = append(nodes, GraphNode{ID: nodeID, Label: label, Type: "ioc", Count: hits})
+			actorRows.Close()
 		}
-		iocRows.Close()
-	}
 
-	// Campaign nodes (from clusters)
-	campRows, _ := database.DB.Query(`
-		SELECT COALESCE(NULLIF(mitre_technique,''),'Unknown'), COUNT(*)::int
-		FROM alert_clusters WHERE tenant_id=$1
-		GROUP BY 1 ORDER BY 2 DESC LIMIT 6`, tid)
-	if campRows != nil {
-		for campRows.Next() {
-			var tech string
-			var cnt int
-			campRows.Scan(&tech, &cnt)
-			nodeID := "camp_" + strings.ReplaceAll(tech, ".", "_")
-			nodes = append(nodes, GraphNode{ID: nodeID, Label: campaignFromTechnique(tech) + " (" + tech + ")", Type: "campaign", Count: cnt})
+		// Top IOC nodes
+		iocRows, _ := tx.Query(`
+			SELECT id, indicator, type, hit_count
+			FROM iocs WHERE tenant_id=$1 AND hit_count > 0
+			ORDER BY hit_count DESC LIMIT 12`, tid)
+		if iocRows != nil {
+			for iocRows.Next() {
+				var id, hits int
+				var indicator, iocType string
+				iocRows.Scan(&id, &indicator, &iocType, &hits)
+				nodeID := fmt.Sprintf("ioc_%d", id)
+				label := indicator
+				if len(label) > 20 {
+					label = label[:20] + "…"
+				}
+				nodes = append(nodes, GraphNode{ID: nodeID, Label: label, Type: "ioc", Count: hits})
+			}
+			iocRows.Close()
 		}
-		campRows.Close()
-	}
 
-	// Actor → Campaign edges via mitre_techniques
-	actorEdgeRows, _ := database.DB.Query(`
-		SELECT ta.id, ta.name, UNNEST(ta.mitre_techniques)
-		FROM threat_actors ta
-		WHERE ta.tenant_id=$1 AND array_length(ta.mitre_techniques,1) > 0
-		LIMIT 20`, tid)
-	if actorEdgeRows != nil {
-		for actorEdgeRows.Next() {
-			var actorID int
-			var actorName, tech string
-			actorEdgeRows.Scan(&actorID, &actorName, &tech)
-			campNodeID := "camp_" + strings.ReplaceAll(tech, ".", "_")
-			actorNodeID := fmt.Sprintf("actor_%d", actorID)
-			edges = append(edges, GraphEdge{Source: actorNodeID, Target: campNodeID, Label: "uses"})
-		}
-		actorEdgeRows.Close()
-	}
-
-	// Campaign → IOC edges. Previously joined a nonexistent `ioc_blocks`
-	// table (the same missing-table bug already found on the NBA and
-	// Behavioral Detection pages this phase) — the query always failed
-	// outright, so these edges never appeared in the graph regardless of
-	// real data. There's no direct alert<->IOC link table anywhere in this
-	// schema, so — matching the file's own already-honest "heuristic" label
-	// on the nearby feed-reliability query — correlate by time instead: an
-	// IOC with a real hit (`hit_count > 0`, `last_seen` bumped by
-	// `repositories.RecordIOCHit`) whose last-seen timestamp falls inside a
-	// campaign's aggregate active window (earliest first_seen to latest
-	// last_seen across all clusters sharing that technique).
-	campToIOCRows, _ := database.DB.Query(`
-		SELECT DISTINCT 'camp_' || REPLACE(camp.technique,'.','_'),
-		       'ioc_' || i.id::text
-		FROM (
-			SELECT COALESCE(NULLIF(mitre_technique,''),'Unknown') AS technique,
-			       MIN(first_seen) AS win_start, MAX(last_seen) AS win_end
+		// Campaign nodes (from clusters)
+		campRows, _ := tx.Query(`
+			SELECT COALESCE(NULLIF(mitre_technique,''),'Unknown'), COUNT(*)::int
 			FROM alert_clusters WHERE tenant_id=$1
-			GROUP BY 1
-		) camp
-		JOIN iocs i ON i.tenant_id=$1 AND i.hit_count > 0
-			AND i.last_seen BETWEEN camp.win_start AND camp.win_end
-		LIMIT 15`, tid)
-	if campToIOCRows != nil {
-		for campToIOCRows.Next() {
-			var src, tgt string
-			campToIOCRows.Scan(&src, &tgt)
-			edges = append(edges, GraphEdge{Source: src, Target: tgt, Label: "matched"})
+			GROUP BY 1 ORDER BY 2 DESC LIMIT 6`, tid)
+		if campRows != nil {
+			for campRows.Next() {
+				var tech string
+				var cnt int
+				campRows.Scan(&tech, &cnt)
+				nodeID := "camp_" + strings.ReplaceAll(tech, ".", "_")
+				nodes = append(nodes, GraphNode{ID: nodeID, Label: campaignFromTechnique(tech) + " (" + tech + ")", Type: "campaign", Count: cnt})
+			}
+			campRows.Close()
 		}
-		campToIOCRows.Close()
-	}
+
+		// Actor → Campaign edges via mitre_techniques
+		actorEdgeRows, _ := tx.Query(`
+			SELECT ta.id, ta.name, UNNEST(ta.mitre_techniques)
+			FROM threat_actors ta
+			WHERE ta.tenant_id=$1 AND array_length(ta.mitre_techniques,1) > 0
+			LIMIT 20`, tid)
+		if actorEdgeRows != nil {
+			for actorEdgeRows.Next() {
+				var actorID int
+				var actorName, tech string
+				actorEdgeRows.Scan(&actorID, &actorName, &tech)
+				campNodeID := "camp_" + strings.ReplaceAll(tech, ".", "_")
+				actorNodeID := fmt.Sprintf("actor_%d", actorID)
+				edges = append(edges, GraphEdge{Source: actorNodeID, Target: campNodeID, Label: "uses"})
+			}
+			actorEdgeRows.Close()
+		}
+
+		// Campaign → IOC edges. Previously joined a nonexistent `ioc_blocks`
+		// table (the same missing-table bug already found on the NBA and
+		// Behavioral Detection pages this phase) — the query always failed
+		// outright, so these edges never appeared in the graph regardless of
+		// real data. There's no direct alert<->IOC link table anywhere in this
+		// schema, so — matching the file's own already-honest "heuristic" label
+		// on the nearby feed-reliability query — correlate by time instead: an
+		// IOC with a real hit (`hit_count > 0`, `last_seen` bumped by
+		// `repositories.RecordIOCHit`) whose last-seen timestamp falls inside a
+		// campaign's aggregate active window (earliest first_seen to latest
+		// last_seen across all clusters sharing that technique).
+		campToIOCRows, _ := tx.Query(`
+			SELECT DISTINCT 'camp_' || REPLACE(camp.technique,'.','_'),
+			       'ioc_' || i.id::text
+			FROM (
+				SELECT COALESCE(NULLIF(mitre_technique,''),'Unknown') AS technique,
+				       MIN(first_seen) AS win_start, MAX(last_seen) AS win_end
+				FROM alert_clusters WHERE tenant_id=$1
+				GROUP BY 1
+			) camp
+			JOIN iocs i ON i.tenant_id=$1 AND i.hit_count > 0
+				AND i.last_seen BETWEEN camp.win_start AND camp.win_end
+			LIMIT 15`, tid)
+		if campToIOCRows != nil {
+			for campToIOCRows.Next() {
+				var src, tgt string
+				campToIOCRows.Scan(&src, &tgt)
+				edges = append(edges, GraphEdge{Source: src, Target: tgt, Label: "matched"})
+			}
+			campToIOCRows.Close()
+		}
+		return nil
+	})
 
 	if nodes == nil {
 		nodes = []GraphNode{}
@@ -524,12 +557,6 @@ func PostIntelSearch(c *gin.Context) {
 
 	q := "%" + strings.ToLower(body.Query) + "%"
 
-	// IOC matches
-	iocRows, _ := database.DB.Query(`
-		SELECT id, indicator, type, severity, hit_count, last_seen, description, enabled
-		FROM iocs
-		WHERE tenant_id=$1 AND (LOWER(indicator) LIKE $2 OR LOWER(description) LIKE $2)
-		ORDER BY hit_count DESC LIMIT 20`, tid, q)
 	type IOCResult struct {
 		ID          int        `json:"id"`
 		Indicator   string     `json:"indicator"`
@@ -541,24 +568,7 @@ func PostIntelSearch(c *gin.Context) {
 		Enabled     bool       `json:"enabled"`
 	}
 	iocs := []IOCResult{}
-	if iocRows != nil {
-		for iocRows.Next() {
-			var r IOCResult
-			iocRows.Scan(&r.ID, &r.Indicator, &r.Type, &r.Severity, &r.HitCount, &r.LastSeen, &r.Description, &r.Enabled)
-			iocs = append(iocs, r)
-		}
-		iocRows.Close()
-	}
-	if iocs == nil {
-		iocs = []IOCResult{}
-	}
 
-	// Threat actor matches
-	actorRows, _ := database.DB.Query(`
-		SELECT id, name, motivation, sophistication, description
-		FROM threat_actors
-		WHERE tenant_id=$1 AND (LOWER(name) LIKE $2 OR LOWER(description) LIKE $2)
-		LIMIT 5`, tid, q)
 	type ActorResult struct {
 		ID             int    `json:"id"`
 		Name           string `json:"name"`
@@ -567,24 +577,7 @@ func PostIntelSearch(c *gin.Context) {
 		Description    string `json:"description"`
 	}
 	actors := []ActorResult{}
-	if actorRows != nil {
-		for actorRows.Next() {
-			var a ActorResult
-			actorRows.Scan(&a.ID, &a.Name, &a.Motivation, &a.Sophistication, &a.Description)
-			actors = append(actors, a)
-		}
-		actorRows.Close()
-	}
-	if actors == nil {
-		actors = []ActorResult{}
-	}
 
-	// Sigma rule matches
-	sigmaRows, _ := database.DB.Query(`
-		SELECT id, title, mitre_technique, severity
-		FROM sigma_rules
-		WHERE tenant_id=$1 AND (LOWER(title) LIKE $2 OR LOWER(mitre_technique) LIKE $2)
-		LIMIT 10`, tid, q)
 	type SigmaResult struct {
 		ID             int    `json:"id"`
 		Title          string `json:"title"`
@@ -592,32 +585,7 @@ func PostIntelSearch(c *gin.Context) {
 		Severity       string `json:"severity"`
 	}
 	sigma := []SigmaResult{}
-	if sigmaRows != nil {
-		for sigmaRows.Next() {
-			var s SigmaResult
-			sigmaRows.Scan(&s.ID, &s.Title, &s.MitreTechnique, &s.Severity)
-			sigma = append(sigma, s)
-		}
-		sigmaRows.Close()
-	}
-	if sigma == nil {
-		sigma = []SigmaResult{}
-	}
 
-	// Alert matches. `alerts` has no source_ip column at all (the same
-	// missing-column bug already found and fixed 3 times over on the Alert
-	// Clusters page this phase) — this query always failed outright and the
-	// "alerts" section of every search was silently empty regardless of
-	// what was searched (verified live: searching "c2" against a tenant
-	// with real "C2 Beacon Detected" alerts returned zero alert results).
-	// Use the originating agent's real ip_address instead, same fix as
-	// Alert Clusters.
-	alertRows, _ := database.DB.Query(`
-		SELECT a.id, a.rule_name, a.severity, a.created_at, COALESCE(ag.ip_address,'')
-		FROM alerts a
-		LEFT JOIN agents ag ON ag.id=a.agent_id
-		WHERE a.tenant_id=$1 AND (LOWER(a.rule_name) LIKE $2 OR LOWER(ag.ip_address) LIKE $2)
-		ORDER BY a.created_at DESC LIMIT 10`, tid, q)
 	type AlertResult struct {
 		ID       int       `json:"id"`
 		RuleName string    `json:"rule_name"`
@@ -626,13 +594,86 @@ func PostIntelSearch(c *gin.Context) {
 		SourceIP string    `json:"source_ip"`
 	}
 	alerts := []AlertResult{}
-	if alertRows != nil {
-		for alertRows.Next() {
-			var a AlertResult
-			alertRows.Scan(&a.ID, &a.RuleName, &a.Severity, &a.Time, &a.SourceIP)
-			alerts = append(alerts, a)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// IOC matches
+		iocRows, _ := tx.Query(`
+			SELECT id, indicator, type, severity, hit_count, last_seen, description, enabled
+			FROM iocs
+			WHERE tenant_id=$1 AND (LOWER(indicator) LIKE $2 OR LOWER(description) LIKE $2)
+			ORDER BY hit_count DESC LIMIT 20`, tid, q)
+		if iocRows != nil {
+			for iocRows.Next() {
+				var r IOCResult
+				iocRows.Scan(&r.ID, &r.Indicator, &r.Type, &r.Severity, &r.HitCount, &r.LastSeen, &r.Description, &r.Enabled)
+				iocs = append(iocs, r)
+			}
+			iocRows.Close()
 		}
-		alertRows.Close()
+
+		// Threat actor matches
+		actorRows, _ := tx.Query(`
+			SELECT id, name, motivation, sophistication, description
+			FROM threat_actors
+			WHERE tenant_id=$1 AND (LOWER(name) LIKE $2 OR LOWER(description) LIKE $2)
+			LIMIT 5`, tid, q)
+		if actorRows != nil {
+			for actorRows.Next() {
+				var a ActorResult
+				actorRows.Scan(&a.ID, &a.Name, &a.Motivation, &a.Sophistication, &a.Description)
+				actors = append(actors, a)
+			}
+			actorRows.Close()
+		}
+
+		// Sigma rule matches
+		sigmaRows, _ := tx.Query(`
+			SELECT id, title, mitre_technique, severity
+			FROM sigma_rules
+			WHERE tenant_id=$1 AND (LOWER(title) LIKE $2 OR LOWER(mitre_technique) LIKE $2)
+			LIMIT 10`, tid, q)
+		if sigmaRows != nil {
+			for sigmaRows.Next() {
+				var s SigmaResult
+				sigmaRows.Scan(&s.ID, &s.Title, &s.MitreTechnique, &s.Severity)
+				sigma = append(sigma, s)
+			}
+			sigmaRows.Close()
+		}
+
+		// Alert matches. `alerts` has no source_ip column at all (the same
+		// missing-column bug already found and fixed 3 times over on the Alert
+		// Clusters page this phase) — this query always failed outright and the
+		// "alerts" section of every search was silently empty regardless of
+		// what was searched (verified live: searching "c2" against a tenant
+		// with real "C2 Beacon Detected" alerts returned zero alert results).
+		// Use the originating agent's real ip_address instead, same fix as
+		// Alert Clusters.
+		alertRows, _ := tx.Query(`
+			SELECT a.id, a.rule_name, a.severity, a.created_at, COALESCE(ag.ip_address,'')
+			FROM alerts a
+			LEFT JOIN agents ag ON ag.id=a.agent_id
+			WHERE a.tenant_id=$1 AND (LOWER(a.rule_name) LIKE $2 OR LOWER(ag.ip_address) LIKE $2)
+			ORDER BY a.created_at DESC LIMIT 10`, tid, q)
+		if alertRows != nil {
+			for alertRows.Next() {
+				var a AlertResult
+				alertRows.Scan(&a.ID, &a.RuleName, &a.Severity, &a.Time, &a.SourceIP)
+				alerts = append(alerts, a)
+			}
+			alertRows.Close()
+		}
+		return nil
+	})
+
+	if iocs == nil {
+		iocs = []IOCResult{}
+	}
+	if actors == nil {
+		actors = []ActorResult{}
+	}
+	if sigma == nil {
+		sigma = []SigmaResult{}
 	}
 	if alerts == nil {
 		alerts = []AlertResult{}
@@ -665,34 +706,37 @@ func PostIntelAI(c *gin.Context) {
 	// Enrich with recent data
 	contextLines := []string{}
 	if body.Indicator != "" {
-		// IOC context
-		var iocDesc, iocType, iocSev string
-		var iocHits int
-		database.DB.QueryRow(`SELECT COALESCE(description,''), type, severity, hit_count FROM iocs WHERE tenant_id=$1 AND indicator=$2 LIMIT 1`,
-			tid, body.Indicator).Scan(&iocDesc, &iocType, &iocSev, &iocHits)
-		if iocDesc != "" {
-			contextLines = append(contextLines, fmt.Sprintf("IOC: %s (type=%s, severity=%s, hits=%d, desc=%s)", body.Indicator, iocType, iocSev, iocHits, iocDesc))
-		}
-		// Alert context. Same missing-column bug as PostIntelSearch just
-		// above (and Alert Clusters, fixed earlier this phase): `alerts` has
-		// no source_ip column, so this always failed outright and silently
-		// contributed zero alert evidence to the AI prompt for any
-		// IP-indicator lookup. Match against the originating agent's real
-		// ip_address instead.
-		alertCtxRows, _ := database.DB.Query(`
-			SELECT a.rule_name, a.severity, a.created_at FROM alerts a
-			LEFT JOIN agents ag ON ag.id=a.agent_id
-			WHERE a.tenant_id=$1 AND (ag.ip_address=$2 OR a.rule_name ILIKE '%' || $2 || '%')
-			ORDER BY a.created_at DESC LIMIT 5`, tid, body.Indicator)
-		if alertCtxRows != nil {
-			for alertCtxRows.Next() {
-				var rname, sev string
-				var t time.Time
-				alertCtxRows.Scan(&rname, &sev, &t)
-				contextLines = append(contextLines, fmt.Sprintf("Alert: %s (%s) at %s", rname, sev, t.Format("2006-01-02 15:04")))
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			// IOC context
+			var iocDesc, iocType, iocSev string
+			var iocHits int
+			tx.QueryRow(`SELECT COALESCE(description,''), type, severity, hit_count FROM iocs WHERE tenant_id=$1 AND indicator=$2 LIMIT 1`,
+				tid, body.Indicator).Scan(&iocDesc, &iocType, &iocSev, &iocHits)
+			if iocDesc != "" {
+				contextLines = append(contextLines, fmt.Sprintf("IOC: %s (type=%s, severity=%s, hits=%d, desc=%s)", body.Indicator, iocType, iocSev, iocHits, iocDesc))
 			}
-			alertCtxRows.Close()
-		}
+			// Alert context. Same missing-column bug as PostIntelSearch just
+			// above (and Alert Clusters, fixed earlier this phase): `alerts` has
+			// no source_ip column, so this always failed outright and silently
+			// contributed zero alert evidence to the AI prompt for any
+			// IP-indicator lookup. Match against the originating agent's real
+			// ip_address instead.
+			alertCtxRows, _ := tx.Query(`
+				SELECT a.rule_name, a.severity, a.created_at FROM alerts a
+				LEFT JOIN agents ag ON ag.id=a.agent_id
+				WHERE a.tenant_id=$1 AND (ag.ip_address=$2 OR a.rule_name ILIKE '%' || $2 || '%')
+				ORDER BY a.created_at DESC LIMIT 5`, tid, body.Indicator)
+			if alertCtxRows != nil {
+				for alertCtxRows.Next() {
+					var rname, sev string
+					var t time.Time
+					alertCtxRows.Scan(&rname, &sev, &t)
+					contextLines = append(contextLines, fmt.Sprintf("Alert: %s (%s) at %s", rname, sev, t.Format("2006-01-02 15:04")))
+				}
+				alertCtxRows.Close()
+			}
+			return nil
+		})
 	}
 	if body.Context != "" {
 		contextLines = append(contextLines, "User context: "+body.Context)
@@ -745,19 +789,6 @@ Indicator: %s
 
 func GetIntelWatchlist(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	// Return high-priority IOCs as watchlist proxy
-	rows, err := database.DB.Query(`
-		SELECT id, indicator, type, severity, hit_count, last_seen, description, created_at
-		FROM iocs
-		WHERE tenant_id=$1 AND severity IN ('critical','high') AND enabled=true
-		ORDER BY hit_count DESC, created_at DESC
-		LIMIT 50`, tid)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	type WatchItem struct {
 		ID          int        `json:"id"`
 		Indicator   string     `json:"indicator"`
@@ -769,13 +800,28 @@ func GetIntelWatchlist(c *gin.Context) {
 		AddedAt     time.Time  `json:"added_at"`
 	}
 	out := []WatchItem{}
-	for rows.Next() {
-		var w WatchItem
-		rows.Scan(&w.ID, &w.Indicator, &w.Type, &w.Severity, &w.HitCount, &w.LastSeen, &w.Description, &w.AddedAt)
-		out = append(out, w)
-	}
-	if out == nil {
-		out = []WatchItem{}
+	// Return high-priority IOCs as watchlist proxy
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, indicator, type, severity, hit_count, last_seen, description, created_at
+			FROM iocs
+			WHERE tenant_id=$1 AND severity IN ('critical','high') AND enabled=true
+			ORDER BY hit_count DESC, created_at DESC
+			LIMIT 50`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var w WatchItem
+			rows.Scan(&w.ID, &w.Indicator, &w.Type, &w.Severity, &w.HitCount, &w.LastSeen, &w.Description, &w.AddedAt)
+			out = append(out, w)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{"watchlist": out})
 }
@@ -785,20 +831,6 @@ func GetIntelWatchlist(c *gin.Context) {
 func GetIntelIOCTimeline(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	hours := parseHours(c, 168) // default 7 days
-
-	rows, err := database.DB.Query(`
-		SELECT id, indicator, type, severity, hit_count, created_at, last_seen, expires_at
-		FROM iocs
-		WHERE tenant_id=$1
-		  AND (created_at > NOW()-($2::int)*INTERVAL'1 hour'
-		       OR (last_seen IS NOT NULL AND last_seen > NOW()-($2::int)*INTERVAL'1 hour'))
-		ORDER BY GREATEST(created_at, COALESCE(last_seen, created_at)) DESC
-		LIMIT 100`, tid, hours)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
 
 	type TimelineIOC struct {
 		ID        int        `json:"id"`
@@ -811,13 +843,29 @@ func GetIntelIOCTimeline(c *gin.Context) {
 		ExpiresAt *time.Time `json:"expires_at"`
 	}
 	out := []TimelineIOC{}
-	for rows.Next() {
-		var t TimelineIOC
-		rows.Scan(&t.ID, &t.Indicator, &t.Type, &t.Severity, &t.HitCount, &t.CreatedAt, &t.LastSeen, &t.ExpiresAt)
-		out = append(out, t)
-	}
-	if out == nil {
-		out = []TimelineIOC{}
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, indicator, type, severity, hit_count, created_at, last_seen, expires_at
+			FROM iocs
+			WHERE tenant_id=$1
+			  AND (created_at > NOW()-($2::int)*INTERVAL'1 hour'
+			       OR (last_seen IS NOT NULL AND last_seen > NOW()-($2::int)*INTERVAL'1 hour'))
+			ORDER BY GREATEST(created_at, COALESCE(last_seen, created_at)) DESC
+			LIMIT 100`, tid, hours)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t TimelineIOC
+			rows.Scan(&t.ID, &t.Indicator, &t.Type, &t.Severity, &t.HitCount, &t.CreatedAt, &t.LastSeen, &t.ExpiresAt)
+			out = append(out, t)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{"events": out, "total": len(out)})
 }

@@ -24,6 +24,8 @@ package services
 // MITRE: T1078 — Valid Accounts (anomalous login location)
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"math"
@@ -66,58 +68,56 @@ func StartImpossibleTravelScheduler() {
 }
 
 func runImpossibleTravelDetection() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			detectImpossibleTravel(tid)
-		}
+	for _, tid := range tenantIDs {
+		detectImpossibleTravel(tid)
 	}
+}
+
+type loginEvent struct {
+	agentID   int
+	srcIP     string
+	loginTime time.Time
 }
 
 func detectImpossibleTravel(tenantID int) {
 	// Pull all successful logins per username in the past window, ordered by time.
 	// We only need pairs where two logins share a username but differ in src_ip.
-	rows, err := database.DB.Query(`
-		SELECT el.agent_id,
-		       el.parsed_fields->>'user'   AS username,
-		       el.parsed_fields->>'src_ip' AS src_ip,
-		       el.created_at               AS login_time
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.parsed_fields->>'auth_result' = 'success'
-		  AND el.parsed_fields->>'user'   IS NOT NULL
-		  AND el.parsed_fields->>'src_ip' IS NOT NULL
-		  AND el.created_at > NOW() - INTERVAL '`+itWindow+`'
-		ORDER BY el.parsed_fields->>'user', el.created_at
-	`, tenantID)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
-
-	type loginEvent struct {
-		agentID   int
-		srcIP     string
-		loginTime time.Time
-	}
-
-	// Group logins by username
 	byUser := map[string][]loginEvent{}
-	for rows.Next() {
-		var agentID int
-		var username, srcIP string
-		var loginTime time.Time
-		if rows.Scan(&agentID, &username, &srcIP, &loginTime) != nil {
-			continue
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT el.agent_id,
+			       el.parsed_fields->>'user'   AS username,
+			       el.parsed_fields->>'src_ip' AS src_ip,
+			       el.created_at               AS login_time
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
+			WHERE el.parsed_fields->>'auth_result' = 'success'
+			  AND el.parsed_fields->>'user'   IS NOT NULL
+			  AND el.parsed_fields->>'src_ip' IS NOT NULL
+			  AND el.created_at > NOW() - INTERVAL '`+itWindow+`'
+			ORDER BY el.parsed_fields->>'user', el.created_at
+		`, tenantID)
+		if err != nil {
+			return err
 		}
-		u := strings.ToLower(username)
-		byUser[u] = append(byUser[u], loginEvent{agentID, srcIP, loginTime})
-	}
+		defer rows.Close()
+
+		for rows.Next() {
+			var agentID int
+			var username, srcIP string
+			var loginTime time.Time
+			if rows.Scan(&agentID, &username, &srcIP, &loginTime) != nil {
+				continue
+			}
+			u := strings.ToLower(username)
+			byUser[u] = append(byUser[u], loginEvent{agentID, srcIP, loginTime})
+		}
+		return nil
+	})
 
 	for username, events := range byUser {
 		if len(events) < 2 {

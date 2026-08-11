@@ -55,7 +55,11 @@ func SaveYaraMatches(
 		// (double-counting event_count rules, double-attempting incident
 		// creation).
 		CreateAlert(alert)
-		go PublishYARAMatch(match.AgentID, match.RuleName, match.FilePath)
+		if IsKafkaEnabled() {
+			go PublishYARAMatch(match.AgentID, match.RuleName, match.FilePath)
+		} else {
+			go queueYARAQuarantine(match.AgentID, match.RuleName, match.FilePath)
+		}
 	}
 
 	return nil

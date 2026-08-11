@@ -661,19 +661,28 @@ func GetSTTELicense(c *gin.Context) {
 	var isTrial bool
 	var key, features, validFrom, validUntil, issuedTo, activatedAt *string
 
+	// seats_used/agents_used are live counts, not the stored columns — those
+	// are set once at activation time and nothing anywhere ever updates them
+	// again, so they silently drifted from reality the moment a single user
+	// or agent was added or removed after activation (confirmed: 4 real
+	// enrolled agents, stored/default agents_used stuck at 0).
+	var liveSeatsUsed, liveAgentsUsed int
+	db.QueryRow(`SELECT COUNT(*) FROM users WHERE tenant_id=$1 AND is_active=true`, tid).Scan(&liveSeatsUsed)
+	db.QueryRow(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1`, tid).Scan(&liveAgentsUsed)
+
 	if err := row.Scan(&key, &tier, &seatsTotal, &seatsUsed, &agentsTotal, &agentsUsed,
 		&features, &validFrom, &validUntil, &issuedTo, &support, &isTrial, &activatedAt); err != nil {
 		c.JSON(http.StatusOK, gin.H{
-			"tier": "community", "seats_total": 5, "seats_used": 0,
-			"agents_total": 25, "agents_used": 0, "is_trial": false,
+			"tier": "community", "seats_total": 5, "seats_used": liveSeatsUsed,
+			"agents_total": 25, "agents_used": liveAgentsUsed, "is_trial": false,
 			"support_tier": "community", "features": []string{},
 		})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"license_key": key, "tier": tier,
-		"seats_total": seatsTotal, "seats_used": seatsUsed,
-		"agents_total": agentsTotal, "agents_used": agentsUsed,
+		"seats_total": seatsTotal, "seats_used": liveSeatsUsed,
+		"agents_total": agentsTotal, "agents_used": liveAgentsUsed,
 		"features": features, "valid_from": validFrom, "valid_until": validUntil,
 		"issued_to": issuedTo, "support_tier": support,
 		"is_trial": isTrial, "activated_at": activatedAt,

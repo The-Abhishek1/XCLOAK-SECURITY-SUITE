@@ -14,4 +14,11 @@ type User struct {
 	IsActive     bool       `json:"is_active"`
 	LastLogin    *time.Time `json:"last_login"`
 	CreatedAt    *time.Time `json:"created_at"`
+
+	// Populated only by GetUserByUsernameOrEmail (the pre-auth lookup, via
+	// the auth_find_user() SECURITY DEFINER function — see that function for
+	// why: login can't know the tenant to scope a normal RLS'd query by
+	// before it has identified the user).
+	TotpEnabled      bool      `json:"-"`
+	PasswordChangedAt time.Time `json:"-"`
 }

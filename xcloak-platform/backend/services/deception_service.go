@@ -1,7 +1,9 @@
 package services
 
 import (
+	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -18,46 +20,58 @@ func GenerateCanaryToken(tenantID int, tokenType, name, description, deployedTo,
 	tokenValue := fmt.Sprintf("xck-canary-%s-%s", tokenType[:3], hex.EncodeToString(raw))
 
 	var tok models.CanaryToken
-	err := database.DB.QueryRow(`
-		INSERT INTO canary_tokens (tenant_id, token_type, name, token_value, description, deployed_to, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)
-		RETURNING id, tenant_id, token_type, name, token_value, description, deployed_to,
-		          created_by, alert_on_trip, is_active, trip_count, last_tripped_at, created_at`,
-		tenantID, tokenType, name, tokenValue, description, deployedTo, createdBy,
-	).Scan(&tok.ID, &tok.TenantID, &tok.TokenType, &tok.Name, &tok.TokenValue,
-		&tok.Description, &tok.DeployedTo, &tok.CreatedBy, &tok.AlertOnTrip,
-		&tok.IsActive, &tok.TripCount, &tok.LastTrippedAt, &tok.CreatedAt)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO canary_tokens (tenant_id, token_type, name, token_value, description, deployed_to, created_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)
+			RETURNING id, tenant_id, token_type, name, token_value, description, deployed_to,
+			          created_by, alert_on_trip, is_active, trip_count, last_tripped_at, created_at`,
+			tenantID, tokenType, name, tokenValue, description, deployedTo, createdBy,
+		).Scan(&tok.ID, &tok.TenantID, &tok.TokenType, &tok.Name, &tok.TokenValue,
+			&tok.Description, &tok.DeployedTo, &tok.CreatedBy, &tok.AlertOnTrip,
+			&tok.IsActive, &tok.TripCount, &tok.LastTrippedAt, &tok.CreatedAt)
+	})
 	return tok, err
 }
 
 func GetCanaryTokens(tenantID int) ([]models.CanaryToken, error) {
-	rows, err := database.DB.Query(`
-		SELECT id, tenant_id, token_type, name, token_value, description, deployed_to,
-		       created_by, alert_on_trip, is_active, trip_count, last_tripped_at, created_at
-		FROM canary_tokens WHERE tenant_id=$1 ORDER BY created_at DESC`, tenantID)
+	out := []models.CanaryToken{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, tenant_id, token_type, name, token_value, description, deployed_to,
+			       created_by, alert_on_trip, is_active, trip_count, last_tripped_at, created_at
+			FROM canary_tokens WHERE tenant_id=$1 ORDER BY created_at DESC`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t models.CanaryToken
+			rows.Scan(&t.ID, &t.TenantID, &t.TokenType, &t.Name, &t.TokenValue,
+				&t.Description, &t.DeployedTo, &t.CreatedBy, &t.AlertOnTrip,
+				&t.IsActive, &t.TripCount, &t.LastTrippedAt, &t.CreatedAt)
+			out = append(out, t)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	out := []models.CanaryToken{}
-	for rows.Next() {
-		var t models.CanaryToken
-		rows.Scan(&t.ID, &t.TenantID, &t.TokenType, &t.Name, &t.TokenValue,
-			&t.Description, &t.DeployedTo, &t.CreatedBy, &t.AlertOnTrip,
-			&t.IsActive, &t.TripCount, &t.LastTrippedAt, &t.CreatedAt)
-		out = append(out, t)
 	}
 	return out, nil
 }
 
 func DeleteCanaryToken(id, tenantID int) error {
-	_, err := database.DB.Exec(`DELETE FROM canary_tokens WHERE id=$1 AND tenant_id=$2`, id, tenantID)
-	return err
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM canary_tokens WHERE id=$1 AND tenant_id=$2`, id, tenantID)
+		return err
+	})
 }
 
 func ToggleCanaryToken(id, tenantID int, active bool) error {
-	_, err := database.DB.Exec(`UPDATE canary_tokens SET is_active=$1 WHERE id=$2 AND tenant_id=$3`, active, id, tenantID)
-	return err
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE canary_tokens SET is_active=$1 WHERE id=$2 AND tenant_id=$3`, active, id, tenantID)
+		return err
+	})
 }
 
 // TripCanaryToken records a trip event and optionally fires an alert.
@@ -77,37 +91,40 @@ func TripCanaryToken(tokenValue, sourceIP, userAgent, method string, extraData m
 	}
 
 	extra, _ := json.Marshal(extraData)
-	database.DB.Exec(`
-		INSERT INTO canary_trips (token_id, tenant_id, source_ip, user_agent, method, extra_data)
-		VALUES ($1,$2,$3,$4,$5,$6)`, tokID, tenantID, sourceIP, userAgent, method, string(extra))
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.Exec(`
+			INSERT INTO canary_trips (token_id, tenant_id, source_ip, user_agent, method, extra_data)
+			VALUES ($1,$2,$3,$4,$5,$6)`, tokID, tenantID, sourceIP, userAgent, method, string(extra))
 
-	database.DB.Exec(`
-		UPDATE canary_tokens SET trip_count=trip_count+1, last_tripped_at=NOW()
-		WHERE id=$1`, tokID)
+		tx.Exec(`
+			UPDATE canary_tokens SET trip_count=trip_count+1, last_tripped_at=NOW()
+			WHERE id=$1`, tokID)
 
-	if alertOnTrip {
-		logMsg := fmt.Sprintf("CANARY TOKEN TRIPPED: %s (%s) accessed from %s method=%s", name, tokenType, sourceIP, method)
-		// agent_id has a foreign key to agents(id) — a canary token exists to
-		// catch attackers who, by definition, usually aren't running our
-		// agent, so "no online agent for this tenant" is the common case,
-		// not an edge case. Defaulting to 0 here previously violated that FK
-		// on every trip with no online agent, silently discarding the error
-		// and never creating the alert at all (confirmed live: agent_id=0
-		// insert fails, tenant 9999 has zero online agents, zero alerts
-		// created for a real, successfully-recorded trip). NULL is valid.
-		var agentID *int
-		var resolved int
-		if err := database.DB.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND status='online' LIMIT 1`, tenantID).Scan(&resolved); err == nil {
-			agentID = &resolved
+		if alertOnTrip {
+			logMsg := fmt.Sprintf("CANARY TOKEN TRIPPED: %s (%s) accessed from %s method=%s", name, tokenType, sourceIP, method)
+			// agent_id has a foreign key to agents(id) — a canary token exists to
+			// catch attackers who, by definition, usually aren't running our
+			// agent, so "no online agent for this tenant" is the common case,
+			// not an edge case. Defaulting to 0 here previously violated that FK
+			// on every trip with no online agent, silently discarding the error
+			// and never creating the alert at all (confirmed live: agent_id=0
+			// insert fails, tenant 9999 has zero online agents, zero alerts
+			// created for a real, successfully-recorded trip). NULL is valid.
+			var agentID *int
+			var resolved int
+			if err := tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND status='online' LIMIT 1`, tenantID).Scan(&resolved); err == nil {
+				agentID = &resolved
+			}
+			tx.Exec(`
+				INSERT INTO alerts (tenant_id, agent_id, rule_name, severity, status, log_message,
+				                    mitre_tactic, mitre_technique, fingerprint)
+				VALUES ($1,$2,'Canary Token Tripped','critical','open',$3,'defense_evasion','T1078',
+				        md5($3||$4))`,
+				tenantID, agentID, logMsg, time.Now().String())
+			log.Printf("[Deception] Canary tripped: %s tenant=%d from=%s", name, tenantID, sourceIP)
 		}
-		database.DB.Exec(`
-			INSERT INTO alerts (tenant_id, agent_id, rule_name, severity, status, log_message,
-			                    mitre_tactic, mitre_technique, fingerprint)
-			VALUES ($1,$2,'Canary Token Tripped','critical','open',$3,'defense_evasion','T1078',
-			        md5($3||$4))`,
-			tenantID, agentID, logMsg, time.Now().String())
-		log.Printf("[Deception] Canary tripped: %s tenant=%d from=%s", name, tenantID, sourceIP)
-	}
+		return nil
+	})
 	return nil
 }
 
@@ -124,59 +141,75 @@ func GetCanaryTrips(tenantID, tokenID, limit int) ([]models.CanaryTrip, error) {
 		query += ` ORDER BY ct.tripped_at DESC LIMIT $2`
 		args = append(args, limit)
 	}
-	rows, err := database.DB.Query(query, args...)
+	out := []models.CanaryTrip{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t models.CanaryTrip
+			var extraStr string
+			rows.Scan(&t.ID, &t.TokenID, &t.TenantID, &t.SourceIP, &t.UserAgent,
+				&t.Method, &extraStr, &t.TrippedAt)
+			json.Unmarshal([]byte(extraStr), &t.ExtraData)
+			out = append(out, t)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	out := []models.CanaryTrip{}
-	for rows.Next() {
-		var t models.CanaryTrip
-		var extraStr string
-		rows.Scan(&t.ID, &t.TokenID, &t.TenantID, &t.SourceIP, &t.UserAgent,
-			&t.Method, &extraStr, &t.TrippedAt)
-		json.Unmarshal([]byte(extraStr), &t.ExtraData)
-		out = append(out, t)
 	}
 	return out, nil
 }
 
 func GetHoneyports(tenantID int) ([]models.Honeyport, error) {
-	rows, err := database.DB.Query(`
-		SELECT h.id, h.tenant_id, h.agent_id, h.port, h.protocol, h.description,
-		       h.alert_severity, h.is_active, h.created_at, COALESCE(a.hostname,'')
-		FROM honeyports h
-		LEFT JOIN agents a ON a.id=h.agent_id
-		WHERE h.tenant_id=$1 ORDER BY h.created_at DESC`, tenantID)
+	out := []models.Honeyport{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT h.id, h.tenant_id, h.agent_id, h.port, h.protocol, h.description,
+			       h.alert_severity, h.is_active, h.created_at, COALESCE(a.hostname,'')
+			FROM honeyports h
+			LEFT JOIN agents a ON a.id=h.agent_id
+			WHERE h.tenant_id=$1 ORDER BY h.created_at DESC`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var h models.Honeyport
+			rows.Scan(&h.ID, &h.TenantID, &h.AgentID, &h.Port, &h.Protocol,
+				&h.Description, &h.AlertSeverity, &h.IsActive, &h.CreatedAt, &h.Hostname)
+			out = append(out, h)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	out := []models.Honeyport{}
-	for rows.Next() {
-		var h models.Honeyport
-		rows.Scan(&h.ID, &h.TenantID, &h.AgentID, &h.Port, &h.Protocol,
-			&h.Description, &h.AlertSeverity, &h.IsActive, &h.CreatedAt, &h.Hostname)
-		out = append(out, h)
 	}
 	return out, nil
 }
 
 func CreateHoneyport(tenantID, agentID, port int, protocol, description, severity string) (models.Honeyport, error) {
 	var h models.Honeyport
-	err := database.DB.QueryRow(`
-		INSERT INTO honeyports (tenant_id, agent_id, port, protocol, description, alert_severity)
-		VALUES ($1,$2,$3,$4,$5,$6)
-		RETURNING id, tenant_id, agent_id, port, protocol, description, alert_severity, is_active, created_at`,
-		tenantID, agentID, port, protocol, description, severity,
-	).Scan(&h.ID, &h.TenantID, &h.AgentID, &h.Port, &h.Protocol,
-		&h.Description, &h.AlertSeverity, &h.IsActive, &h.CreatedAt)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO honeyports (tenant_id, agent_id, port, protocol, description, alert_severity)
+			VALUES ($1,$2,$3,$4,$5,$6)
+			RETURNING id, tenant_id, agent_id, port, protocol, description, alert_severity, is_active, created_at`,
+			tenantID, agentID, port, protocol, description, severity,
+		).Scan(&h.ID, &h.TenantID, &h.AgentID, &h.Port, &h.Protocol,
+			&h.Description, &h.AlertSeverity, &h.IsActive, &h.CreatedAt)
+	})
 	return h, err
 }
 
 func DeleteHoneyport(id, tenantID int) error {
-	_, err := database.DB.Exec(`DELETE FROM honeyports WHERE id=$1 AND tenant_id=$2`, id, tenantID)
-	return err
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM honeyports WHERE id=$1 AND tenant_id=$2`, id, tenantID)
+		return err
+	})
 }
 
 // CheckHoneyportTrip is called by the agent connect-event pipeline.
@@ -184,20 +217,22 @@ func DeleteHoneyport(id, tenantID int) error {
 func CheckHoneyportTrip(agentID, tenantID, dstPort int, srcIP, dstIP string) {
 	var hID int
 	var severity, description string
-	err := database.DB.QueryRow(`
-		SELECT id, alert_severity, description FROM honeyports
-		WHERE agent_id=$1 AND port=$2 AND is_active=true`, agentID, dstPort,
-	).Scan(&hID, &severity, &description)
-	if err != nil {
-		return
-	}
-	logMsg := fmt.Sprintf("HONEYPORT SCAN DETECTED: port %d contacted from %s on agent #%d. %s",
-		dstPort, srcIP, agentID, description)
-	database.DB.Exec(`
-		INSERT INTO alerts (tenant_id, agent_id, rule_name, severity, status, log_message,
-		                    mitre_tactic, mitre_technique, fingerprint)
-		VALUES ($1,$2,'Honeyport Contacted',$3,'open',$4,'discovery','T1046',
-		        md5($4||$5))
-		ON CONFLICT DO NOTHING`,
-		tenantID, agentID, severity, logMsg, time.Now().Format("2006-01-02T15"))
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`
+			SELECT id, alert_severity, description FROM honeyports
+			WHERE agent_id=$1 AND port=$2 AND is_active=true`, agentID, dstPort,
+		).Scan(&hID, &severity, &description); err != nil {
+			return err
+		}
+		logMsg := fmt.Sprintf("HONEYPORT SCAN DETECTED: port %d contacted from %s on agent #%d. %s",
+			dstPort, srcIP, agentID, description)
+		tx.Exec(`
+			INSERT INTO alerts (tenant_id, agent_id, rule_name, severity, status, log_message,
+			                    mitre_tactic, mitre_technique, fingerprint)
+			VALUES ($1,$2,'Honeyport Contacted',$3,'open',$4,'discovery','T1046',
+			        md5($4||$5))
+			ON CONFLICT DO NOTHING`,
+			tenantID, agentID, severity, logMsg, time.Now().Format("2006-01-02T15"))
+		return nil
+	})
 }

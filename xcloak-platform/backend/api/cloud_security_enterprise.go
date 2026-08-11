@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -120,28 +122,9 @@ func GetCloudDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var awsAccounts, azureSubs, gcpProjects int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_accounts WHERE tenant_id=$1 AND provider='aws'`, tid).Scan(&awsAccounts)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_accounts WHERE tenant_id=$1 AND provider='azure'`, tid).Scan(&azureSubs)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_accounts WHERE tenant_id=$1 AND provider='gcp'`, tid).Scan(&gcpProjects)
-
 	var totalAssets, publicAssets, criticalFindings, iamRisks, activeThreats int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true`, tid).Scan(&publicAssets)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&criticalFindings)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND risk_level IN ('high','critical')`, tid).Scan(&iamRisks)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_threats WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeThreats)
-
 	var avgRisk float64
-	database.DB.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM cloud_accounts WHERE tenant_id=$1`, tid).Scan(&avgRisk)
-
-	// Compliance score (% passing controls)
 	var totalFindings, openFindings int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1`, tid).Scan(&totalFindings)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND status='open'`, tid).Scan(&openFindings)
-	complianceScore := 100
-	if totalFindings > 0 {
-		complianceScore = 100 - int(float64(openFindings)/float64(totalFindings)*100)
-	}
 
 	// Inventory by provider
 	type ProvCount struct {
@@ -149,13 +132,6 @@ func GetCloudDashboard(c *gin.Context) {
 		Count    int    `json:"count"`
 	}
 	inventory := []ProvCount{}
-	invRows, _ := database.DB.Query(`SELECT provider, COUNT(*) FROM cloud_assets WHERE tenant_id=$1 GROUP BY provider`, tid)
-	defer invRows.Close()
-	for invRows.Next() {
-		var pc ProvCount
-		invRows.Scan(&pc.Provider, &pc.Count)
-		inventory = append(inventory, pc)
-	}
 
 	// Recent threats
 	type RecentThreat struct {
@@ -168,12 +144,49 @@ func GetCloudDashboard(c *gin.Context) {
 		CreatedAt  string `json:"created_at"`
 	}
 	recentThreats := []RecentThreat{}
-	trows, _ := database.DB.Query(`SELECT id,threat_type,provider,resource_id,severity,source_ip,created_at FROM cloud_threats WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 8`, tid)
-	defer trows.Close()
-	for trows.Next() {
-		var r RecentThreat
-		trows.Scan(&r.ID, &r.ThreatType, &r.Provider, &r.ResourceID, &r.Severity, &r.SourceIP, &r.CreatedAt)
-		recentThreats = append(recentThreats, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_accounts WHERE tenant_id=$1 AND provider='aws'`, tid).Scan(&awsAccounts)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_accounts WHERE tenant_id=$1 AND provider='azure'`, tid).Scan(&azureSubs)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_accounts WHERE tenant_id=$1 AND provider='gcp'`, tid).Scan(&gcpProjects)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true`, tid).Scan(&publicAssets)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&criticalFindings)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND risk_level IN ('high','critical')`, tid).Scan(&iamRisks)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_threats WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeThreats)
+
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM cloud_accounts WHERE tenant_id=$1`, tid).Scan(&avgRisk)
+
+		// Compliance score (% passing controls)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1`, tid).Scan(&totalFindings)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND status='open'`, tid).Scan(&openFindings)
+
+		invRows, _ := tx.Query(`SELECT provider, COUNT(*) FROM cloud_assets WHERE tenant_id=$1 GROUP BY provider`, tid)
+		if invRows != nil {
+			defer invRows.Close()
+			for invRows.Next() {
+				var pc ProvCount
+				invRows.Scan(&pc.Provider, &pc.Count)
+				inventory = append(inventory, pc)
+			}
+		}
+
+		trows, _ := tx.Query(`SELECT id,threat_type,provider,resource_id,severity,source_ip,created_at FROM cloud_threats WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 8`, tid)
+		if trows != nil {
+			defer trows.Close()
+			for trows.Next() {
+				var r RecentThreat
+				trows.Scan(&r.ID, &r.ThreatType, &r.Provider, &r.ResourceID, &r.Severity, &r.SourceIP, &r.CreatedAt)
+				recentThreats = append(recentThreats, r)
+			}
+		}
+		return nil
+	})
+
+	complianceScore := 100
+	if totalFindings > 0 {
+		complianceScore = 100 - int(float64(openFindings)/float64(totalFindings)*100)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -197,8 +210,6 @@ func GetCloudDashboard(c *gin.Context) {
 func GetCloudAccounts(c *gin.Context) {
 	createCloudSecurityTables()
 	tid := tenantIDFromContext(c)
-	rows, _ := database.DB.Query(`SELECT id,name,provider,account_id,region,status,asset_count,finding_count,risk_score,last_scan,created_at FROM cloud_accounts WHERE tenant_id=$1 ORDER BY provider,name`, tid)
-	defer rows.Close()
 	type Acct struct {
 		ID           int     `json:"id"`
 		Name         string  `json:"name"`
@@ -213,11 +224,19 @@ func GetCloudAccounts(c *gin.Context) {
 		CreatedAt    string  `json:"created_at"`
 	}
 	out := []Acct{}
-	for rows.Next() {
-		var a Acct
-		rows.Scan(&a.ID, &a.Name, &a.Provider, &a.AccountID, &a.Region, &a.Status, &a.AssetCount, &a.FindingCount, &a.RiskScore, &a.LastScan, &a.CreatedAt)
-		out = append(out, a)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,name,provider,account_id,region,status,asset_count,finding_count,risk_score,last_scan,created_at FROM cloud_accounts WHERE tenant_id=$1 ORDER BY provider,name`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a Acct
+			rows.Scan(&a.ID, &a.Name, &a.Provider, &a.AccountID, &a.Region, &a.Status, &a.AssetCount, &a.FindingCount, &a.RiskScore, &a.LastScan, &a.CreatedAt)
+			out = append(out, a)
+		}
+		return rows.Err()
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -232,15 +251,20 @@ func PostCloudAccount(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&body)
 	var id int
-	database.DB.QueryRow(`INSERT INTO cloud_accounts (tenant_id,name,provider,account_id,region) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-		tid, body.Name, body.Provider, body.AccountID, body.Region).Scan(&id)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO cloud_accounts (tenant_id,name,provider,account_id,region) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+			tid, body.Name, body.Provider, body.AccountID, body.Region).Scan(&id)
+	})
 	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
 }
 
 func DeleteCloudAccount(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	aid, _ := strconv.Atoi(c.Param("id"))
-	database.DB.Exec(`DELETE FROM cloud_accounts WHERE tenant_id=$1 AND id=$2`, tid, aid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM cloud_accounts WHERE tenant_id=$1 AND id=$2`, tid, aid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -267,12 +291,6 @@ func GetCloudInventory(c *gin.Context) {
 		n++
 	}
 
-	rows, _ := database.DB.Query(fmt.Sprintf(`
-		SELECT id,name,resource_type,provider,region,owner,tags,risk_score,internet_exposed,status,last_activity,created_at
-		FROM cloud_assets %s ORDER BY risk_score DESC,internet_exposed DESC LIMIT $%d`, where, n),
-		append(args, limit)...)
-	defer rows.Close()
-
 	type Asset struct {
 		ID              int     `json:"id"`
 		Name            string  `json:"name"`
@@ -288,11 +306,22 @@ func GetCloudInventory(c *gin.Context) {
 		CreatedAt       string  `json:"created_at"`
 	}
 	out := []Asset{}
-	for rows.Next() {
-		var a Asset
-		rows.Scan(&a.ID, &a.Name, &a.ResourceType, &a.Provider, &a.Region, &a.Owner, &a.Tags, &a.RiskScore, &a.InternetExposed, &a.Status, &a.LastActivity, &a.CreatedAt)
-		out = append(out, a)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(fmt.Sprintf(`
+			SELECT id,name,resource_type,provider,region,owner,tags,risk_score,internet_exposed,status,last_activity,created_at
+			FROM cloud_assets %s ORDER BY risk_score DESC,internet_exposed DESC LIMIT $%d`, where, n),
+			append(args, limit)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a Asset
+			rows.Scan(&a.ID, &a.Name, &a.ResourceType, &a.Provider, &a.Region, &a.Owner, &a.Tags, &a.RiskScore, &a.InternetExposed, &a.Status, &a.LastActivity, &a.CreatedAt)
+			out = append(out, a)
+		}
+		return rows.Err()
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -325,13 +354,6 @@ func GetCSPMFindings(c *gin.Context) {
 		n++
 	}
 
-	rows, _ := database.DB.Query(fmt.Sprintf(`
-		SELECT id,category,title,description,severity,provider,region,resource_type,resource_id,remediation,framework,control_id,created_at
-		FROM cloud_findings %s ORDER BY
-		CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END LIMIT $%d`, where, n),
-		append(args, limit)...)
-	defer rows.Close()
-
 	type Finding struct {
 		ID           int    `json:"id"`
 		Category     string `json:"category"`
@@ -348,11 +370,23 @@ func GetCSPMFindings(c *gin.Context) {
 		CreatedAt    string `json:"created_at"`
 	}
 	out := []Finding{}
-	for rows.Next() {
-		var f Finding
-		rows.Scan(&f.ID, &f.Category, &f.Title, &f.Description, &f.Severity, &f.Provider, &f.Region, &f.ResourceType, &f.ResourceID, &f.Remediation, &f.Framework, &f.ControlID, &f.CreatedAt)
-		out = append(out, f)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(fmt.Sprintf(`
+			SELECT id,category,title,description,severity,provider,region,resource_type,resource_id,remediation,framework,control_id,created_at
+			FROM cloud_findings %s ORDER BY
+			CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END LIMIT $%d`, where, n),
+			append(args, limit)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var f Finding
+			rows.Scan(&f.ID, &f.Category, &f.Title, &f.Description, &f.Severity, &f.Provider, &f.Region, &f.ResourceType, &f.ResourceID, &f.Remediation, &f.Framework, &f.ControlID, &f.CreatedAt)
+			out = append(out, f)
+		}
+		return rows.Err()
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -368,20 +402,26 @@ func GetCSPMSummary(c *gin.Context) {
 		Total    int    `json:"total"`
 	}
 	out := []CatCount{}
-	rows, _ := database.DB.Query(`
-		SELECT category,
-		  COUNT(*) FILTER (WHERE severity='critical') critical,
-		  COUNT(*) FILTER (WHERE severity='high') high,
-		  COUNT(*) FILTER (WHERE severity='medium') medium,
-		  COUNT(*) total
-		FROM cloud_findings WHERE tenant_id=$1 AND status='open'
-		GROUP BY category ORDER BY total DESC`, tid)
-	defer rows.Close()
-	for rows.Next() {
-		var cc CatCount
-		rows.Scan(&cc.Category, &cc.Critical, &cc.High, &cc.Medium, &cc.Total)
-		out = append(out, cc)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT category,
+			  COUNT(*) FILTER (WHERE severity='critical') critical,
+			  COUNT(*) FILTER (WHERE severity='high') high,
+			  COUNT(*) FILTER (WHERE severity='medium') medium,
+			  COUNT(*) total
+			FROM cloud_findings WHERE tenant_id=$1 AND status='open'
+			GROUP BY category ORDER BY total DESC`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var cc CatCount
+			rows.Scan(&cc.Category, &cc.Critical, &cc.High, &cc.Medium, &cc.Total)
+			out = append(out, cc)
+		}
+		return rows.Err()
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -392,7 +432,10 @@ func PatchCloudFinding(c *gin.Context) {
 		Status string `json:"status"`
 	}
 	c.ShouldBindJSON(&body)
-	database.DB.Exec(`UPDATE cloud_findings SET status=$1 WHERE tenant_id=$2 AND id=$3`, body.Status, tid, fid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE cloud_findings SET status=$1 WHERE tenant_id=$2 AND id=$3`, body.Status, tid, fid)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -419,13 +462,6 @@ func GetCIEMIdentities(c *gin.Context) {
 		n++
 	}
 
-	rows, _ := database.DB.Query(fmt.Sprintf(`
-		SELECT id,name,identity_type,provider,account_id,permissions,last_used,is_dormant,mfa_enabled,access_key_age_days,risk_level,created_at
-		FROM cloud_identities %s ORDER BY
-		CASE risk_level WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END LIMIT $%d`, where, n),
-		append(args, limit)...)
-	defer rows.Close()
-
 	type Identity struct {
 		ID               int     `json:"id"`
 		Name             string  `json:"name"`
@@ -441,11 +477,23 @@ func GetCIEMIdentities(c *gin.Context) {
 		CreatedAt        string  `json:"created_at"`
 	}
 	out := []Identity{}
-	for rows.Next() {
-		var id Identity
-		rows.Scan(&id.ID, &id.Name, &id.IdentityType, &id.Provider, &id.AccountID, &id.Permissions, &id.LastUsed, &id.IsDormant, &id.MFAEnabled, &id.AccessKeyAgeDays, &id.RiskLevel, &id.CreatedAt)
-		out = append(out, id)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(fmt.Sprintf(`
+			SELECT id,name,identity_type,provider,account_id,permissions,last_used,is_dormant,mfa_enabled,access_key_age_days,risk_level,created_at
+			FROM cloud_identities %s ORDER BY
+			CASE risk_level WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END LIMIT $%d`, where, n),
+			append(args, limit)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id Identity
+			rows.Scan(&id.ID, &id.Name, &id.IdentityType, &id.Provider, &id.AccountID, &id.Permissions, &id.LastUsed, &id.IsDormant, &id.MFAEnabled, &id.AccessKeyAgeDays, &id.RiskLevel, &id.CreatedAt)
+			out = append(out, id)
+		}
+		return rows.Err()
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -454,11 +502,14 @@ func GetCIEMRisks(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var dormant, noMFA, oldKeys, excessive, privEsc int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND is_dormant=true`, tid).Scan(&dormant)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND mfa_enabled=false AND identity_type='iam_user'`, tid).Scan(&noMFA)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND access_key_age_days > 90`, tid).Scan(&oldKeys)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND risk_level IN ('high','critical')`, tid).Scan(&excessive)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND permissions LIKE '%AdministratorAccess%'`, tid).Scan(&privEsc)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND is_dormant=true`, tid).Scan(&dormant)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND mfa_enabled=false AND identity_type='iam_user'`, tid).Scan(&noMFA)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND access_key_age_days > 90`, tid).Scan(&oldKeys)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND risk_level IN ('high','critical')`, tid).Scan(&excessive)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND permissions LIKE '%AdministratorAccess%'`, tid).Scan(&privEsc)
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"dormant_accounts":      dormant,
@@ -492,12 +543,6 @@ func GetCloudThreats(c *gin.Context) {
 		n++
 	}
 
-	rows, _ := database.DB.Query(fmt.Sprintf(`
-		SELECT id,threat_type,provider,region,source_ip,source_user,resource_id,resource_type,severity,mitre_technique,status,created_at
-		FROM cloud_threats %s ORDER BY created_at DESC LIMIT $%d`, where, n),
-		append(args, limit)...)
-	defer rows.Close()
-
 	type Threat struct {
 		ID             int    `json:"id"`
 		ThreatType     string `json:"threat_type"`
@@ -513,11 +558,22 @@ func GetCloudThreats(c *gin.Context) {
 		CreatedAt      string `json:"created_at"`
 	}
 	out := []Threat{}
-	for rows.Next() {
-		var t Threat
-		rows.Scan(&t.ID, &t.ThreatType, &t.Provider, &t.Region, &t.SourceIP, &t.SourceUser, &t.ResourceID, &t.ResourceType, &t.Severity, &t.MitreTechnique, &t.Status, &t.CreatedAt)
-		out = append(out, t)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(fmt.Sprintf(`
+			SELECT id,threat_type,provider,region,source_ip,source_user,resource_id,resource_type,severity,mitre_technique,status,created_at
+			FROM cloud_threats %s ORDER BY created_at DESC LIMIT $%d`, where, n),
+			append(args, limit)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t Threat
+			rows.Scan(&t.ID, &t.ThreatType, &t.Provider, &t.Region, &t.SourceIP, &t.SourceUser, &t.ResourceID, &t.ResourceType, &t.Severity, &t.MitreTechnique, &t.Status, &t.CreatedAt)
+			out = append(out, t)
+		}
+		return rows.Err()
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -528,20 +584,26 @@ func GetCloudExposure(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 
 	var publicBuckets, openDBs, publicAPIs, weakSGs int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND category='public_storage' AND status='open'`, tid).Scan(&publicBuckets)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND category='public_database' AND status='open'`, tid).Scan(&openDBs)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND category='public_endpoint' AND status='open'`, tid).Scan(&publicAPIs)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND category='open_security_group' AND status='open'`, tid).Scan(&weakSGs)
-
 	exposedAssets := []map[string]interface{}{}
-	rows, _ := database.DB.Query(`SELECT name,resource_type,provider,region,risk_score FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true ORDER BY risk_score DESC LIMIT 20`, tid)
-	defer rows.Close()
-	for rows.Next() {
-		var name, rtype, provider, region string
-		var risk int
-		rows.Scan(&name, &rtype, &provider, &region, &risk)
-		exposedAssets = append(exposedAssets, map[string]interface{}{"name": name, "resource_type": rtype, "provider": provider, "region": region, "risk_score": risk})
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND category='public_storage' AND status='open'`, tid).Scan(&publicBuckets)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND category='public_database' AND status='open'`, tid).Scan(&openDBs)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND category='public_endpoint' AND status='open'`, tid).Scan(&publicAPIs)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND category='open_security_group' AND status='open'`, tid).Scan(&weakSGs)
+
+		rows, err := tx.Query(`SELECT name,resource_type,provider,region,risk_score FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true ORDER BY risk_score DESC LIMIT 20`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name, rtype, provider, region string
+			var risk int
+			rows.Scan(&name, &rtype, &provider, &region, &risk)
+			exposedAssets = append(exposedAssets, map[string]interface{}{"name": name, "resource_type": rtype, "provider": provider, "region": region, "risk_score": risk})
+		}
+		return rows.Err()
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"public_buckets":       publicBuckets,
@@ -574,22 +636,28 @@ func GetCloudCompliance(c *gin.Context) {
 		Score     float64 `json:"score"`
 	}
 	out := []FW{}
-	rows, _ := database.DB.Query(fmt.Sprintf(`
-		SELECT framework,
-		  COUNT(*) total,
-		  COUNT(*) FILTER (WHERE status='resolved') passed,
-		  COUNT(*) FILTER (WHERE status='open') failed
-		FROM cloud_findings %s
-		GROUP BY framework ORDER BY framework`, where), args...)
-	defer rows.Close()
-	for rows.Next() {
-		var fw FW
-		rows.Scan(&fw.Framework, &fw.Total, &fw.Passed, &fw.Failed)
-		if fw.Total > 0 {
-			fw.Score = float64(fw.Passed) / float64(fw.Total) * 100
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(fmt.Sprintf(`
+			SELECT framework,
+			  COUNT(*) total,
+			  COUNT(*) FILTER (WHERE status='resolved') passed,
+			  COUNT(*) FILTER (WHERE status='open') failed
+			FROM cloud_findings %s
+			GROUP BY framework ORDER BY framework`, where), args...)
+		if err != nil {
+			return err
 		}
-		out = append(out, fw)
-	}
+		defer rows.Close()
+		for rows.Next() {
+			var fw FW
+			rows.Scan(&fw.Framework, &fw.Total, &fw.Passed, &fw.Failed)
+			if fw.Total > 0 {
+				fw.Score = float64(fw.Passed) / float64(fw.Total) * 100
+			}
+			out = append(out, fw)
+		}
+		return rows.Err()
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -600,16 +668,6 @@ func GetCloudTimeline(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 200)
 
-	// Combine threats + findings + drift into a unified timeline
-	rows, _ := database.DB.Query(`
-		SELECT 'threat' as event_type, threat_type as title, provider, region, severity, created_at FROM cloud_threats WHERE tenant_id=$1
-		UNION ALL
-		SELECT 'finding' as event_type, title, provider, region, severity, created_at FROM cloud_findings WHERE tenant_id=$1
-		UNION ALL
-		SELECT 'drift' as event_type, change_type, provider, region, severity, created_at FROM cloud_drift_events WHERE tenant_id=$1
-		ORDER BY created_at DESC LIMIT $2`, tid, limit)
-	defer rows.Close()
-
 	type TLEvent struct {
 		EventType string `json:"event_type"`
 		Title     string `json:"title"`
@@ -619,11 +677,26 @@ func GetCloudTimeline(c *gin.Context) {
 		CreatedAt string `json:"created_at"`
 	}
 	out := []TLEvent{}
-	for rows.Next() {
-		var e TLEvent
-		rows.Scan(&e.EventType, &e.Title, &e.Provider, &e.Region, &e.Severity, &e.CreatedAt)
-		out = append(out, e)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Combine threats + findings + drift into a unified timeline
+		rows, err := tx.Query(`
+			SELECT 'threat' as event_type, threat_type as title, provider, region, severity, created_at FROM cloud_threats WHERE tenant_id=$1
+			UNION ALL
+			SELECT 'finding' as event_type, title, provider, region, severity, created_at FROM cloud_findings WHERE tenant_id=$1
+			UNION ALL
+			SELECT 'drift' as event_type, change_type, provider, region, severity, created_at FROM cloud_drift_events WHERE tenant_id=$1
+			ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var e TLEvent
+			rows.Scan(&e.EventType, &e.Title, &e.Provider, &e.Region, &e.Severity, &e.CreatedAt)
+			out = append(out, e)
+		}
+		return rows.Err()
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -639,55 +712,77 @@ func GetCloudAttackPaths(c *gin.Context) {
 
 	nodes = append(nodes, map[string]interface{}{"id": "internet", "label": "Internet", "type": "source", "icon": "globe"})
 
-	exposedRows, _ := database.DB.Query(`SELECT id,name,resource_type,provider,risk_score FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true LIMIT 5`, tid)
-	defer exposedRows.Close()
-	for exposedRows.Next() {
-		var id int
-		var name, rtype, provider string
-		var risk int
-		exposedRows.Scan(&id, &name, &rtype, &provider, &risk)
-		nodeID := fmt.Sprintf("asset-%d", id)
-		nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": name, "type": rtype, "provider": provider, "risk": risk})
-		edges = append(edges, map[string]interface{}{"source": "internet", "target": nodeID, "label": "direct access", "risk": "high"})
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// Collect exposed assets fully before issuing any nested query on
+		// this same tx/connection — lib/pq (unlike the old shared pool)
+		// cannot have two Rows open concurrently on one connection.
+		type exposedAsset struct {
+			id                    int
+			name, rtype, provider string
+			risk                  int
+		}
+		exposedAssets := []exposedAsset{}
+		exposedRows, err := tx.Query(`SELECT id,name,resource_type,provider,risk_score FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true LIMIT 5`, tid)
+		if err != nil {
+			return err
+		}
+		for exposedRows.Next() {
+			var a exposedAsset
+			exposedRows.Scan(&a.id, &a.name, &a.rtype, &a.provider, &a.risk)
+			exposedAssets = append(exposedAssets, a)
+		}
+		exposedRows.Close()
 
-		// Link to IAM roles
-		iamRows, _ := database.DB.Query(`SELECT id,name,permissions FROM cloud_identities WHERE tenant_id=$1 AND permissions LIKE '%AdministratorAccess%' LIMIT 2`, tid)
-		for iamRows.Next() {
-			var iid int
-			var iname, perms string
-			iamRows.Scan(&iid, &iname, &perms)
-			iamNodeID := fmt.Sprintf("iam-%d", iid)
-			exists := false
+		for _, a := range exposedAssets {
+			nodeID := fmt.Sprintf("asset-%d", a.id)
+			nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": a.name, "type": a.rtype, "provider": a.provider, "risk": a.risk})
+			edges = append(edges, map[string]interface{}{"source": "internet", "target": nodeID, "label": "direct access", "risk": "high"})
+
+			// Link to IAM roles
+			iamRows, ierr := tx.Query(`SELECT id,name,permissions FROM cloud_identities WHERE tenant_id=$1 AND permissions LIKE '%AdministratorAccess%' LIMIT 2`, tid)
+			if ierr == nil {
+				for iamRows.Next() {
+					var iid int
+					var iname, perms string
+					iamRows.Scan(&iid, &iname, &perms)
+					iamNodeID := fmt.Sprintf("iam-%d", iid)
+					exists := false
+					for _, n := range nodes {
+						if n["id"] == iamNodeID {
+							exists = true
+							break
+						}
+					}
+					if !exists {
+						nodes = append(nodes, map[string]interface{}{"id": iamNodeID, "label": iname, "type": "iam_role", "permissions": perms})
+					}
+					edges = append(edges, map[string]interface{}{"source": nodeID, "target": iamNodeID, "label": "assumes role", "risk": "critical"})
+				}
+				iamRows.Close()
+			}
+		}
+
+		// Add high-value data targets
+		dbRows, err := tx.Query(`SELECT id,name,resource_type,provider FROM cloud_assets WHERE tenant_id=$1 AND resource_type IN ('rds','s3','storage_account','cloud_storage','bigquery') LIMIT 4`, tid)
+		if err != nil {
+			return err
+		}
+		defer dbRows.Close()
+		for dbRows.Next() {
+			var id int
+			var name, rtype, provider string
+			dbRows.Scan(&id, &name, &rtype, &provider)
+			nodeID := fmt.Sprintf("data-%d", id)
+			nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": name, "type": rtype, "provider": provider, "sensitive": true})
+			// Link from IAM roles to data
 			for _, n := range nodes {
-				if n["id"] == iamNodeID {
-					exists = true
-					break
+				if n["type"] == "iam_role" {
+					edges = append(edges, map[string]interface{}{"source": n["id"], "target": nodeID, "label": "can access", "risk": "critical"})
 				}
 			}
-			if !exists {
-				nodes = append(nodes, map[string]interface{}{"id": iamNodeID, "label": iname, "type": "iam_role", "permissions": perms})
-			}
-			edges = append(edges, map[string]interface{}{"source": nodeID, "target": iamNodeID, "label": "assumes role", "risk": "critical"})
 		}
-		iamRows.Close()
-	}
-
-	// Add high-value data targets
-	dbRows, _ := database.DB.Query(`SELECT id,name,resource_type,provider FROM cloud_assets WHERE tenant_id=$1 AND resource_type IN ('rds','s3','storage_account','cloud_storage','bigquery') LIMIT 4`, tid)
-	defer dbRows.Close()
-	for dbRows.Next() {
-		var id int
-		var name, rtype, provider string
-		dbRows.Scan(&id, &name, &rtype, &provider)
-		nodeID := fmt.Sprintf("data-%d", id)
-		nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": name, "type": rtype, "provider": provider, "sensitive": true})
-		// Link from IAM roles to data
-		for _, n := range nodes {
-			if n["type"] == "iam_role" {
-				edges = append(edges, map[string]interface{}{"source": n["id"], "target": nodeID, "label": "can access", "risk": "critical"})
-			}
-		}
-	}
+		return dbRows.Err()
+	})
 
 	c.JSON(http.StatusOK, gin.H{"nodes": nodes, "edges": edges})
 }
@@ -698,9 +793,6 @@ func GetCloudDrift(c *gin.Context) {
 	createCloudSecurityTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 100)
-
-	rows, _ := database.DB.Query(`SELECT id,resource_id,resource_type,change_type,previous_state,new_state,changed_by,provider,region,severity,acknowledged,created_at FROM cloud_drift_events WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
-	defer rows.Close()
 
 	type Drift struct {
 		ID            int    `json:"id"`
@@ -717,18 +809,29 @@ func GetCloudDrift(c *gin.Context) {
 		CreatedAt     string `json:"created_at"`
 	}
 	out := []Drift{}
-	for rows.Next() {
-		var d Drift
-		rows.Scan(&d.ID, &d.ResourceID, &d.ResourceType, &d.ChangeType, &d.PreviousState, &d.NewState, &d.ChangedBy, &d.Provider, &d.Region, &d.Severity, &d.Acknowledged, &d.CreatedAt)
-		out = append(out, d)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,resource_id,resource_type,change_type,previous_state,new_state,changed_by,provider,region,severity,acknowledged,created_at FROM cloud_drift_events WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var d Drift
+			rows.Scan(&d.ID, &d.ResourceID, &d.ResourceType, &d.ChangeType, &d.PreviousState, &d.NewState, &d.ChangedBy, &d.Provider, &d.Region, &d.Severity, &d.Acknowledged, &d.CreatedAt)
+			out = append(out, d)
+		}
+		return rows.Err()
+	})
 	c.JSON(http.StatusOK, out)
 }
 
 func PatchCloudDrift(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	did, _ := strconv.Atoi(c.Param("id"))
-	database.DB.Exec(`UPDATE cloud_drift_events SET acknowledged=true WHERE tenant_id=$1 AND id=$2`, tid, did)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE cloud_drift_events SET acknowledged=true WHERE tenant_id=$1 AND id=$2`, tid, did)
+		return err
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -738,9 +841,6 @@ func GetCloudVulnerabilities(c *gin.Context) {
 	createCloudSecurityTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 100)
-
-	rows, _ := database.DB.Query(`SELECT id,category,title,description,severity,provider,region,resource_type,resource_id,framework,created_at FROM cloud_findings WHERE tenant_id=$1 AND category IN ('cve','missing_patch','container_vulnerability','package_vulnerability') ORDER BY created_at DESC LIMIT $2`, tid, limit)
-	defer rows.Close()
 
 	type Vuln struct {
 		ID           int    `json:"id"`
@@ -756,11 +856,19 @@ func GetCloudVulnerabilities(c *gin.Context) {
 		CreatedAt    string `json:"created_at"`
 	}
 	out := []Vuln{}
-	for rows.Next() {
-		var v Vuln
-		rows.Scan(&v.ID, &v.Category, &v.Title, &v.Description, &v.Severity, &v.Provider, &v.Region, &v.ResourceType, &v.ResourceID, &v.Framework, &v.CreatedAt)
-		out = append(out, v)
-	}
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,category,title,description,severity,provider,region,resource_type,resource_id,framework,created_at FROM cloud_findings WHERE tenant_id=$1 AND category IN ('cve','missing_patch','container_vulnerability','package_vulnerability') ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v Vuln
+			rows.Scan(&v.ID, &v.Category, &v.Title, &v.Description, &v.Severity, &v.Provider, &v.Region, &v.ResourceType, &v.ResourceID, &v.Framework, &v.CreatedAt)
+			out = append(out, v)
+		}
+		return rows.Err()
+	})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -772,36 +880,49 @@ func GetCloudThreatIntel(c *gin.Context) {
 
 	// Top threat actor IPs hitting cloud
 	topIPs := []map[string]interface{}{}
-	ipRows, _ := database.DB.Query(`SELECT source_ip, COUNT(*) hits, STRING_AGG(DISTINCT threat_type,', ') types FROM cloud_threats WHERE tenant_id=$1 AND source_ip!='' GROUP BY source_ip ORDER BY hits DESC LIMIT 10`, tid)
-	defer ipRows.Close()
-	for ipRows.Next() {
-		var ip, types string
-		var hits int
-		ipRows.Scan(&ip, &hits, &types)
-		topIPs = append(topIPs, map[string]interface{}{"ip": ip, "hits": hits, "threat_types": types})
-	}
-
 	// Threat type distribution
 	byType := []map[string]interface{}{}
-	typeRows, _ := database.DB.Query(`SELECT threat_type, COUNT(*), COUNT(*) FILTER (WHERE severity='critical') FROM cloud_threats WHERE tenant_id=$1 GROUP BY threat_type ORDER BY COUNT(*) DESC`, tid)
-	defer typeRows.Close()
-	for typeRows.Next() {
-		var ttype string
-		var cnt, crit int
-		typeRows.Scan(&ttype, &cnt, &crit)
-		byType = append(byType, map[string]interface{}{"threat_type": ttype, "count": cnt, "critical": crit})
-	}
-
 	// Provider breakdown
 	byProvider := []map[string]interface{}{}
-	prvRows, _ := database.DB.Query(`SELECT provider, COUNT(*) FROM cloud_threats WHERE tenant_id=$1 GROUP BY provider ORDER BY COUNT(*) DESC`, tid)
-	defer prvRows.Close()
-	for prvRows.Next() {
-		var prov string
-		var cnt int
-		prvRows.Scan(&prov, &cnt)
-		byProvider = append(byProvider, map[string]interface{}{"provider": prov, "count": cnt})
-	}
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		ipRows, err := tx.Query(`SELECT source_ip, COUNT(*) hits, STRING_AGG(DISTINCT threat_type,', ') types FROM cloud_threats WHERE tenant_id=$1 AND source_ip!='' GROUP BY source_ip ORDER BY hits DESC LIMIT 10`, tid)
+		if err != nil {
+			return err
+		}
+		for ipRows.Next() {
+			var ip, types string
+			var hits int
+			ipRows.Scan(&ip, &hits, &types)
+			topIPs = append(topIPs, map[string]interface{}{"ip": ip, "hits": hits, "threat_types": types})
+		}
+		ipRows.Close()
+
+		typeRows, err := tx.Query(`SELECT threat_type, COUNT(*), COUNT(*) FILTER (WHERE severity='critical') FROM cloud_threats WHERE tenant_id=$1 GROUP BY threat_type ORDER BY COUNT(*) DESC`, tid)
+		if err != nil {
+			return err
+		}
+		for typeRows.Next() {
+			var ttype string
+			var cnt, crit int
+			typeRows.Scan(&ttype, &cnt, &crit)
+			byType = append(byType, map[string]interface{}{"threat_type": ttype, "count": cnt, "critical": crit})
+		}
+		typeRows.Close()
+
+		prvRows, err := tx.Query(`SELECT provider, COUNT(*) FROM cloud_threats WHERE tenant_id=$1 GROUP BY provider ORDER BY COUNT(*) DESC`, tid)
+		if err != nil {
+			return err
+		}
+		for prvRows.Next() {
+			var prov string
+			var cnt int
+			prvRows.Scan(&prov, &cnt)
+			byProvider = append(byProvider, map[string]interface{}{"provider": prov, "count": cnt})
+		}
+		prvRows.Close()
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"top_source_ips": topIPs,
@@ -824,9 +945,12 @@ func PostCloudAI(c *gin.Context) {
 	c.ShouldBindJSON(&body)
 
 	var critFindings, publicAssets, iamRisks int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&critFindings)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true`, tid).Scan(&publicAssets)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND risk_level IN ('high','critical')`, tid).Scan(&iamRisks)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&critFindings)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true`, tid).Scan(&publicAssets)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND risk_level IN ('high','critical')`, tid).Scan(&iamRisks)
+		return nil
+	})
 
 	var prompt string
 	switch body.Mode {
@@ -864,59 +988,78 @@ func GetCloudAnalytics(c *gin.Context) {
 
 	// Top exposed resources
 	topExposed := []map[string]interface{}{}
-	expRows, _ := database.DB.Query(`SELECT name,resource_type,provider,risk_score FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true ORDER BY risk_score DESC LIMIT 10`, tid)
-	defer expRows.Close()
-	for expRows.Next() {
-		var name, rtype, prov string
-		var risk int
-		expRows.Scan(&name, &rtype, &prov, &risk)
-		topExposed = append(topExposed, map[string]interface{}{"name": name, "resource_type": rtype, "provider": prov, "risk_score": risk})
-	}
-
 	// Top misconfigurations
 	topMisconfig := []map[string]interface{}{}
-	mcRows, _ := database.DB.Query(`SELECT category, COUNT(*) total, COUNT(*) FILTER (WHERE severity='critical') crit FROM cloud_findings WHERE tenant_id=$1 AND status='open' GROUP BY category ORDER BY total DESC LIMIT 10`, tid)
-	defer mcRows.Close()
-	for mcRows.Next() {
-		var cat string
-		var total, crit int
-		mcRows.Scan(&cat, &total, &crit)
-		topMisconfig = append(topMisconfig, map[string]interface{}{"category": cat, "total": total, "critical": crit})
-	}
-
 	// Risk by region
 	byRegion := []map[string]interface{}{}
-	regRows, _ := database.DB.Query(`SELECT region, COUNT(*) assets, COALESCE(AVG(risk_score),0) avg_risk FROM cloud_assets WHERE tenant_id=$1 AND region!='' GROUP BY region ORDER BY avg_risk DESC LIMIT 10`, tid)
-	defer regRows.Close()
-	for regRows.Next() {
-		var region string
-		var assets int
-		var avgRisk float64
-		regRows.Scan(&region, &assets, &avgRisk)
-		byRegion = append(byRegion, map[string]interface{}{"region": region, "assets": assets, "avg_risk": int(avgRisk)})
-	}
-
 	// Threat trend (14 days)
 	threatTrend := []map[string]interface{}{}
-	ttRows, _ := database.DB.Query(`SELECT DATE(created_at), COUNT(*) FROM cloud_threats WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL '14 days' GROUP BY DATE(created_at) ORDER BY 1`, tid)
-	defer ttRows.Close()
-	for ttRows.Next() {
-		var d string
-		var cnt int
-		ttRows.Scan(&d, &cnt)
-		threatTrend = append(threatTrend, map[string]interface{}{"date": d, "count": cnt})
-	}
-
 	// Compliance trend
 	complianceTrend := []map[string]interface{}{}
-	ctRows, _ := database.DB.Query(`SELECT DATE(created_at), COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL '30 days' GROUP BY DATE(created_at) ORDER BY 1`, tid)
-	defer ctRows.Close()
-	for ctRows.Next() {
-		var d string
-		var cnt int
-		ctRows.Scan(&d, &cnt)
-		complianceTrend = append(complianceTrend, map[string]interface{}{"date": d, "count": cnt})
-	}
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		expRows, err := tx.Query(`SELECT name,resource_type,provider,risk_score FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true ORDER BY risk_score DESC LIMIT 10`, tid)
+		if err != nil {
+			return err
+		}
+		for expRows.Next() {
+			var name, rtype, prov string
+			var risk int
+			expRows.Scan(&name, &rtype, &prov, &risk)
+			topExposed = append(topExposed, map[string]interface{}{"name": name, "resource_type": rtype, "provider": prov, "risk_score": risk})
+		}
+		expRows.Close()
+
+		mcRows, err := tx.Query(`SELECT category, COUNT(*) total, COUNT(*) FILTER (WHERE severity='critical') crit FROM cloud_findings WHERE tenant_id=$1 AND status='open' GROUP BY category ORDER BY total DESC LIMIT 10`, tid)
+		if err != nil {
+			return err
+		}
+		for mcRows.Next() {
+			var cat string
+			var total, crit int
+			mcRows.Scan(&cat, &total, &crit)
+			topMisconfig = append(topMisconfig, map[string]interface{}{"category": cat, "total": total, "critical": crit})
+		}
+		mcRows.Close()
+
+		regRows, err := tx.Query(`SELECT region, COUNT(*) assets, COALESCE(AVG(risk_score),0) avg_risk FROM cloud_assets WHERE tenant_id=$1 AND region!='' GROUP BY region ORDER BY avg_risk DESC LIMIT 10`, tid)
+		if err != nil {
+			return err
+		}
+		for regRows.Next() {
+			var region string
+			var assets int
+			var avgRisk float64
+			regRows.Scan(&region, &assets, &avgRisk)
+			byRegion = append(byRegion, map[string]interface{}{"region": region, "assets": assets, "avg_risk": int(avgRisk)})
+		}
+		regRows.Close()
+
+		ttRows, err := tx.Query(`SELECT DATE(created_at), COUNT(*) FROM cloud_threats WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL '14 days' GROUP BY DATE(created_at) ORDER BY 1`, tid)
+		if err != nil {
+			return err
+		}
+		for ttRows.Next() {
+			var d string
+			var cnt int
+			ttRows.Scan(&d, &cnt)
+			threatTrend = append(threatTrend, map[string]interface{}{"date": d, "count": cnt})
+		}
+		ttRows.Close()
+
+		ctRows, err := tx.Query(`SELECT DATE(created_at), COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND created_at > NOW()-INTERVAL '30 days' GROUP BY DATE(created_at) ORDER BY 1`, tid)
+		if err != nil {
+			return err
+		}
+		for ctRows.Next() {
+			var d string
+			var cnt int
+			ctRows.Scan(&d, &cnt)
+			complianceTrend = append(complianceTrend, map[string]interface{}{"date": d, "count": cnt})
+		}
+		ctRows.Close()
+		return nil
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"top_exposed":      topExposed,
@@ -957,12 +1100,21 @@ func PostCloudResponse(c *gin.Context) {
 		// source_user is often an external/unmanaged account, not
 		// something we track in cloud_identities).
 		if body.IdentityID > 0 {
-			database.DB.Exec(`UPDATE cloud_identities SET is_dormant=true WHERE tenant_id=$1 AND id=$2`, tid, body.IdentityID)
+			database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+				_, err := tx.Exec(`UPDATE cloud_identities SET is_dormant=true WHERE tenant_id=$1 AND id=$2`, tid, body.IdentityID)
+				return err
+			})
 		} else if body.SourceUser != "" {
-			tag, _ := database.DB.Exec(`UPDATE cloud_identities SET is_dormant=true WHERE tenant_id=$1 AND name=$2`, tid, body.SourceUser)
-			if n, _ := tag.RowsAffected(); n == 0 {
-				message = fmt.Sprintf("no cloud identity named '%s' on file — likely an external/unmanaged account", body.SourceUser)
-			}
+			database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+				tag, err := tx.Exec(`UPDATE cloud_identities SET is_dormant=true WHERE tenant_id=$1 AND name=$2`, tid, body.SourceUser)
+				if err != nil {
+					return err
+				}
+				if n, _ := tag.RowsAffected(); n == 0 {
+					message = fmt.Sprintf("no cloud identity named '%s' on file — likely an external/unmanaged account", body.SourceUser)
+				}
+				return nil
+			})
 		}
 	case "block_ip":
 		// Was entirely unhandled — fell through the switch doing nothing
@@ -983,15 +1135,21 @@ func PostCloudResponse(c *gin.Context) {
 		}
 	case "resolve_finding":
 		if body.FindingID > 0 {
-			database.DB.Exec(`UPDATE cloud_findings SET status='resolved',resolved_at=$1 WHERE tenant_id=$2 AND id=$3`, time.Now(), tid, body.FindingID)
+			database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+				_, err := tx.Exec(`UPDATE cloud_findings SET status='resolved',resolved_at=$1 WHERE tenant_id=$2 AND id=$3`, time.Now(), tid, body.FindingID)
+				return err
+			})
 		}
 	case "make_bucket_private", "close_security_group", "rotate_access_key", "stop_instance", "isolate_workload":
-		// Record drift/remediation event
-		database.DB.Exec(`INSERT INTO cloud_drift_events (tenant_id,resource_id,resource_type,change_type,changed_by,provider,severity,acknowledged) VALUES ($1,$2,'cloud_resource',$3,$4,$5,'low',true)`,
-			tid, body.ResourceID, body.Action, username, body.Provider)
-		if body.FindingID > 0 {
-			database.DB.Exec(`UPDATE cloud_findings SET status='resolved',resolved_at=$1 WHERE tenant_id=$2 AND id=$3`, time.Now(), tid, body.FindingID)
-		}
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			// Record drift/remediation event
+			tx.Exec(`INSERT INTO cloud_drift_events (tenant_id,resource_id,resource_type,change_type,changed_by,provider,severity,acknowledged) VALUES ($1,$2,'cloud_resource',$3,$4,$5,'low',true)`,
+				tid, body.ResourceID, body.Action, username, body.Provider)
+			if body.FindingID > 0 {
+				tx.Exec(`UPDATE cloud_findings SET status='resolved',resolved_at=$1 WHERE tenant_id=$2 AND id=$3`, time.Now(), tid, body.FindingID)
+			}
+			return nil
+		})
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown action"})
 		return
@@ -999,8 +1157,11 @@ func PostCloudResponse(c *gin.Context) {
 
 	// alerts has no title/description column (real: rule_name/log_message) —
 	// this INSERT silently failed on every response action, confirmed live.
-	database.DB.Exec(`INSERT INTO alerts (tenant_id,rule_name,severity,status,log_message) VALUES ($1,$2,'low','closed',$3)`,
-		tid, "Cloud Response: "+body.Action, message)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO alerts (tenant_id,rule_name,severity,status,log_message) VALUES ($1,$2,'low','closed',$3)`,
+			tid, "Cloud Response: "+body.Action, message)
+		return err
+	})
 
 	c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": message})
 }
@@ -1016,11 +1177,14 @@ func PostCloudReport(c *gin.Context) {
 	c.ShouldBindJSON(&body)
 
 	var totalAssets, critFindings, publicAssets, iamRisks, activeThreats int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&critFindings)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true`, tid).Scan(&publicAssets)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND risk_level IN ('high','critical')`, tid).Scan(&iamRisks)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM cloud_threats WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeThreats)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&critFindings)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true`, tid).Scan(&publicAssets)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND risk_level IN ('high','critical')`, tid).Scan(&iamRisks)
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_threats WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeThreats)
+		return nil
+	})
 
 	prompt := fmt.Sprintf(`Generate a %s cloud security report. Stats: %d total assets, %d critical findings, %d public assets, %d high-risk identities, %d active threats. Return JSON: {title, executive_summary, key_findings (array), risk_breakdown:{critical,high,medium,low}, top_recommendations (array of {priority,action,estimated_effort}), metrics:{total_assets,critical_findings,public_assets,iam_risks,active_threats}, compliance_summary}`,
 		body.ReportType, totalAssets, critFindings, publicAssets, iamRisks, activeThreats)
