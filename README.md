@@ -20,20 +20,21 @@ Built with Go, PostgreSQL, Next.js, and Flutter. Try the live demo at [suite.xcl
 
 ## Quickstart
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/main/install.sh | bash
-```
-
-Or manually:
+Use Quickstart to evaluate XCloak on a trusted machine with Git, curl, Docker, and the Docker Compose plugin. It starts PostgreSQL, Redis, the Go API, and the dashboard. Keep the dashboard and API ports private during evaluation.
 
 ```bash
-git clone https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE.git
+git clone --depth 1 https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE.git
 cd XCLOAK-SECURITY-SUITE
-docker compose -f docker-compose.quickstart.yml up -d --build
-# Dashboard → http://localhost:3000  (create your admin account on first visit)
+bash ./install.sh
 ```
 
-> First build pulls ~1.5 GB of images and takes ~3 minutes. Subsequent starts take under 10 seconds.
+Open [the local dashboard](http://localhost:3000) and create the first administrator. Check API readiness with `curl -fsS http://localhost:8080/api/health`. To pause or resume the evaluation with its existing data, use `docker compose -f docker-compose.quickstart.yml stop` or `docker compose -f docker-compose.quickstart.yml start`.
+
+## Company self-hosted installation
+
+1. Deploy a dedicated Linux VM for each company. Follow the [Docker Compose deployment guide](docs/deployment-guide.md#production-docker-compose) or the [Helm guide](docs/deployment-guide.md#kubernetes--helm) for secrets and HTTPS configuration.
+2. Create the first administrator. Open **Agents → Add Agent** to generate a one-time token and follow the instructions for your endpoint. Download the matching Linux, Windows, or Android agent from [GitHub Releases](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases). Use a mobile token for Android.
+3. Enroll one pilot endpoint, confirm that it appears in **Agents**, and check its telemetry before enrolling the rest of the fleet. Test [backup and recovery](docs/deployment-guide.md#backups--recovery) before relying on the deployment.
 
 ---
 
@@ -133,20 +134,25 @@ docker compose -f docker-compose.quickstart.yml up -d --build
 
 ## Current Status
 
-### What works (v0.4.0)
+### Published capabilities (v0.4.0)
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| Backend API | ✅ Production-grade | Go/Gin, 76 migrations, 248 tables, httpOnly cookies, refresh rotation |
+| Backend API | ✅ Available | Go/Gin, PostgreSQL migrations, httpOnly cookies, refresh rotation |
 | Detection engines | ✅ Working | 23 behavioral detectors (incl. DPI: DGA, TLS anomaly, HTTP inspection, protocol anomaly), 102 Sigma rules, YARA, IOC |
-| Go agent (Linux) | ✅ Production-grade | 15 autonomous collectors, slog, eBPF (optional) |
-| Go agent (Windows) | ✅ Working | Same collectors, Windows-native telemetry |
+| Go agent (Linux) | ✅ Available | Autonomous collectors and optional eBPF |
+| Go agent (Windows) | ✅ Available | Windows-native telemetry collectors |
 | Mobile agent (Android) | ✅ Working | Posture, MDM, 11 commands, retry backoff, 53-section admin console |
 | SOAR / Playbooks | ✅ Working | AI-recommended, human-approval gate, FIM/YARA auto-quarantine |
 | Kafka event bus | ✅ Working | 7 consumer groups wired end-to-end |
 | Helm chart | ✅ Working | v0.4.0, published to GitHub Pages (`helm repo add xcloak https://the-abhishek1.github.io/XCLOAK-SECURITY-SUITE`) |
-| Multi-tenancy | ✅ Working | App-level `tenant_id` scoping on every query, PostgreSQL RLS on the 6 highest-sensitivity tables, custom roles, OIDC/SSO, per-tenant SMTP |
-| CI/CD | ✅ Working | 9 GitHub Actions workflows (build, test, security scan, Docker, Helm lint, agent/release build) — all green as of v0.4.0 |
+| Multi-tenancy | Limited | Tenant filters and targeted PostgreSQL RLS are in place. Deploy a separate instance and database for each customer. |
+| CI/CD | ✅ Available | GitHub Actions for builds, tests, security scans, packaging, and releases |
+
+### Unreleased work tested locally
+
+- **Self-hosted installer.** Validated the versioned Docker bundle with a single HTTPS address, browser-based administrator setup, and an unprivileged Linux agent profile for monitoring.
+- **Log Search and Timeline.** Checked role-based search and exports, saved and scheduled searches, event identity, endpoint filters, and live refresh against an isolated HTTPS stack. AI actions used a local test provider.
 
 ### Known Limitations
 
@@ -154,7 +160,7 @@ docker compose -f docker-compose.quickstart.yml up -d --build
 |------------|--------|
 | **iOS mobile agent** | Does not exist yet — Android only |
 | **Screen lock detection** | Requires Device Owner / DPC profile; `has_passcode` is null in BYOD mode |
-| **PII in logs** | `parsed_fields` may contain emails/IPs — no automatic masking yet |
+| **PII in logs** | Stored events can contain personal data. Review samples and configure log access and retention for your organization. Opt-in masking for newly ingested logs has been tested locally as unreleased work. |
 | **No third-party pentest** | All security work is internal; external audit not yet scheduled |
 | **eBPF requires Linux 5.8+** | Degrades gracefully on older kernels |
 | **Certificate pinning off by default** | Can be embedded via ldflags for production builds |
@@ -175,14 +181,7 @@ Three ways to run, depending on what you need:
 
 ### Full stack — real data, all services
 
-**Quickstart** (no Kafka/MinIO — perfect for evaluation):
-
-```bash
-git clone https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE.git
-cd XCLOAK-SECURITY-SUITE
-docker compose -f docker-compose.quickstart.yml up -d --build
-# Dashboard: http://localhost:3000  (create your admin account on first visit)
-```
+Use [Quickstart](#quickstart) for an evaluation without Kafka or MinIO.
 
 **Production stack** (Kafka, MinIO, PgBouncer, Grafana, Prometheus):
 
@@ -244,7 +243,7 @@ Download from [Releases](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/
 - `xcloak-agent-linux-amd64`
 - `xcloak-agent-linux-arm64`
 - `xcloak-agent-windows-amd64.exe`
-- `xcloak-agent-android.apk`
+- `app-release.apk` (Android)
 - `xcloak-*.tgz` (Helm chart)
 
 See [docs/deployment-guide.md](docs/deployment-guide.md) for TLS, Kafka, Elasticsearch, and production hardening.
@@ -332,7 +331,7 @@ Root detection · Developer options · USB debugging · Unknown sources · Disk 
 | MDM (Android) | ✅ | ❌ | ❌ | ❌ |
 | Built-in NGFW rules | ✅ | ❌ | ❌ | ❌ |
 | AI triage (LLM) | ✅ Ollama/Claude | ❌ | ⚠️ Elastic AI | ❌ |
-| Multi-tenancy | ✅ PostgreSQL RLS | ⚠️ | ✅ | ✅ |
+| Multi-tenancy | Limited, one instance and database per customer | ⚠️ | ✅ | ✅ |
 | Helm / K8s | ✅ | ✅ | ✅ | ✅ |
 | No Java dependency | ✅ Go-only | ❌ Java/JVM | ❌ JVM | ❌ JVM |
 | Open source | ✅ AGPL-3.0 | ✅ | ✅ | ❌ |
