@@ -1,334 +1,110 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>XCloak — Security Suite (Open Source) &amp; Recon (AI Pentesting, Beta)</title>
-<meta name="description" content="XCloak builds practical security software. XCloak Security Suite: an open-source NGFW/SIEM/EDR/SOAR/ITDR/MDM platform, self-hosted. XCloak Recon: an AI-orchestrated penetration testing platform, currently in beta." />
-<link rel="canonical" href="https://xcloak.tech/" />
-<meta name="theme-color" content="#2563eb" />
-
-<!-- favicons -->
-<link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
-<link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32x32.png" />
-<link rel="icon" type="image/png" sizes="16x16" href="assets/favicon-16x16.png" />
-<link rel="shortcut icon" href="assets/favicon.ico" />
-<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png" />
-<link rel="manifest" href="assets/manifest.json" />
-
-<!-- Open Graph -->
-<meta property="og:type" content="website" />
-<meta property="og:url" content="https://xcloak.tech/" />
-<meta property="og:site_name" content="XCloak" />
-<meta property="og:title" content="XCloak — Practical security software, two products." />
-<meta property="og:description" content="Security Suite: open-source NGFW/SIEM/EDR/SOAR/ITDR/MDM, self-hosted. Recon: AI-orchestrated penetration testing, in beta." />
-<meta property="og:image" content="https://xcloak.tech/assets/og-image.jpg" />
-<meta property="og:image:width" content="1200" />
-<meta property="og:image:height" content="630" />
-<meta property="og:image:alt" content="XCloak — Security Suite and Recon" />
-
-<!-- Twitter -->
-<meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="XCloak — Practical security software, two products." />
-<meta name="twitter:description" content="Security Suite: open-source NGFW/SIEM/EDR/SOAR/ITDR/MDM, self-hosted. Recon: AI-orchestrated penetration testing, in beta." />
-<meta name="twitter:image" content="https://xcloak.tech/assets/og-image.jpg" />
-
-<script src="https://cdn.tailwindcss.com"></script>
-<!--
-  Analytics (optional, cookieless — no consent banner needed):
-  1. Create a free account at https://www.goatcounter.com/ (free for open-source/non-commercial)
-  2. Replace YOURCODE below with the site code GoatCounter gives you
-  3. Uncomment the script tag
-  <script data-goatcounter="https://YOURCODE.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
--->
-<script>
-  tailwind.config = {
-    theme: {
-      extend: {
-        colors: {
-          ink: '#0f172a', sub: '#475569', faint: '#94a3b8', line: '#e2e8f0',
-          brand: '#2563eb', brand2: '#0ea5e9',
-        },
-        fontFamily: { mono: ['ui-monospace','SFMono-Regular','Menlo','Consolas','monospace'] },
-      }
-    }
-  }
-</script>
-<style>
-  html { scroll-behavior: smooth; }
-  body { background: #ffffff; color: #0f172a; }
-  .bg-mesh {
-    background-image:
-      radial-gradient(circle at 10% 10%, rgba(37,99,235,0.10), transparent 38%),
-      radial-gradient(circle at 90% 0%, rgba(14,165,233,0.10), transparent 35%),
-      radial-gradient(circle at 50% 100%, rgba(139,92,246,0.07), transparent 40%);
-  }
-  .grid-lines {
-    background-image:
-      linear-gradient(rgba(15,23,42,0.035) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(15,23,42,0.035) 1px, transparent 1px);
-    background-size: 40px 40px;
-    -webkit-mask-image: radial-gradient(ellipse 65% 55% at 50% 20%, black 30%, transparent 85%);
-    mask-image: radial-gradient(ellipse 65% 55% at 50% 20%, black 30%, transparent 85%);
-  }
-  .glass { background: rgba(255,255,255,0.7); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid rgba(226,232,240,0.9); }
-  .glass-strong { background: rgba(255,255,255,0.85); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border: 1px solid rgba(226,232,240,0.9); }
-  ::-webkit-scrollbar { width: 10px; height: 10px; }
-  ::-webkit-scrollbar-track { background: #f8fafc; }
-  ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 6px; }
-  ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
-  .reveal { opacity: 0; transform: translateY(16px); transition: opacity .6s ease, transform .6s ease; }
-  .reveal.in { opacity: 1; transform: translateY(0); }
-  .lift { transition: transform .25s ease, box-shadow .25s ease, border-color .25s ease; }
-  .lift:hover { transform: translateY(-4px); box-shadow: 0 20px 40px -20px rgba(15,23,42,0.18); border-color: rgba(37,99,235,0.25); }
-  .pulse-dot { animation: pulse-dot 2s ease-in-out infinite; }
-  @keyframes pulse-dot { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
-  a:focus-visible, button:focus-visible, [tabindex]:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; border-radius: 4px; }
-  @media (prefers-reduced-motion: reduce) {
-    html { scroll-behavior: auto; }
-    .reveal { opacity: 1; transform: none; transition: none; }
-    .pulse-dot { animation: none; }
-  }
-  #products .reveal:nth-child(1) { transition-delay: 0.00s; }
-  #products .reveal:nth-child(2) { transition-delay: 0.08s; }
-  #products .reveal:nth-child(3) { transition-delay: 0.16s; }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XCloak | Android Apps, Business Software and Cybersecurity</title>
+  <meta name="description" content="Explore Android apps, software for retailers, restaurants and hotels, and self-hosted cybersecurity products from XCloak.">
+  <link rel="canonical" href="https://xcloak.tech/">
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/company.css">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="XCloak">
+  <meta property="og:title" content="XCloak | Android Apps, Business Software and Cybersecurity">
+  <meta property="og:description" content="Explore Android apps, software for retailers, restaurants and hotels, and self-hosted cybersecurity products from XCloak.">
+  <meta property="og:url" content="https://xcloak.tech/">
+  <meta property="og:image" content="https://xcloak.tech/assets/og-company.jpg">
+  <meta name="twitter:card" content="summary_large_image">
 </head>
-<body class="antialiased selection:bg-blue-100">
-
-<!-- ============ NAV ============ -->
-<header class="fixed top-0 inset-x-0 z-50 glass-strong">
-  <div class="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
-    <a href="#home" class="flex items-center gap-2.5 shrink-0">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-        <path d="M12 2.5 3 7v5c0 5.5 3.8 9.5 9 10.5 5.2-1 9-5 9-10.5V7Z" fill="#2563eb" fill-opacity="0.1" stroke="#2563eb" stroke-width="1.7" stroke-linejoin="round"/>
-        <path d="M9 9l6 6M15 9l-6 6" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round"/>
-      </svg>
-      <span class="font-semibold tracking-tight text-[15px] text-ink">XCloak</span>
-    </a>
-    <nav class="hidden sm:flex items-center gap-6 text-[13px] text-sub whitespace-nowrap">
-      <a href="#products" class="hover:text-brand transition-colors">Products</a>
-      <a href="#about" class="hover:text-brand transition-colors">About</a>
-      <a href="https://docs.xcloak.tech" target="_blank" rel="noopener" class="hover:text-brand transition-colors">Docs</a>
-      <a href="https://blog.xcloak.tech" target="_blank" rel="noopener" class="hover:text-brand transition-colors">Blog</a>
-      <a href="#contact" class="hover:text-brand transition-colors">Contact</a>
-    </nav>
-    <div class="hidden sm:flex items-center gap-3 shrink-0">
-      <a href="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE" target="_blank" rel="noopener" class="text-[13px] font-medium text-sub hover:text-ink transition-colors">GitHub</a>
-      <a href="#products" class="text-[13px] font-medium px-4 py-2 rounded-full bg-ink text-white hover:bg-brand transition-colors">See our products</a>
-    </div>
-    <button id="menuBtn" class="sm:hidden p-2 text-ink" aria-label="Toggle menu" aria-expanded="false">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h16" stroke-linecap="round"/></svg>
-    </button>
-  </div>
-  <div id="mobileMenu" class="hidden sm:hidden border-t border-line bg-white px-5 py-4 flex flex-col gap-3 text-[13px] text-sub">
-    <a href="#products" class="hover:text-brand">Products</a>
-    <a href="#about" class="hover:text-brand">About</a>
-    <a href="https://docs.xcloak.tech" target="_blank" rel="noopener" class="hover:text-brand">Documentation</a>
-    <a href="https://blog.xcloak.tech" target="_blank" rel="noopener" class="hover:text-brand">Blog</a>
-    <a href="#contact" class="hover:text-brand">Contact</a>
-    <a href="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE" target="_blank" rel="noopener" class="hover:text-brand">GitHub ↗</a>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a href="/" class="wordmark"><img src="/assets/favicon.svg" alt="" width="32" height="32">XCloak</a>
+    <nav class="main-nav" aria-label="Products and resources"><a href="/#apps">Apps</a><a href="/#business">Business</a><a href="/#security">Security</a><a href="https://docs.xcloak.tech/">Docs</a><a href="https://blog.xcloak.tech/">Blog</a><a href="/#contact">Contact</a></nav>
+    <details class="mobile-nav"><summary>Menu</summary><nav class="main-nav" aria-label="Products and resources"><a href="/#apps">Apps</a><a href="/#business">Business</a><a href="/#security">Security</a><a href="https://docs.xcloak.tech/">Docs</a><a href="https://blog.xcloak.tech/">Blog</a><a href="/#contact">Contact</a></nav></details>
   </div>
 </header>
-
-<main id="home" class="pt-16">
-
-<!-- ============ HERO ============ -->
-<section class="relative overflow-hidden border-b border-line">
-  <div class="absolute inset-0 bg-mesh pointer-events-none"></div>
-  <div class="absolute inset-0 grid-lines pointer-events-none"></div>
-
-  <div class="relative max-w-3xl mx-auto px-5 sm:px-8 pt-20 pb-20 lg:pt-28 lg:pb-24 text-center">
-    <div class="inline-flex items-center gap-2 text-xs font-mono text-brand glass rounded-full px-3.5 py-1.5 mb-7">
-      <span class="w-1.5 h-1.5 rounded-full bg-brand pulse-dot"></span>
-      Two products · Both free to use
+<main id="main">
+<section class="hero dark" id="home" aria-labelledby="home-title">
+  <div class="wrap hero-layout">
+    <div class="hero-copy">
+      <h1 id="home-title">Software for <span>everyday work.</span></h1>
+      <p>Android apps for file sharing, documents, privacy, and billing. Business software for retailers, restaurants, and hotels. Cybersecurity tools for teams running their own infrastructure.</p>
+      <div class="actions"><a class='button' href="#apps">Explore apps</a><a class='button secondary' href="#business">Business software</a></div>
     </div>
-
-    <h1 class="text-4xl sm:text-5xl lg:text-[3.2rem] font-semibold tracking-tight leading-[1.1] mb-6 text-ink">
-      Security software that does<br class="hidden sm:block"/> the job, not the demo.
-    </h1>
-
-    <p class="text-base sm:text-lg text-sub max-w-xl mx-auto leading-relaxed mb-9">
-      XCloak builds two things: a platform that watches your systems after they're deployed, and one
-      that finds what's wrong with them before an attacker does. Self-hosted where it counts, AI-assisted
-      where it helps.
-    </p>
-
-    <div class="flex flex-wrap justify-center gap-3">
-      <a href="#products" class="px-6 py-3 rounded-full bg-ink text-white font-medium text-sm hover:bg-brand transition-colors shadow-lg shadow-slate-300/50">
-        See our products ↓
+    <figure class="hero-art" aria-label="Screens from XCloak Security Suite, XFile, and StoreVia">
+      <img src="/assets/products/suite.webp" alt="Security Suite dashboard" class="dashboard" width="960" height="600" fetchpriority="high">
+      <img src="/assets/products/xfile-screen-1.webp" alt="XFile Android screen" class="phone" width="460" height="818">
+      <img src="/assets/products/storevia-screen-1.webp" alt="StoreVia Android screen" class="phone" width="460" height="818">
+    </figure>
+  </div>
+  <nav class="wrap jump-list" aria-label="Explore by product category">
+    <a href="#apps">Android apps<span>File sharing, documents, privacy and billing</span></a>
+    <a href="#business">Business software<span>Tools for retailers, restaurants and hotels</span></a>
+    <a href="#security">Cybersecurity<span>Monitoring and investigation</span></a>
+  </nav>
+</section>
+<section class="section wrap" id="apps" aria-labelledby="apps-title">
+  <div id="products"></div>
+  <div class="section-head"><h2 id="apps-title">Android apps</h2><p>Explore the four XCloak apps available on Google Play.</p></div>
+  <div class="app-grid">
+      <a class="app-card" data-product="airflux" href="/airflux/">
+        <div class="card-visual"><img src="/assets/products/airflux-icon.webp" alt="" width="160" height="160" loading="lazy"></div>
+        <div class="card-text"><h3>AirFlux</h3><p>Share files on your local network.</p><span class="card-link">Explore AirFlux</span></div>
       </a>
-      <a href="#about" class="px-6 py-3 rounded-full glass text-ink font-medium text-sm hover:border-brand/40 transition-colors">
-        About XCloak
+      <a class="app-card" data-product="xfile" href="/xfile/">
+        <div class="card-visual"><img src="/assets/products/xfile-icon.webp" alt="" width="160" height="160" loading="lazy"></div>
+        <div class="card-text"><h3>XFile</h3><p>Scan, edit, and compress PDFs and images.</p><span class="card-link">Explore XFile</span></div>
       </a>
+      <a class="app-card" data-product="unveilx" href="/unveilx/">
+        <div class="card-visual"><img src="/assets/products/unveilx-icon.webp" alt="" width="160" height="160" loading="lazy"></div>
+        <div class="card-text"><h3>UnveilX</h3><p>See what your Android apps can access.</p><span class="card-link">Explore UnveilX</span></div>
+      </a>
+      <a class="app-card" data-product="storevia" href="/storevia/">
+        <div class="card-visual"><img src="/assets/products/storevia-icon.webp" alt="" width="160" height="160" loading="lazy"></div>
+        <div class="card-text"><h3>StoreVia</h3><p>Billing, stock, and khata for retailers.</p><span class="card-link">Explore StoreVia</span></div>
+      </a>
+  </div>
+</section>
+<section class="section business-panel" id="business" aria-labelledby="business-title">
+  <div class="wrap">
+    <div class="section-head"><h2 id="business-title">Business software</h2><p>Manage daily sales, table orders, and hotel stays with software built for each job.</p></div>
+    <div class="business-grid">
+      <a class="business-card" href="/storevia/"><p class="eyebrow">Retail</p><h3>StoreVia</h3><p>Ring up sales, track stock and expiry, and keep customer credit records.</p><strong>Explore StoreVia</strong></a>
+      <a class="business-card" href="/qrdine/"><p class="eyebrow">Restaurants</p><h3>QRDine</h3><p>Give guests a menu they can order from. Manage table, pickup, and delivery orders in your restaurant workspace.</p><strong>Explore QRDine</strong></a>
+      <a class="business-card" href="/hospitality/"><p class="eyebrow">Hotels</p><h3>XCloak Hospitality</h3><p>Manage reservations, housekeeping, billing, and guest conversations across properties.</p><strong>Explore Hospitality</strong></a>
     </div>
   </div>
 </section>
-
-<!-- ============ PRODUCTS ============ -->
-<section id="products" class="border-b border-line py-20 sm:py-28 bg-slate-50/60">
-  <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="reveal text-center max-w-2xl mx-auto mb-14">
-      <span class="text-xs font-mono text-brand">PRODUCTS</span>
-      <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-4 text-ink">Pick what you need. Click for details.</h2>
-      <p class="text-sub leading-relaxed">Two products today. Click a card to see architecture, features, docs, and how to try it.</p>
-    </div>
-
-    <div class="grid md:grid-cols-2 gap-6 max-w-5xl mx-auto">
-
-      <!-- SECURITY SUITE CARD -->
-      <a href="security-suite.html" class="reveal lift glass-strong rounded-2xl p-8 block group">
-        <div class="flex items-center justify-between mb-5">
-          <div class="w-12 h-12 rounded-xl bg-emerald-50 flex items-center justify-center">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="1.7"><path d="M12 2 3 6v6c0 5 3.8 8.7 9 10 5.2-1.3 9-5 9-10V6l-9-4Z"/></svg>
-          </div>
-          <span class="text-[10px] font-mono uppercase tracking-wider text-emerald-600 bg-emerald-50 rounded-full px-2.5 py-1">Open Source · Free</span>
-        </div>
-        <h3 class="text-xl font-semibold text-ink mb-2">XCloak Security Suite</h3>
-        <p class="text-sm text-sub leading-relaxed mb-6">
-          A unified NGFW, SIEM, EDR, SOAR, ITDR and MDM platform — one agent, one backend, one
-          dashboard, self-hosted on your own infrastructure. AGPL-3.0.
-        </p>
-        <ul class="text-sm text-sub space-y-1.5 mb-7">
-          <li>· 102 Sigma rules + 23 behavioral detectors</li>
-          <li>· AI-recommended response playbooks</li>
-          <li>· Android MDM, no per-device licensing</li>
-          <li>· Docker Compose, Helm, or bare binaries</li>
-        </ul>
-        <span class="inline-flex items-center gap-2 text-sm font-medium text-emerald-600 group-hover:underline">
-          Explore Security Suite
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </span>
-      </a>
-
-      <!-- RECON CARD -->
-      <a href="recon.html" class="reveal lift glass-strong rounded-2xl p-8 block group">
-        <div class="flex items-center justify-between mb-5">
-          <div class="w-12 h-12 rounded-xl bg-blue-50 flex items-center justify-center">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.7"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3" stroke-linecap="round"/></svg>
-          </div>
-          <span class="text-[10px] font-mono uppercase tracking-wider text-brand bg-blue-50 rounded-full px-2.5 py-1">Beta · Free</span>
-        </div>
-        <h3 class="text-xl font-semibold text-ink mb-2">XCloak Recon</h3>
-        <p class="text-sm text-sub leading-relaxed mb-6">
-          AI-orchestrated penetration testing. Describe a goal, the AI plans and runs nmap, nuclei,
-          gobuster, sqlmap, nikto, ffuf, and whatweb, then synthesizes the results into a risk-scored report.
-        </p>
-        <ul class="text-sm text-sub space-y-1.5 mb-7">
-          <li>· AI planning (GPT-4o, Claude, or local Ollama)</li>
-          <li>· Live WebSocket scan streaming</li>
-          <li>· Human approval before follow-up actions</li>
-          <li>· PDF reports, findings DB, scan history</li>
-        </ul>
-        <span class="inline-flex items-center gap-2 text-sm font-medium text-brand group-hover:underline">
-          Explore XCloak Recon
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </span>
-      </a>
-
-    </div>
-
-    <p class="reveal text-center text-xs text-faint font-mono mt-10">More products get a card here as they ship.</p>
-  </div>
-</section>
-
-<!-- ============ ABOUT ============ -->
-<section id="about" class="border-b border-line py-20 sm:py-28">
-  <div class="max-w-3xl mx-auto px-5 sm:px-8 text-center">
-    <span class="text-xs font-mono text-brand">ABOUT</span>
-    <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-6 text-ink">Our mission</h2>
-    <p class="reveal text-lg text-sub leading-relaxed mb-6">
-      Good security shouldn't need a huge budget or a dozen disconnected tools. XCloak Security
-      Suite watches everything, all the time, after you've locked a system down. XCloak Recon
-      finds what's wrong before an attacker does. Both are free to use, both are under active
-      development, and both come from the same small team.
-    </p>
-    <p class="reveal text-sm text-faint">
-      Built by <a href="https://github.com/The-Abhishek1" target="_blank" rel="noopener" class="text-brand hover:underline">0xIdiot</a> — India 🇮🇳
-    </p>
-  </div>
-</section>
-
-<!-- ============ CONTACT / FINAL CTA ============ -->
-<section id="contact" class="py-20 sm:py-24">
-  <div class="max-w-4xl mx-auto px-5 sm:px-8 text-center">
-    <h2 class="reveal text-3xl sm:text-4xl font-semibold tracking-tight text-ink mb-5">Get in touch, or just dive in.</h2>
-    <p class="reveal text-sub leading-relaxed mb-7">Questions, bug reports, or partnership ideas — reach out any time.</p>
-    <div class="reveal flex flex-wrap justify-center gap-3 mb-8">
-      <a href="mailto:abhishekn1003@gmail.com" class="px-6 py-3 rounded-full bg-ink text-white font-medium text-sm hover:bg-brand transition-colors shadow-lg shadow-slate-300/50">Email us →</a>
-      <a href="#products" class="px-6 py-3 rounded-full glass text-ink font-medium text-sm hover:border-brand/40 transition-colors">See our products</a>
+<section class="section dark" id="security" aria-labelledby="security-title">
+  <div class="wrap">
+    <div class="section-head"><h2 id="security-title">Cybersecurity</h2><p>Endpoint monitoring, log investigation, and response for security teams.</p></div>
+    <div class="security-grid">
+      <article class="security-card">
+        <div><h3>XCloak Security Suite</h3><p>A self-hosted platform for monitoring endpoints, reviewing alerts, and investigating activity in one dashboard.</p></div>
+        <img src="/assets/products/suite.webp" alt="XCloak Security Suite dashboard showing endpoint and alert monitoring" width="960" height="600" loading="lazy">
+        <div class="actions"><a class='button' href="/security-suite.html">View Security Suite</a><a class='button secondary' href="https://suite.xcloak.tech/demo">Try the demo</a><a class="button secondary" href="https://docs.xcloak.tech/security-suite-pilot.html">Plan a company pilot</a></div>
+      </article>
+      <article class="security-card">
+        <div><h3>XCloak Recon</h3><p>XCloak’s cybersecurity assessment project for authorized security testing.</p></div>
+        <div class="actions"><a class='button secondary' href="/recon.html">About Recon</a></div>
+      </article>
     </div>
   </div>
 </section>
-
+<section class="section wrap closing" id="contact" aria-labelledby="contact-title">
+  <div id="about"><h2 id="contact-title">Talk to XCloak</h2><p>Get help with an app or tell us about a business or deployment pilot.</p></div>
+  <div class="actions"><a class='action' href="mailto:abhishekn1003@gmail.com">Email XCloak</a><a class='action' href="https://docs.xcloak.tech/">Browse support guides</a></div>
+</section>
 </main>
-
-<!-- ============ FOOTER ============ -->
-<footer class="border-t border-line py-14 bg-slate-50/60">
-  <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="flex flex-col sm:flex-row justify-between gap-8 pb-8 border-b border-line">
-      <div class="max-w-xs">
-        <a href="#home" class="flex items-center gap-2.5 mb-3">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-            <path d="M12 2.5 3 7v5c0 5.5 3.8 9.5 9 10.5 5.2-1 9-5 9-10.5V7Z" fill="#2563eb" fill-opacity="0.1" stroke="#2563eb" stroke-width="1.7" stroke-linejoin="round"/>
-            <path d="M9 9l6 6M15 9l-6 6" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round"/>
-          </svg>
-          <span class="font-semibold tracking-tight text-ink">XCloak</span>
-        </a>
-        <p class="text-sm text-sub leading-relaxed">XCloak Security Suite (open-source NGFW/SIEM/EDR/SOAR/MDM) and XCloak Recon (AI pentesting, beta).</p>
-      </div>
-      <div class="flex flex-wrap gap-x-12 gap-y-6">
-        <div>
-          <div class="text-xs font-mono text-faint mb-3 uppercase">Products</div>
-          <div class="flex flex-col gap-2 text-sm">
-            <a href="security-suite.html" class="text-ink hover:text-brand transition-colors">Security Suite</a>
-            <a href="https://suite.xcloak.tech/demo" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">Security Suite Demo</a>
-            <a href="recon.html" class="text-ink hover:text-brand transition-colors">XCloak Recon</a>
-            <a href="https://app.xcloak.tech" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">Try Recon (Beta)</a>
-          </div>
-        </div>
-        <div>
-          <div class="text-xs font-mono text-faint mb-3 uppercase">Resources</div>
-          <div class="flex flex-col gap-2 text-sm">
-            <a href="https://docs.xcloak.tech" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">Documentation</a>
-            <a href="https://blog.xcloak.tech" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">Blog</a>
-            <a href="https://blog.xcloak.tech/changelog.html" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">Changelog</a>
-            <a href="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">GitHub — Security Suite</a>
-            <a href="https://github.com/The-Abhishek1/Xcloak-AI-powered-cybersecurity-platform-Frontend" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">GitHub — Recon (Frontend)</a>
-            <a href="https://github.com/The-Abhishek1/Xcloak-AI-powered-cybersecurity-platform-Backend" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">GitHub — Recon (Backend)</a>
-          </div>
-        </div>
-        <div>
-          <div class="text-xs font-mono text-faint mb-3 uppercase">Contact</div>
-          <div class="flex flex-col gap-2 text-sm">
-            <a href="mailto:abhishekn1003@gmail.com" class="text-ink hover:text-brand transition-colors">abhishekn1003@gmail.com</a>
-            <a href="tel:+916366652685" class="text-ink hover:text-brand transition-colors">+91 63666 52685</a>
-          </div>
-        </div>
-      </div>
-    </div>
-    <div class="pt-6 flex flex-col sm:flex-row justify-between gap-3 text-xs text-faint font-mono">
-      <span>© 2025–2026 Abhishek N. XCloak.</span>
-      <span>Security Suite: AGPL-3.0, free forever · Recon: Beta, free during beta</span>
-    </div>
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <a href="/" class="wordmark"><img src="/assets/favicon.svg" alt="" width="32" height="32">XCloak</a>
+    <nav aria-label="Footer" class="footer-links"><a href="/#apps">Products</a><a href="https://docs.xcloak.tech/">Support</a><a href="https://blog.xcloak.tech/changelog.html">Release notes</a><a href="/#contact">Contact</a></nav>
+    <small>© 2026 XCloak</small>
   </div>
 </footer>
-
-<script>
-  const menuBtn = document.getElementById('menuBtn');
-  const mobileMenu = document.getElementById('mobileMenu');
-  menuBtn.addEventListener('click', () => {
-    const isHidden = mobileMenu.classList.contains('hidden');
-    mobileMenu.classList.toggle('hidden');
-    menuBtn.setAttribute('aria-expanded', String(isHidden));
-  });
-  mobileMenu.querySelectorAll('a').forEach(a => a.addEventListener('click', () => mobileMenu.classList.add('hidden')));
-
-  const io = new IntersectionObserver((entries) => {
-    entries.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
-  }, { threshold: 0.1 });
-  document.querySelectorAll('.reveal').forEach(el => io.observe(el));
-</script>
-
+<script src="/assets/navigation.js" defer></script>
 </body>
 </html>
