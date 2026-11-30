@@ -87,12 +87,16 @@ p { color: var(--text); }
 .card-text .card-link { color: var(--green); font-size: .88rem; font-weight: 750; margin-top: .42rem; }
 .business-panel { background: #eef4ee; border-block: 1px solid var(--line); }
 .business-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.business-card { background: white; border: 1px solid var(--line); border-radius: .9rem; padding: 1.5rem; min-width: 0; display: grid; gap: .6rem; align-content: start; text-decoration: none; transition: transform .2s ease, border-color .2s ease; }
+.business-card { background: white; border: 1px solid var(--line); border-radius: .9rem; min-width: 0; display: grid; grid-template-rows: auto 1fr; overflow: hidden; text-decoration: none; transition: transform .2s ease, border-color .2s ease; }
+.business-preview { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; border-bottom: 1px solid var(--line); }
+.business-preview-wrap { display: grid; place-items: start center; aspect-ratio: 16 / 10; overflow: hidden; background: #dcece4; border-bottom: 1px solid var(--line); }
+.business-preview-wrap img { width: min(58%, 11rem); margin-top: 1rem; border-radius: .75rem; box-shadow: 0 .5rem 2rem #142b2340; }
+.business-card-heading { display: flex; align-items: center; gap: .7rem; margin-bottom: .2rem; }
+.business-card-heading img { width: 2.75rem; flex: 0 0 auto; border-radius: .65rem; }
 .business-card .eyebrow { font-size: .78rem; }
-.business-card strong { color: var(--green); font-size: .9rem; margin-top: .35rem; }
-.security-grid { display: grid; grid-template-columns: 1.6fr 1fr; gap: 1rem; }
+.security-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .security-card { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start; gap: 1.2rem; border: 1px solid #375249; border-radius: .95rem; padding: clamp(1.2rem, 3vw, 2rem); background: var(--dark-panel); }
-.security-card img { border: 1px solid #58766b; border-radius: .55rem; width: 100%; }
+.security-card img { border: 1px solid #58766b; border-radius: .55rem; width: 100%; aspect-ratio: 16 / 10; object-fit: contain; background: #0a1412; }
 .security-card h3 { margin-bottom: .6rem; font-size: clamp(1.7rem, 3.3vw, 2.85rem); }
 .security-card .actions { margin-top: 0; }
 .closing { display: flex; align-items: end; justify-content: space-between; gap: 1rem 2rem; }
@@ -105,16 +109,25 @@ p { color: var(--text); }
 .product-hero { overflow: hidden; }
 .product-layout { display: grid; grid-template-columns: 1fr .78fr; gap: 3rem; align-items: center; min-height: 31rem; }
 .product-copy { padding-block: 3.8rem; }
-.product-copy h1 { margin-block: .75rem 1rem; font-size: clamp(3rem, 6.5vw, 6rem); }
+.product-copy h1 { margin-block: .75rem 1rem; font-size: clamp(3rem, 6.5vw, 6rem); font-weight: 740; }
 .product-copy .intro { max-width: 32rem; font-size: 1.2rem; }
 .product-copy .product-icon { border-radius: 1rem; width: 4.3rem; margin-bottom: 1.1rem; }
 .product-visual { align-self: end; min-width: 0; display: flex; justify-content: center; align-items: center; min-height: 22rem; margin: 0; padding: 2rem 1.2rem 0; background: radial-gradient(ellipse at 50% 80%, #78ad6968, transparent 69%); }
 .product-visual img { width: min(100%, 14rem); border-radius: .8rem .8rem 0 0; border: 1px solid #bad5bb49; box-shadow: 0 .9rem 2rem #040b0a99; }
-.business-product .product-layout { grid-template-columns: 1fr .65fr; }
-.workflow { margin: 1.5rem 0; padding: 1.4rem 1.5rem; border: 1px solid #74948155; border-radius: .8rem; background: var(--dark-panel); }
+.product-showcase .product-layout { grid-template-columns: minmax(0, .86fr) minmax(0, 1fr); }
+.product-showcase h1 { font-size: clamp(2.7rem, 5vw, 4.75rem); }
+.product-art { margin: 1.5rem 0; min-width: 0; }
+.product-art a { display: block; border-radius: .8rem; }
+.product-art img { width: 100%; background: #0a1412; border: 1px solid #74948168; border-radius: .8rem; box-shadow: 0 .8rem 2rem #07100d70; }
+.product-art figcaption { margin-top: .65rem; color: #bdcec5; font-size: .88rem; }
+.section-nav { border-bottom: 1px solid var(--line); background: #eef4ee; }
+.section-nav .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem 1.45rem; min-height: 3.25rem; padding-block: .45rem; }
+.section-nav a { display: inline-flex; color: var(--green); font-weight: 700; font-size: .9rem; text-decoration: none; padding-block: .2rem; }
+.section-nav a:hover { text-decoration: underline; text-underline-offset: .2em; }
+.workflow { margin-top: 1.5rem; padding: 1.4rem 1.5rem; border: 1px solid #74948155; border-radius: .8rem; background: var(--dark-panel); }
 .workflow h2 { margin-bottom: .85rem; font-size: 1.8rem; }
-.workflow ol { margin: 0; padding-left: 1.6rem; }
-.workflow li { padding: .3rem .2rem; }
+.workflow ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem 1.7rem; margin: 0; padding-left: 1.6rem; }
+.workflow li { padding: .3rem 0; }
 .workflow li::marker { color: var(--mint); }
 .app-content > h2 { margin-bottom: 1.1rem; }
 .feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
@@ -139,7 +152,7 @@ p { color: var(--text); }
   .wrap { width: calc(100% - 2.3rem); }
   .header-inner > .main-nav { display: none; }
   .mobile-nav { display: block; }
-  .hero-layout, .product-layout, .business-product .product-layout { grid-template-columns: 1fr; gap: 0; }
+  .hero-layout, .product-layout, .product-showcase .product-layout { grid-template-columns: 1fr; gap: 0; }
   .hero-copy { padding: 3rem 0 .8rem; }
   .hero-art { width: min(100%, 31rem); height: clamp(14rem, 53vw, 22rem); min-height: 0; margin: .9rem auto 1.45rem; }
   .hero-art .dashboard { top: 12%; }
@@ -148,9 +161,10 @@ p { color: var(--text); }
   .jump-list a { padding: .65rem; font-size: .86rem; min-height: 3.6rem; }
   .jump-list span { display: none; }
   .section-head, .security-grid, .product-notes { grid-template-columns: 1fr; }
-  .business-grid, .feature-grid { grid-template-columns: 1fr; }
+  .business-grid, .feature-grid, .workflow ol { grid-template-columns: 1fr; }
   .closing { display: grid; }
   .product-copy { padding: 2.75rem 0 1rem; }
+  .product-art { margin: .5rem 0 1.5rem; }
   .product-visual { min-height: 0; padding-top: .8rem; }
   .product-visual img { width: min(65%, 12rem); }
 }

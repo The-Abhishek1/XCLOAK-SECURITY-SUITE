@@ -20,4 +20,12 @@ python3 -m http.server --bind 127.0.0.1 4171
 
 Search indexes the content of pages marked with `data-pagefind-body`. Set the `data-pagefind-filter` product value to match the search page's product menu.
 
-Keep existing public URLs when editing content, including app privacy policies, `app-ads.txt`, and the blog's `rss.xml`. The main site's product artwork uses the apps' Google Play listing images and the project’s Security Suite dashboard screenshot. For a redesign, check the links, privacy pages, app store buttons, search, and blog filters on desktop and mobile before deployment.
+## Security Suite styles
+
+If you change utility classes on `xcloak.tech/security-suite.html`, regenerate its local stylesheet from the repository root with the frontend's installed Tailwind CLI.
+
+```sh
+xcloak-platform/frontend/node_modules/.bin/tailwindcss --config sites/security-suite.tailwind.cjs --input sites/security-suite.css --output sites/xcloak.tech/assets/security-suite.css
+```
+
+Keep existing public URLs when editing content, including app privacy policies, `app-ads.txt`, and the blog's `rss.xml`. The company site's artwork uses Google Play listing images, product icons, public product screenshots, and a Security Suite development screenshot. For a redesign, check the links, privacy pages, app store buttons, search, and blog filters on desktop and mobile before deployment.
