@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security Suite company pilot | XCloak Docs</title>
+  <meta name="description" content="Deploy the published platform on a dedicated VM and verify one endpoint, tenant access, and recovery before expanding.">
+  <link rel="canonical" href="https://docs.xcloak.tech/security-suite-pilot.html">
+  <meta property="og:title" content="Security Suite company pilot | XCloak Docs">
+  <meta property="og:description" content="Deploy the published platform on a dedicated VM and verify one endpoint, tenant access, and recovery before expanding.">
+  <meta property="og:url" content="https://docs.xcloak.tech/security-suite-pilot.html">
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/resources.css">
+
+</head>
+<body>
+<a href="#main" class="skip">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/"><img src="/assets/favicon.svg" alt="" width="29" height="29">XCloak <span>Docs</span></a>
+    <nav aria-label="Main navigation"><a href="https://xcloak.tech/">Products</a><a href="/">All docs</a><a href="/search.html">Search</a><a href="https://blog.xcloak.tech/">Blog</a></nav>
+  </div>
+</header>
+<main id="main">
+<div class="wrap">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/">All documentation</a></nav>
+  <article class="document" data-pagefind-body data-pagefind-filter="product:Security Suite">
+    <p class="eyebrow">Deployment guide</p><h1>Security Suite company pilot</h1><p class="intro">Deploy the published platform on a dedicated VM and verify one endpoint, tenant access, and recovery before expanding.</p>
+
+<aside class="note">These steps use the published Docker Compose deployment. The versioned one-command self-hosted installer is separately labeled as unreleased in the project README.</aside>
+<section><h2 id="server">Prepare the server</h2><p>Choose a release and a dedicated Linux VM for the company. Follow the <a href="/deployment.html">deployment guide</a> to set deployment secrets and configure HTTPS for the dashboard and API. For checks on your own machine, use the <a href="/installation.html">installation guide</a>.</p></section>
+<section><h2 id="admin">Create the administrator</h2><p>Open the deployment’s HTTPS address and complete initial account creation. Confirm you can sign in before inviting the rest of the team. Keep the administrator credentials in your organization’s password manager.</p></section>
+<section><h2 id="endpoint">Enroll one endpoint</h2><p>Open <strong>Agents → Add Agent</strong>. Choose the endpoint platform, generate a fresh onboarding token, and follow the displayed instructions with the matching agent release. Android uses a mobile token.</p></section>
+<section><h2 id="heartbeat">Verify telemetry reaches the platform</h2><p>Find the endpoint in Agents and open its details. Check the hostname, platform, and latest heartbeat against the pilot machine. Check a supported collector, such as process inventory, and confirm that the data is from that endpoint. If there is no heartbeat, check the agent’s server address, HTTPS trust, enrollment status, and service logs before re-enrolling.</p></section>
+<section><h2 id="restore">Test recovery</h2><p>Take an application database and configuration backup using your deployment procedure. Restore it on an isolated instance and confirm that you can sign in and view the pilot endpoint records. Record the release and rollout procedure before adding more endpoints.</p></section>
+<div class="actions"><a class="action" href="https://suite.xcloak.tech/demo">Try the seeded demo</a><a class="action" href="/agent.html">Agent reference</a></div>
+
+  </article>
+</div>
+</main>
+<footer class="site-footer">
+  <div class="wrap footer-inner"><nav aria-label="Footer"><a href="https://xcloak.tech/">Products</a><a href="https://docs.xcloak.tech/">Help</a><a href="mailto:abhishekn1003@gmail.com">Contact</a></nav><small>© 2026 XCloak</small></div>
+</footer>
+
+</body>
+</html>

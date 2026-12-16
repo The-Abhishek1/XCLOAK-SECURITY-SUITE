@@ -30,9 +30,11 @@ The versioned self-hosted bundle described in the [bundle operator guide](docs/s
 
 ## Evaluate locally
 
-Install Git, Bash, OpenSSL, `flock`, Docker Engine, and the Docker Compose plugin. From a checkout, run:
+Install Git, Bash, OpenSSL, `flock`, Docker Engine, and the Docker Compose plugin. Clone the repository and run the installer.
 
 ```bash
+git clone --depth 1 https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE.git
+cd XCLOAK-SECURITY-SUITE
 bash install.sh
 ```
 
