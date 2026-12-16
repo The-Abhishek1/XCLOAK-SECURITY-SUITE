@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'screens/mode_select.dart';
@@ -10,10 +9,8 @@ import 'services/secure_storage.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeBackgroundService();
-  final status = await Permission.notification.request();
-  if (status.isGranted) {
-    FlutterBackgroundService().startService();
-  }
+  await Permission.notification.request();
+  await startEnrolledMonitoring();
   runApp(const XCloakAgentApp());
 }
 

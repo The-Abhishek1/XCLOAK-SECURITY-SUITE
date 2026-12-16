@@ -3,9 +3,9 @@ package api
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -17,7 +17,7 @@ import (
 )
 
 var wsUpgrader = websocket.Upgrader{
-	CheckOrigin:     func(r *http.Request) bool { return true }, // CORS handled by main.go middleware
+	CheckOrigin:     func(r *http.Request) bool { return true }, // authentication uses a short-lived single-use ticket
 	ReadBufferSize:  1024,
 	WriteBufferSize: 4096,
 }
@@ -30,181 +30,142 @@ type wsLogEntry struct {
 	ParsedFields string `json:"parsed_fields,omitempty"`
 }
 
-// LiveLogsWS — GET /api/agents/:id/logs/stream?ticket=<uuid>
-// WebSocket endpoint for live log streaming.
-// Sends last 50 historical logs on connect, then streams new entries every 2s.
-// Automatically dispatches a collect_auth_logs task if endpoint_logs is empty.
-//
-// Auth: caller must first POST /api/ws/ticket (via the Next.js proxy, so the
-// httpOnly session cookie is included) to obtain a short-lived single-use
-// ticket, then pass it as ?ticket= on this URL. We can't use the session
-// cookie here because WS connections bypass the proxy and go directly to the
-// backend port, putting them on a different origin from the cookie.
+// LiveLogsWS reads recent and newly ingested logs for the selected endpoint.
+// The authenticated browser uses one ticket per connection, including reconnects.
 func LiveLogsWS(c *gin.Context) {
-
 	agentID := c.Param("id")
-	agentIDInt, err := strconv.Atoi(agentID)
-	if err != nil {
+	id, err := strconv.Atoi(agentID)
+	if err != nil || id <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid agent id"})
 		return
 	}
 
-	// Validate the single-use ticket and populate auth context so the normal
-	// tenant-scoped helpers (agentOwnedBy404, etc.) work unchanged.
-	ticket := c.Query("ticket")
-	if ticket == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing ws ticket"})
-		return
+	var cursor int
+	if after, present := c.GetQuery("after_id"); present {
+		cursor, err = strconv.Atoi(after)
+		if err != nil || cursor < 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log cursor"})
+			return
+		}
 	}
-	claims, err := services.ConsumeWSTicket(ticket)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired ws ticket"})
+
+	claims, ok := acceptSocketTicket(c)
+	if !ok {
 		return
 	}
 	c.Set("tenant_id", claims.TenantID)
-	c.Set("user_id",   claims.UserID)
-	c.Set("username",  claims.Username)
-	c.Set("role",      claims.Role)
-	isViewer := claims.Role == "viewer"
-
-	// Verify the agent belongs to the caller's tenant before upgrading.
 	if !agentOwnedBy404(c, agentID) {
 		return
 	}
 
 	conn, err := wsUpgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
-		slog.Error("live-logs: WS upgrade failed", "err", err)
 		return
 	}
-	defer conn.Close()
+	ctx, closeSocket := watchSocket(c.Request.Context(), conn)
+	defer closeSocket()
 
-	// Send connect confirmation.
-	conn.WriteJSON(map[string]string{"type": "connected", "agent_id": agentID})
-
-	// Check if there are any logs; if not, auto-dispatch collect_auth_logs.
-	var logCount int
-	if err := database.WithTenantTx(c.Request.Context(), claims.TenantID, func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT COUNT(*) FROM endpoint_logs WHERE agent_id = $1`, agentID).Scan(&logCount)
-	}); err != nil {
-		slog.Error("live-logs: log count query failed", "agent_id", agentID, "err", err)
-	}
-
-	if logCount == 0 {
-		services.CreateTaskForAgent(agentIDInt, "collect_auth_logs")
-		conn.WriteJSON(map[string]string{
-			"type":    "info",
-			"message": "No logs yet — dispatched collect_auth_logs task to agent. Logs will appear shortly.",
-		})
-	}
-
-	// Send last 50 historical logs immediately.
-	var lastID int
-	database.WithTenantTx(c.Request.Context(), claims.TenantID, func(tx *sql.Tx) error {
-		histRows, err := tx.Query(`
-			SELECT id, log_source, log_message, COALESCE(parsed_fields::text, '{}'),
-			       COALESCE(collected_at, NOW())
-			FROM endpoint_logs
-			WHERE agent_id = $1
-			ORDER BY id DESC
-			LIMIT 50
-		`, agentID)
-		if err != nil {
+	write := func(frame any) error {
+		if err := conn.SetWriteDeadline(time.Now().Add(socketWriteTimeout)); err != nil {
 			return err
 		}
+		return conn.WriteJSON(frame)
+	}
+	if err := write(gin.H{"type": "connected", "agent_id": agentID}); err != nil {
+		return
+	}
 
-		hist := []wsLogEntry{}
-		for histRows.Next() {
-			var e wsLogEntry
-			var collectedAt time.Time
-			if scanErr := histRows.Scan(&e.ID, &e.Source, &e.Message, &e.ParsedFields, &collectedAt); scanErr == nil {
-				e.TS = collectedAt.UTC().Format(time.RFC3339)
-				if isViewer {
-					e.ParsedFields = maskParsedFieldsPII(e.ParsedFields)
-				}
-				hist = append(hist, e)
+	sendLogs := func(recent bool) (int, error) {
+		queryCtx, cancelQuery := context.WithTimeout(ctx, socketAuthInterval)
+		entries, err := readLiveLogs(queryCtx, claims.TenantID, id, cursor, recent)
+		cancelQuery()
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("live logs query failed", "agent_id", id, "err", err)
+				_ = write(gin.H{"type": "error", "message": "Log history is temporarily unavailable."})
 			}
+			return 0, err
 		}
-		histRows.Close()
-
-		// Send oldest-first.
-		for i := len(hist) - 1; i >= 0; i-- {
-			conn.WriteJSON(hist[i])
-			if hist[i].ID > lastID {
-				lastID = hist[i].ID
+		user, err := verifySocketSession(ctx, claims)
+		if err != nil {
+			closeUnauthorizedSocket(conn, err)
+			return 0, err
+		}
+		for _, entry := range entries {
+			if user.Role == "viewer" {
+				entry.Message = services.RestrictedLogMessage
+				entry.ParsedFields = services.ViewerLogFields(entry.ParsedFields)
 			}
-		}
-		return nil
-	})
-
-	// Poll for new logs every 2s, heartbeat every 20s.
-	logTicker  := time.NewTicker(2 * time.Second)
-	pingTicker := time.NewTicker(20 * time.Second)
-	defer logTicker.Stop()
-	defer pingTicker.Stop()
-
-	// Read pump — detect client disconnect.
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			_, _, err := conn.ReadMessage()
-			if err != nil {
-				return
+			if err := write(entry); err != nil {
+				return 0, err
 			}
+			cursor = entry.ID
 		}
-	}()
+		return len(entries), nil
+	}
 
+	initial, err := sendLogs(cursor == 0)
+	if err != nil {
+		return
+	}
+	if initial == 0 && cursor == 0 {
+		if err := write(gin.H{"type": "info", "message": "Waiting for the endpoint to send logs."}); err != nil {
+			return
+		}
+	}
+
+	poll := time.NewTicker(time.Second)
+	ping := time.NewTicker(socketPingInterval)
+	defer poll.Stop()
+	defer ping.Stop()
 	for {
 		select {
-
-		case <-done:
+		case <-ctx.Done():
 			return
-
-		case <-pingTicker.C:
-			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+		case <-ping.C:
+			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(socketWriteTimeout)); err != nil {
 				return
 			}
-
-		case <-logTicker.C:
-			var writeErr error
-			database.WithTenantTx(context.Background(), claims.TenantID, func(tx *sql.Tx) error {
-				rows, err := tx.Query(`
-					SELECT id, log_source, log_message, COALESCE(parsed_fields::text, '{}'),
-					       COALESCE(collected_at, NOW())
-					FROM endpoint_logs
-					WHERE agent_id = $1 AND id > $2
-					ORDER BY id ASC
-					LIMIT 50
-				`, agentID, lastID)
-				if err != nil {
-					return err
-				}
-				defer rows.Close()
-
-				for rows.Next() {
-					var e wsLogEntry
-					var collectedAt time.Time
-					if scanErr := rows.Scan(&e.ID, &e.Source, &e.Message, &e.ParsedFields, &collectedAt); scanErr == nil {
-						e.TS = collectedAt.UTC().Format(time.RFC3339)
-						if isViewer {
-							e.ParsedFields = maskParsedFieldsPII(e.ParsedFields)
-						}
-						if err := conn.WriteJSON(e); err != nil {
-							writeErr = err
-							return nil
-						}
-						lastID = e.ID
-					}
-				}
-				return nil
-			})
-			if writeErr != nil {
+		case <-poll.C:
+			if _, err := sendLogs(false); err != nil {
 				return
 			}
 		}
 	}
 }
 
-// suppress unused
-var _ = json.Marshal
+func readLiveLogs(ctx context.Context, tenantID, agentID, afterID int, recent bool) ([]wsLogEntry, error) {
+	const columns = `
+		SELECT id, COALESCE(log_source, 'unknown'), COALESCE(log_message, ''),
+		       COALESCE(parsed_fields::text, '{}'), collected_at AT TIME ZONE 'UTC'
+		FROM endpoint_logs WHERE tenant_id = $1 AND agent_id = $2
+	`
+	query := columns + "AND id > $3 ORDER BY id ASC LIMIT 250"
+	params := []any{tenantID, agentID, afterID}
+	if recent {
+		query = columns + "ORDER BY id DESC LIMIT 50"
+		params = params[:2]
+	}
+	var entries []wsLogEntry
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, query, params...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var entry wsLogEntry
+			var collectedAt time.Time
+			if err := rows.Scan(&entry.ID, &entry.Source, &entry.Message, &entry.ParsedFields, &collectedAt); err != nil {
+				return err
+			}
+			entry.TS = collectedAt.UTC().Format(time.RFC3339Nano)
+			entries = append(entries, entry)
+		}
+		return rows.Err()
+	})
+	if recent {
+		slices.Reverse(entries)
+	}
+	return entries, err
+}

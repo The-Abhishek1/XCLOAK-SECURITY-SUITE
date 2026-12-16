@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 
 	"xcloak-platform/database"
 	"xcloak-platform/models"
@@ -96,7 +97,7 @@ var mitreMap = map[string][]map[string]string{
 		{"id": "T1021.006", "name": "Windows Remote Management"},
 		{"id": "T1059.001", "name": "PowerShell"},
 	},
-	"dns_tunnel":  {{"id": "T1071.004", "name": "DNS"}, {"id": "T1048.003", "name": "Exfiltration Over Alternative Protocol"}},
+	"dns_tunnel":   {{"id": "T1071.004", "name": "DNS"}, {"id": "T1048.003", "name": "Exfiltration Over Alternative Protocol"}},
 	"exfiltration": {{"id": "T1041", "name": "Exfiltration Over C2 Channel"}, {"id": "T1030", "name": "Data Transfer Size Limits"}},
 }
 
@@ -114,11 +115,11 @@ func GetNBAOverview(c *gin.Context) {
 
 	// top talkers by distinct remote_address count
 	type TopTalker struct {
-		Host       string `json:"host"`
-		AgentID    int    `json:"agent_id"`
-		ConnCount  int    `json:"conn_count"`
-		UniqueIPs  int    `json:"unique_ips"`
-		AnomalyCount int  `json:"anomaly_count"`
+		Host         string `json:"host"`
+		AgentID      int    `json:"agent_id"`
+		ConnCount    int    `json:"conn_count"`
+		UniqueIPs    int    `json:"unique_ips"`
+		AnomalyCount int    `json:"anomaly_count"`
 	}
 	topTalkers := []TopTalker{}
 
@@ -169,17 +170,17 @@ func GetNBAOverview(c *gin.Context) {
 	})
 
 	c.JSON(http.StatusOK, gin.H{
-		"total_flows":       totalFlows,
-		"active_connections": activeConns,
+		"total_flows":            totalFlows,
+		"active_connections":     activeConns,
 		"suspicious_connections": suspiciousConns,
-		"beaconing_detections": beaconingCount,
-		"lateral_movement":  lateralCount,
-		"data_exfiltration": exfilCount,
-		"c2_communications": c2Count,
-		"high_risk_hosts":   highRiskHosts,
-		"network_risk_score": int(networkRiskScore),
-		"top_talkers":       topTalkers,
-		"window_minutes":    minutes,
+		"beaconing_detections":   beaconingCount,
+		"lateral_movement":       lateralCount,
+		"data_exfiltration":      exfilCount,
+		"c2_communications":      c2Count,
+		"high_risk_hosts":        highRiskHosts,
+		"network_risk_score":     int(networkRiskScore),
+		"top_talkers":            topTalkers,
+		"window_minutes":         minutes,
 	})
 }
 
@@ -197,72 +198,105 @@ func GetNBAFlows(c *gin.Context) {
 	filterHost := c.Query("host")
 
 	type Flow struct {
-		AgentID       int    `json:"agent_id"`
-		Hostname      string `json:"hostname"`
-		SrcAddr       string `json:"src_address"`
-		DstAddr       string `json:"dst_address"`
-		Protocol      string `json:"protocol"`
-		Process       string `json:"process"`
-		State         string `json:"state"`
-		Country       string `json:"country"`
-		CountryCode   string `json:"country_code"`
-		IsExternal    bool   `json:"is_external"`
-		IsSuspicious  bool   `json:"is_suspicious"`
-		DetectedAt    string `json:"detected_at"`
+		AgentID      int       `json:"agent_id"`
+		Hostname     string    `json:"hostname"`
+		SrcAddr      string    `json:"src_address"`
+		DstAddr      string    `json:"dst_address"`
+		Protocol     string    `json:"protocol"`
+		Process      string    `json:"process"`
+		State        string    `json:"state"`
+		Country      string    `json:"country"`
+		CountryCode  string    `json:"country_code"`
+		IsExternal   bool      `json:"is_external"`
+		IsSuspicious bool      `json:"is_suspicious"`
+		DetectedAt   time.Time `json:"detected_at"`
 	}
 
 	args := []any{tid, since, limit}
 	conds := []string{}
-	if filterProto != "" { args = append(args, filterProto); conds = append(conds, fmt.Sprintf("AND nce.protocol=$%d", len(args))) }
-	if filterIP != "" { args = append(args, "%"+filterIP+"%"); conds = append(conds, fmt.Sprintf("AND (nce.remote_address LIKE $%d OR nce.local_address LIKE $%d)", len(args), len(args))) }
-	if filterHost != "" { args = append(args, "%"+filterHost+"%"); conds = append(conds, fmt.Sprintf("AND a.hostname ILIKE $%d", len(args))) }
+	if filterProto != "" {
+		args = append(args, filterProto)
+		conds = append(conds, fmt.Sprintf("AND nce.protocol=$%d", len(args)))
+	}
+	if filterIP != "" {
+		args = append(args, "%"+filterIP+"%")
+		conds = append(conds, fmt.Sprintf("AND (nce.remote_address LIKE $%d OR nce.local_address LIKE $%d)", len(args), len(args)))
+	}
+	if filterHost != "" {
+		args = append(args, "%"+filterHost+"%")
+		conds = append(conds, fmt.Sprintf("AND a.hostname ILIKE $%d", len(args)))
+	}
 
 	q := fmt.Sprintf(`
 		SELECT nce.agent_id, COALESCE(a.hostname,'Agent #'||nce.agent_id::text),
-		       nce.local_address, nce.remote_address,
+		       COALESCE(nce.local_address,''), COALESCE(nce.remote_address,''),
 		       COALESCE(nce.protocol,'tcp'), COALESCE(nce.comm,''),
-		       COALESCE(nce.state,''), '', '', false,
-		       to_char(nce.created_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+		       COALESCE(nce.state,''), nce.created_at
 		FROM network_connect_events nce
-		LEFT JOIN agents a ON a.id=nce.agent_id
+		LEFT JOIN agents a ON a.id=nce.agent_id AND a.tenant_id=nce.tenant_id
 		WHERE nce.tenant_id=$1 AND nce.created_at>=$2
 		%s
-		ORDER BY nce.created_at DESC LIMIT $3`, strings.Join(conds, " "))
+		ORDER BY nce.created_at DESC, nce.id DESC LIMIT $3`, strings.Join(conds, " "))
 
 	flows := []Flow{}
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-	rows, err := tx.Query(q, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	// Load suspicious IPs from anomalies
-	suspMap := map[string]bool{}
-	sr, _ := tx.Query(`SELECT DISTINCT dst_ip FROM network_anomalies WHERE tenant_id=$1 AND detected_at>NOW()-INTERVAL '24 hours'`, tid)
-	if sr != nil {
-		defer sr.Close()
-		for sr.Next() {
-			var ip string; sr.Scan(&ip); suspMap[ip] = true
+	ctx := c.Request.Context()
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, q, args...)
+		if err != nil {
+			return err
 		}
-	}
-
-	for rows.Next() {
-		var f Flow
-		var isExt bool
-		rows.Scan(&f.AgentID, &f.Hostname, &f.SrcAddr, &f.DstAddr,
-			&f.Protocol, &f.Process, &f.State, &f.Country, &f.CountryCode, &isExt, &f.DetectedAt)
-		dstIP, _ := extractIP(f.DstAddr)
-		if ip := net.ParseIP(dstIP); ip != nil {
-			f.IsExternal = !ip.IsPrivate() && !ip.IsLoopback()
+		defer rows.Close()
+		destinations := []string{}
+		for rows.Next() {
+			var flow Flow
+			if err := rows.Scan(&flow.AgentID, &flow.Hostname, &flow.SrcAddr, &flow.DstAddr,
+				&flow.Protocol, &flow.Process, &flow.State, &flow.DetectedAt); err != nil {
+				return err
+			}
+			flow.DetectedAt = flow.DetectedAt.UTC()
+			dstIP, _ := extractIP(flow.DstAddr)
+			if ip := net.ParseIP(dstIP); ip != nil {
+				flow.IsExternal = ip.IsGlobalUnicast() && !ip.IsPrivate()
+				destinations = append(destinations, dstIP)
+			}
+			flows = append(flows, flow)
 		}
-		f.IsSuspicious = suspMap[dstIP]
-		flows = append(flows, f)
-	}
-	return nil
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if len(destinations) == 0 {
+			return nil
+		}
+		anomalies, err := tx.QueryContext(ctx, `
+			SELECT DISTINCT dst_ip FROM network_anomalies
+			WHERE tenant_id = $1 AND detected_at > NOW() - INTERVAL '24 hours' AND dst_ip = ANY($2)
+		`, tid, pq.Array(destinations))
+		if err != nil {
+			return err
+		}
+		defer anomalies.Close()
+		suspicious := map[string]bool{}
+		for anomalies.Next() {
+			var ip string
+			if err := anomalies.Scan(&ip); err != nil {
+				return err
+			}
+			suspicious[ip] = true
+		}
+		if err := anomalies.Err(); err != nil {
+			return err
+		}
+		for index := range flows {
+			dstIP, _ := extractIP(flows[index].DstAddr)
+			flows[index].IsSuspicious = suspicious[dstIP]
+		}
+		return nil
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load network flows"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"flows": flows, "total": len(flows)})
@@ -308,7 +342,9 @@ func GetNBATrafficAnalysis(c *gin.Context) {
 		if pRows != nil {
 			defer pRows.Close()
 			for pRows.Next() {
-				var p ProtocolCount; pRows.Scan(&p.Protocol, &p.Count); protocols = append(protocols, p)
+				var p ProtocolCount
+				pRows.Scan(&p.Protocol, &p.Count)
+				protocols = append(protocols, p)
 			}
 		}
 
@@ -323,7 +359,9 @@ func GetNBATrafficAnalysis(c *gin.Context) {
 		if tRows != nil {
 			defer tRows.Close()
 			for tRows.Next() {
-				var t TalkerEntry; tRows.Scan(&t.Host, &t.ConnCount, &t.UniqueExt); topTalkers = append(topTalkers, t)
+				var t TalkerEntry
+				tRows.Scan(&t.Host, &t.ConnCount, &t.UniqueExt)
+				topTalkers = append(topTalkers, t)
 			}
 		}
 
@@ -346,7 +384,9 @@ func GetNBATrafficAnalysis(c *gin.Context) {
 		if hrRows != nil {
 			defer hrRows.Close()
 			for hrRows.Next() {
-				var b HourBucket; hrRows.Scan(&b.Hour, &b.Count); trend = append(trend, b)
+				var b HourBucket
+				hrRows.Scan(&b.Hour, &b.Count)
+				trend = append(trend, b)
 			}
 		}
 
@@ -358,7 +398,9 @@ func GetNBATrafficAnalysis(c *gin.Context) {
 		if dRows != nil {
 			defer dRows.Close()
 			for dRows.Next() {
-				var d DestEntry; dRows.Scan(&d.RemoteAddr, &d.Count); topDests = append(topDests, d)
+				var d DestEntry
+				dRows.Scan(&d.RemoteAddr, &d.Count)
+				topDests = append(topDests, d)
 			}
 		}
 		return nil
@@ -437,12 +479,15 @@ func GetNBADNSAnalytics(c *gin.Context) {
 		if tdRows != nil {
 			defer tdRows.Close()
 			for tdRows.Next() {
-				var d DNSDest; tdRows.Scan(&d.Dest, &d.Count); topDNSDests = append(topDNSDests, d)
+				var d DNSDest
+				tdRows.Scan(&d.Dest, &d.Count)
+				topDNSDests = append(topDNSDests, d)
 			}
 		}
 		return nil
 	})
-	_ = nxdomain; _ = longQuery
+	_ = nxdomain
+	_ = longQuery
 
 	c.JSON(http.StatusOK, gin.H{
 		"total_dns_queries": totalDNS,
@@ -513,7 +558,9 @@ func GetNBATLSAnalytics(c *gin.Context) {
 		if rtr != nil {
 			defer rtr.Close()
 			for rtr.Next() {
-				var t TLSConn; rtr.Scan(&t.Addr, &t.Count, &t.Host); rareTLS = append(rareTLS, t)
+				var t TLSConn
+				rtr.Scan(&t.Addr, &t.Count, &t.Host)
+				rareTLS = append(rareTLS, t)
 			}
 		}
 		return nil
@@ -592,10 +639,10 @@ func GetNBABeacons(c *gin.Context) {
 	uniqueC2 = len(uniqueIPs)
 
 	c.JSON(http.StatusOK, gin.H{
-		"beacons":          beacons,
-		"total":            total,
-		"high_confidence":  highConf,
-		"unique_c2_ips":    uniqueC2,
+		"beacons":         beacons,
+		"total":           total,
+		"high_confidence": highConf,
+		"unique_c2_ips":   uniqueC2,
 	})
 }
 
@@ -651,23 +698,23 @@ func GetNBALateralMovement(c *gin.Context) {
 	anomalies := []LateralAnomaly{}
 
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-	rows, err := tx.Query(q, tid, since)
-	if err == nil && rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e LateralEvent
-			rows.Scan(&e.AgentID, &e.SrcHost, &e.DstAddr, &e.Protocol, &e.Port,
-				&e.Process, &e.Count, &e.FirstSeen, &e.LastSeen)
-			e.Method = lateralPortLabel[e.Port]
-			if e.Method == "" {
-				e.Method = "Unknown"
+		rows, err := tx.Query(q, tid, since)
+		if err == nil && rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e LateralEvent
+				rows.Scan(&e.AgentID, &e.SrcHost, &e.DstAddr, &e.Protocol, &e.Port,
+					&e.Process, &e.Count, &e.FirstSeen, &e.LastSeen)
+				e.Method = lateralPortLabel[e.Port]
+				if e.Method == "" {
+					e.Method = "Unknown"
+				}
+				events = append(events, e)
 			}
-			events = append(events, e)
 		}
-	}
 
-	// Also include any lateral_movement anomalies
-	ar, _ := tx.Query(`
+		// Also include any lateral_movement anomalies
+		ar, _ := tx.Query(`
 		SELECT na.id, na.agent_id, COALESCE(a.hostname,''),
 		       COALESCE(na.dst_ip,''), na.deviation_score, na.description,
 		       to_char(na.detected_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"')
@@ -676,21 +723,21 @@ func GetNBALateralMovement(c *gin.Context) {
 		WHERE na.tenant_id=$1 AND na.detected_at>=$2
 		  AND na.anomaly_type='lateral_movement'
 		ORDER BY na.deviation_score DESC, na.detected_at DESC LIMIT 50`, tid, since)
-	if ar != nil {
-		defer ar.Close()
-		for ar.Next() {
-			var a LateralAnomaly
-			ar.Scan(&a.ID, &a.AgentID, &a.Hostname, &a.DstIP, &a.Score, &a.Description, &a.DetectedAt)
-			anomalies = append(anomalies, a)
+		if ar != nil {
+			defer ar.Close()
+			for ar.Next() {
+				var a LateralAnomaly
+				ar.Scan(&a.ID, &a.AgentID, &a.Hostname, &a.DstIP, &a.Score, &a.Description, &a.DetectedAt)
+				anomalies = append(anomalies, a)
+			}
 		}
-	}
-	return nil
+		return nil
 	})
 
 	c.JSON(http.StatusOK, gin.H{
-		"lateral_events":   events,
+		"lateral_events":    events,
 		"lateral_anomalies": anomalies,
-		"total":            len(events) + len(anomalies),
+		"total":             len(events) + len(anomalies),
 	})
 }
 
@@ -703,32 +750,32 @@ func GetNBAThreatIntel(c *gin.Context) {
 	since := time.Now().Add(-time.Duration(hours) * time.Hour)
 
 	type TIHit struct {
-		AgentID     int    `json:"agent_id"`
-		Hostname    string `json:"hostname"`
-		RemoteAddr  string `json:"remote_address"`
-		Process     string `json:"process"`
-		IOCType     string `json:"ioc_type"`
-		IOCValue    string `json:"ioc_value"`
-		ThreatType  string `json:"threat_type"`
-		Severity    string `json:"severity"`
-		FirstSeen   string `json:"first_seen"`
+		AgentID    int    `json:"agent_id"`
+		Hostname   string `json:"hostname"`
+		RemoteAddr string `json:"remote_address"`
+		Process    string `json:"process"`
+		IOCType    string `json:"ioc_type"`
+		IOCValue   string `json:"ioc_value"`
+		ThreatType string `json:"threat_type"`
+		Severity   string `json:"severity"`
+		FirstSeen  string `json:"first_seen"`
 	}
 
 	hits := []TIHit{}
 	type IOCBlock struct {
-		IP         string `json:"ip"`
-		HitCount   int    `json:"hit_count"`
-		BlockedAt  string `json:"blocked_at"`
+		IP        string `json:"ip"`
+		HitCount  int    `json:"hit_count"`
+		BlockedAt string `json:"blocked_at"`
 	}
 	blocks := []IOCBlock{}
 
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-	// Join network connections with the IOC table. Previously referenced
-	// columns (ioc_type, value, threat_type, confidence, is_shared,
-	// is_enabled) that don't exist on `iocs` (real: type, indicator,
-	// description, severity, shareable, enabled) — the query always errored
-	// and silently returned zero hits regardless of real IOC matches.
-	rows, _ := tx.Query(`
+		// Join network connections with the IOC table. Previously referenced
+		// columns (ioc_type, value, threat_type, confidence, is_shared,
+		// is_enabled) that don't exist on `iocs` (real: type, indicator,
+		// description, severity, shareable, enabled) — the query always errored
+		// and silently returned zero hits regardless of real IOC matches.
+		rows, _ := tx.Query(`
 		SELECT nce.agent_id, COALESCE(a.hostname,'Agent #'||nce.agent_id::text),
 		       nce.remote_address, COALESCE(nce.comm,''),
 		       i.type, i.indicator, COALESCE(i.description,''), i.severity,
@@ -745,30 +792,32 @@ func GetNBAThreatIntel(c *gin.Context) {
 		GROUP BY nce.agent_id, a.hostname, nce.remote_address, nce.comm,
 		         i.type, i.indicator, i.description, i.severity
 		ORDER BY CASE i.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END LIMIT 50`, tid, since)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var h TIHit
-			rows.Scan(&h.AgentID, &h.Hostname, &h.RemoteAddr, &h.Process,
-				&h.IOCType, &h.IOCValue, &h.ThreatType, &h.Severity, &h.FirstSeen)
-			hits = append(hits, h)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var h TIHit
+				rows.Scan(&h.AgentID, &h.Hostname, &h.RemoteAddr, &h.Process,
+					&h.IOCType, &h.IOCValue, &h.ThreatType, &h.Severity, &h.FirstSeen)
+				hits = append(hits, h)
+			}
 		}
-	}
 
-	// IOC blocks. There is no separate `ioc_blocks` table — it doesn't exist
-	// in this schema — so this previously always errored and silently
-	// returned empty. Blocked IPs live in `iocs` itself.
-	br, _ := tx.Query(`
+		// IOC blocks. There is no separate `ioc_blocks` table — it doesn't exist
+		// in this schema — so this previously always errored and silently
+		// returned empty. Blocked IPs live in `iocs` itself.
+		br, _ := tx.Query(`
 		SELECT indicator, hit_count, to_char(created_at,'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 		FROM iocs WHERE tenant_id=$1 AND type='ip' AND enabled=true
 		ORDER BY hit_count DESC LIMIT 20`, tid)
-	if br != nil {
-		defer br.Close()
-		for br.Next() {
-			var b IOCBlock; br.Scan(&b.IP, &b.HitCount, &b.BlockedAt); blocks = append(blocks, b)
+		if br != nil {
+			defer br.Close()
+			for br.Next() {
+				var b IOCBlock
+				br.Scan(&b.IP, &b.HitCount, &b.BlockedAt)
+				blocks = append(blocks, b)
+			}
 		}
-	}
-	return nil
+		return nil
 	})
 
 	c.JSON(http.StatusOK, gin.H{
@@ -792,8 +841,8 @@ func PostNBAAIInsights(c *gin.Context) {
 
 	// Gather recent anomaly summary
 	type AnomalySummary struct {
-		Type  string  `json:"type"`
-		Count int     `json:"count"`
+		Type     string  `json:"type"`
+		Count    int     `json:"count"`
 		AvgScore float64 `json:"avg_score"`
 	}
 	anomalies := []AnomalySummary{}
@@ -806,7 +855,9 @@ func PostNBAAIInsights(c *gin.Context) {
 		if rows != nil {
 			defer rows.Close()
 			for rows.Next() {
-				var a AnomalySummary; rows.Scan(&a.Type, &a.Count, &a.AvgScore); anomalies = append(anomalies, a)
+				var a AnomalySummary
+				rows.Scan(&a.Type, &a.Count, &a.AvgScore)
+				anomalies = append(anomalies, a)
 			}
 		}
 
@@ -882,9 +933,9 @@ func PostNBAResponseAction(c *gin.Context) {
 		task := models.AgentTask{AgentID: body.AgentID, TaskType: taskType, Payload: payloadJSON}
 		var err error
 		if services.IsDestructiveTask(taskType) {
-			err = repositories.CreateTaskPendingApproval(task)
+			err = repositories.CreateTaskPendingApproval(task, tid)
 		} else {
-			err = repositories.CreateTask(task)
+			err = repositories.CreateTask(task, tid)
 		}
 		if err != nil {
 			return "", err
@@ -899,7 +950,8 @@ func PostNBAResponseAction(c *gin.Context) {
 	switch body.Action {
 	case "block_ip":
 		if body.IP == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "ip required"}); return
+			c.JSON(http.StatusBadRequest, gin.H{"error": "ip required"})
+			return
 		}
 		// Previously hand-rolled a raw INSERT against columns (ioc_type,
 		// value, created_by, threat_type, confidence, is_enabled) that don't
@@ -913,25 +965,29 @@ func PostNBAResponseAction(c *gin.Context) {
 			Indicator: body.IP, Type: "ip", Severity: "high", Enabled: true,
 			Description: "Blocked via NBA response action: " + body.Reason,
 		}, tid); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to block ip: " + err.Error()}); return
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to block ip: " + err.Error()})
+			return
 		}
 		result = fmt.Sprintf("IP %s blocked via IOC", body.IP)
 
 	case "block_domain":
 		if body.Domain == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "domain required"}); return
+			c.JSON(http.StatusBadRequest, gin.H{"error": "domain required"})
+			return
 		}
 		if err := repositories.CreateIOC(models.IOC{
 			Indicator: body.Domain, Type: "domain", Severity: "high", Enabled: true,
 			Description: "Blocked via NBA response action: " + body.Reason,
 		}, tid); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to block domain: " + err.Error()}); return
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to block domain: " + err.Error()})
+			return
 		}
 		result = fmt.Sprintf("Domain %s blocked via IOC", body.Domain)
 
 	case "isolate_endpoint":
 		if body.AgentID == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "agent_id required"}); return
+			c.JSON(http.StatusBadRequest, gin.H{"error": "agent_id required"})
+			return
 		}
 		// The old `UPDATE agents SET isolated=true` wrote a column nothing
 		// else in the codebase ever reads — the agent never learns it's
@@ -941,7 +997,8 @@ func PostNBAResponseAction(c *gin.Context) {
 		// through a dispatched isolate_host task; do the same here.
 		r, err := dispatchAgentTask("isolate_host", map[string]any{"reason": body.Reason, "source": "nba"})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to dispatch: " + err.Error()}); return
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to dispatch: " + err.Error()})
+			return
 		}
 		result = r
 
@@ -955,7 +1012,8 @@ func PostNBAResponseAction(c *gin.Context) {
 				fmt.Sprintf("Network behavior anomaly detected. IP: %s Domain: %s. %s", body.IP, body.Domain, body.Reason),
 			).Scan(&incidentID)
 		}); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create incident: " + err.Error()}); return
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create incident: " + err.Error()})
+			return
 		}
 		result = fmt.Sprintf("Incident #%d created", incidentID)
 
@@ -968,19 +1026,22 @@ func PostNBAResponseAction(c *gin.Context) {
 
 	case "block_asn":
 		if body.ASN == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "asn required"}); return
+			c.JSON(http.StatusBadRequest, gin.H{"error": "asn required"})
+			return
 		}
 		if err := repositories.CreateIOC(models.IOC{
 			Indicator: body.ASN, Type: "asn", Severity: "medium", Enabled: true,
 			Description: "ASN blocked via NBA: " + body.Reason,
 		}, tid); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to block asn: " + err.Error()}); return
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to block asn: " + err.Error()})
+			return
 		}
 		result = fmt.Sprintf("ASN %s blocked", body.ASN)
 
 	case "push_firewall_rule":
 		if body.IP == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "ip required"}); return
+			c.JSON(http.StatusBadRequest, gin.H{"error": "ip required"})
+			return
 		}
 		// Same real firewall_rules table incident_enterprise.go's block_ip
 		// action uses — an actually-enforced rule, not just an IOC entry.
@@ -992,37 +1053,44 @@ func PostNBAResponseAction(c *gin.Context) {
 			)
 			return err
 		}); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create firewall rule: " + err.Error()}); return
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create firewall rule: " + err.Error()})
+			return
 		}
 		result = fmt.Sprintf("Firewall rule created blocking %s", body.IP)
 
 	case "kill_process":
 		if body.AgentID == 0 || body.PID == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "agent_id and pid required"}); return
+			c.JSON(http.StatusBadRequest, gin.H{"error": "agent_id and pid required"})
+			return
 		}
 		r, err := dispatchAgentTask("kill_process", map[string]any{"pid": body.PID, "reason": body.Reason})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to dispatch: " + err.Error()}); return
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to dispatch: " + err.Error()})
+			return
 		}
 		result = r
 
 	case "run_playbook":
 		if body.PlaybookID == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "playbook_id required"}); return
+			c.JSON(http.StatusBadRequest, gin.H{"error": "playbook_id required"})
+			return
 		}
 		playbook, err := repositories.GetPlaybookByID(body.PlaybookID, tid)
 		if err != nil || playbook == nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": "playbook not found"}); return
+			c.JSON(http.StatusNotFound, gin.H{"error": "playbook not found"})
+			return
 		}
 		if err := services.ExecutePlaybookByID(body.PlaybookID, tid, models.Alert{
 			TenantID: tid, Severity: "high", RuleName: fmt.Sprintf("NBA: %s", body.Reason),
 		}); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "playbook execution failed: " + err.Error()}); return
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "playbook execution failed: " + err.Error()})
+			return
 		}
 		result = fmt.Sprintf("Playbook %q triggered", playbook.Name)
 
 	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown action"}); return
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown action"})
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{"result": result, "action": body.Action, "timestamp": time.Now().UTC()})
@@ -1049,7 +1117,9 @@ func GetNBAMitreMapping(c *gin.Context) {
 		if rows != nil {
 			defer rows.Close()
 			for rows.Next() {
-				var a AnomalyCount; rows.Scan(&a.AnomalyType, &a.Count, &a.MaxScore); anomalyCounts = append(anomalyCounts, a)
+				var a AnomalyCount
+				rows.Scan(&a.AnomalyType, &a.Count, &a.MaxScore)
+				anomalyCounts = append(anomalyCounts, a)
 			}
 		}
 		return nil
@@ -1125,10 +1195,10 @@ func GetNBAProtocolBreakdown(c *gin.Context) {
 	}
 
 	type ProtoEntry struct {
-		Name      string `json:"name"`
-		Port      string `json:"port"`
-		Count     int    `json:"count"`
-		IsRisky   bool   `json:"is_risky"`
+		Name      string   `json:"name"`
+		Port      string   `json:"port"`
+		Count     int      `json:"count"`
+		IsRisky   bool     `json:"is_risky"`
 		RiskPorts []string `json:"-"`
 	}
 
@@ -1143,7 +1213,8 @@ func GetNBAProtocolBreakdown(c *gin.Context) {
 		if rows != nil {
 			defer rows.Close()
 			for rows.Next() {
-				var port string; var cnt int
+				var port string
+				var cnt int
 				rows.Scan(&port, &cnt)
 				label := portToProto[port]
 				if label == "" {
@@ -1188,7 +1259,8 @@ func GetNBAHostTimeline(c *gin.Context) {
 	events := []TimelineEvent{}
 
 	// Network connect events
-	hostCond := ""; args := []any{tid, since, limit}
+	hostCond := ""
+	args := []any{tid, since, limit}
 	if host != "" {
 		args = append(args[:len(args):len(args)], "%"+host+"%")
 		hostCond = fmt.Sprintf("AND a.hostname ILIKE $%d", len(args))
@@ -1203,25 +1275,25 @@ func GetNBAHostTimeline(c *gin.Context) {
 		WHERE nce.tenant_id=$1 AND nce.created_at>=$2 %s
 		ORDER BY nce.created_at DESC LIMIT $3`, hostCond)
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-	rows, _ := tx.Query(q, args...)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var e TimelineEvent
-			rows.Scan(&e.EventType, &e.Hostname, &e.AgentID, &e.RemoteAddr,
-				&e.Protocol, &e.Process, &e.Score, &e.Detail, &e.Timestamp)
-			events = append(events, e)
+		rows, _ := tx.Query(q, args...)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var e TimelineEvent
+				rows.Scan(&e.EventType, &e.Hostname, &e.AgentID, &e.RemoteAddr,
+					&e.Protocol, &e.Process, &e.Score, &e.Detail, &e.Timestamp)
+				events = append(events, e)
+			}
 		}
-	}
 
-	// Anomaly events for the host
-	hostCond2 := ""
-	args2 := []any{tid, since}
-	if host != "" {
-		args2 = append(args2, "%"+host+"%")
-		hostCond2 = fmt.Sprintf("AND a.hostname ILIKE $%d", len(args2))
-	}
-	q2 := fmt.Sprintf(`
+		// Anomaly events for the host
+		hostCond2 := ""
+		args2 := []any{tid, since}
+		if host != "" {
+			args2 = append(args2, "%"+host+"%")
+			hostCond2 = fmt.Sprintf("AND a.hostname ILIKE $%d", len(args2))
+		}
+		q2 := fmt.Sprintf(`
 		SELECT 'anomaly', COALESCE(a.hostname,''), na.agent_id,
 		       COALESCE(na.dst_ip,''), COALESCE(na.proto,''), '',
 		       na.deviation_score, na.description,
@@ -1230,17 +1302,17 @@ func GetNBAHostTimeline(c *gin.Context) {
 		LEFT JOIN agents a ON a.id=na.agent_id
 		WHERE na.tenant_id=$1 AND na.detected_at>=$2 %s
 		ORDER BY na.detected_at DESC LIMIT 50`, hostCond2)
-	ar, _ := tx.Query(q2, args2...)
-	if ar != nil {
-		defer ar.Close()
-		for ar.Next() {
-			var e TimelineEvent
-			ar.Scan(&e.EventType, &e.Hostname, &e.AgentID, &e.RemoteAddr,
-				&e.Protocol, &e.Process, &e.Score, &e.Detail, &e.Timestamp)
-			events = append(events, e)
+		ar, _ := tx.Query(q2, args2...)
+		if ar != nil {
+			defer ar.Close()
+			for ar.Next() {
+				var e TimelineEvent
+				ar.Scan(&e.EventType, &e.Hostname, &e.AgentID, &e.RemoteAddr,
+					&e.Protocol, &e.Process, &e.Score, &e.Detail, &e.Timestamp)
+				events = append(events, e)
+			}
 		}
-	}
-	return nil
+		return nil
 	})
 
 	c.JSON(http.StatusOK, gin.H{"events": events, "total": len(events), "host": host})
@@ -1357,13 +1429,13 @@ func GetNBAAnalytics(c *gin.Context) {
 	})
 
 	c.JSON(http.StatusOK, gin.H{
-		"total_connections":      totalConns,
-		"unique_hosts":           uniqueHosts,
-		"blocked_ips":            blockedIPs,
-		"geo_distribution":       geoDistribution,
-		"anomaly_trend":          anomalyTrend,
-		"most_suspicious_hosts":  mostSuspicious,
-		"beacon_frequency":       beaconFrequency,
-		"hours":                  hours,
+		"total_connections":     totalConns,
+		"unique_hosts":          uniqueHosts,
+		"blocked_ips":           blockedIPs,
+		"geo_distribution":      geoDistribution,
+		"anomaly_trend":         anomalyTrend,
+		"most_suspicious_hosts": mostSuspicious,
+		"beacon_frequency":      beaconFrequency,
+		"hours":                 hours,
 	})
 }

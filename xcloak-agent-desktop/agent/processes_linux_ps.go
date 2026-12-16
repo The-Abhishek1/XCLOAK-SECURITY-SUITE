@@ -2,16 +2,14 @@
 
 package agent
 
-import "os/exec"
+import (
+	"context"
+	"os"
+	"os/exec"
+)
 
-// buildPSCommand returns the ps invocation for Linux/macOS.
-// Format columns: pid ppid user %cpu %mem comm
-// -ww prevents line truncation on some ps flavours.
-func buildPSCommand() *exec.Cmd {
-	return exec.Command(
-		"ps",
-		"-e",
-		"-o", "pid,ppid,user,pcpu,pmem,comm",
-		"--no-headers",
-	)
+func buildPSCommand(ctx context.Context) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "ps", "-eww", "-o", "pid,ppid,user:64,pcpu,pmem,comm", "--no-headers")
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	return cmd
 }

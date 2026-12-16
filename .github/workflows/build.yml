@@ -7,6 +7,29 @@ on:
     branches: [main]
 
 jobs:
+  deployment:
+    name: Deployment configuration and installers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check deployment workflows
+        run: |
+          bash scripts/tests/installers.sh
+          docker compose -f docker-compose.quickstart.yml config --quiet
+          cp .env.example .env
+          docker compose config --format json | python3 -c '
+          import json, sys
+          services = json.load(sys.stdin)["services"]
+          assert "seeder" not in services, "Demo seeding must be opt-in"
+          backend = services["backend"]["environment"]
+          assert backend["XCLOAK_REQUIRE_SETUP_CODE"] == "true", "Company deployment must require setup authorization"
+          assert backend["XCLOAK_SECURE_AUTH_COOKIES"] == "true", "Company deployment must issue Secure cookies"
+          for service in services.values():
+              for port in service.get("ports", []):
+                  assert port["host_ip"] == "127.0.0.1", "Default host ports must bind to loopback"
+          '
+          docker compose --profile demo-data config --services | grep -qx seeder
+
   # ── Backend ────────────────────────────────────────────────────────────────
   backend:
     name: Backend (Go)
@@ -155,14 +178,17 @@ jobs:
       - name: Analyze
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      - name: Build APK
-        run: flutter build apk --release --no-pub
+      - name: Run mobile unit and widget tests
+        run: flutter test test/*_test.dart --concurrency=1
+
+      - name: Build development APK
+        run: flutter build apk --debug --no-pub
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: xcloak-agent-android
-          path: xcloak-agent-mobile/build/app/outputs/flutter-apk/app-release.apk
+          name: xcloak-agent-android-debug
+          path: xcloak-agent-mobile/build/app/outputs/flutter-apk/app-debug.apk
 
   # ── Helm chart lint ───────────────────────────────────────────────────────
   helm:

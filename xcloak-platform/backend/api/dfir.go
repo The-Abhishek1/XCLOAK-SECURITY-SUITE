@@ -94,30 +94,31 @@ func ListAlertClusters(c *gin.Context) {
 }
 
 func GetClusterAlerts(c *gin.Context) {
-	clusterID, _ := strconv.Atoi(c.Param("id"))
-	alerts, err := services.GetClusterAlerts(clusterID, tenantIDFromContext(c))
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
+	_, members, ok := clusterEvidence(c)
+	if ok {
+		c.JSON(http.StatusOK, members)
 	}
-	if alerts == nil {
-		alerts = []map[string]any{}
-	}
-	c.JSON(http.StatusOK, alerts)
 }
 
 func SuppressCluster(c *gin.Context) {
-	id, _ := strconv.Atoi(c.Param("id"))
-	if err := services.SuppressCluster(id, tenantIDFromContext(c)); err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	id, ok := clusterRequestID(c)
+	if !ok {
+		return
+	}
+	if err := services.SetClusterStatus(c.Request.Context(), tenantIDFromContext(c), id, "suppressed"); err != nil {
+		writeClusterError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "suppressed"})
 }
 
 func TriggerClustering(c *gin.Context) {
-	go services.ClusterAlerts(tenantIDFromContext(c))
-	c.JSON(http.StatusOK, gin.H{"message": "clustering started"})
+	run, err := services.ClusterAlerts(c.Request.Context(), tenantIDFromContext(c))
+	if err != nil {
+		writeClusterError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, run)
 }
 
 // ── Framework Compliance ───────────────────────────────────────────────────

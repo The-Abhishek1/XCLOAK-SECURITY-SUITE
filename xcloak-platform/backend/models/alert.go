@@ -22,7 +22,9 @@ type Alert struct {
 	Status         string     `json:"status"`          // open | acknowledged | resolved
 	AcknowledgedBy string     `json:"acknowledged_by"` // empty until ack'd
 	AcknowledgedAt *time.Time `json:"acknowledged_at"` // nil until ack'd
-	Note           string     `json:"note"`            // analyst note
+	ResolvedBy     string     `json:"resolved_by"`
+	ResolvedAt     *time.Time `json:"resolved_at"`
+	Note           string     `json:"note"` // analyst note
 
 	// AI triage — populated asynchronously after creation.
 	AISummary   string     `json:"ai_summary"`

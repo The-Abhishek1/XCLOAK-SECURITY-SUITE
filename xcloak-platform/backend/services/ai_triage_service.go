@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -15,36 +17,41 @@ import (
 // TriageAlert sends an alert to the LLM for analysis and stores the result.
 // Non-blocking when called from CreateAlert — call as a goroutine.
 func TriageAlert(alert models.Alert) {
-
-	prompt := buildTriagePrompt(alert)
-
-	response, err := CallLLM(prompt)
-	if err != nil {
-		slog.Error("ai-triage: LLM call failed", "alert_id", alert.ID, "err", err)
+	if alert.ID <= 0 {
 		return
 	}
-
-	result := parseTriageJSON(response)
-
-	database.DB.Exec(`
-		UPDATE alerts
-		SET ai_summary = $1, ai_action = $2, ai_triaged_at = $3
-		WHERE id = $4
-	`, result.Summary, result.RecommendedAction, time.Now(), alert.ID)
-
-	slog.Info("ai-triage: complete", "alert_id", alert.ID, "summary_len", len(result.Summary))
+	// Detection inserts resolve ownership from the endpoint before saving.
+	if err := database.DB.QueryRow(`SELECT resolve_agent_tenant($1)`, alert.AgentID).Scan(&alert.TenantID); err != nil {
+		slog.Error("ai-triage could not resolve alert tenant", "alert_id", alert.ID, "err", err)
+		return
+	}
+	_, _, err := RunAlertTriage(context.Background(), alert)
+	if err != nil {
+		slog.Error("ai-triage failed", "alert_id", alert.ID, "err", err)
+	}
 }
 
-// GetTriageResult returns the persisted AI triage fields for an alert, so a
-// synchronous caller (the on-demand /api/ai/triage/:id handler) can hand the
-// fresh result straight back instead of the caller having to re-fetch the
-// whole alert list to see it.
-func GetTriageResult(alertID int) (summary string, action string, triagedAt *time.Time, err error) {
-	err = database.DB.QueryRow(`
-		SELECT COALESCE(ai_summary, ''), COALESCE(ai_action, ''), ai_triaged_at
-		FROM alerts WHERE id = $1
-	`, alertID).Scan(&summary, &action, &triagedAt)
-	return
+func RunAlertTriage(ctx context.Context, alert models.Alert) (*models.AITriageResult, time.Time, error) {
+	response, err := CallLLM(buildTriagePrompt(alert))
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	result := parseTriageJSON(response)
+	if strings.TrimSpace(result.Summary) == "" {
+		return nil, time.Time{}, fmt.Errorf("provider returned no alert summary")
+	}
+	now := time.Now().UTC()
+	err = database.WithTenantTx(ctx, alert.TenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `
+			UPDATE alerts SET ai_summary = $1, ai_action = $2, ai_triaged_at = $3
+			WHERE id = $4 AND tenant_id = $5 RETURNING ai_triaged_at
+		`, result.Summary, result.RecommendedAction, now, alert.ID, alert.TenantID).Scan(&now)
+	})
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	slog.Info("ai-triage: complete", "alert_id", alert.ID, "summary_len", len(result.Summary))
+	return result, now, nil
 }
 
 // SummarizeIncident generates an AI narrative for an incident, scoped to
@@ -56,7 +63,7 @@ func SummarizeIncident(incidentID int, tenantID int) (*models.AIIncidentSummary,
 		return nil, err
 	}
 
-	events, _ := repositories.GetIncidentEvents(fmt.Sprintf("%d", incidentID))
+	events, _ := repositories.GetIncidentEvents(fmt.Sprintf("%d", incidentID), tenantID)
 	allAgentAlerts, _ := repositories.GetAlertsByAgentID(incident.AgentID)
 	agentAlerts := allAgentAlerts
 	if len(agentAlerts) > 10 {

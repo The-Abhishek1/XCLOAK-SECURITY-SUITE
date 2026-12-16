@@ -1,4 +1,6 @@
-import axios from 'axios';
+import axios, { type InternalAxiosRequestConfig } from 'axios';
+import type { ReportSMTPStatus } from './reportDelivery';
+import type { SchedulerReportKind, SoftwareInventorySnapshot, EndpointServiceRecord, EndpointStartupRecord, EndpointDriverRecord, EndpointScheduledTaskRecord, AgentControlAssessment, AgentSecurityStatus, AnomalyAssessmentView, Agent, AgentLoginRecord, AgentProcess, AgentUSBEvent, Connection, ConnectionSnapshot, ProcessInventorySnapshot, InstalledPackage, PackageInventorySnapshot, PackageAdvisoryScan, PackageAdvisoryView, Vulnerability, FIMAlert, FIMBaselineView, IndexedFileHash, DesktopAgentPolicy, AlertEvidence, DashboardFilters, DashboardHealth, DashboardRange, DashboardSnapshot, FleetHealthSnapshot, UserSession } from '@/types';
 
 const api = axios.create({
   baseURL: '/api',
@@ -18,11 +20,38 @@ const OPTIONAL_PATTERNS = [
   /\/agents\/\d+\/processes/,
   /\/agents\/\d+\/connections/,
   /\/agents\/\d+\/services/,
+  /\/agents\/\d+\/scheduled-tasks/,
   /\/agents\/\d+\/users/,
   /\/agents\/\d+\/packages/,
   /\/threat-feeds/,
   /\/quarantine/,
 ];
+
+function onPublicAuthPage(): boolean {
+  const path = window.location.pathname;
+  return ['/login', '/signup', '/setup', '/reset-password', '/demo'].includes(path) || path.startsWith('/auth/oidc/');
+}
+
+type SessionRequest = InternalAxiosRequestConfig & { sessionRetried?: boolean; sessionGeneration?: number };
+let sessionRenewal: Promise<number> | undefined;
+let sessionGeneration = 0;
+let signInRedirectPending = false;
+
+api.interceptors.request.use((request: SessionRequest) => {
+  request.sessionGeneration = sessionGeneration;
+  return request;
+});
+
+function renewBrowserSession(): Promise<number> {
+  sessionRenewal ??= fetch('/api/auth/refresh', { method: 'POST', credentials: 'same-origin' })
+    .then(response => {
+      if (response.ok) sessionGeneration++;
+      return response.status;
+    })
+    .catch(() => 0)
+    .finally(() => { sessionRenewal = undefined; });
+  return sessionRenewal;
+}
 
 // Lightweight DOM toast — used by the demo 403 interceptor without needing
 // React context (api.ts is not a component).
@@ -74,7 +103,7 @@ function showDemoToast() {
 
 api.interceptors.response.use(
   response => response,
-  error => {
+  async error => {
     const url = error.config?.url || '';
     const isOptional = OPTIONAL_PATTERNS.some(p => p.test(url));
 
@@ -83,6 +112,17 @@ api.interceptors.response.use(
     // - GET endpoints gated by RBAC (e.g. settings, roles) → silent null so
     //   the component renders an empty state instead of throwing
     if (error.response?.status === 403) {
+      if (typeof window !== 'undefined' && !signInRedirectPending && !onPublicAuthPage()) {
+        const code = error.response.data?.code;
+        if (code === 'mfa_enrollment_required' && window.location.pathname !== '/mfa/enroll') {
+          signInRedirectPending = true;
+          window.location.replace('/mfa/enroll');
+        } else if (code === 'mfa_sign_in_required') {
+          signInRedirectPending = true;
+          document.cookie = 'logged_in=; path=/; Max-Age=0';
+          window.location.replace('/login?mfa_required=1');
+        }
+      }
       const isDemo = typeof document !== 'undefined' &&
         document.cookie.split(';').some(c => c.trim().startsWith('demo_mode='));
       const isDemoMsg = (error.response?.data?.error ?? '').includes('demo mode');
@@ -95,19 +135,29 @@ api.interceptors.response.use(
       }
     }
 
-    if (error.response?.status === 401 && !isOptional) {
-      // Clear the JS-readable presence flag (the httpOnly token cookie is
-      // cleared by the backend on an explicit logout call).
-      document.cookie = 'logged_in=; path=/; expires=Thu, 01 Jan 1970 00:00:01 GMT;';
-      const publicPaths = ['/login', '/signup', '/reset-password', '/demo'];
-      const onPublicPage = publicPaths.some(p => window.location.pathname.startsWith(p));
-      if (typeof window !== 'undefined' && !onPublicPage) {
-        window.location.href = '/login';
+    if (error.response?.status === 401 && typeof window !== 'undefined') {
+      const onPublicPage = onPublicAuthPage();
+      const challenge = error.response.headers?.['www-authenticate'] === 'Bearer';
+      const request = error.config as SessionRequest | undefined;
+      if (!onPublicPage && challenge && request && !request.sessionRetried) {
+        request.sessionRetried = true;
+        if (request.sessionGeneration !== sessionGeneration) return api.request(request);
+        const status = await renewBrowserSession();
+        if (status === 200) return api.request(request);
+        if (status !== 401) return Promise.reject(error);
+      }
+      if (!onPublicPage && !signInRedirectPending && (challenge || !isOptional)) {
+        signInRedirectPending = true;
+        document.cookie = 'logged_in=; path=/; Max-Age=0';
+        window.location.replace('/login');
       }
     }
     return Promise.reject(error);
   }
 );
+
+type MFARecoveryCodes = { recovery_codes: string[]; reauthentication_required: boolean };
+export type MFAChange = { enabled: boolean; reauthentication_required: boolean; recovery_codes?: string[] };
 
 export const authAPI = {
   register:       (data: { username: string; email: string; password: string; role: string }) => api.post('/auth/register', data),
@@ -115,10 +165,11 @@ export const authAPI = {
   getProfile:     ()                                   => api.get('/auth/profile'),
   updateProfile:  (data: any)                          => api.patch('/auth/profile', data),
   changePassword: (data: { current_password: string; new_password: string }) => api.post('/auth/change-password', data),
-  setup2FA:       ()                                   => api.post('/auth/2fa/setup'),
-  verify2FA:      (code: string)                       => api.post('/auth/2fa/verify', { code }),
-  disable2FA:     (code: string)                       => api.delete('/auth/2fa', { data: { code } }),
-  get2FAStatus:   ()                                   => api.get('/auth/2fa/status'),
+  setup2FA:       ()                                   => api.post<{ secret: string; qr_url: string; expires_at: string }>('/auth/2fa/setup'),
+  verify2FA:      (code: string)                       => api.post<MFAChange>('/auth/2fa/verify', { code }),
+  disable2FA:     (code: string)                       => api.delete<MFAChange>('/auth/2fa', { data: { code } }),
+  get2FAStatus:   ()                                   => api.get<{ enabled: boolean; recovery_codes_remaining: number; mfa_required: boolean }>('/auth/2fa/status'),
+  rotateRecoveryCodes: (code: string)                   => api.post<MFARecoveryCodes>('/auth/2fa/recovery-codes', { code }),
 };
 export const notificationsAPI = {
   getEmailRules:    ()              => api.get('/notifications/email'),
@@ -131,81 +182,99 @@ export const notificationsAPI = {
 
 export const agentsAPI = {
   getAll:             ()           => api.get('/agents'),
+  getEnrolled:        ()           => api.get<Agent[]>('/agents', { params: { scope: 'endpoints' }, timeout: 15000 }),
   getById:            (id: number) => api.get(`/agents/${id}`),
-  getSummary:         (id: number) => api.get(`/agents/${id}/summary`).catch(() => ({ data: null })),
-  getRisk:            (id: number) => api.get(`/agents/${id}/risk`).catch(() => ({ data: null })),
-  getTimeline:        (id: number) => api.get(`/agents/${id}/timeline`).catch(() => ({ data: [] })),
-  getVulnerabilities: (id: number) => api.get(`/agents/${id}/vulnerabilities`).catch(() => ({ data: [] })),
-  vulnerabilityScan:  (id: number) => api.post(`/agents/${id}/vulnerability-scan`),
+  rotateToken: (id: number) => api.post<{ agent_id: number; new_token: string; rotated_at: string }>(`/agents/${id}/rotate-token`),
+  getSummary:         (id: number) => api.get(`/agents/${id}/summary`),
+  getRisk:            (id: number) => api.get(`/agents/${id}/risk`),
+  getTimeline:        (id: number) => api.get(`/agents/${id}/timeline`),
+  getVulnerabilities: (id: number) => api.get<Vulnerability[]>(`/agents/${id}/vulnerabilities`),
+  getPackageAdvisories: (id: number) => api.get<PackageAdvisoryView>(`/agents/${id}/vulnerabilities`, { params: { view: 'assessment' } }),
+  vulnerabilityScan:  (id: number) => api.post<PackageAdvisoryScan>(`/agents/${id}/vulnerability-scan`, undefined, { timeout: 45000 }),
   heartbeat:          (data: { agent_id: number }) => api.post('/agents/heartbeat', data),
 
   // NEW: list endpoints for agent detail tabs
-  getProcesses:   (id: number) => api.get(`/agents/${id}/processes`).catch(() => ({ data: [] })),
-  getConnections: (id: number) => api.get(`/agents/${id}/connections`).catch(() => ({ data: [] })),
-  getServices:    (id: number) => api.get(`/agents/${id}/services`).catch(() => ({ data: [] })),
-  getUsers:       (id: number) => api.get(`/agents/${id}/users`).catch(() => ({ data: [] })),
-  getPackages:    (id: number) => api.get(`/agents/${id}/packages`).catch(() => ({ data: [] })),
-  getAuthLogs:    (id: number) => api.get(`/agents/${id}/auth-logs`).catch(() => ({ data: [] })),
-  getFileHashes:  (id: number) => api.get(`/agents/${id}/filehashes`).catch(() => ({ data: [] })),
+  getProcesses:   (id: number) => api.get(`/agents/${id}/processes`),
+  getProcessSnapshot: (id: number, params: { q?: string; page: number; limit: number; snapshot?: string }, signal?: AbortSignal) =>
+    api.get<ProcessInventorySnapshot | AgentProcess[]>(`/agents/${id}/processes`, { params: { ...params, view: 'snapshot' }, signal }),
+  getConnections: (id: number, params: { q?: string; page: number; limit: number; snapshot?: string }, signal?: AbortSignal) =>
+    api.get<ConnectionSnapshot | Connection[]>(`/agents/${id}/connections`, { params: { ...params, view: 'snapshot' }, signal }),
+  getServices: (id: number, params: { q?: string; page: number; limit: number; snapshot?: string }, signal?: AbortSignal) =>
+    api.get<SoftwareInventorySnapshot<EndpointServiceRecord> | EndpointServiceRecord[]>(`/agents/${id}/services`, { params: { ...params, view: 'snapshot' }, signal }),
+  getUsers:       (id: number) => api.get(`/agents/${id}/users`),
+  getPackages:    (id: number) => api.get(`/agents/${id}/packages`),
+  getPackageSnapshot: (id: number, params: { q?: string; page: number; limit: number; snapshot?: string }, signal?: AbortSignal) =>
+    api.get<PackageInventorySnapshot | InstalledPackage[]>(`/agents/${id}/packages`, { params: { ...params, view: 'snapshot' }, signal }),
+  getFileHashes:  (id: number) => api.get<IndexedFileHash[]>(`/agents/${id}/filehashes`),
   getHealth:         ()           => api.get('/agents/health').catch(() => ({ data: [] })),
-  getTasks:          (id: number) => api.get(`/agents/${id}/tasks`).catch(() => ({ data: [] })),
-  getStartup:        (id: number) => api.get(`/agents/${id}/startup`).catch(() => ({ data: [] })),
-  getUsbHistory:     (id: number) => api.get(`/agents/${id}/usb-history`).catch(() => ({ data: [] })),
-  getLoginHistory:   (id: number) => api.get(`/agents/${id}/login-history`).catch(() => ({ data: [] })),
-  getScheduledTasks: (id: number) => api.get(`/agents/${id}/scheduled-tasks`).catch(() => ({ data: [] })),
-  getDrivers:          (id: number) => api.get(`/agents/${id}/drivers`).catch(() => ({ data: [] })),
-  getPolicies:         (id: number) => api.get(`/agents/${id}/policies`).catch(() => ({ data: null })),
+  getFleetHealth:    (signal?: AbortSignal) => api.get<FleetHealthSnapshot>('/agents/fleet-health', { signal, timeout: 10000 }),
+  getTasks:          (id: number) => api.get(`/agents/${id}/tasks`),
+  getStartup: (id: number, params: { q?: string; page: number; limit: number; snapshot?: string }, signal?: AbortSignal) =>
+    api.get<SoftwareInventorySnapshot<EndpointStartupRecord> | EndpointStartupRecord[]>(`/agents/${id}/startup`, { params: { ...params, view: 'snapshot' }, signal }),
+  getRegistry:       (id: number) => api.get(`/agents/${id}/registry`),
+  getUsbHistory:     (id: number) => api.get<AgentUSBEvent[]>(`/agents/${id}/usb-history`),
+  getLoginHistory:   (id: number) => api.get<AgentLoginRecord[]>(`/agents/${id}/login-history`),
+  getScheduledTasks: (id: number, params: { q?: string; page: number; limit: number; snapshot?: string }, signal?: AbortSignal) =>
+    api.get<SoftwareInventorySnapshot<EndpointScheduledTaskRecord> | EndpointScheduledTaskRecord[]>(`/agents/${id}/scheduled-tasks`, { params: { ...params, view: 'snapshot' }, signal }),
+  getDrivers: (id: number, params: { q?: string; page: number; limit: number; snapshot?: string }, signal?: AbortSignal) =>
+    api.get<SoftwareInventorySnapshot<EndpointDriverRecord> | EndpointDriverRecord[]>(`/agents/${id}/drivers`, { params: { ...params, view: 'snapshot' }, signal }),
+  getPolicies:         (id: number) => api.get<DesktopAgentPolicy>(`/agents/${id}/policies`),
+  setDesktopPolicy: (id: number, data: { expected_revision: number; removable_disk_write: 'monitor' | 'deny' }) =>
+    api.put(`/agents/${id}/policies`, data),
   getAgentHealth:      (id: number) => api.get(`/agents/${id}/health`).catch(() => ({ data: null })),
   getRiskBreakdown:    (id: number) => api.get(`/agents/${id}/risk/breakdown`).catch(() => ({ data: null })),
-  getSecurityStatus:   (id: number) => api.get(`/agents/${id}/security-status`).catch(() => ({ data: null })),
-  getCISFindings:      (id: number) => api.get(`/cis/agents/${id}`).catch(() => ({ data: [] })),
+  getSecurityStatus:   (id: number) => api.get<AgentSecurityStatus>(`/agents/${id}/security-status`),
+  getCISFindings:      (id: number) => api.get<AgentControlAssessment>(`/cis/agents/${id}`),
   getCISScore:         (id: number) => api.get(`/cis/agents/${id}/score`).catch(() => ({ data: null })),
   triggerCISScan:      (id: number) => api.post(`/cis/agents/${id}/scan`),
   getNetworkAnomalies: (id: number) => api.get(`/nba/baseline/${id}`).catch(() => ({ data: null })),
-  getAuditHistory:   (id: number) => api.get(`/agents/${id}/audit-history`).catch(() => ({ data: [] })),
-  bulk:              (data: { agent_ids: number[]; action: string; payload?: any }) => api.post('/agents/bulk', data),
+  getAuditHistory:   (id: number) => api.get(`/agents/${id}/audit-history`),
+  bulk:              (data: { agent_ids: number[]; action: string; payload?: any }) => api.post<{ total: number; status: 'pending_approval' | 'pending' }>('/agents/bulk', data),
 };
 
+type AgentGroupInput = { name: string; description: string; agent_ids: number[] };
+
 export const agentGroupsAPI = {
-  getAll:  ()                                                    => api.get('/agent-groups').catch(() => ({ data: [] })),
-  create:  (data: { name: string; description?: string })        => api.post('/agent-groups', data),
-  remove:  (id: number)                                          => api.delete(`/agent-groups/${id}`),
+  getAll: () => api.get('/agent-groups'),
+  create: (data: AgentGroupInput) => api.post('/agent-groups', data),
+  update: (id: number, data: AgentGroupInput) => api.put(`/agent-groups/${id}`, data),
+  remove: (id: number) => api.delete(`/agent-groups/${id}`),
 };
 
 export const alertsAPI = {
   getAll:    () => api.get('/alerts'),
-  getPaginated: (page = 1, perPage = 50, severity = '', agentId = '', status = '') =>
-    api.get('/alerts/paginated', { params: { page, per_page: perPage, severity: severity || undefined, agent_id: agentId || undefined, status: status || undefined } }),
+  getPaginated: (page = 1, perPage = 50, severity = '', agentId = '', status = '', query = '', dates?: { from: string; to: string }) =>
+    api.get('/alerts/paginated', { params: { page, per_page: perPage, severity: severity || undefined, agent_id: agentId || undefined,
+      status: status || undefined, q: query || undefined, from: dates?.from || undefined, to: dates?.to || undefined } }),
   getFiltered: (params: Record<string, any>) => api.get('/alerts/paginated', { params }),
-  getByAgent: async (agentId: number) => {
-    const res = await api.get('/alerts');
-    const all = res.data || [];
-    return { ...res, data: all.filter((a: any) => a.agent_id === agentId) };
-  },
+  getByAgent: (agentId: number, status = 'all', perPage = 200) =>
+    api.get('/alerts/paginated', { params: { agent_id: agentId, status, page: 1, per_page: perPage } }),
   acknowledge:     (id: number, note = '') => api.post(`/alerts/${id}/acknowledge`, { note }),
   resolve:         (id: number, note = '') => api.post(`/alerts/${id}/resolve`, { note }),
   bulkAcknowledge: (ids: number[], note = '') => api.post('/alerts/bulk-acknowledge', { ids, note }),
+  bulkResolve: (ids: number[], note = '') => api.post('/alerts/bulk-resolve', { ids, note }),
   snooze:          (id: number, minutes: number) => api.patch(`/alerts/${id}/snooze`, { minutes }),
+  resume:          (id: number) => api.delete(`/alerts/${id}/snooze`),
   updateNote:      (id: number, note: string)    => api.patch(`/alerts/${id}/note`, { note }),
 };
 
 export const incidentsAPI = {
   getAll:         ()                              => api.get('/incidents'),
   getCounts:      ()                              => api.get('/incidents/counts'),
-  getPaginated:   (page = 1, perPage = 25, status = '') =>
-    api.get('/incidents/paginated', { params: { page, per_page: perPage, status: status || undefined } }),
+  getPaginated:   (page = 1, perPage = 25, status = '', severity = '', q = '') =>
+    api.get('/incidents/paginated', { params: { page, per_page: perPage, status: status || undefined, severity: severity || undefined, q: q || undefined } }),
   getById:        (id: number)                   => api.get(`/incidents/${id}`).catch(() => ({ data: null })),
-  getEvents:      (id: number)                   => api.get(`/incidents/${id}/events`).catch(() => ({ data: [] })),
-  getAlerts:      (id: number)                   => api.get(`/incidents/${id}/alerts`).catch(() => ({ data: [] })),
+  getEvents:      (id: number)                   => api.get(`/incidents/${id}/events`),
+  getAlerts:      (id: number)                   => api.get(`/incidents/${id}/alerts`),
   getDeepDive:    (id: number)                   => api.get(`/incidents/${id}/deepdive`).catch(() => ({ data: null })),
   updateStatus:   (id: number, status: string)   => api.put(`/incidents/${id}/status`, { status }),
   updateSeverity: (id: number, severity: string) => api.patch(`/incidents/${id}/severity`, { severity }),
   addNote:        (id: number, note: string)     => api.post(`/incidents/${id}/notes`, { note }),
   // Enterprise additions
   getAnalytics:   ()                                    => api.get('/incidents/analytics').catch(() => ({ data: null })),
-  getTasks:       (id: number)                          => api.get(`/incidents/${id}/tasks`).catch(() => ({ data: [] })),
+  getTasks:       (id: number)                          => api.get(`/incidents/${id}/tasks`),
   createTask:     (id: number, text: string)            => api.post(`/incidents/${id}/tasks`, { text }),
-  toggleTask:     (id: number, tid: number)             => api.patch(`/incidents/${id}/tasks/${tid}`),
+  toggleTask:     (id: number, tid: number, completed?: boolean) => api.patch(`/incidents/${id}/tasks/${tid}`, { completed }),
   aiRootCause:    (id: number)                          => api.post(`/incidents/${id}/ai-root-cause`),
   getSimilar:     (id: number)                          => api.get(`/incidents/${id}/similar`).catch(() => ({ data: [] })),
   responseAction: (id: number, action: string, params?: Record<string, unknown>) =>
@@ -215,6 +284,11 @@ export const incidentsAPI = {
 export const dashboardAPI = {
   getOverview: () => api.get('/dashboard/overview'),
   getMetrics:  (range: string) => api.get('/dashboard/metrics', { params: { range } }),
+  getSnapshot: (range: DashboardRange, filters: DashboardFilters, signal: AbortSignal) =>
+    api.get<DashboardSnapshot>('/dashboard/snapshot', { params: { range, ...filters }, signal, timeout: 15000 }),
+  getHealth: (signal: AbortSignal) => api.get<DashboardHealth>('/health/deep', {
+    signal, timeout: 5000, validateStatus: status => status === 200 || status === 503,
+  }),
 };
 
 export const attackPathAPI = {
@@ -291,16 +365,18 @@ export const sigmaAPI = {
 
 export const logSourcesAPI = {
   getAll:        ()                        => api.get('/log-sources'),
-  create:        (data: any)               => api.post('/log-sources', data),
-  update:        (id: number, data: any)   => api.put(`/log-sources/${id}`, data),
+  create:        (data: { name: string; source_type: string; ip_address: string; format: string; device_type: string }) =>
+    api.post('/log-sources', data),
+  update:        (id: number, data: { enabled: boolean; name?: string; device_type?: string; format?: string }) =>
+    api.put(`/log-sources/${id}`, data),
   remove:        (id: number)              => api.delete(`/log-sources/${id}`),
-  getHealth:     (id: number)              => api.get(`/log-sources/${id}/health`).catch(() => ({ data: null })),
-  getStats:      (id: number)              => api.get(`/log-sources/${id}/stats`).catch(() => ({ data: null })),
-  getParser:     (id: number)              => api.get(`/log-sources/${id}/parser`).catch(() => ({ data: null })),
-  getRecentLogs: (id: number)              => api.get(`/log-sources/${id}/recent-logs`).catch(() => ({ data: { logs: [] } })),
+  getHealth:     (id: number)              => api.get(`/log-sources/${id}/health`),
+  getStats:      (id: number)              => api.get(`/log-sources/${id}/stats`),
+  getParser:     (id: number)              => api.get(`/log-sources/${id}/parser`),
+  getRecentLogs: (id: number)              => api.get(`/log-sources/${id}/recent-logs`),
   test:          (id: number)              => api.post(`/log-sources/${id}/test`),
-  getMonitoring: ()                        => api.get('/log-sources/monitoring').catch(() => ({ data: null })),
-  getMarketplace:()                        => api.get('/log-sources/marketplace').catch(() => ({ data: null })),
+  getMonitoring: ()                        => api.get('/log-sources/monitoring'),
+  getReceiver:   (signal?: AbortSignal)    => api.get('/log-sources/receiver', { signal }),
   aiInsights:    ()                        => api.post('/log-sources/ai-insights'),
   bulk:          (action: string, ids: number[]) => api.post('/log-sources/bulk', { action, ids }),
 };
@@ -317,30 +393,34 @@ export const threatAPI = {
 
 export const logSearchAPI = {
   search:              (params: Record<string, string | number | undefined>) => api.get('/logs/search', { params }),
-  export:              (params: Record<string, string | number | undefined>, format: 'csv' | 'json') =>
+  export:              (params: Record<string, string | number | undefined>, format: 'csv' | 'json' | 'ndjson' | 'snapshot') =>
                          api.get('/logs/export', { params: { ...params, format }, responseType: 'blob' }),
   stats:               ()                      => api.get('/logs/stats'),
   getSavedSearches:    ()                      => api.get('/logs/searches'),
   saveSearch:          (data: any)             => api.post('/logs/searches', data),
   deleteSearch:        (id: number)            => api.delete(`/logs/searches/${id}`),
   runSaved:            (id: number)            => api.post(`/logs/searches/${id}/run`),
+  setSavedVisibility:  (id: number, shared: boolean) =>
+    api.patch(`/logs/searches/${id}/visibility`, { shared_with_viewers: shared }),
   getRetention:        ()                      => api.get('/logs/retention'),
   setRetention:        (days: number)          => api.put('/logs/retention', { retention_days: days }),
   // enterprise extensions
-  getFields:           ()                      => api.get('/logs/fields').catch(() => ({ data: { fields: [], total_docs: 0 } })),
-  getTemplates:        ()                      => api.get('/logs/templates').catch(() => ({ data: { templates: [] } })),
+  getIOCMatches:       (indicators: { type: string; value: string }[]) => api.post('/logs/ioc-matches', { indicators }),
+  getFields:           ()                      => api.get('/logs/fields'),
+  getTemplates:        ()                      => api.get('/logs/templates'),
   aiQuery:             (question: string, language?: string) => api.post('/logs/ai-query', { question, language: language ?? 'kql' }),
   aiExplain:           (query: string, hit_count: number, samples: string[]) =>
                          api.post('/logs/ai-explain', { query, hit_count, samples }),
   buildDetection:      (type: string, query: string, name: string, samples: string[]) =>
                          api.post('/logs/build-detection', { type, query, name, samples }),
-  getScheduled:        ()                      => api.get('/logs/scheduled').catch(() => ({ data: { searches: [] } })),
+  getScheduled:        ()                      => api.get('/logs/scheduled'),
   createScheduled:     (data: any)             => api.post('/logs/scheduled', data),
+  runScheduled:        (id: number)            => api.post(`/logs/scheduled/${id}/run`),
   deleteScheduled:     (id: number)            => api.delete(`/logs/scheduled/${id}`),
 };
 
 export const tasksAPI = {
-  create:        (data: { agent_id: number; task_type: string; payload: any }) => api.post('/tasks', data),
+  create:        (data: { agent_id: number; task_type: string; payload: any }) => api.post<{ id?: number; status: 'pending' | 'pending_approval' }>('/tasks', data),
   getAgentTasks: (agentId: number)  => api.get(`/tasks/agent/${agentId}`),
   submitResult:  (data: any)        => api.post('/tasks/result', data),
   getPendingApproval: ()                       => api.get('/tasks/pending-approval').catch(() => ({ data: [] })),
@@ -420,29 +500,110 @@ export const firewallAPI = {
   pruneExpired: ()                       => api.delete('/firewall/expired'),
 };
 
+export type ReportDeliveryAttempt = {
+  id: string;
+  schedule_id: string;
+  report_name: string;
+  delivery_method?: string;
+  status: string;
+  due_at: string;
+  started_at: string;
+  finished_at?: string;
+  error_message?: string;
+  smtp_message_id?: string;
+  export_execution_id?: string;
+};
+
+export type ReportExecution = {
+  id: number;
+  execution_id: string;
+  report_name: string;
+  status: string;
+  export_format: string;
+  triggered_by: string;
+  executed_by: string;
+  duration_ms: number | null;
+  file_size_bytes: number;
+  started_at: string | null;
+  error_message: string | null;
+  download_url: string | null;
+};
+
+export type ReportAuditEvent = {
+  id: number;
+  action: string;
+  object_type: string;
+  object_id: string | null;
+  object_name: string | null;
+  actor: string;
+  details: string | null;
+  created_at: string | null;
+};
+
+export type ReportNotification = {
+  id: number;
+  event_type: string;
+  title: string;
+  message: string;
+  severity: string;
+  report_name: string | null;
+  read: boolean;
+  created_at: string | null;
+  delivery_attempt_id?: string;
+};
+
+export type ReportAnalytics = {
+  total_executions: number;
+  success_executions: number;
+  failed_executions: number;
+  other_executions: number;
+  success_rate: string | null;
+  avg_duration_ms: number | null;
+  retained_exports: number;
+  storage_bytes: number;
+  most_generated: { report_id: string; report_name: string; count: number }[];
+  by_export_format: { format: string; count: number }[];
+};
+
 export const rpeAPI = {
   getDashboard:          ()                            => api.get('/rpe/dashboard').catch(() => ({ data: null })),
-  getReports:            (params?: any)                => api.get('/rpe/reports', { params }).catch(() => ({ data: [] })),
+  getBuilderOptions:     ()                            => api.get<{ can_manage: boolean }>('/rpe/builder-options'),
+  preview:              (data: { name: string; layout: unknown }) => api.post('/rpe/preview', data),
+  getReports:            (params?: any)                => api.get('/rpe/reports', { params }),
   createReport:          (data: any)                   => api.post('/rpe/reports', data),
   updateReport:          (id: number, data: any)       => api.patch(`/rpe/reports/${id}`, data),
   deleteReport:          (id: number)                  => api.delete(`/rpe/reports/${id}`),
   generate:              (reportId: string, data?: any) => api.post(`/rpe/generate/${reportId}`, data || {}),
   getVersions:           (reportId: string)            => api.get(`/rpe/reports/${reportId}/versions`).catch(() => ({ data: [] })),
   shareReport:           (reportId: string, data: any) => api.post(`/rpe/reports/${reportId}/share`, data),
-  getTemplates:          ()                            => api.get('/rpe/templates').catch(() => ({ data: [] })),
+  getTemplates:          ()                            => api.get('/rpe/templates'),
   createTemplate:        (data: any)                   => api.post('/rpe/templates', data),
   deleteTemplate:        (id: number)                  => api.delete(`/rpe/templates/${id}`),
-  getSchedules:          ()                            => api.get('/rpe/schedules').catch(() => ({ data: [] })),
+  getSchedules:          ()                            => api.get('/rpe/schedules'),
+  getScheduleOptions:    ()                            => api.get<{
+    can_manage: boolean;
+    worker_enabled: boolean;
+    smtp_status?: ReportSMTPStatus;
+  }>('/rpe/schedule-options'),
   createSchedule:        (data: any)                   => api.post('/rpe/schedules', data),
   updateSchedule:        (id: number, data: any)       => api.patch(`/rpe/schedules/${id}`, data),
+  skipOverdueSchedule:   (id: number, runAt: string) =>
+    api.post<{ next_run_at: string | null }>(`/rpe/schedules/${id}/skip-overdue`, { run_at: runAt }),
   deleteSchedule:        (id: number)                  => api.delete(`/rpe/schedules/${id}`),
-  getExecutions:         ()                            => api.get('/rpe/executions').catch(() => ({ data: [] })),
+  getExecutions:         ()                            => api.get<ReportExecution[]>('/rpe/executions'),
+  getDeliveryHistory:    (beforeId?: string, attemptId?: string) =>
+    api.get<{ attempts: ReportDeliveryAttempt[]; next_before_id: string }>('/rpe/delivery-history', {
+      params: { before_id: beforeId || undefined, attempt_id: attemptId },
+    }),
   getExports:            ()                            => api.get('/rpe/exports').catch(() => ({ data: [] })),
   getShared:             ()                            => api.get('/rpe/shared').catch(() => ({ data: [] })),
-  getNotifications:      ()                            => api.get('/rpe/notifications').catch(() => ({ data: [] })),
-  markNotificationsRead: ()                            => api.patch('/rpe/notifications/read', {}),
-  getAnalytics:          ()                            => api.get('/rpe/analytics').catch(() => ({ data: null })),
-  getAudit:              ()                            => api.get('/rpe/audit').catch(() => ({ data: [] })),
+  getNotifications:      ()                            => api.get<ReportNotification[]>('/rpe/notifications'),
+  markNotificationsRead: (ids: number[])                => api.patch('/rpe/notifications/read', { ids }),
+  getAnalytics:          ()                            => api.get<ReportAnalytics>('/rpe/analytics'),
+  getAudit:               (query: string, beforeId?: string) =>
+    api.get<ReportAuditEvent[]>('/rpe/audit', {
+      params: { limit: 25, q: query || undefined, before_id: beforeId || undefined },
+    }),
   ai:                    (data: any)                   => api.post('/rpe/ai', data),
 };
 
@@ -485,7 +646,8 @@ export const usersAPI = {
   updateRole: (id: number, role: string)    => api.put(`/users/${id}/role`, { role }),
   toggle:     (id: number, active: boolean) => api.patch(`/users/${id}/toggle`, { is_active: active }),
   delete:     (id: number)                  => api.delete(`/users/${id}`),
-  invite:     (username: string, email: string, role: string) => api.post('/users/invite', { username, email, role }),
+  invite:     (username: string, email: string, role: string) =>
+    api.post<{ message: string; invite_link?: string; expires_at: string }>('/users/invite', { username, email, role }),
 };
 
 export const complianceAPI = {
@@ -549,17 +711,16 @@ export const aiaAPI = {
 export const aiAPI = {
   triageAlert:      (alertId: number)                           => api.post(`/ai/triage/${alertId}`),
   summarizeIncident:(id: number)                                => api.post(`/ai/incidents/${id}/summarize`),
-  runAnomaly:       (agentId: number)                           => api.post(`/ai/anomaly/${agentId}`),
-  getAnomalies:     (agentId?: number)                          => api.get('/ai/anomalies', { params: agentId ? { agent_id: agentId } : {} }),
+  runAnomaly:       (agentId: number) => api.post(`/ai/anomaly/${agentId}`, undefined, { timeout: 130000 }),
+  getAnomalyAssessment: (agentId: number) => api.get<AnomalyAssessmentView>('/ai/anomalies', { params: { agent_id: agentId, view: 'assessment' } }),
   chat:             (message: string, history: any[])           => api.post('/ai/chat', { message, history }),
   getChatHistory:   ()                                          => api.get('/ai/chat/history'),
   clearChatHistory: ()                                          => api.delete('/ai/chat/history'),
 };
 
 export const fimAPI = {
-  getBaseline:    (agentId: number) => api.get(`/agents/${agentId}/fim/baseline`),
-  getAlerts:      (agentId: number) => api.get(`/agents/${agentId}/fim/alerts`),
-  acceptBaseline: (agentId: number, filePath: string) => api.post(`/agents/${agentId}/fim/baseline/accept`, { file_path: filePath }),
+  getBaseline:    (agentId: number) => api.get<FIMBaselineView>(`/agents/${agentId}/fim/baseline`, { params: { view: 'scan' } }),
+  acceptBaseline: (agentId: number, { file_path, id }: FIMAlert) => api.post(`/agents/${agentId}/fim/baseline/accept`, { file_path, alert_id: id }),
 };
 
 export const mitreAPI = {
@@ -586,10 +747,22 @@ export const correlationAPI = {
   simulate:        (chain: string[], windowMinutes = 10) => api.post('/correlation/simulate', { chain, window_minutes: windowMinutes }),
 };
 
+export type APIKey = {
+  id: number;
+  label: string;
+  key_prefix: string;
+  role: string;
+  created_by: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+  role_unavailable: boolean;
+};
+
 export const apiKeysAPI = {
-  getAll:  ()                                                     => api.get('/api-keys'),
+  getAll:  ()                                                     => api.get<APIKey[]>('/api-keys'),
   create:  (label: string, role: string, expiresInDays?: number)  =>
-    api.post('/api-keys', { label, role, expires_in_days: expiresInDays || 0 }),
+    api.post<{ key: string; api_key: APIKey }>('/api-keys', { label, role, expires_in_days: expiresInDays ?? 0 }),
   revoke:  (id: number)                                           => api.delete(`/api-keys/${id}`),
 };
 
@@ -724,6 +897,9 @@ export const scheduledReportsAPI = {
   getAll:   ()                          => api.get('/scheduled-reports'),
   create:   (data: any)                => api.post('/scheduled-reports', data),
   update:   (id: number, data: any)    => api.put(`/scheduled-reports/${id}`, data),
+  setEnabled: (id: number, enabled: boolean) => api.patch(`/scheduled-reports/${id}/status`, { enabled }),
+  skipOverdue: (id: number, runAt: string) =>
+    api.post<{ next_run_at: string }>(`/scheduled-reports/${id}/skip-overdue`, { run_at: runAt }),
   delete:   (id: number)               => api.delete(`/scheduled-reports/${id}`),
 };
 
@@ -739,6 +915,7 @@ export const socAPI = {
 
 export const investigateAPI = {
   getContext: (alertID: number) => api.get(`/alerts/${alertID}/investigate`),
+  getEvidence: (alertID: number) => api.get<AlertEvidence>(`/alerts/${alertID}/evidence`),
 };
 
 export const uebaAPI = {
@@ -829,6 +1006,29 @@ export const dpiAPI = {
                           api.post('/dpi/response-action', { action, ...params }),
 };
 
+export interface SigmaReplaySample {
+  source?: string;
+  message: string;
+  expected_match: boolean;
+}
+
+export interface SigmaReplayResult {
+  events_replayed: number;
+  events_skipped: number;
+  log_limit_hit: boolean;
+  rule_limit_hit: boolean;
+  rules: Array<{
+    id: number;
+    title: string;
+    status: string;
+    enabled: boolean;
+    eligible_events: number;
+    matched_events: number;
+    outcomes?: { expected_matches: number; missed_matches: number; unexpected_matches: number };
+  }>;
+  fixtures?: Array<{ event_number: number; expected_match: boolean; eligible: boolean; matched: boolean }>;
+}
+
 export const detectionAPI = {
   getOverview:    (hours = 24)                               => api.get('/detection/overview', { params: { hours } }).catch(() => ({ data: null })),
   getTrends:      (hours = 24)                               => api.get('/detection/trends', { params: { hours } }).catch(() => ({ data: null })),
@@ -839,12 +1039,19 @@ export const detectionAPI = {
                     api.post('/detection/ai-assistant', { action, content, context: context ?? '' }),
   simulate:       (ruleType: string, ruleId: number, hours = 24) =>
                     api.post('/detection/simulate', { rule_type: ruleType, rule_id: ruleId, hours }),
+  replaySigma:    (ruleId: number, hours: number, samples?: SigmaReplaySample[]) =>
+                    api.post<SigmaReplayResult>('/detection/replay', { rule_id: ruleId, hours, samples }),
 };
 
 export const sessionsAPI = {
-  getMy:          ()          => api.get('/auth/sessions'),
-  getAll:         ()          => api.get('/sessions'),
+  getMy:          ()          => api.get<{ sessions: UserSession[] }>('/auth/sessions'),
+  getAll:         ()          => api.get<{ sessions: UserSession[] }>('/sessions'),
   revoke:         (id: number)=> api.delete(`/sessions/${id}`),
+};
+
+export const liveStreamAPI = {
+  issueTicket: (signal: AbortSignal) =>
+    api.post<{ ticket: string; same_origin?: boolean }>('/ws/ticket', undefined, { signal }),
 };
 
 export const securityPolicyAPI = {
@@ -856,19 +1063,133 @@ export const feedSyncAPI = {
   getLog: (feedID: number) => api.get(`/threat-feeds/${feedID}/sync-log`),
 };
 
+export type MDMELegacyAction = {
+  action_id: string;
+  device_id: string;
+  device_name: string | null;
+  action_type: string;
+  status: string;
+  initiated_by: string;
+  result: string | null;
+  created_at: string | null;
+};
+
+export type MDMEThreatInventory = {
+  summary: { open: number; investigating: number; resolved: number };
+  threats: {
+    threat_id: string;
+    device_id: string;
+    device_name: string | null;
+    threat_type: string;
+    title: string;
+    description: string | null;
+    severity: string;
+    status: string;
+    detected_at: string | null;
+    resolved_at: string | null;
+    resolved_by: string | null;
+  }[];
+};
+
+export type MDMEAppInventory = {
+  apps: {
+    app_name: string;
+    bundle_id: string | null;
+    version: string | null;
+    vendor: string | null;
+    category: string | null;
+    status: string | null;
+    device_count: number;
+    last_installed_at: string | null;
+  }[];
+  total: number;
+  summary: { approved: number; risky: number; blocked: number };
+};
+
+export type MDMEPolicyRecord = {
+  policy_id: string;
+  name: string;
+  policy_type: string;
+  platform: string;
+  enabled: boolean | null;
+  priority: number | null;
+  min_os_version: string | null;
+  require_encryption: boolean | null;
+  require_screen_lock: boolean | null;
+  screen_lock_timeout: number | null;
+  require_biometric: boolean | null;
+  block_camera: boolean | null;
+  block_usb: boolean | null;
+  block_bluetooth: boolean | null;
+  require_vpn: boolean | null;
+  require_complex_password: boolean | null;
+  min_password_length: number | null;
+};
+
+export type MDMEFleetDashboard = {
+  total: number;
+  enrolled: number;
+  unmanaged: number;
+  compliant: number;
+  non_compliant: number;
+  unknown_compliance: number;
+  rooted_jailbroken: number;
+  lost: number;
+  quarantined: number;
+  enrollment_rate: number | null;
+  compliance_rate: number | null;
+  avg_risk_score: number | null;
+  risk_observations: number;
+  open_threats: number;
+  by_platform: { platform: string; count: number }[];
+  recent_checkins: { device_id: string; device_name: string; platform: string; compliance_status: string; last_checkin_at: string }[];
+};
+
+export type MDMEFleetAnalytics = {
+  os_distribution: { platform: string; os_version: string | null; count: number }[];
+  dept_distribution: { department: string | null; count: number }[];
+  enrollment_trend: { month_start: string; enrolled: number }[];
+  top_apps: { app_name: string; bundle_id: string | null; category: string | null; device_count: number }[];
+};
+
+export type MDMEComplianceSummary = {
+  total: number;
+  compliant: number;
+  non_compliant: number;
+  unknown: number;
+  compliance_rate: number;
+  controls: {
+    control: string;
+    passed: number;
+    failed: number;
+    unknown: number;
+    not_applicable: number;
+    pct: number;
+  }[];
+  violations: { violation: string; count: number; severity: string }[];
+  non_compliant_devices: {
+    device_id: string;
+    device_name: string;
+    owner: string | null;
+    department: string | null;
+    risk_score: number | null;
+  }[];
+};
+
 export const mdmeAPI = {
-  getDashboard:          ()                     => api.get('/mdme/dashboard').catch(() => ({ data: null })),
-  getDevices:            (params?: any)         => api.get('/mdme/devices', { params }).catch(() => ({ data: [] })),
-  getDeviceDetail:       (id: string)           => api.get(`/mdme/devices/${id}`).catch(() => ({ data: null })),
+  getDashboard:          ()                     => api.get<MDMEFleetDashboard>('/mdme/dashboard'),
+  getDevices:            (params?: any)         => api.get('/mdme/devices', { params }),
+  getDeviceDetail:       (id: string)           => api.get(`/mdme/devices/${encodeURIComponent(id)}`),
   getTimeline:           (id: string)           => api.get(`/mdme/devices/${id}/timeline`).catch(() => ({ data: [] })),
-  getApps:               (params?: any)         => api.get('/mdme/apps', { params }).catch(() => ({ data: { apps: [], summary: {} } })),
-  getPolicies:           ()                     => api.get('/mdme/policies').catch(() => ({ data: [] })),
-  getCompliance:         ()                     => api.get('/mdme/compliance').catch(() => ({ data: null })),
-  getRemoteActions:      (deviceId?: string)    => api.get('/mdme/remote-actions', { params: deviceId ? { device_id: deviceId } : {} }).catch(() => ({ data: [] })),
-  sendRemoteAction:      (data: any)            => api.post('/mdme/remote-actions', data),
-  getThreats:            ()                     => api.get('/mdme/threats').catch(() => ({ data: { threats: [], summary: {} } })),
-  updateThreat:          (id: string, d: any)   => api.patch(`/mdme/threats/${id}`, d),
-  getAnalytics:          ()                     => api.get('/mdme/analytics').catch(() => ({ data: null })),
+  getApps:               (params: { status?: string; search?: string; page: number; limit: number }) =>
+    api.get<MDMEAppInventory>('/mdme/apps', { params }),
+  getPolicies:           ()                     => api.get<MDMEPolicyRecord[]>('/mdme/policies'),
+  getCompliance:         ()                     => api.get<MDMEComplianceSummary>('/mdme/compliance'),
+  getRemoteActions:      ()                     => api.get<MDMELegacyAction[]>('/mdme/remote-actions'),
+  getThreats:            ()                     => api.get<MDMEThreatInventory>('/mdme/threats'),
+  updateThreat:          (id: string, status: 'investigating' | 'resolved') =>
+    api.patch(`/mdme/threats/${encodeURIComponent(id)}`, { status }),
+  getAnalytics:          ()                     => api.get<MDMEFleetAnalytics>('/mdme/analytics'),
   ai:                    (data: any)            => api.post('/mdme/ai', data),
   getReports:            ()                     => api.get('/mdme/reports').catch(() => ({ data: [] })),
   generateReport:        (data: any)            => api.post('/mdme/reports', data),
@@ -877,26 +1198,112 @@ export const mdmeAPI = {
   getAudit:              ()                     => api.get('/mdme/audit').catch(() => ({ data: [] })),
 };
 
+export type MDMEnrollmentStatus = 'enrolled' | 'pending' | 'blocked' | 'unenrolled';
+
+export type EnrolledDevice = {
+  id: number;
+  agent_id?: number;
+  device_name: string;
+  model: string;
+  platform: string;
+  os_version: string;
+  status: MDMEnrollmentStatus;
+  last_check_in?: string;
+  last_app_scan_at?: string;
+  app_snapshot_received_at?: string;
+  total_app_count: number;
+};
+
+export type MDMCommandRecord = {
+  id: number;
+  command_type: string;
+  status: string;
+  queued_at: string;
+  error_msg?: string;
+};
+
+export type MDMPolicyRule = { rule_type: string; value: string; severity: string };
+export type MDMPolicyInput = {
+  name: string;
+  description: string;
+  platforms: string[];
+  is_active: boolean;
+  rules: MDMPolicyRule[];
+};
+export type MDMPolicy = MDMPolicyInput & { id: number };
+export type MDMComplianceOutcome = 'compliant' | 'non_compliant' | 'unknown';
+export type MDMComplianceRow = {
+  id: number;
+  name: string;
+  platform: string;
+  status: MDMComplianceOutcome;
+  reason: string;
+  last_check_in?: string;
+};
+export type MDMComplianceSummary = {
+  total: number;
+  compliant: number;
+  non_compliant: number;
+  unknown: number;
+  as_of: string;
+  top_failures: { rule_type: string; count: number }[];
+  devices: MDMComplianceRow[];
+};
+export type MDMDeviceCompliance = {
+  status: MDMComplianceOutcome;
+  reason: string;
+  results: {
+    rule_id: number;
+    rule_type: string;
+    policy_name: string;
+    severity: string;
+    status: 'pass' | 'fail' | 'unknown';
+    actual_value: string;
+  }[];
+};
+
+export type MDMAppSnapshot = {
+  captured_at: string | null;
+  apps: {
+    id: number;
+    package_name: string;
+    app_name: string;
+    version: string;
+    installer: string;
+    is_system_app: boolean;
+  }[];
+};
+
 export const mdmAPI = {
   // Devices
   getDevices:     (params?: { platform?: string; status?: string; owner_email?: string }) =>
-    api.get('/mdm/devices', { params }),
+    api.get<{ devices: EnrolledDevice[] }>('/mdm/devices', { params }),
   getDevice:      (id: number) => api.get(`/mdm/devices/${id}`),
-  unenrollDevice: (id: number) => api.delete(`/mdm/devices/${id}`),
-  blockDevice:    (id: number) => api.post(`/mdm/devices/${id}/block`),
-  unblockDevice:  (id: number) => api.post(`/mdm/devices/${id}/unblock`),
-  getCompliance:  (id: number) => api.get(`/mdm/devices/${id}/compliance`).catch(() => ({ data: { results: [] } })),
-  getComplianceSummary: ()     => api.get('/mdm/compliance/summary').catch(() => ({ data: null })),
-  triggerCompliance: ()        => api.post('/mdm/compliance/run'),
+  getAppSnapshot: (id: number) => api.get<MDMAppSnapshot>(`/mdm/devices/${id}/apps`),
+  unenrollDevice: (id: number) => api.delete<{ status: MDMEnrollmentStatus }>(`/mdm/devices/${id}`),
+  blockDevice:    (id: number) => api.post<{ status: MDMEnrollmentStatus }>(`/mdm/devices/${id}/block`),
+  unblockDevice:  (id: number) => api.post<{ status: MDMEnrollmentStatus }>(`/mdm/devices/${id}/unblock`),
+  getCompliance: (id: number) => api.get<MDMDeviceCompliance>(`/mdm/devices/${id}/compliance`),
+  getComplianceSummary: () => api.get<MDMComplianceSummary>('/mdm/compliance/summary'),
+  getPolicies: () => api.get<{ policies: MDMPolicy[] }>('/mdm/policies'),
+  savePolicy: (policy: MDMPolicyInput, id?: number) => id !== undefined
+    ? api.put<{ id: number }>(`/mdm/policies/${id}`, policy)
+    : api.post<{ id: number }>('/mdm/policies', policy),
+  deletePolicy: (id: number) => api.delete(`/mdm/policies/${id}`),
 
   // Commands
   queueCommand:   (deviceId: number, commandType: string, payload?: Record<string, unknown>) =>
-    api.post(`/mdm/devices/${deviceId}/commands`, { command_type: commandType, payload: payload ?? {} }),
+    api.post<{ command_id: number; status: 'pending' }>(`/mdm/devices/${deviceId}/commands`, { command_type: commandType, payload: payload ?? {} }),
   getCommands:    (deviceId: number, limit = 50) =>
-    api.get(`/mdm/devices/${deviceId}/commands`, { params: { limit } }).catch(() => ({ data: { commands: [] } })),
+    api.get<{ commands: MDMCommandRecord[] }>(`/mdm/devices/${deviceId}/commands`, { params: { limit } }),
+  cancelRefresh: (deviceId: number, commandId: number) =>
+    api.post<void>(`/mdm/devices/${deviceId}/commands/${commandId}/cancel`),
 
   // Enrollment tokens
   getTokens:   () => api.get('/mdm/enrollment-tokens'),
+  createRecoveryGrant: (deviceId: number) =>
+    api.post<{ token: string; expires_at: string }>(`/mdm/devices/${deviceId}/recovery-grant`),
+  getTokenStatus: (id: number) => api.get(`/mdm/enrollment-tokens/${id}`),
   createToken: (label: string, platform = 'any', maxUses?: number, expiresIn?: number) =>
     api.post('/mdm/enrollment-tokens', { label, platform, max_uses: maxUses, expires_in: expiresIn }),
   revokeToken: (id: number) => api.delete(`/mdm/enrollment-tokens/${id}`),
@@ -908,13 +1315,13 @@ export const clustersAPI = {
   analyze:     ()                        => api.post('/clusters/analyze'),
   suppress:    (id: number)              => api.post(`/clusters/${id}/suppress`),
   // enterprise
-  getOverview:  (hours = 24)             => api.get('/clusters/overview', { params: { hours } }).catch(() => ({ data: null })),
-  getList:      (status = '', limit = 100) => api.get('/clusters/list', { params: { status, limit } }).catch(() => ({ data: [] })),
-  getAnalytics: ()                       => api.get('/clusters/analytics').catch(() => ({ data: null })),
-  getCampaigns: ()                       => api.get('/clusters/campaigns').catch(() => ({ data: null })),
-  getDetail:    (id: number)             => api.get(`/clusters/${id}/detail`).catch(() => ({ data: null })),
-  getTimeline:  (id: number)             => api.get(`/clusters/${id}/timeline`).catch(() => ({ data: null })),
-  getGraph:     (id: number)             => api.get(`/clusters/${id}/graph`).catch(() => ({ data: null })),
+  getOverview:  (hours = 24)             => api.get('/clusters/overview', { params: { hours } }),
+  getList:      (status = '', limit = 100) => api.get('/clusters/list', { params: { status, limit } }),
+  getAnalytics: ()                       => api.get('/clusters/analytics'),
+  getCampaigns: ()                       => api.get('/clusters/campaigns'),
+  getDetail:    (id: number)             => api.get(`/clusters/${id}/detail`),
+  getTimeline:  (id: number)             => api.get(`/clusters/${id}/timeline`),
+  getGraph:     (id: number)             => api.get(`/clusters/${id}/graph`),
   aiAnalysis:   (action: string, clusterId?: number, context?: string) =>
     api.post('/clusters/ai', { action, cluster_id: clusterId ?? 0, context: context ?? '' }),
   bulkAction:   (id: number, action: string, note?: string) =>
@@ -1314,7 +1721,9 @@ export const casesAPI = {
   getDashboard:   ()             => api.get('/cases/dashboard').catch(() => ({ data: null })),
   getAnalytics:   ()             => api.get('/cases/analytics').catch(() => ({ data: null })),
   getTemplates:   ()             => api.get('/cases/templates').catch(() => ({ data: [] })),
-  getCases:       (params?: any) => api.get('/cases', { params }).catch(() => ({ data: [] })),
+  getCases:       (params?: any) => api.get('/cases', { params }),
+  getPage:        (params: { page: number; limit: number; status: string; severity: string; q: string }) =>
+    api.get('/cases/paginated', { params }),
   createCase:     (data: any)    => api.post('/cases', data),
   analyzeAI:      (data: any)    => api.post('/cases/ai', data).catch(() => ({ data: null })),
   generateReport: (data: any)    => api.post('/cases/report', data).catch(() => ({ data: null })),
@@ -1336,6 +1745,7 @@ export const casesAPI = {
   getByID:        (id: number)            => api.get(`/cases/${id}`).catch(() => ({ data: null })),
   create:         (data: any)             => api.post('/cases', data),
   linkAlert:      (id: number, alertID: number) => api.post(`/cases/${id}/alerts`, { alert_id: alertID }),
+  getAlerts:      (id: number)   => api.get(`/cases/${id}/alerts`),
   unlinkAlert:    (id: number, alertID: number) => api.delete(`/cases/${id}/alerts/${alertID}`),
 };
 
@@ -1516,24 +1926,29 @@ export const schedulerAPI = {
   remove:  (id: number)                    => api.delete(`/scheduler/tasks/${id}`),
 };
 
+function readScheduler(path: string, signal?: AbortSignal) {
+  return api.get<unknown>(`/ste/${path}`, { signal, timeout: 12000 });
+}
+
 export const steAPI = {
-  getDashboard:          ()                          => api.get('/ste/dashboard').catch(() => ({ data: null })),
-  getTasks:              (params?: any)              => api.get('/ste/tasks', { params }).catch(() => ({ data: [] })),
-  getTask:               (id: number)               => api.get(`/ste/tasks/${id}`).catch(() => ({ data: null })),
+  getOptions: (signal?: AbortSignal) => readScheduler('options', signal),
+  getDashboard: (signal?: AbortSignal) => readScheduler('dashboard', signal),
+  getTasks: (signal?: AbortSignal) => readScheduler('tasks', signal),
+  getExecutions: (signal?: AbortSignal) => readScheduler('executions', signal),
+  getUpcoming: (signal?: AbortSignal) => readScheduler('upcoming', signal),
+  getApprovals: (signal?: AbortSignal) => readScheduler('approvals', signal),
+  getNotifications: (signal?: AbortSignal) => readScheduler('notifications', signal),
+  getAnalytics: (signal?: AbortSignal) => readScheduler('analytics', signal),
+  getAudit: (signal?: AbortSignal) => readScheduler('audit', signal),
   createTask:            (data: any)                => api.post('/ste/tasks', data),
   updateTask:            (id: number, data: any)    => api.patch(`/ste/tasks/${id}`, data),
   deleteTask:            (id: number)               => api.delete(`/ste/tasks/${id}`),
   runTask:               (id: number)               => api.post(`/ste/tasks/${id}/run`, {}),
-  getExecutions:         (params?: any)             => api.get('/ste/executions', { params }).catch(() => ({ data: [] })),
-  getUpcoming:           ()                         => api.get('/ste/upcoming').catch(() => ({ data: [] })),
-  getApprovals:          (params?: any)             => api.get('/ste/approvals', { params }).catch(() => ({ data: [] })),
   decideApproval:        (id: number, data: any)    => api.post(`/ste/approvals/${id}/decide`, data),
-  getNotifications:      ()                         => api.get('/ste/notifications').catch(() => ({ data: [] })),
   markNotificationsRead: ()                         => api.patch('/ste/notifications/read', {}),
-  getAnalytics:          ()                         => api.get('/ste/analytics').catch(() => ({ data: null })),
-  getAudit:              ()                         => api.get('/ste/audit').catch(() => ({ data: [] })),
   ai:                    (data: any)                => api.post('/ste/ai', data),
-  report:                (data: any)                => api.post('/ste/report', data),
+  report: (type: SchedulerReportKind, days: number, signal?: AbortSignal) =>
+    api.post<unknown>('/ste/report', { report_type: type, days }, { signal, timeout: 20000 }),
 };
 
 export const frameworkComplianceAPI = {
@@ -1565,20 +1980,41 @@ export const fceAPI = {
   ai:                    (data: any)                    => api.post('/fce/ai', data),
 };
 
+export type SplunkSettings = {
+  name: 'splunk';
+  enabled: boolean;
+  audit_stream_configured?: boolean;
+  config: { url?: string; index?: string; token?: string };
+};
+
+export type IntegrationDelivery = {
+  id: number;
+  integration: string;
+  event_type: string;
+  status_code: number;
+  success: boolean;
+  error_msg: string;
+  delivered_at: string;
+};
+
 export const integrationsAPI = {
-  getAll:          ()          => api.get('/integrations').catch(() => ({ data: [] })),
+  getAll:          ()          => api.get('/integrations'),
   getDeliveries:   ()          => api.get('/integrations/deliveries').catch(() => ({ data: [] })),
+  getSplunkDeliveries: () => api.get<IntegrationDelivery[]>('/integrations/deliveries', { params: { integration: 'splunk' } }),
+  testSplunk:          () => api.post<{ success: boolean; status_code: number; message: string }>('/integrations/splunk/test'),
   getInstallTokens:()          => api.get('/integrations/install-tokens').catch(() => ({ data: [] })),
+  getInstallTokenStatus: (id: number) => api.get(`/integrations/install-tokens/${id}`),
   createInstallToken: (label: string) => api.post('/integrations/install-tokens', { label }),
   save:            (name: string, data: any) => api.put(`/integrations/${name}`, data),
   test:            (name: string)            => api.post(`/integrations/${name}/test`),
 };
 export const liveLogAPI = {
-  stats: () => api.get('/live-logs/stats').catch(() => ({ data: null })),
-  explainLog: (message: string, source: string, fields: any) =>
-    api.post('/ai/explain-log', { message, source, fields }),
-  summarizeLogs: (messages: string[]) =>
-    api.post('/ai/summarize-logs', { messages }),
+  stats: (agentId: number, signal: AbortSignal) =>
+    api.get<{ total_logs: number; last_hour_logs: number }>('/live-logs/stats', { params: { agent_id: agentId }, signal }),
+  explainLog: (message: string, source: string, fields: object, signal: AbortSignal) =>
+    api.post<{ explanation: string }>('/ai/explain-log', { message, source, fields }, { signal }),
+  summarizeLogs: (messages: string[], signal: AbortSignal) =>
+    api.post<{ summary: string }>('/ai/summarize-logs', { messages }, { signal }),
 };
 
 export const timelineAPI = {
@@ -1589,10 +2025,11 @@ export const timelineAPI = {
     severity?: string;
     agent_id?: number;
     search?: string;
+    hostname?: string;
     from?: string;
     to?: string;
-  }) => api.get('/timeline', { params: { limit: 500, ...params } }).catch(() => ({ data: [] })),
-  stats: () => api.get('/timeline/stats').catch(() => ({ data: {} })),
+  }, signal?: AbortSignal) => api.get('/timeline', { params: { limit: 500, ...params }, signal }),
+  stats: () => api.get<Record<string, number>>('/timeline/stats'),
 };
 export const riskPostureAPI = {
   get:     ()  => api.get('/risk-posture').catch(() => ({ data: null })),
@@ -1600,12 +2037,12 @@ export const riskPostureAPI = {
   refresh: ()  => api.post('/risk-posture/refresh').catch(() => ({ data: null })),
 };
 export const elasticAPI = {
-  health:   ()                    => api.get('/elastic/health'),
-  indices:  ()                    => api.get('/elastic/indices'),
-  query:    (data: any)           => api.post('/elastic/query', data),
-  mapping:  (index: string)       => api.get(`/elastic/mappings/${index}`),
-  explain:  (data: any)           => api.post('/elastic/explain', data),
-  aiQuery:  (prompt: string)      => api.post('/ai/es-query', { prompt }),
+  health:   (signal?: AbortSignal) => api.get('/elastic/health', { signal }),
+  indices:  (signal?: AbortSignal) => api.get('/elastic/indices', { signal }),
+  query:    (data: { index?: string; dsl: Record<string, unknown> }, signal?: AbortSignal) => api.post('/elastic/query', data, { signal }),
+  mapping:  (index: string, signal?: AbortSignal) => api.get(`/elastic/mappings/${encodeURIComponent(index)}`, { signal }),
+  explain:  (data: { index?: string; dsl: Record<string, unknown> }) => api.post('/elastic/explain', data),
+  aiQuery:  (prompt: string) => api.post('/ai/es-query', { prompt }),
 };
 export const socMetricsAPI = {
   getDashboard:          ()         => api.get('/sme/dashboard').catch(() => ({ data: null })),

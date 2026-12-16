@@ -1,17 +1,15 @@
 package services
 
 import (
+	"context"
 	"xcloak-platform/models"
 	"xcloak-platform/repositories"
 )
 
-func SaveConnections(
-	connections []models.Connection,
+func SaveConnections(ctx context.Context, agentID, tenantID int, connections []models.Connection,
 ) error {
 
-	err := repositories.SaveConnections(
-		connections,
-	)
+	err := repositories.SaveConnections(ctx, agentID, tenantID, connections)
 
 	if err != nil {
 		return err

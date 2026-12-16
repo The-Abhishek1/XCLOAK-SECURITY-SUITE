@@ -106,6 +106,9 @@ BEGIN
         WHERE inhparent = 'endpoint_logs'::regclass
           AND inhrelid  = 'endpoint_logs_legacy'::regclass
     ) THEN
+        -- A leaf cannot keep its old id-only primary key and inherit the
+        -- parent's composite primary key at the same time.
+        ALTER TABLE endpoint_logs_legacy DROP CONSTRAINT IF EXISTS endpoint_logs_pkey;
         ALTER TABLE endpoint_logs ATTACH PARTITION endpoint_logs_legacy DEFAULT;
     END IF;
 END;
@@ -127,6 +130,9 @@ BEGIN
             SELECT 1 FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relname = part_name AND n.nspname = 'public'
+        ) AND NOT EXISTS (
+            SELECT 1 FROM endpoint_logs_legacy
+            WHERE collected_at >= month_start AND collected_at < month_end
         ) THEN
             EXECUTE format(
                 'CREATE TABLE %I PARTITION OF endpoint_logs
@@ -137,6 +143,10 @@ BEGIN
     END LOOP;
 END;
 $$;
+
+-- Keep freshly allocated IDs above legacy IDs after an in-place upgrade.
+SELECT setval(pg_get_serial_sequence('public.endpoint_logs', 'id'), MAX(id), true)
+FROM endpoint_logs HAVING MAX(id) > 0;
 
 -- ── Step 6: Indexes on the partitioned parent (inherited by all partitions) ───
 CREATE INDEX IF NOT EXISTS idx_el_tenant_collected

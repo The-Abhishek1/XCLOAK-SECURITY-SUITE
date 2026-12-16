@@ -22,7 +22,7 @@ import (
 //
 //	go build -ldflags "-X xcloak-agent-desktop/agent.AgentReleasePublicKey=<pubkey>"
 //
-// When empty, signature verification is skipped (development builds only).
+// Builds without a trusted public key use manual updates.
 var AgentReleasePublicKey string
 
 const selfUpdateCheckInterval = 6 * time.Hour
@@ -30,7 +30,7 @@ const selfUpdateCheckInterval = 6 * time.Hour
 type agentRelease struct {
 	Version     string `json:"version"`
 	SHA256      string `json:"sha256"`
-	Signature   string `json:"signature"`    // base64url ed25519 over SHA-256 of binary
+	Signature   string `json:"signature"` // base64url ed25519 over SHA-256 of binary
 	DownloadURL string `json:"download_url"`
 }
 
@@ -40,6 +40,10 @@ type agentRelease struct {
 func StartSelfUpdateChecker() {
 	if config.DisableSelfUpdate() {
 		fmt.Println("[self-update] disabled via XCLOAK_DISABLE_SELF_UPDATE")
+		return
+	}
+	if AgentReleasePublicKey == "" {
+		fmt.Println("[self-update] disabled: build has no trusted release key")
 		return
 	}
 	go runCollector("self-update", selfUpdateCheckInterval, maxJitter, checkForUpdate)
@@ -86,6 +90,9 @@ func checkForUpdate() {
 }
 
 func applyUpdate(rel agentRelease) error {
+	if AgentReleasePublicKey == "" || rel.Signature == "" {
+		return fmt.Errorf("self-update requires a trusted release key and a signature")
+	}
 	tmpPath, err := downloadToTemp(rel.DownloadURL)
 	if err != nil {
 		return fmt.Errorf("download: %w", err)
@@ -104,15 +111,10 @@ func applyUpdate(rel agentRelease) error {
 	}
 
 	// ── ed25519 signature verification ────────────────────────────────────
-	if AgentReleasePublicKey != "" {
-		if rel.Signature == "" {
-			return fmt.Errorf("server provided no signature but this binary was built with signing required")
-		}
-		if err := verifyReleaseSignature(content, rel.Signature, AgentReleasePublicKey); err != nil {
-			return fmt.Errorf("signature verification failed: %w", err)
-		}
-		fmt.Println("[self-update] signature verified OK")
+	if err := verifyReleaseSignature(content, rel.Signature, AgentReleasePublicKey); err != nil {
+		return fmt.Errorf("signature verification failed: %w", err)
 	}
+	fmt.Println("[self-update] signature verified OK")
 
 	if err := os.Chmod(tmpPath, 0755); err != nil {
 		return fmt.Errorf("chmod downloaded binary: %w", err)

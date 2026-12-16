@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { incidentsAPI, aiAPI } from '@/lib/api';
+import { incidentsAPI, aiAPI, authAPI } from '@/lib/api';
 import { Incident } from '@/types';
 import { sevClass, formatDate, timeAgo } from '@/lib/utils';
 import Link from 'next/link';
@@ -37,18 +37,13 @@ interface SimilarIncident {
 interface Analytics {
   by_severity: Array<{severity: string; count: number}>;
   by_status: Array<{status: string; count: number}>;
-  mttr_hours: string; mttd_hours: string;
+  mttr_hours: string; mttd_hours: string; mttr_samples: number; mttd_samples: number;
   trend: Array<{day: string; count: number}>;
   total: number; total_open: number;
 }
 
-// MTTR/MTTC are AVG()s over resolved/closed incidents only — the backend
-// COALESCEs a null average (no resolved incidents yet) down to "0.0", which
-// reads as "resolving instantly" rather than "no data". Gate display on
-// whether anything has actually been resolved/closed.
 function hasResolvedIncidents(a: Analytics | null): boolean {
-  if (!a) return false;
-  return a.by_status.some(s => (s.status === 'resolved' || s.status === 'closed') && s.count > 0);
+  return (a?.mttr_samples ?? 0) > 0;
 }
 
 // ── SLA helpers ───────────────────────────────────────────────────────────────
@@ -117,36 +112,23 @@ function Spinner() {
 
 // ── Attack Chain ──────────────────────────────────────────────────────────────
 
-function AttackChainView({ mitre, timeline }: { mitre: string[]; timeline: DeepDive['timeline'] }) {
-  const stages = mitre.length > 0 ? mitre : [
-    'Initial Access', 'Execution', 'Persistence', 'Privilege Escalation',
-    'Defense Evasion', 'Credential Access', 'Lateral Movement', 'Exfiltration',
-  ];
-  const activeCount = mitre.length > 0 ? mitre.length : 3;
-
+function LinkedEvidenceTimeline({ mitre, timeline }: { mitre: string[]; timeline: DeepDive['timeline'] }) {
   return (
-    <div className="p-3 space-y-1.5">
-      {stages.slice(0, 8).map((stage, i) => {
-        const active = i < activeCount;
-        const color = active ? MITRE_COLORS[i % MITRE_COLORS.length] : 'var(--border)';
-        return (
-          <div key={stage} className="flex items-center gap-2">
-            <div className="flex flex-col items-center">
-              <div className="h-5 w-5 rounded-full flex items-center justify-center text-[9px] font-bold"
-                style={{ background:`${color}22`, border:`1px solid ${color}55`, color }}>
-                {i + 1}
-              </div>
-              {i < stages.slice(0, 8).length - 1 && (
-                <div className="w-px h-2" style={{ background: active ? color : 'var(--border)' }} />
-              )}
-            </div>
-            <span className="text-[11px] font-medium truncate" style={{ color: active ? 'var(--text-1)' : 'var(--text-3)' }}>
-              {stage}
-            </span>
-            {active && <span className="ml-auto shrink-0 h-1.5 w-1.5 rounded-full animate-pulse" style={{ background: color }} />}
-          </div>
-        );
-      })}
+    <div className="p-3 space-y-3 text-xs">
+      {mitre.length > 0 && <p>Recorded MITRE techniques · {mitre.join(', ')}</p>}
+      {timeline.length === 0 ? <p>No linked evidence has been recorded.</p> : (
+        <ol className="space-y-3">
+          {timeline.map((entry, index) => (
+            <li key={`${entry.timestamp}-${index}`}>
+              <time dateTime={entry.timestamp} className="text-[10px]" style={{ color: 'var(--text-3)' }}>
+                {formatDate(entry.timestamp)}
+              </time>
+              <p className="font-medium">{entry.title.replaceAll('_', ' ')}</p>
+              {entry.type !== 'task' && <p className="break-words">{entry.detail}</p>}
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   );
 }
@@ -328,42 +310,41 @@ function ResponseActions({ incidentId, onAction }: { incidentId: number; onActio
 
 // ── Task Checklist ────────────────────────────────────────────────────────────
 
-const DEFAULT_TASKS = [
-  'Collect memory dump', 'Isolate affected host', 'Reset compromised credentials',
-  'Check domain controller for lateral movement', 'Notify security team lead',
-  'Patch exploited vulnerability', 'Preserve disk artifacts', 'Update firewall rules',
-];
-
-function TaskChecklist({ incidentId }: { incidentId: number }) {
+function TaskChecklist({ incidentId, canWrite }: { incidentId: number; canWrite: boolean }) {
   const [tasks, setTasks]   = useState<IncidentTask[]>([]);
   const [loading, setLoading] = useState(true);
   const [newTask, setNewTask] = useState('');
   const [adding, setAdding]   = useState(false);
   const [toggling, setToggling] = useState<number | null>(null);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     setLoading(true);
-    incidentsAPI.getTasks(incidentId).then(r => { setTasks(r.data ?? []); setLoading(false); });
+    incidentsAPI.getTasks(incidentId).then(r => setTasks(r.data)).catch(() => {
+      setError('The task list could not be loaded.');
+    }).finally(() => setLoading(false));
   }, [incidentId]);
 
   const addTask = async (text: string) => {
-    if (!text.trim()) return;
+    if (!canWrite || adding || !text.trim()) return;
     setAdding(true);
+    setError('');
     try {
       const r = await incidentsAPI.createTask(incidentId, text.trim());
       setTasks(p => [...p, r.data as IncidentTask]);
       setNewTask('');
-    } catch {}
+    } catch { setError('Could not add the task.'); }
     finally { setAdding(false); }
   };
 
-  const toggle = async (tid: number) => {
-    setToggling(tid);
+  const toggle = async (task: IncidentTask) => {
+    setToggling(task.id);
+    setError('');
     try {
-      const r = await incidentsAPI.toggleTask(incidentId, tid);
+      const r = await incidentsAPI.toggleTask(incidentId, task.id, !task.completed);
       const updated = r.data as IncidentTask;
-      setTasks(p => p.map(t => t.id === tid ? { ...t, completed: updated.completed } : t));
-    } catch {}
+      setTasks(p => p.map(t => t.id === task.id ? updated : t));
+    } catch { setError('Could not update the task.'); }
     finally { setToggling(null); }
   };
 
@@ -371,23 +352,12 @@ function TaskChecklist({ incidentId }: { incidentId: number }) {
 
   return (
     <div className="p-3 space-y-2">
-      {tasks.length === 0 && (
-        <div className="space-y-1.5">
-          <p className="text-[10px]" style={{ color:'var(--text-3)' }}>Suggested tasks — click to add:</p>
-          {DEFAULT_TASKS.slice(0, 4).map(t => (
-            <button key={t} onClick={() => addTask(t)}
-              className="w-full text-left flex items-center gap-2 rounded-lg px-3 py-2 text-xs hover:bg-[var(--glass-hover)] transition-colors"
-              style={{ background:'var(--glass-bg)', border:'1px solid var(--border)' }}>
-              <Plus className="h-3 w-3 shrink-0" style={{ color:'var(--accent)' }} />
-              <span style={{ color:'var(--text-2)' }}>{t}</span>
-            </button>
-          ))}
-        </div>
-      )}
+      {error && <p role="alert" className="text-xs">{error}</p>}
+      {!error && tasks.length === 0 && <p className="text-xs">No tasks recorded.</p>}
       {tasks.map(t => (
         <div key={t.id} className="flex items-center gap-2 rounded-lg px-3 py-2"
           style={{ background:'var(--glass-bg)', border:'1px solid var(--border)' }}>
-          <button onClick={() => toggle(t.id)} disabled={toggling === t.id} className="shrink-0">
+          <button aria-label={`${t.completed ? 'Reopen' : 'Complete'} task ${t.text}`} aria-pressed={t.completed} onClick={() => toggle(t)} disabled={!canWrite || toggling !== null} className="shrink-0">
             {toggling === t.id
               ? <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color:'var(--text-3)' }} />
               : t.completed
@@ -400,13 +370,13 @@ function TaskChecklist({ incidentId }: { incidentId: number }) {
           <span className="text-[9px] shrink-0" style={{ color:'var(--text-3)' }}>{timeAgo(t.created_at)}</span>
         </div>
       ))}
-      <div className="flex items-center gap-2 pt-1">
-        <input value={newTask} onChange={e=>setNewTask(e.target.value)} onKeyDown={e=>e.key==='Enter'&&addTask(newTask)}
+      {canWrite && <div className="flex items-center gap-2 pt-1">
+        <input aria-label="Incident task text" value={newTask} onChange={e=>setNewTask(e.target.value)} onKeyDown={e=>e.key==='Enter'&&addTask(newTask)}
           placeholder="Add task…" className="g-input flex-1 text-xs" />
-        <button onClick={()=>addTask(newTask)} disabled={!newTask.trim()||adding} className="g-btn g-btn-primary text-xs px-3">
+        <button aria-label="Add incident task" onClick={()=>addTask(newTask)} disabled={!newTask.trim()||adding} className="g-btn g-btn-primary text-xs px-3">
           {adding ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
         </button>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -414,9 +384,11 @@ function TaskChecklist({ incidentId }: { incidentId: number }) {
 // ── Incident Detail (full-page) ───────────────────────────────────────────────
 
 function IncidentDetail({
-  incident, onClose, onStatusChange, onSeverityChange,
+  incident, onClose, onStatusChange, onSeverityChange, canWrite, canManageAgents,
 }: {
   incident: Incident;
+  canWrite: boolean;
+  canManageAgents: boolean;
   onClose: () => void;
   onStatusChange: (id: number, s: string) => void;
   onSeverityChange: (id: number, s: string) => void;
@@ -430,6 +402,8 @@ function IncidentDetail({
   const [analytics,setAnalytics]= useState<Analytics | null>(null);
 
   const [loadingEvents, setLoadingEvents] = useState(true);
+  const [eventsUnavailable, setEventsUnavailable] = useState(false);
+  const [alertsUnavailable, setAlertsUnavailable] = useState(false);
   const [loadingDD,     setLoadingDD]     = useState(true);
   const [aiLoading,     setAiLoading]     = useState(false);
   const [rcLoading,     setRcLoading]     = useState(false);
@@ -445,20 +419,22 @@ function IncidentDetail({
   useEffect(() => {
     setEvents([]); setAlerts([]); setDeepDive(null); setAiSum(null); setRootCause(null); setSimilar([]);
     setLoadingEvents(true); setLoadingDD(true);
+    setEventsUnavailable(false); setAlertsUnavailable(false);
 
     Promise.allSettled([
       incidentsAPI.getEvents(incident.id),
       incidentsAPI.getAlerts(incident.id),
     ]).then(([evR, alR]) => {
       if (evR.status==='fulfilled') setEvents(evR.value.data ?? []);
+      else setEventsUnavailable(true);
       if (alR.status==='fulfilled') setAlerts(alR.value.data ?? []);
+      else setAlertsUnavailable(true);
       setLoadingEvents(false);
     });
 
     incidentsAPI.getDeepDive(incident.id).then(r => {
-      if (r.data) setDeepDive(r.data as DeepDive);
-      setLoadingDD(false);
-    });
+      if (Array.isArray(r.data?.timeline)) setDeepDive(r.data as DeepDive);
+    }).catch(() => setDeepDive(null)).finally(() => setLoadingDD(false));
 
     incidentsAPI.getSimilar(incident.id).then(r => setSimilar(r.data ?? []));
     incidentsAPI.getAnalytics().then(r => r.data && setAnalytics(r.data as Analytics));
@@ -479,14 +455,17 @@ function IncidentDetail({
   };
 
   const addNote = async () => {
-    if (!note.trim()) return;
+    if (!canWrite || addingNote || !note.trim()) return;
     setAddingNote(true);
     try {
       await incidentsAPI.addNote(incident.id, note);
       setNote('');
-      const r = await incidentsAPI.getEvents(incident.id);
-      setEvents(r.data ?? []);
       notify('Note added');
+      try {
+        const r = await incidentsAPI.getEvents(incident.id);
+        setEvents(r.data ?? []);
+        setEventsUnavailable(false);
+      } catch { setEventsUnavailable(true); }
     } catch { notify('Failed to add note'); }
     finally { setAddingNote(false); }
   };
@@ -496,7 +475,7 @@ function IncidentDetail({
     try {
       await incidentsAPI.updateStatus(incident.id, status);
       onStatusChange(incident.id, status);
-      notify(`Status → ${status}`);
+      notify(`Status changed to ${status}`);
     } catch { notify('Update failed'); }
     finally { setUpdatingStatus(false); }
   };
@@ -525,9 +504,12 @@ function IncidentDetail({
 
   const SEC_CARD = "g-card flex flex-col overflow-hidden";
 
-  const copyID = () => {
-    navigator.clipboard.writeText(`INC-${incident.id}`);
-    setCopied(true); setTimeout(()=>setCopied(false), 2000);
+  const copyID = async () => {
+    try {
+      await navigator.clipboard.writeText(`INC-${incident.id}`);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch { notify('Could not copy the incident ID'); }
   };
 
   return (
@@ -543,7 +525,7 @@ function IncidentDetail({
         <button onClick={onClose} className="g-btn g-btn-ghost text-xs shrink-0"><ChevronLeft className="h-4 w-4" /> Back</button>
         <div className="h-4 w-px shrink-0" style={{ background:'var(--border)' }} />
         <SevDot sev={incident.severity} />
-        <p className="text-sm font-semibold truncate flex-1" style={{ color:'var(--text-1)' }}>{incident.title}</p>
+        <h1 className="text-sm font-semibold truncate flex-1" style={{ color:'var(--text-1)' }}>{incident.title}</h1>
         <div className="flex items-center gap-2 shrink-0">
           <button onClick={copyID} className="g-btn g-btn-ghost text-xs">
             <span className="font-mono text-[10px]" style={{ color:'var(--text-3)' }}>INC-{incident.id}</span>
@@ -556,7 +538,7 @@ function IncidentDetail({
               <Clock className="h-3 w-3" />{sla.label}
             </span>
           )}
-          {incident.severity !== 'critical' && (
+          {canWrite && incident.severity !== 'critical' && (
             <button onClick={escalateSeverity} disabled={escalating} className="g-btn g-btn-ghost text-xs" style={{ color:'var(--orange)' }}>
               {escalating ? <Loader2 className="h-3 w-3 animate-spin" /> : <TrendingUp className="h-3 w-3" />}
               <span className="hidden sm:inline">Escalate</span>
@@ -573,9 +555,9 @@ function IncidentDetail({
             { label:'Incident ID',     val:`INC-${incident.id}`,         mono:true },
             { label:'Status',          val:incident.status,               cap:true },
             { label:'Severity',        val:incident.severity,             cap:true, color:SEV_COLOR[incident.severity] },
-            { label:'Agent',           val:incident.hostname||`#${incident.agent_id}` },
+            { label:'Agent',           val:incident.hostname || (incident.agent_id > 0 ? `#${incident.agent_id}` : '—') },
             { label:'Created',         val:timeAgo(incident.created_at) },
-            { label:'SLA',             val:sla?.label ?? 'Resolved',      color:sla?.breached?'var(--red)':undefined },
+            { label:'Response target', val:sla?.label ?? '—',      color:sla?.breached?'var(--red)':undefined },
           ].map(k => (
             <div key={k.label} className="g-card px-3 py-2.5">
               <p className="text-[9px] uppercase tracking-wider mb-0.5" style={{ color:'var(--text-3)' }}>{k.label}</p>
@@ -609,11 +591,11 @@ function IncidentDetail({
                 </div>
               )}
             </div>
-            <div className="px-4 pb-4">
+            {canWrite && <div className="px-4 pb-4">
               <p className="text-[10px] font-bold uppercase tracking-wider mb-2" style={{ color:'var(--text-3)' }}>Update Status</p>
               <div className="flex gap-1.5 flex-wrap">
                 {STATUSES.map(s => (
-                  <button key={s} onClick={() => updateStatus(s)} disabled={updatingStatus}
+                  <button key={s} onClick={() => updateStatus(s)} disabled={updatingStatus || incident.status === s}
                     className="text-xs px-3 py-1.5 rounded-lg capitalize transition-all"
                     style={{
                       background: incident.status===s ? `${STATUS_COLOR[s]}18` : 'var(--glass-bg)',
@@ -624,7 +606,7 @@ function IncidentDetail({
                   </button>
                 ))}
               </div>
-            </div>
+            </div>}
           </div>
 
           <div className={SEC_CARD}>
@@ -634,10 +616,10 @@ function IncidentDetail({
                 { label:'Open Timeline', icon:Clock,       href:'#timeline' },
                 { label:'Search Logs',   icon:Search,      href:'/log-search' },
                 { label:'Attack Path',   icon:GitBranch,   href:'/attack-path' },
-                { label:'Asset View',    icon:Server,      href:`/agents/${incident.agent_id}` },
-                { label:'Export CSV',    icon:Download,    href:`/api/export/incidents` },
-                { label:'Run SOAR',      icon:Play,        href:'#soar' },
-              ].map(a => (
+                { label:'Asset View',    icon:Server,      href:incident.agent_id > 0 ? `/agents/${incident.agent_id}` : '' },
+                { label:'Export tenant CSV',    icon:Download,    href:`/api/export/incidents` },
+                { label:'Response actions', icon:Play,    href:canManageAgents && incident.agent_id > 0 ? '#soar' : '' },
+              ].filter(action => action.href).map(a => (
                 a.href.startsWith('#')
                   ? <button key={a.label} onClick={()=>document.getElementById(a.href.slice(1))?.scrollIntoView({behavior:'smooth'})}
                       className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs hover:bg-[var(--glass-hover)] transition-colors"
@@ -661,6 +643,8 @@ function IncidentDetail({
             <div className="flex-1 overflow-y-auto">
               {loadingEvents ? (
                 <div className="p-6"><Spinner /></div>
+              ) : eventsUnavailable ? (
+                <p className="p-4 text-xs" role="alert">Incident timeline could not be loaded.</p>
               ) : events.length === 0 ? (
                 <p className="p-4 text-xs" style={{ color:'var(--text-3)' }}>No events yet.</p>
               ) : (
@@ -688,21 +672,21 @@ function IncidentDetail({
                   })}
                 </div>
               )}
-              <div className="px-4 pb-3 pt-2 flex gap-2" style={{ borderTop:'1px solid var(--border)' }}>
-                <input value={note} onChange={e=>setNote(e.target.value)} onKeyDown={e=>e.key==='Enter'&&addNote()}
+              {canWrite && <div className="px-4 pb-3 pt-2 flex gap-2" style={{ borderTop:'1px solid var(--border)' }}>
+                <input aria-label="Incident note" value={note} onChange={e=>setNote(e.target.value)} onKeyDown={e=>e.key==='Enter'&&addNote()}
                   placeholder="Add investigation note…" className="g-input flex-1 text-xs" />
-                <button onClick={addNote} disabled={addingNote||!note.trim()} className="g-btn g-btn-primary px-3">
+                <button aria-label="Add incident note" onClick={addNote} disabled={addingNote||!note.trim()} className="g-btn g-btn-primary px-3">
                   {addingNote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
                 </button>
-              </div>
+              </div>}
             </div>
           </div>
 
           <div className={SEC_CARD} style={{ maxHeight:440 }}>
-            <SectionHeader icon={GitBranch} title="Attack Chain" />
+            <SectionHeader icon={GitBranch} title="Linked evidence timeline" />
             <div className="flex-1 overflow-y-auto">
               {loadingDD ? <div className="p-6"><Spinner /></div>
-                : <AttackChainView mitre={deepDive?.mitre_coverage ?? []} timeline={deepDive?.timeline ?? []} />}
+                : deepDive ? <LinkedEvidenceTimeline mitre={deepDive.mitre_coverage ?? []} timeline={deepDive.timeline ?? []} /> : <p role="alert" className="p-4 text-xs">Incident evidence could not be loaded.</p>}
             </div>
           </div>
         </div>
@@ -721,7 +705,7 @@ function IncidentDetail({
                 </div>
               } />
             <div className="flex-1 overflow-y-auto">
-              {alerts.length === 0
+              {alertsUnavailable ? <p role="alert" className="p-4 text-xs">Linked alerts could not be loaded.</p> : alerts.length === 0
                 ? <p className="p-4 text-xs" style={{ color:'var(--text-3)' }}>No linked alerts.</p>
                 : (
                   <div className="relative pl-4">
@@ -895,14 +879,14 @@ function IncidentDetail({
           <div className={SEC_CARD} style={{ maxHeight:480 }}>
             <SectionHeader icon={CheckSquare} title="Investigation Checklist" />
             <div className="flex-1 overflow-y-auto">
-              <TaskChecklist incidentId={incident.id} />
+              <TaskChecklist incidentId={incident.id} canWrite={canWrite} />
             </div>
           </div>
 
           <div id="soar" className={SEC_CARD} style={{ maxHeight:480 }}>
             <SectionHeader icon={Play} title="Response Actions" />
             <div className="flex-1 overflow-y-auto">
-              <ResponseActions incidentId={incident.id} onAction={notify} />
+              {canManageAgents && incident.agent_id > 0 ? <ResponseActions incidentId={incident.id} onAction={notify} /> : <p className="p-4 text-xs">Endpoint response requires an enrolled endpoint and endpoint management access.</p>}
             </div>
           </div>
         </div>
@@ -994,12 +978,12 @@ function IncidentDetail({
           <div className={SEC_CARD} style={{ maxHeight:320 }}>
             <SectionHeader icon={BarChart2} title="Incident Analytics" />
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
-              {!analytics ? <Spinner />
+              {!analytics ? <p className="text-xs">Incident analytics are unavailable.</p>
                 : (
                   <>
                     <div className="grid grid-cols-2 gap-2">
                       {[
-                        { label:'MTTD', val:`${analytics.mttd_hours}h`, desc:'Mean detect time' },
+                        { label:'Alert to incident', val:analytics.mttd_samples ? `${analytics.mttd_hours}h` : '—', desc:'Mean time from the first linked alert' },
                         { label:'MTTR', val: hasResolvedIncidents(analytics) ? `${analytics.mttr_hours}h` : '—', desc:'Mean resolve time' },
                       ].map(m => (
                         <div key={m.label} className="rounded-xl px-3 py-2.5 text-center"
@@ -1060,10 +1044,7 @@ function IncidentDetail({
             <div className="p-4 space-y-2">
               {[
                 { label:'Export Incidents CSV',      href:'/api/export/incidents',      icon:Download, desc:'All incidents for this tenant' },
-                { label:'Executive PDF Report',      href:null,                          icon:FileText, desc:'High-level overview' },
-                { label:'Technical DFIR Report',     href:null,                          icon:BookOpen, desc:'Detailed forensic export' },
-                { label:'STIX / TAXII Export',       href:null,                          icon:Package,  desc:'Machine-readable IOCs' },
-                { label:'Open in Compliance',        href:'/risk-posture',              icon:Shield,   desc:'Check compliance impact' },
+                { label:'Open in Compliance',        href:'/compliance',               icon:Shield,   desc:'View compliance' },
                 { label:'Open Attack Path',          href:'/attack-path',               icon:GitBranch,desc:'View lateral movement graph' },
               ].map(item => {
                 const content = (
@@ -1078,9 +1059,7 @@ function IncidentDetail({
                 );
                 const cls = "flex items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-[var(--glass-hover)] transition-colors w-full text-left";
                 const style = { background:'var(--glass-bg)', border:'1px solid var(--border)' };
-                return item.href
-                  ? <Link key={item.label} href={item.href} className={cls} style={style}>{content}</Link>
-                  : <button key={item.label} onClick={() => notify(`${item.label} — coming soon`)} className={cls} style={style}>{content}</button>;
+                return <Link key={item.label} href={item.href} className={cls} style={style}>{content}</Link>;
               })}
             </div>
           </div>
@@ -1100,15 +1079,22 @@ export default function IncidentsPage() {
   const [filter,         setFilter]         = useState('all');
   const [severityFilter, setSeverityFilter] = useState('');
   const [searchQuery,    setSearchQuery]    = useState('');
+  const [query, setQuery] = useState('');
+  const [loadedPage, setLoadedPage] = useState(1);
+  const [loadError, setLoadError] = useState(false);
+  const [canWrite, setCanWrite] = useState(false);
+  const [canManageAgents, setCanManageAgents] = useState(false);
+  const request = useRef(0);
   const [selectedIDs,    setSelectedIDs]    = useState<Set<number>>(new Set());
   const [bulkStatus,     setBulkStatus]     = useState('');
   const [bulking,        setBulking]        = useState(false);
   const [selected,       setSelected]       = useState<Incident | null>(null);
+  const [incidentLinkError, setIncidentLinkError] = useState('');
   const [updatingId,     setUpdatingId]     = useState<number | null>(null);
   const [toast,          setToast]          = useState<string | null>(null);
   const [page,           setPage]           = useState(1);
   const [total,          setTotal]          = useState(0);
-  const [statusCounts,   setStatusCounts]   = useState<Record<string, number>>({});
+  const [statusCounts,   setStatusCounts]   = useState<Record<string, number> | null>(null);
   const [analytics,      setAnalytics]      = useState<Analytics | null>(null);
   const [, setTick]                         = useState(0);
   const PER_PAGE = 25;
@@ -1118,77 +1104,114 @@ export default function IncidentsPage() {
     return () => clearInterval(id);
   }, []);
 
+  useEffect(() => {
+    const id = Number(new URLSearchParams(window.location.search).get('id'));
+    if (!Number.isSafeInteger(id) || id <= 0 || id > 2147483647) return;
+    let current = true;
+    incidentsAPI.getById(id).then(({ data }) => {
+      if (!current) return;
+      if (data?.incident) setSelected(data.incident as Incident);
+      else setIncidentLinkError(`Incident #${id} could not be opened.`);
+    });
+    return () => { current = false; };
+  }, []);
+
   const notify = (m: string) => { setToast(m); setTimeout(() => setToast(null), 3000); };
 
-  const load = useCallback(async (p = page, status = filter, spin = false) => {
+  const load = useCallback(async (spin = false) => {
     if (spin) setRefreshing(true);
+    setLoading(true);
+    setLoadError(false);
+    const version = ++request.current;
     try {
-      const r = await incidentsAPI.getPaginated(p, PER_PAGE, status === 'all' ? '' : status);
-      const data = r.data || {};
-      setIncidents(data.data || []);
-      setTotal(data.total || 0);
-    } finally { setLoading(false); setRefreshing(false); }
-  }, [page, filter]);
+      const r = await incidentsAPI.getPaginated(page, PER_PAGE, filter, severityFilter, query);
+      if (version === request.current) {
+        setIncidents(r.data.data);
+        setLoadedPage(r.data.page);
+        setTotal(r.data.total);
+      }
+    } catch {
+      if (version === request.current) {
+        setIncidents([]);
+        setTotal(0);
+        setLoadError(true);
+      }
+    } finally {
+      if (version === request.current) { setLoading(false); setRefreshing(false); }
+    }
+  }, [page, filter, severityFilter, query]);
 
-  useEffect(() => { load(page, filter); }, [page, filter]);
+  const reloadSummary = useCallback(() => {
+    incidentsAPI.getCounts().then(r => setStatusCounts(r.data)).catch(() => setStatusCounts(null));
+    incidentsAPI.getAnalytics().then(r => setAnalytics(r.data as Analytics | null)).catch(() => setAnalytics(null));
+  }, []);
 
   useEffect(() => {
-    incidentsAPI.getCounts().then(r => setStatusCounts(r.data || {})).catch(() => {});
-    incidentsAPI.getAnalytics().then(r => r.data && setAnalytics(r.data as Analytics)).catch(() => {});
-  }, []);
+    setSelectedIDs(new Set());
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setQuery(searchQuery.trim()); setPage(1); }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    reloadSummary();
+    authAPI.getProfile().then(({ data }) => {
+      setCanWrite(typeof data.role === 'string' && data.role !== 'viewer');
+      setCanManageAgents(data.can_manage_agents === true);
+    }).catch(() => {});
+  }, [reloadSummary]);
 
   const updateStatus = async (id: number, status: string) => {
     setUpdatingId(id);
     try {
       await incidentsAPI.updateStatus(id, status);
-      setIncidents(p => p.map(i => i.id === id ? { ...i, status: status as any } : i));
-      if (selected?.id === id) setSelected(s => s ? { ...s, status: status as any } : s);
-      notify(`Status → ${status}`);
-    } finally { setUpdatingId(null); }
+      notify(`Status changed to ${status}`);
+      reloadSummary();
+      void load();
+    } catch { notify('Could not update the incident'); }
+    finally { setUpdatingId(null); }
   };
 
   const updateSeverity = (id: number, severity: string) => {
-    setIncidents(p => p.map(i => i.id === id ? { ...i, severity: severity as any } : i));
-    if (selected?.id === id) setSelected(s => s ? { ...s, severity: severity as any } : s);
+    if (selected?.id === id) setSelected(s => s ? { ...s, severity: severity as Incident['severity'] } : s);
+    reloadSummary();
+    void load();
   };
 
   const bulkUpdate = async () => {
     if (!bulkStatus || selectedIDs.size === 0) return;
     setBulking(true);
     try {
-      await Promise.all([...selectedIDs].map(id => incidentsAPI.updateStatus(id, bulkStatus)));
-      setIncidents(p => p.map(i => selectedIDs.has(i.id) ? { ...i, status: bulkStatus as any } : i));
-      notify(`${selectedIDs.size} incidents → ${bulkStatus}`);
-      setSelectedIDs(new Set()); setBulkStatus('');
-    } catch { notify('Bulk update failed'); }
-    finally { setBulking(false); }
+      const ids = incidents.filter(item => selectedIDs.has(item.id)).map(item => item.id);
+      const results = await Promise.allSettled(ids.map(id => incidentsAPI.updateStatus(id, bulkStatus)));
+      const changed = results.filter(result => result.status === 'fulfilled').length;
+      notify(`${changed} of ${ids.length} incidents updated to ${bulkStatus}`);
+      setSelectedIDs(new Set());
+      setBulkStatus('');
+      reloadSummary();
+      void load();
+    } finally { setBulking(false); }
   };
 
-  const changeFilter = (f: string) => { setFilter(f); setPage(1); setSelectedIDs(new Set()); };
-
-  const displayed = incidents.filter(inc => {
-    if (severityFilter && inc.severity !== severityFilter) return false;
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
-      return inc.title.toLowerCase().includes(q) || (inc.description || '').toLowerCase().includes(q);
-    }
-    return true;
-  });
-
-  const totalCount = Object.values(statusCounts).reduce((a, b) => a + b, 0);
-  const slaBreached = incidents.filter(i =>
-    i.status !== 'resolved' && i.status !== 'closed' && slaInfo(i.severity, i.created_at, i.status)?.breached
-  ).length;
+  const changeFilter = (f: string) => { setFilter(f); setPage(1); };
+  const displayed = incidents;
+  const listPending = loading || searchQuery.trim() !== query;
+  const totalCount = statusCounts ? Object.values(statusCounts).reduce((sum, count) => sum + count, 0) : null;
+  const pastTarget = incidents.filter(i => slaInfo(i.severity, i.created_at, i.status)?.breached).length;
 
   // Full-page detail view
   if (selected) {
     return (
       <IncidentDetail
-        incident={selected}
+        incident={selected} canWrite={canWrite} canManageAgents={canManageAgents}
         onClose={() => setSelected(null)}
         onStatusChange={(id, status) => {
-          setIncidents(p => p.map(i => i.id === id ? { ...i, status: status as any } : i));
-          setSelected(s => s ? { ...s, status: status as any } : s);
+          setSelected(s => s?.id === id ? { ...s, status: status as Incident['status'] } : s);
+          reloadSummary();
+          void load();
         }}
         onSeverityChange={updateSeverity}
       />
@@ -1197,10 +1220,11 @@ export default function IncidentsPage() {
 
   return (
     <RootLayout title="Incidents" subtitle={total ? `${total} total` : ''}
-      onRefresh={() => load(page, filter, true)} refreshing={refreshing}>
+      onRefresh={() => { void load(true); reloadSummary(); }} refreshing={refreshing}>
 
+      {incidentLinkError && <p role="alert" className="g-card p-3 mb-3 text-xs">{incidentLinkError}</p>}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg text-sm font-medium shadow-xl"
+        <div role="status" className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg text-sm font-medium shadow-xl"
           style={{ background:'var(--accent)', color:'#000' }}>{toast}</div>
       )}
 
@@ -1210,12 +1234,12 @@ export default function IncidentsPage() {
         {!loading && (
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
             {[
-              { label:'Total',         val:totalCount,                        color:'var(--accent)',  Icon:Activity },
-              { label:'Open',          val:statusCounts.open        ?? 0,     color:'var(--red)',     Icon:Flame },
-              { label:'Investigating', val:statusCounts.investigating ?? 0,   color:'var(--orange)',  Icon:ShieldAlert },
-              { label:'SLA Breached',  val:slaBreached,                        color:slaBreached>0?'var(--red)':'var(--green)', Icon:Clock },
+              { label:'Total',         val:totalCount ?? '—',                        color:'var(--accent)',  Icon:Activity },
+              { label:'Open',          val:statusCounts?.open        ?? '—',     color:'var(--red)',     Icon:Flame },
+              { label:'Investigating', val:statusCounts?.investigating ?? '—',   color:'var(--orange)',  Icon:ShieldAlert },
+              { label:'Past target on page', val:loadError ? '—' : pastTarget,     color:pastTarget>0?'var(--red)':'var(--green)', Icon:Clock },
               { label:'MTTR',          val: hasResolvedIncidents(analytics) ? `${analytics!.mttr_hours}h` : '—', color:'var(--text-2)', Icon:BarChart2 },
-              { label:'MTTD',          val:`${analytics?.mttd_hours ?? '—'}h`, color:'var(--text-2)', Icon:BarChart2 },
+              { label:'Alert to incident', val:analytics?.mttd_samples ? `${analytics.mttd_hours}h` : '—', color:'var(--text-2)', Icon:BarChart2 },
             ].map(({ label, val, color, Icon }) => (
               <div key={label} className="g-card p-3 flex items-center gap-2.5">
                 <div className="p-1.5 rounded-lg shrink-0" style={{ background:`${color}18` }}>
@@ -1231,18 +1255,18 @@ export default function IncidentsPage() {
         )}
 
         {/* Status tabs */}
-        <div className="flex items-center gap-2 flex-wrap">
+        <div role="group" aria-label="Incident status" className="flex items-center gap-2 flex-wrap">
           {['all', ...STATUSES].map(s => {
-            const count = s === 'all' ? totalCount : (statusCounts[s] ?? 0);
+            const count = s === 'all' ? totalCount : (statusCounts?.[s] ?? null);
             return (
-              <button key={s} onClick={() => changeFilter(s)}
+              <button key={s} aria-pressed={filter === s} onClick={() => changeFilter(s)}
                 className="g-btn text-xs capitalize"
                 style={{
                   background: filter===s ? 'var(--accent-glow)' : 'var(--glass-bg)',
                   color:      filter===s ? 'var(--accent)' : 'var(--text-2)',
                   border:     `1px solid ${filter===s ? 'var(--accent-border)' : 'var(--border)'}`,
                 }}>
-                {s}{count > 0 ? ` (${count})` : ''}
+                {s}{count !== null ? ` (${count})` : ''}
               </button>
             );
           })}
@@ -1252,17 +1276,17 @@ export default function IncidentsPage() {
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color:'var(--text-3)' }} />
-            <input value={searchQuery} onChange={e=>setSearchQuery(e.target.value)}
+            <input aria-label="Search incidents" maxLength={160} value={searchQuery} onChange={e=>setSearchQuery(e.target.value)}
               placeholder="Search incidents…" className="g-input w-full text-xs pl-8" />
             {searchQuery && (
-              <button onClick={()=>setSearchQuery('')} className="absolute right-2.5 top-1/2 -translate-y-1/2"
+              <button aria-label="Clear incident search" onClick={()=>setSearchQuery('')} className="absolute right-2.5 top-1/2 -translate-y-1/2"
                 style={{ color:'var(--text-3)' }}><X className="h-3 w-3" /></button>
             )}
           </div>
-          <div className="flex items-center gap-1">
+          <div role="group" aria-label="Incident severity" className="flex items-center gap-1 flex-wrap">
             <Filter className="h-3.5 w-3.5" style={{ color:'var(--text-3)' }} />
             {['', ...SEVERITIES].map(s => (
-              <button key={s || 'all'} onClick={() => setSeverityFilter(s)}
+              <button key={s || 'all'} aria-pressed={severityFilter === s} onClick={() => { setSeverityFilter(s); setPage(1); }}
                 className="px-2.5 py-1 text-[11px] rounded-lg capitalize transition-all"
                 style={{
                   background: severityFilter===s ? 'var(--accent-glow)' : 'var(--glass-bg)',
@@ -1276,13 +1300,13 @@ export default function IncidentsPage() {
         </div>
 
         {/* Bulk action bar */}
-        {selectedIDs.size > 0 && (
+        {canWrite && !listPending && selectedIDs.size > 0 && (
           <div className="flex items-center gap-3 px-4 py-2.5 rounded-xl"
             style={{ background:'var(--accent-glow)', border:'1px solid var(--accent-border)' }}>
             <CheckCheck className="h-4 w-4" style={{ color:'var(--accent)' }} />
             <span className="text-xs font-medium" style={{ color:'var(--accent)' }}>{selectedIDs.size} selected</span>
             <div className="flex items-center gap-1.5 ml-auto">
-              <select value={bulkStatus} onChange={e=>setBulkStatus(e.target.value)} className="g-select text-xs" style={{ padding:'3px 8px' }}>
+              <select aria-label="Bulk incident status" value={bulkStatus} onChange={e=>setBulkStatus(e.target.value)} className="g-select text-xs" style={{ padding:'3px 8px' }}>
                 <option value="">Set status…</option>
                 {STATUSES.map(s=><option key={s} value={s}>{s}</option>)}
               </select>
@@ -1295,10 +1319,10 @@ export default function IncidentsPage() {
         )}
 
         {/* Table */}
-        <div className="g-table">
+        <div className="overflow-x-auto"><div className="g-table min-w-[780px]" aria-busy={listPending}>
           <div className="g-thead grid gap-3 px-4"
             style={{ gridTemplateColumns:'16px 8px 1fr 110px 90px 80px 90px 80px 24px' }}>
-            <button onClick={()=>selectedIDs.size===displayed.length?setSelectedIDs(new Set()):setSelectedIDs(new Set(displayed.map(i=>i.id)))} style={{ color:'var(--text-3)' }}>
+            <button aria-label="Select incidents on this page" disabled={!canWrite || listPending || displayed.length===0} onClick={()=>selectedIDs.size===displayed.length?setSelectedIDs(new Set()):setSelectedIDs(new Set(displayed.map(i=>i.id)))} style={{ color:'var(--text-3)' }}>
               {selectedIDs.size>0&&selectedIDs.size===displayed.length?<CheckSquare className="h-3.5 w-3.5"/>:<Square className="h-3.5 w-3.5"/>}
             </button>
             <span />
@@ -1311,12 +1335,12 @@ export default function IncidentsPage() {
             <span />
           </div>
 
-          {loading ? (
+          {listPending ? (
             <div className="py-16 text-center text-sm animate-pulse" style={{ color:'var(--text-3)' }}>Loading…</div>
           ) : displayed.length === 0 ? (
             <div className="py-16 text-center">
               <AlertTriangle className="mx-auto h-8 w-8 mb-2 opacity-20" style={{ color:'var(--text-3)' }} />
-              <p className="text-sm" style={{ color:'var(--text-2)' }}>No incidents found</p>
+              <p role={loadError ? 'alert' : 'status'} className="text-sm" style={{ color:'var(--text-2)' }}>{loadError ? 'Incidents could not be loaded. Use Refresh to retry.' : 'No incidents match the current filters.'}</p>
             </div>
           ) : displayed.map(inc => {
             const sla = slaInfo(inc.severity, inc.created_at, inc.status);
@@ -1324,22 +1348,22 @@ export default function IncidentsPage() {
               <div key={inc.id} className="g-tr grid gap-3 items-center px-4 cursor-pointer"
                 style={{ gridTemplateColumns:'16px 8px 1fr 110px 90px 80px 90px 80px 24px' }}
                 onClick={() => setSelected(inc)}>
-                <button onClick={e=>{e.stopPropagation();setSelectedIDs(p=>{const n=new Set(p);n.has(inc.id)?n.delete(inc.id):n.add(inc.id);return n;})}}
+                <button aria-label={`Select incident ${inc.id}`} aria-pressed={selectedIDs.has(inc.id)} disabled={!canWrite} onClick={e=>{e.stopPropagation();setSelectedIDs(p=>{const n=new Set(p);n.has(inc.id)?n.delete(inc.id):n.add(inc.id);return n;})}}
                   style={{ color:selectedIDs.has(inc.id)?'var(--accent)':'var(--text-3)' }}>
                   {selectedIDs.has(inc.id)?<CheckSquare className="h-3.5 w-3.5"/>:<Square className="h-3.5 w-3.5"/>}
                 </button>
                 <SevDot sev={inc.severity} />
                 <div className="min-w-0">
-                  <p className="text-xs font-medium truncate" style={{ color:'var(--text-1)' }}>{inc.title}</p>
+                  <button className="block max-w-full text-left text-xs font-medium truncate" onClick={e=>{e.stopPropagation();setSelected(inc);}} style={{ color:'var(--text-1)' }}>{inc.title || `Incident ${inc.id}`}</button>
                   <p className="text-[10px] truncate" style={{ color:'var(--text-3)' }}>{inc.description}</p>
                 </div>
                 <StatusChip status={inc.status} />
-                <Link href={`/agents/${inc.agent_id}`} onClick={e=>e.stopPropagation()}
+                {inc.agent_id > 0 ? <Link href={`/agents/${inc.agent_id}`} onClick={e=>e.stopPropagation()}
                   className="text-xs font-mono hover:underline truncate" style={{ color:'var(--accent)' }}>
                   {inc.hostname || `#${inc.agent_id}`}
-                </Link>
+                </Link> : <span>—</span>}
                 <span className={sevClass(inc.severity)}>{inc.severity}</span>
-                <select value={inc.status} disabled={updatingId===inc.id}
+                <select aria-label={`Status for incident ${inc.id}`} value={inc.status} disabled={!canWrite || updatingId===inc.id}
                   onChange={e=>{e.stopPropagation();updateStatus(inc.id,e.target.value);}}
                   onClick={e=>e.stopPropagation()}
                   className="g-select text-[11px] py-1" style={{ width:90 }}>
@@ -1353,24 +1377,24 @@ export default function IncidentsPage() {
                 ) : (
                   <span className="text-[11px]" style={{ color:'var(--text-3)' }}>{timeAgo(inc.created_at)}</span>
                 )}
-                <button onClick={e=>{e.stopPropagation();setSelected(inc);}} style={{ color:'var(--text-3)' }}>
+                <button aria-label={`Open incident ${inc.id}`} onClick={e=>{e.stopPropagation();setSelected(inc);}} style={{ color:'var(--text-3)' }}>
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
               </div>
             );
           })}
-        </div>
+        </div></div>
 
         {/* Pagination */}
-        {total > PER_PAGE && (
+        {!listPending && total > PER_PAGE && (
           <div className="flex items-center justify-between mt-2">
             <p className="text-xs" style={{ color:'var(--text-3)' }}>
-              {(page-1)*PER_PAGE+1}–{Math.min(page*PER_PAGE,total)} of {total}
+              {(loadedPage-1)*PER_PAGE+1}–{Math.min(loadedPage*PER_PAGE,total)} of {total}
             </p>
             <div className="flex items-center gap-2">
-              <button onClick={()=>setPage(p=>p-1)} disabled={page===1} className="g-btn g-btn-ghost text-xs px-3">← Prev</button>
-              <span className="text-xs" style={{ color:'var(--text-2)' }}>Page {page} of {Math.ceil(total/PER_PAGE)}</span>
-              <button onClick={()=>setPage(p=>p+1)} disabled={page>=Math.ceil(total/PER_PAGE)} className="g-btn g-btn-ghost text-xs px-3">Next →</button>
+              <button onClick={()=>setPage(loadedPage-1)} disabled={loadedPage===1} className="g-btn g-btn-ghost text-xs px-3">← Prev</button>
+              <span className="text-xs" style={{ color:'var(--text-2)' }}>Page {loadedPage} of {Math.ceil(total/PER_PAGE)}</span>
+              <button onClick={()=>setPage(loadedPage+1)} disabled={loadedPage>=Math.ceil(total/PER_PAGE)} className="g-btn g-btn-ghost text-xs px-3">Next →</button>
             </div>
           </div>
         )}

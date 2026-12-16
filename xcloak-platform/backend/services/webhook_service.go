@@ -151,36 +151,36 @@ func deliverToAllForTenant(eventType string, payload WebhookPayload, tenantID in
 	deliverSlack(payload, tenantID)
 }
 
-// FireTestWebhook sends a synthetic test event for tenantID, used by the
-// "Test" button on the integrations settings page.
+// FireTestWebhook delivers a synthetic alert to the selected integration.
 func FireTestWebhook(name string, tenantID int) {
 	payload := WebhookPayload{
-		Event:     "test." + name,
-		Timestamp: time.Now(),
-		Platform:  "XCloak Security Suite",
+		Event: "test." + name, Timestamp: time.Now(), Platform: "XCloak Security Suite",
 		Data: map[string]any{
-			"severity":  "critical",
-			"rule_name": "XCloak Test — " + name,
-			"agent_id":  0,
-			"message":   "This is a test event from XCloak Security Suite",
+			"severity": "critical", "rule_name": "XCloak Integration Test",
+			"agent_id": 0, "message": "This is a test event from XCloak Security Suite",
 		},
 	}
-	deliverToAllForTenant("critical_alert", payload, tenantID)
-
-	// For enterprise integration tests, fire a synthetic alert so the
-	// per-integration deliver* functions are exercised end-to-end.
+	alert := models.Alert{
+		TenantID: tenantID, Severity: "critical", RuleName: "XCloak Integration Test",
+		LogMessage: "This is a test alert from XCloak Security Suite", Fingerprint: "test-" + name,
+	}
 	switch name {
-	case "pagerduty", "teams", "jira", "servicenow", "opsgenie", "datadog", "splunk":
-		testAlert := models.Alert{
-			TenantID:       tenantID,
-			AgentID:        0,
-			RuleName:       "XCloak Integration Test",
-			Severity:       "critical",
-			LogMessage:     "This is a test alert from XCloak Security Suite",
-			MitreTechnique: "T0000",
-			Fingerprint:    "test-" + name,
-		}
-		FireEnterpriseIntegrations(testAlert)
+	case "webhook":
+		deliverWebhook("critical_alert", payload, tenantID)
+	case "slack":
+		deliverSlack(payload, tenantID)
+	case "pagerduty":
+		deliverPagerDuty(alert)
+	case "teams":
+		deliverTeams(alert)
+	case "jira":
+		deliverJira(alert)
+	case "servicenow":
+		deliverServiceNow(alert)
+	case "opsgenie":
+		deliverOpsGenie(alert)
+	case "datadog":
+		deliverDatadog(alert)
 	}
 }
 
@@ -238,9 +238,9 @@ func deliverWebhook(eventType string, payload WebhookPayload, tenantID int) {
 
 func deliverSlack(payload WebhookPayload, tenantID int) {
 	var config struct {
-		WebhookURL          string `json:"webhook_url"`
-		Channel             string `json:"channel"`
-		MentionOnCritical   bool   `json:"mention_on_critical"`
+		WebhookURL        string `json:"webhook_url"`
+		Channel           string `json:"channel"`
+		MentionOnCritical bool   `json:"mention_on_critical"`
 	}
 
 	configRaw := []byte{}
@@ -447,6 +447,14 @@ func GetIntegrations(tenantID int) ([]map[string]any, error) {
 // name, so each tenant gets its own row instead of overwriting everyone
 // else's.
 func SaveIntegration(name string, enabled bool, config map[string]any, updatedBy string, tenantID int) error {
+	if name == "splunk" {
+		if config == nil {
+			config = map[string]any{}
+		}
+		if err := prepareSplunkConfig(tenantID, enabled, config); err != nil {
+			return err
+		}
+	}
 	if err := splitIntegrationSecrets(tenantID, name, config); err != nil {
 		return err
 	}
@@ -464,11 +472,13 @@ func SaveIntegration(name string, enabled bool, config map[string]any, updatedBy
 }
 
 // GetWebhookDeliveries returns recent webhook delivery history for tenantID.
-func GetWebhookDeliveries(tenantID int) ([]map[string]any, error) {
+func GetWebhookDeliveries(tenantID int, filter string) ([]map[string]any, error) {
 	rows, err := database.DB.Query(`
-		SELECT id, integration, event_type, status_code, success, error_msg, delivered_at
-		FROM webhook_deliveries WHERE tenant_id=$1 ORDER BY delivered_at DESC LIMIT 50
-	`, tenantID)
+		SELECT id, integration, event_type, COALESCE(status_code,0), success, error_msg, delivered_at
+		FROM webhook_deliveries WHERE tenant_id=$1
+		  AND ($2='' OR integration=$2 OR ($2='splunk' AND integration='splunk_audit'))
+		ORDER BY delivered_at DESC, id DESC LIMIT 50
+	`, tenantID, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -487,5 +497,5 @@ func GetWebhookDeliveries(tenantID int) ([]map[string]any, error) {
 			})
 		}
 	}
-	return result, nil
+	return result, rows.Err()
 }

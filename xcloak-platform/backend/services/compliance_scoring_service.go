@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 
@@ -33,15 +35,21 @@ func ComputeAllFrameworkScores(reportID int, tenantID int) ([]FrameworkScore, er
 	frameworks := []string{"SOC2", "NIST", "PCI-DSS", "ISO27001"}
 	scores := []FrameworkScore{}
 
-	for _, fw := range frameworks {
-		fs := computeFrameworkScore(fw, snapshot)
-		scores = append(scores, fs)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		for _, fw := range frameworks {
+			fs := computeFrameworkScore(fw, snapshot)
+			scores = append(scores, fs)
 
-		checksJSON, _ := json.Marshal(fs.Checks)
-		database.DB.Exec(`
-			INSERT INTO compliance_scores (report_id, framework, score, passed, failed, checks, tenant_id)
-			VALUES ($1,$2,$3,$4,$5,$6,$7)
-		`, reportID, fw, fs.Score, fs.Passed, fs.Failed, checksJSON, tenantID)
+			checksJSON, _ := json.Marshal(fs.Checks)
+			tx.Exec(`
+				INSERT INTO compliance_scores (report_id, framework, score, passed, failed, checks, tenant_id)
+				VALUES ($1,$2,$3,$4,$5,$6,$7)
+			`, reportID, fw, fs.Score, fs.Passed, fs.Failed, checksJSON, tenantID)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return scores, nil
@@ -50,23 +58,29 @@ func ComputeAllFrameworkScores(reportID int, tenantID int) ([]FrameworkScore, er
 // GetFrameworkScores returns existing scores for a report, scoped to
 // tenantID.
 func GetFrameworkScores(reportID int, tenantID int) ([]FrameworkScore, error) {
-	rows, err := database.DB.Query(`
-		SELECT framework, score, passed, failed, checks
-		FROM compliance_scores WHERE report_id=$1 AND tenant_id=$2 ORDER BY framework
-	`, reportID, tenantID)
+	scores := []FrameworkScore{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT framework, score, passed, failed, checks
+			FROM compliance_scores WHERE report_id=$1 AND tenant_id=$2 ORDER BY framework
+		`, reportID, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var fs FrameworkScore
+			checksJSON := []byte{}
+			if err := rows.Scan(&fs.Framework, &fs.Score, &fs.Passed, &fs.Failed, &checksJSON); err == nil {
+				json.Unmarshal(checksJSON, &fs.Checks)
+				scores = append(scores, fs)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-
-	scores := []FrameworkScore{}
-	for rows.Next() {
-		var fs FrameworkScore
-		checksJSON := []byte{}
-		if err := rows.Scan(&fs.Framework, &fs.Score, &fs.Passed, &fs.Failed, &checksJSON); err == nil {
-			json.Unmarshal(checksJSON, &fs.Checks)
-			scores = append(scores, fs)
-		}
 	}
 	return scores, nil
 }
@@ -74,27 +88,33 @@ func GetFrameworkScores(reportID int, tenantID int) ([]FrameworkScore, error) {
 // GetLatestFrameworkScores returns each framework's most recently computed
 // score (from its latest report), scoped to tenantID.
 func GetLatestFrameworkScores(tenantID int) ([]FrameworkScore, error) {
-	rows, err := database.DB.Query(`
-		SELECT cs.framework, cs.score, cs.passed, cs.failed
-		FROM compliance_scores cs
-		WHERE cs.tenant_id = $1
-		  AND cs.report_id = (
-		      SELECT MAX(cs2.report_id) FROM compliance_scores cs2
-		      WHERE cs2.framework = cs.framework AND cs2.tenant_id = $1
-		  )
-		ORDER BY cs.framework
-	`, tenantID)
+	scores := []FrameworkScore{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT cs.framework, cs.score, cs.passed, cs.failed
+			FROM compliance_scores cs
+			WHERE cs.tenant_id = $1
+			  AND cs.report_id = (
+			      SELECT MAX(cs2.report_id) FROM compliance_scores cs2
+			      WHERE cs2.framework = cs.framework AND cs2.tenant_id = $1
+			  )
+			ORDER BY cs.framework
+		`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var fs FrameworkScore
+			if err := rows.Scan(&fs.Framework, &fs.Score, &fs.Passed, &fs.Failed); err == nil {
+				scores = append(scores, fs)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-
-	scores := []FrameworkScore{}
-	for rows.Next() {
-		var fs FrameworkScore
-		if err := rows.Scan(&fs.Framework, &fs.Score, &fs.Passed, &fs.Failed); err == nil {
-			scores = append(scores, fs)
-		}
 	}
 	return scores, nil
 }
@@ -159,20 +179,23 @@ func buildDataSnapshot(tenantID int) platformSnapshot {
 	yara, _ := repositories.GetYaraRules(tenantID)
 	s.yaraRules = len(yara)
 
-	var fimCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM fim_baselines WHERE tenant_id=$1`, tenantID).Scan(&fimCount)
-	s.fim = fimCount > 0
-	var auditCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE tenant_id=$1`, tenantID).Scan(&auditCount)
-	s.auditEnabled = auditCount > 0
-	database.DB.QueryRow(`SELECT COUNT(*) FROM firewall_rules WHERE enabled=TRUE AND tenant_id=$1`, tenantID).Scan(&s.firewallRules)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM suppression_rules WHERE enabled=TRUE AND tenant_id=$1`, tenantID).Scan(&s.supprRules)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM compliance_reports WHERE tenant_id=$1`, tenantID).Scan(&s.complianceReports)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		var fimCount int
+		tx.QueryRow(`SELECT COUNT(*) FROM fim_baselines WHERE tenant_id=$1`, tenantID).Scan(&fimCount)
+		s.fim = fimCount > 0
+		var auditCount int
+		tx.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE tenant_id=$1`, tenantID).Scan(&auditCount)
+		s.auditEnabled = auditCount > 0
+		tx.QueryRow(`SELECT COUNT(*) FROM firewall_rules WHERE enabled=TRUE AND tenant_id=$1`, tenantID).Scan(&s.firewallRules)
+		tx.QueryRow(`SELECT COUNT(*) FROM suppression_rules WHERE enabled=TRUE AND tenant_id=$1`, tenantID).Scan(&s.supprRules)
+		tx.QueryRow(`SELECT COUNT(*) FROM compliance_reports WHERE tenant_id=$1`, tenantID).Scan(&s.complianceReports)
 
-	// MFA proxy: multiple users registered
-	var userCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE tenant_id=$1`, tenantID).Scan(&userCount)
-	s.mfaEnabled = userCount >= 2
+		// MFA proxy: multiple users registered
+		var userCount int
+		tx.QueryRow(`SELECT COUNT(*) FROM users WHERE tenant_id=$1`, tenantID).Scan(&userCount)
+		s.mfaEnabled = userCount >= 2
+		return nil
+	})
 
 	return s
 }

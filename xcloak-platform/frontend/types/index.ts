@@ -1,4 +1,36 @@
+export interface DesktopAgentPolicy {
+  revision: number;
+  removable_disk_write: 'monitor' | 'deny';
+  updated_by?: string;
+  updated_at?: string;
+  observation: {
+    revision: number;
+    state: string;
+    reported_at: string;
+    usb_scan_at?: string;
+  } | null;
+}
+
+export interface AgentUSBEvent {
+  id: number;
+  device_name: string;
+  event: 'connected' | 'disconnected';
+  observed_at: string;
+}
+
+export interface CollectorStatus {
+  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'overdue' | 'stale';
+  interval_seconds: number;
+  last_success_at?: string;
+  failure?: 'collection_error' | 'upload_error' | 'no_usable_records' | 'panic';
+}
+
 export interface Agent {
+  heartbeat_state?: 'current' | 'delayed' | 'offline' | 'awaiting_reconnect';
+  collector_health?: Record<string, CollectorStatus>;
+  credential_rotated_at?: string;
+  isolation_action?: string;
+  isolation_task_status?: string;
   id: number;
   machine_id?: string;
   hostname: string;
@@ -38,6 +70,18 @@ export interface Agent {
   policy_count?:      number;
 }
 
+export interface AgentLoginRecord {
+  id: number;
+  username?: string;
+  tty?: string;
+  ip?: string;
+  method: string;
+  status: string;
+  message?: string;
+  timestamp: string;
+  event_at?: string;
+}
+
 export interface AgentSummary {
   agent_id: number;
   hostname: string;
@@ -48,6 +92,66 @@ export interface AgentSummary {
   packages: number;
   users: number;
   risk_score?: number;
+}
+
+export interface FleetHealthSnapshot {
+  as_of: string;
+  total: number;
+  current: number;
+  delayed: number;
+  offline: number;
+  low_storage: number;
+  low_battery: number;
+  attention_count: number;
+  attention: Array<{ id: number; hostname: string; last_seen: string | null; reasons: string[] }>;
+  versions: Array<{ version: string; count: number }>;
+  other_version_count: number;
+}
+
+export type DashboardRange = '1h' | '24h' | '7d' | '30d';
+
+export interface DashboardFilters {
+  severity: string;
+  status: string;
+  q: string;
+}
+
+export interface DashboardSnapshot {
+  range: DashboardRange;
+  window_start: string;
+  as_of: string;
+  queue: {
+    open_alerts: number;
+    open_critical_alerts: number;
+    snoozed_alerts: number;
+    active_incidents: number;
+    active_cases: number;
+    critical_findings: number;
+  };
+  alert_count: number;
+  alert_trend: Array<{ starts_at: string; critical: number; high: number; medium: number; low: number; other: number }>;
+  matching_alerts: number;
+  alert_preview: Array<{ id: number; hostname: string; rule_name: string; severity: string; status: string; snoozed: boolean; created_at: string }>;
+  incidents_created: number;
+  recent_incidents: Array<{ id: number; title: string; severity: string; status: string; created_at: string }>;
+  top_tactics: Array<{ label: string; count: number }>;
+  rule_inventory: { sigma_enabled: number; sigma_total: number; yara_enabled: number; yara_total: number };
+  feeds: Array<{ id: number; name: string; enabled: boolean; last_sync: string | null }>;
+  feed_count: number;
+}
+
+export interface DashboardHealth {
+  status: string;
+  primary: { reachable: boolean; latency_ms: number };
+}
+
+export interface AlertEvidence {
+  agent_id: number;
+  alert_time: string;
+  window_start: string;
+  window_end: string;
+  events: Array<{ id: number; source: string; message: string; collected_at: string }>;
+  truncated: boolean;
 }
 
 export interface Alert {
@@ -63,8 +167,12 @@ export interface Alert {
   mitre_name?: string;
   ai_summary?: string;
   ai_action?: string;
+  ai_triaged_at?: string | null;
   status?: 'open' | 'acknowledged' | 'resolved';
   acknowledged_by?: string;
+  acknowledged_at?: string | null;
+  resolved_by?: string;
+  resolved_at?: string | null;
   note?: string;
   suppressed_until?: string | null;
   created_at: string;
@@ -121,6 +229,7 @@ export interface AgentGroup {
   name: string;
   description: string;
   agent_count: number;
+  agent_ids: number[];
   created_at: string;
 }
 
@@ -136,6 +245,7 @@ export interface AgentAuditEntry {
 export interface AnomalyFinding {
   id: number;
   agent_id: number;
+  assessment_id?: string;
   finding_type: string;
   description: string;
   severity: string;
@@ -323,7 +433,8 @@ export interface Vulnerability {
   package_name: string;
   package_version: string;
   cve_id: string;
-  severity: 'critical' | 'high' | 'medium' | 'low';
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'unknown';
+  source?: string;
   cvss_score: number;
   name: string;
   description: string;
@@ -335,6 +446,24 @@ export interface Vulnerability {
   is_kev: boolean;
   kev_date_added?: string;
   kev_ransomware: boolean;
+}
+
+export interface PackageAdvisoryScan {
+  packages: number;
+  checked: number;
+  matches: number;
+  coverage: string;
+  ecosystem?: string;
+  inventory_at?: string;
+  started_at: string;
+  finished_at: string;
+}
+
+export interface PackageAdvisoryView {
+  last_attempt: PackageAdvisoryScan | null;
+  last_complete: PackageAdvisoryScan | null;
+  inventory_changed: boolean;
+  findings: Vulnerability[];
 }
 
 export interface AttackPathNode {
@@ -829,7 +958,85 @@ export interface TenantDomain {
   created_at: string;
 }
 
+export interface AnomalyAssessment {
+  id: string;
+  status: string;
+  provider: string;
+  started_at: string;
+  finished_at?: string;
+  finding_count: number;
+  inputs: {
+    kind: string;
+    received_at?: string;
+    observed: number;
+    submitted: number;
+    status: string;
+  }[];
+}
+
+export interface AnomalyAssessmentView {
+  provider: string;
+  provider_configured: boolean;
+  last_attempt: AnomalyAssessment | null;
+  last_complete: AnomalyAssessment | null;
+  findings: AnomalyFinding[];
+  history: AnomalyFinding[];
+}
+
+export interface AgentControlAssessment {
+  agent_id: number;
+  platform: string;
+  review_state: 'not_assessed' | 'assessed' | 'stale' | 'legacy' | 'unsupported';
+  checked_at: string | null;
+  score: number | null;
+  coverage: number | null;
+  pass: number;
+  fail: number;
+  warn: number;
+  unknown: number;
+  total: number;
+  assessed: number;
+  inputs: { source: string; state: string; observed_at?: string }[];
+  findings: {
+    control_id: string;
+    title: string;
+    status: 'pass' | 'fail' | 'warn' | 'unknown';
+    category: string;
+    severity: string;
+    evidence: string;
+    remediation: string;
+    description: string;
+  }[];
+}
+
+export interface AgentSecurityCheck {
+  key: string;
+  state: 'current' | 'stale' | 'unavailable';
+  value: boolean | null;
+}
+
+export interface AgentSecurityStatus {
+  platform: string;
+  sensor_health: string;
+  last_seen?: string;
+  observed_at?: string;
+  posture_state: 'current' | 'stale' | 'unavailable' | 'unsupported';
+  checks: AgentSecurityCheck[];
+  reported_security_patch?: string;
+  isolation_request: {
+    id: number;
+    action: string;
+    status: string;
+    requested_at?: string;
+    completed_at?: string;
+  } | null;
+}
+
 export interface UserProfile {
+  can_manage_agents?: boolean;
+  can_manage_integrations?: boolean;
+  can_review_fim?: boolean;
+  can_run_ai_analysis?: boolean;
   id: number;
   username: string;
   email: string;
@@ -856,6 +1063,9 @@ export interface FIMAlert {
   new_mode?: string;
   old_uid?: number;
   new_uid?: number;
+  old_gid?: number;
+  new_gid?: number;
+  review_state?: string;
   created_at: string;
 }
 
@@ -872,6 +1082,29 @@ export interface FIMBaseline {
   created_at: string;
 }
 
+export interface FIMBaselineView {
+  alerts: FIMAlert[];
+  files: FIMBaseline[];
+  scan: {
+    received_at: string;
+    files: number;
+    watched_roots: number;
+    checked_roots: number;
+    excluded_paths: number;
+    coverage: string;
+    baseline_initialized: boolean;
+  } | null;
+}
+
+export interface IndexedFileHash {
+  id: number;
+  file_path: string;
+  sha256_hash: string;
+  md5_hash: string;
+  file_size: number;
+  collected_at: string;
+}
+
 export interface Connection {
   id: number;
   agent_id: number;
@@ -880,12 +1113,125 @@ export interface Connection {
   remote_address: string;
   state: string;
   collected_at: string;
-  /** Process that owns this socket — populated when agent runs on Linux. */
+  /** Process that owns this socket, when visible to the agent. */
   pid?: number | null;
   process_name?: string;
   process_path?: string;
-  /** GeoIP enrichment applied at ingest. */
+  /** GeoIP enrichment, when available. */
   country?: string;
   country_code?: string;
   is_proxy?: boolean;
+}
+
+export interface InventorySnapshotPage {
+  received_at: string | null;
+  status: 'awaiting_snapshot' | 'current' | 'stale';
+  total: number | null;
+  matched?: number;
+  page?: number;
+  limit?: number;
+  snapshot?: string;
+}
+
+export interface ConnectionSnapshot extends InventorySnapshotPage {
+  connections: Connection[];
+}
+
+export interface AgentProcess {
+  id: number;
+  agent_id: number;
+  pid: number;
+  ppid: number;
+  process_name: string;
+  cmdline: string;
+  username: string;
+  cpu_percent: string;
+  mem_percent: string;
+  exe_path: string;
+  collected_at: string;
+}
+
+export interface ProcessInventorySnapshot extends InventorySnapshotPage {
+  metadata_only: boolean;
+  processes: AgentProcess[];
+}
+
+export interface InstalledPackage {
+  id: number;
+  agent_id: number;
+  package_name: string;
+  version: string;
+  source?: string;
+  architecture?: string;
+  collected_at: string;
+}
+
+export interface PackageSourceHealth {
+  state: 'collected' | 'failed' | 'unavailable';
+  checked_at: string;
+  last_success_at?: string;
+}
+
+export interface PackageInventorySnapshot extends InventorySnapshotPage {
+  packages: InstalledPackage[];
+  sources?: Record<string, PackageSourceHealth>;
+}
+
+export interface EndpointServiceRecord {
+  service_name: string;
+  service_state: string;
+  display_name: string;
+  start_mode: string;
+  collected_at: string;
+}
+
+export interface EndpointStartupRecord {
+  name: string;
+  source: string;
+  state: string;
+  location: string;
+  collected_at: string;
+}
+
+export interface EndpointDriverRecord {
+  name: string;
+  display_name: string;
+  state: string;
+  start_mode: string;
+  size_bytes: number | null;
+  used_by: string;
+  collected_at: string;
+}
+
+export interface EndpointScheduledTaskRecord {
+  name: string;
+  location: string;
+  source: string;
+  owner: string;
+  schedule: string;
+  state: string;
+  line: number;
+  collected_at: string;
+}
+
+export interface SoftwareInventorySnapshot<T> extends InventorySnapshotPage {
+  rows: T[];
+  sources?: Record<string, PackageSourceHealth>;
+}
+
+export type SchedulerReportKind = 'scheduled_task' | 'execution' | 'failure' | 'automation' | 'audit' | 'compliance';
+
+export interface SchedulerReport {
+  ok: true;
+  title: string;
+  report_type: SchedulerReportKind;
+  generated_at: string;
+  generated_by: string;
+  classification: string;
+  executive_summary: string;
+  period_start: string | null;
+  key_metrics: Record<string, number | null>;
+  columns: string[];
+  rows: (string | number | null)[][];
+  truncated: boolean;
 }

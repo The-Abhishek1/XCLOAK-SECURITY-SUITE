@@ -5,12 +5,12 @@
 #   docker compose down
 #
 # Services & URLs:
-#   Frontend    → http://localhost:3000   (admin / admin1234)
+#   Frontend    → http://localhost:3000   (create the first administrator privately)
 #   Backend API → http://localhost:8080
-#   Grafana     → http://localhost:3001   (admin / xcloak)
+#   Grafana     → http://localhost:3001
 #   Prometheus  → http://localhost:9090
 #   Kafka UI    → http://localhost:8090
-#   MinIO       → http://localhost:9001   (xcloak-minio / xcloak-minio-secret-dev)
+#   MinIO       → http://localhost:9001
 
 # Explicit project name — without this, Compose defaults to the checkout's
 # directory name, which every other docker-compose.*.yml in this repo also
@@ -34,7 +34,7 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD:-xcloak}
       POSTGRES_DB: ${DB_NAME:-ngfw}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/home/postgres/pgdata/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-xcloak} -d ${DB_NAME:-ngfw}"]
       interval: 5s
@@ -107,7 +107,7 @@ services:
       kafka:
         condition: service_healthy
     ports:
-      - "8090:8080"
+      - "${XCLOAK_ADMIN_BIND_ADDRESS:-127.0.0.1}:8090:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: xcloak
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
@@ -121,8 +121,8 @@ services:
     container_name: xcloak-minio
     restart: unless-stopped
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${XCLOAK_ADMIN_BIND_ADDRESS:-127.0.0.1}:9000:9000"
+      - "${XCLOAK_ADMIN_BIND_ADDRESS:-127.0.0.1}:9001:9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-xcloak-minio}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-xcloak-minio-secret-dev}
@@ -169,7 +169,7 @@ services:
       PGBOUNCER_LOG_CONNECTIONS: "0"
       PGBOUNCER_LOG_DISCONNECTIONS: "0"
     ports:
-      - "6432:6432"
+      - "${XCLOAK_ADMIN_BIND_ADDRESS:-127.0.0.1}:6432:6432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U ${DB_USER:-xcloak}"]
       interval: 5s
@@ -198,10 +198,13 @@ services:
       # Route all DB traffic through PgBouncer.
       DB_HOST: pgbouncer
       DB_PORT: "6432"
+      BACKEND_MEMORY_LIMIT_MB: "${BACKEND_MEMORY_LIMIT_MB:-512}"
+      XCLOAK_REQUIRE_SETUP_CODE: "${XCLOAK_REQUIRE_SETUP_CODE:-true}"
+      XCLOAK_SECURE_AUTH_COOKIES: "${XCLOAK_SECURE_AUTH_COOKIES:-true}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "8080:8080"
+      - "${XCLOAK_APP_BIND_ADDRESS:-127.0.0.1}:8080:8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/api/health || exit 1"]
       interval: 10s
@@ -211,9 +214,10 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256m
+          memory: "${XCLOAK_BACKEND_CONTAINER_MEMORY:-768m}"
 
   seeder:
+    profiles: [demo-data]
     build:
       context: ./xcloak-platform/backend
       dockerfile: Dockerfile.seed
@@ -236,7 +240,7 @@ services:
     environment:
       BACKEND_INTERNAL_URL: http://backend:8080
     ports:
-      - "3000:3000"
+      - "${XCLOAK_APP_BIND_ADDRESS:-127.0.0.1}:3000:3000"
     deploy:
       resources:
         limits:
@@ -249,7 +253,7 @@ services:
     container_name: xcloak-prometheus
     restart: unless-stopped
     ports:
-      - "9090:9090"
+      - "${XCLOAK_ADMIN_BIND_ADDRESS:-127.0.0.1}:9090:9090"
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/metrics_token:/etc/prometheus/metrics_token:ro
@@ -274,10 +278,10 @@ services:
     depends_on:
       - prometheus
     ports:
-      - "3001:3000"
+      - "${XCLOAK_ADMIN_BIND_ADDRESS:-127.0.0.1}:3001:3000"
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: xcloak
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:-xcloak}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/xcloak-overview.json
       GF_SMTP_ENABLED: ${GF_SMTP_ENABLED:-false}

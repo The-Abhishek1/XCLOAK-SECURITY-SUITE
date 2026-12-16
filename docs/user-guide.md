@@ -12,17 +12,18 @@ For SOC analysts and security engineers using the XCloak platform day-to-day.
 4. [Incidents](#incidents)
 5. [Cases](#cases)
 6. [Threat Hunting](#threat-hunting)
-7. [Log Search](#log-search)
-8. [Agents & Endpoints](#agents--endpoints)
-9. [Vulnerabilities](#vulnerabilities)
-10. [Detection Rules](#detection-rules)
-11. [UEBA & Insider Threat](#ueba--insider-threat)
-12. [Deception Technology](#deception-technology)
-13. [AI Tools](#ai-tools)
-14. [Compliance & Reporting](#compliance--reporting)
-15. [Mobile Device Management (MDM)](#mobile-device-management-mdm)
-16. [Integrations & Notifications](#integrations--notifications)
-17. [Account & Profile](#account--profile)
+7. [Log Sources](#log-sources)
+8. [Log Search](#log-search)
+9. [Agents & Endpoints](#agents--endpoints)
+10. [Vulnerabilities](#vulnerabilities)
+11. [Detection Rules](#detection-rules)
+12. [UEBA & Insider Threat](#ueba--insider-threat)
+13. [Deception Technology](#deception-technology)
+14. [AI Tools](#ai-tools)
+15. [Compliance & Reporting](#compliance--reporting)
+16. [Mobile Device Management (MDM)](#mobile-device-management-mdm)
+17. [Integrations & Notifications](#integrations--notifications)
+18. [Account & Profile](#account--profile)
 
 ---
 
@@ -30,33 +31,38 @@ For SOC analysts and security engineers using the XCloak platform day-to-day.
 
 Navigate to your XCloak URL (e.g. `https://xcloak.yourdomain.com`).
 
-**Standard login** — enter your email and password. If your admin has enabled TOTP 2FA on your account, you will be prompted for a 6-digit code from your authenticator app after entering your password.
+**Standard login** — enter your email and password. If you enrolled an authenticator, sign-in also asks for its six-digit code.
 
-**SSO login** — if your tenant is configured for single sign-on, click **Sign in with SSO**. You will be redirected to your identity provider (Okta, Azure AD, Google Workspace, etc.) and returned to XCloak after authentication.
+**SSO login** — if your tenant is configured for single sign-on, click **Sign in with SSO**. You will be redirected to your identity provider (Okta, Azure AD, Google Workspace, etc.) and returned to XCloak after authentication. If your organization requires MFA, XCloak also asks for the code from the authenticator you enrolled in XCloak.
 
-**Forgot password** — click **Forgot password** on the login page and enter your email. A reset link is valid for 30 minutes.
+**Forgot password** — click **Forgot password** on the login page and enter your email. The server needs outgoing email configured to deliver a password-reset link. The link expires after one hour. A password reset preserves your authenticator requirement.
 
 ### Setting up TOTP 2FA
 
-Go to **Account → Security → Enable 2FA**. Scan the QR code with Google Authenticator, Authy, or any RFC 4226-compatible app. Enter the 6-digit code to confirm enrollment. Save your backup codes in a password manager — they are the only way to recover access if you lose your authenticator device.
+Go to **Settings → Security → Authentication → Your Account MFA** and click **Set Up MFA**. Scan the QR code with your authenticator app and enter its six-digit code within 10 minutes. Each accepted code can be used once. Wait for the next code if the app still shows one you just used.
+
+Save the recovery codes shown after setup in a secure place. If you enrolled before this feature was available, enter a fresh authenticator code under **Your Account MFA** and select **Replace recovery codes** while you still have the device. Replacing the set invalidates the old codes and other sign-ins.
+
+### Recovering a lost authenticator
+
+Complete the password or SSO step, choose **Use a recovery code**, and enter one saved code. Set up a replacement authenticator and confirm it with the six-digit code on the new device. XCloak invalidates the old authenticator, remaining old recovery codes, and existing sign-ins after confirmation. Save the new recovery codes, then sign in again with a fresh code from the new device.
+
+If you lose the device and every recovery code, this self-service flow is unavailable. For a factor registered with your SSO provider, follow that provider's recovery process.
 
 ---
 
 ## Dashboard
 
-The dashboard gives you a real-time security posture overview for your environment.
+The Dashboard shows your tenant's recorded activity and current queue. It refreshes every 30 seconds. Use **Refresh** to update it on demand.
 
-**Risk Posture Score** — a 0–100 score updated continuously. Factors include open critical/high alerts, unpatched critical CVEs, detection coverage gaps, and alert trend over the last 7 days. Lower is better. Click the score to see the breakdown.
+- **Current queue** shows unsnoozed open alerts, snoozed alerts, unsnoozed open critical alerts, active incidents and cases, and recorded critical vulnerability findings. These counts cover all dates. Open and investigating incidents are active. Cases stay active until resolved or closed.
+- **Alert activity** groups alerts by severity over the last hour, 24 hours, 7 days, or 30 days. **View counts** opens the bucket counts in UTC. The time range also controls the alert preview, incidents created, and observed MITRE tactics.
+- **Alert preview** shows the 10 newest matches and the total match count. Enter text from a rule, log message, MITRE technique, or endpoint hostname. Choose severity or status as needed, then click **Apply filters**. Use **Clear filters** to restore the full preview for that range.
+- **Endpoint check-ins** marks endpoints delayed after 2 minutes without a heartbeat, or after 6 minutes for Android. At 8 minutes, or with no heartbeat recorded, the endpoint is offline. Storage and battery warnings use telemetry from current endpoints. **View agents** opens the fleet page.
+- **Detection rules** shows enabled and total Sigma and YARA rules. **Threat feeds** shows configuration status and the last recorded sync time, where available.
+- **Platform checks** reports the backend health response and PostgreSQL probe. An unavailable check is shown separately from a measured result.
 
-**Alert trend** — 7-day bar chart of alert volume by severity. Sudden spikes are worth investigating.
-
-**Top MITRE techniques** — the ATT&CK techniques that appeared most in alerts this week. Use this to prioritise detection rule tuning.
-
-**Agent health** — count of online, offline, and unhealthy agents. Click through to the Agents view.
-
-**Recent alerts** — last 10 unacknowledged alerts across all severity levels.
-
-**SOC metrics** — Mean Time to Detect (MTTD) and Mean Time to Respond (MTTR) for the current month.
+The hosted demo labels its sample date. Endpoint check-ins and platform checks require a live backend.
 
 ---
 
@@ -66,15 +72,11 @@ Alerts are the primary signal from all detection engines (Sigma rules, IOC match
 
 ### Alert list
 
-Go to **Alerts**. By default you see unacknowledged alerts sorted by time, newest first.
+Go to **Alerts** to see the open queue, newest first. Use the **Snoozed**, **Acknowledged**, **Resolved**, or **All** views to see other states.
 
-**Filters available:**
-- Severity: Critical / High / Medium / Low / Informational
-- Status: New / Acknowledged / Resolved
-- Agent / Source
-- Date range
+Search matches the rule name, log message, or MITRE technique across the selected status, severity, agent, and date range. **Other** includes informational alerts and severities outside the four named levels. **From (UTC)** and **Through (UTC)** include both selected days. **Export page** downloads the displayed rows.
 
-**Bulk operations** — select multiple alerts and use **Bulk Acknowledge** to clear noise at scale.
+Select alerts on the current page and choose **Acknowledge selected** or **Resolve selected**. The confirmation reports how many rows changed. A resolved alert keeps its original acknowledgment in History.
 
 ### Alert detail
 
@@ -84,23 +86,20 @@ Click any alert to open the detail panel.
 
 **Description** — what was detected and why it matters.
 
-**Investigation context** (auto-populated):
-- Matching IOCs from your intelligence database
-- Similar historical alerts from the same agent or technique
-- Suggested cases this alert could belong to
-- Correlated Sigma rules that matched the same event
+**Nearby logs** — click **Load nearby logs** to view records from the alert's source in the 15 minutes before and after the alert. The panel shows up to 25 records on either side and flags when more are available. Use Log Search for a wider time range or the full message.
+
+**Investigation context** under the **AI** tab queries recorded IOC matches, recent alerts with the same rule, suggested cases, and recent correlation rule matches for the endpoint. It runs when you select **Run Investigation**.
 
 **AI Triage** — click **Run AI Triage** to get a Claude/Ollama-powered analysis: what the alert likely represents, false-positive likelihood, and recommended next steps. This requires `run_ai_analysis` permission.
 
-**Threat actor tags** — if the technique or IOC maps to a tracked threat actor, the actor is shown here with a link to their profile.
-
-**Playbook recommendations** — click **Get Recommendations** to have the AI suggest response playbooks based on the MITRE technique. Click **Execute** to run one.
+**Playbook recommendations** under the **AI** tab shows matching playbooks. Requesting execution requires the `manage_playbooks` permission.
 
 ### Responding to an alert
 
 | Action | When to use |
 |--------|-------------|
-| **Acknowledge** | You are aware of the alert and handling it — removes it from the new queue |
+| **Acknowledge** | You are aware of the alert and handling it. It moves to the Acknowledged view. |
+| **Snooze / Resume alert** | Pause an open alert for a selected duration or return it to the open queue early. |
 | **Resolve** | Investigation complete, no further action needed |
 | **Dispatch Response** | Triggers a response action (kill process, isolate host, etc.) directly from the alert |
 | **Link to Case** | Adds this alert to an open incident case for tracking |
@@ -117,17 +116,15 @@ Incidents are created automatically by the correlation engine when multiple aler
 
 ### Incident list
 
-Go to **Incidents**. Filter by status: Open / In Progress / Closed.
+Go to **Incidents** and choose a status or severity. Search matches the title or description across all pages for the selected filters. **MTTR** measures stored resolutions from the last 30 days. **Alert to incident** measures the time from the earliest linked alert to incident creation over the same period.
 
 ### Incident detail
 
-- **Status** — update as investigation progresses (Open → In Progress → Closed)
-- **Events** — all alerts and system events correlated into this incident, in timeline order
-- **Notes** — add analyst notes to document your findings
-- **AI Summary** — click **Summarize** for a structured incident summary: scope, timeline, likely root cause, affected assets, recommended containment steps
-- **Deep Dive** — full AI-generated DFIR report with kill chain reconstruction
-- **Remediation plans** — step-by-step containment and recovery plans you can execute directly from the UI (requires `manage_agents` permission; each destructive step prompts for confirmation)
-- **DFIR Timeline** — forensic timeline pulled from agent artifacts for this incident's affected hosts
+- **Status** can be set to Open, Investigating, Resolved, or Closed by an operator with write access.
+- **Timeline** shows saved incident events and analyst notes. **Linked evidence timeline** includes alerts explicitly associated through clustering or correlation, with any recorded MITRE mapping.
+- **Task Checklist** lets an operator add a task, mark it complete, or reopen it.
+- **AI Summary** and **Root Cause** run on demand through the configured AI provider.
+- **Export tenant CSV** downloads incidents for the current tenant.
 
 ---
 
@@ -135,13 +132,15 @@ Go to **Incidents**. Filter by status: Open / In Progress / Closed.
 
 Cases give you a full IR lifecycle for complex investigations that span multiple incidents or require extended tracking.
 
-**Create a case** — go to **Cases → New Case**. Set title, severity, assignee, and status (Open / In Progress / Closed / Resolved).
+**Create a case** from **Cases → New Case**. Set its title, severity, and owner. New cases start open.
 
-**Link alerts** — from any alert detail page, click **Link to Case** and select the case. Alternatively, open the case and click **Link Alert**.
+The **Cases** tab searches titles, descriptions, and owners across all pages. Select a case to change its status. Status changes appear in its timeline.
+
+**Link alerts** — open the alert drawer and choose **Link to case**. Select a case in the **Cases** tab to review its linked alerts or unlink one. Changes appear in the case timeline.
 
 **Comments** — use the comments thread to document investigation steps, analyst handoffs, and findings.
 
-**Evidence** — attach files, screenshots, or artifact references directly to the case record.
+**Evidence** records artifact metadata, including a title, type, collector, and any supplied hash or notes.
 
 ---
 
@@ -172,6 +171,17 @@ Past hunt runs with notes are saved in **Hunt → Runs** for audit and knowledge
 
 ---
 
+## Log Sources
+
+Open **Log Sources → Add Source** to register an external sender. Users with the **Manage Agents** permission can create, edit, enable, disable, and delete sources. Marketplace templates prefill source settings. Configure forwarding on the device or its collector.
+
+- **HTTP push** uses `POST /api/ingest` and the `X-Api-Key` header. Save the source key when it is displayed. Send a JSON object, a JSON array of objects, NDJSON, or one event per line with `text/plain`. A request supports up to 5,000 events and 10 MiB. The response reports the number of stored events. Invalid or oversized batches are rejected in full.
+- **Syslog** accepts UDP datagrams and newline-delimited TCP. Use the IP address seen by the receiver. The backend defaults to port 514 and uses `SYSLOG_UDP_ADDR` and `SYSLOG_TCP_ADDR` for overrides. The Quickstart Compose configuration requires publishing the receiver port to accept syslog from outside its Docker network. Use a trusted network or a TLS-terminating collector. A single wildcard can receive unmatched senders, while ambiguous matches are rejected.
+
+Send a sample from the configured sender, then open **Test → Check receipts**. This checks stored receipts from that source. **Stats** shows stored events during the last minute and last 24 hours, with events per second averaged over the last minute. **Parser** shows the formats observed in the latest 50 stored events. The configured format is a label and the parser chooses the format from each message.
+
+Deleting a source stops ingestion and preserves already stored events under the deployment’s retention policy.
+
 ## Log Search
 
 Go to **Logs → Search** to search across all endpoint logs ingested by XCloak (from agents and agentless log sources).
@@ -180,24 +190,24 @@ Go to **Logs → Search** to search across all endpoint logs ingested by XCloak 
 
 | Field | What it does |
 |-------|-------------|
-| **Query** | Free-text search across log messages (supports wildcards: `fail*`) |
-| **Agent** | Filter to a specific endpoint |
-| **Log Source** | Filter by log type: `syslog`, `windows_event`, `auth`, `firewall`, `http`, etc. |
-| **From / To** | Date range |
+| **Query** | Search raw messages or match structured fields. Use quotes, `AND`, `OR`, `NOT`, parentheses, or `*` wildcards. |
+| **Agent** | Filter to a specific endpoint. |
+| **Log source** | Filter by stored source label, such as `auth.log`. |
+| **Time range** | Choose a receipt time window. Today and Yesterday use UTC. |
 
-Results are returned in reverse-chronological order. The `parsed_fields` column shows structured fields extracted by the log normalizer (src_ip, user, event_id, bytes, etc.).
+For example, an analyst can run `log_source:auth.log AND ("session opened" OR user:"service account")`. Viewers can use source labels and the permitted metadata in **Fields**, such as `log_source:auth.log AND severity:warning`. A bare viewer search matches source labels. Raw messages and restricted parsed fields require analyst access.
 
-### Elasticsearch mode
+XCloak searches stored PostgreSQL receipts. The event list shows 100 records per page, newest first. Page navigation and exports reuse the receipt boundary and time window from the applied search. Run a fresh search to see newly ingested events. Retention can remove older results. The histogram, Stats, Viz and IOC views use the current page. The IOC view checks parsed indicators against the tenant’s active IOC list.
 
-If your deployment has Elasticsearch connected (`ELASTICSEARCH_URL` set), search routes through ES automatically for full-text and wildcard queries. Postgres is used as fallback if ES is unavailable.
+### Saved and scheduled searches
 
-### Saved searches
+Use **Saved → Save** to store the query, time range, agent, and source filters. Saved searches are available to the organization’s analysts by default. Select **Share with viewers** when saving, or use **Share** on a saved search, to publish its name, query and filters. A shared query uses explicit viewer-accessible fields, such as `severity:warning AND log_source:auth.log`. Run shared searches to see metadata results. Use **Shared** on the saved search to stop sharing it.
 
-Click **Save Search** to store the current query. Saved searches appear in **Logs → Saved Searches**. You can run them on-demand or set up scheduled reports from them.
+Opening a saved search restores its scope and records a run. The Android console also lets operators save a first search, open saved searches, and page through results. Analyst accounts can use **Schedule** to record match counts hourly, daily, or weekly. **Scheduled → Run now** records a count immediately.
 
 ### Export
 
-Click **Export** to download the current result set as CSV or NDJSON.
+Use **Export matches** to download up to the first 1,000 matches from the applied search as CSV, JSON, NDJSON, or a search snapshot. The download applies the same field permissions and filters as the search. XCloak displays the exported and matching counts.
 
 ---
 
@@ -207,83 +217,80 @@ Go to **Agents** to see all enrolled endpoints.
 
 ### Agent list
 
-Agents are grouped by platform (Windows, Linux, macOS, Network, Cloud, etc.). The status badge shows:
-- **Online** — heartbeat received within 90 seconds
-- **Offline** — no heartbeat for > 5 minutes
-- **Unhealthy** — agent is responding but reporting errors
+**Fleet health** summarizes endpoint check-ins and the versions currently in use. A desktop check-in is delayed after two minutes. Android check-ins are delayed after six minutes to allow for their five-minute reporting interval. Endpoints are offline after eight minutes. A recent heartbeat flags storage at 10% free or below and an unplugged battery at 15% or below. The attention list opens the affected endpoint's details.
 
-The **Health Score** (0–100) is a composite of heartbeat latency, error rate, and task success rate. Click **Refresh** to recompute all scores on demand.
+**Agent groups** filter the endpoint cards by saved membership. With endpoint management permission, use **New group** to choose a name and endpoints, or select a group and choose **Edit group** to change its membership. Deleting a group keeps its endpoints enrolled.
+
+Filter endpoint cards by heartbeat status, operating system, risk, group, or search text. Endpoints without a risk score appear under **Unscored**. **Refresh** reloads the latest stored scores and heartbeat readings.
+
+Task requests show whether they are queued or awaiting approval. An isolation request shows its latest task status. For example, **Isolation · pending approval** means an operator still needs to approve it.
 
 ### Agent detail
 
 Click any agent to open its detail view.
 
-**Summary** — hostname, OS, IP, agent version, last seen, risk score. Heartbeat now also surfaces `load_avg_1m/5m/15m`, `logged_in_users`, and `open_fds` (Linux) or `cpu_load_pct` and `logged_in_users` (Windows).
+**Summary** shows endpoint identity, its latest check-in, risk score and the counts in its stored inventory. **Refresh** reloads the summary and the selected tab.
 
-**Risk Score & Breakdown** — per-agent risk score with contributing factors (open critical alerts, failed auth events, anomaly score, unpatched CVEs).
+| Tab | What you see or do |
+|-----|--------------------|
+| Alerts, Timeline | Alerts and recorded events for this endpoint. The alert filter runs on the server. |
+| Vulnerabilities | Stored findings and the latest check status for Debian 11–13 dpkg inventory. Imported results and the last completed advisory findings stay visible after provider failures. |
+| File Monitoring | Linux scan receipt and coverage, trusted baseline, change review, and separately collected file hashes. |
+| Processes, Network | The stored process and connection snapshots, including socket owners when reported. |
+| User Activity | Collected local accounts and the latest 100 stored authentication receipts. The table shows when the server received each record. |
+| Device Control | USB storage attachments observed by Linux and Windows agents, with the time of the latest successful scan. |
+| Performance | The latest reported metrics and mobile storage readings. |
+| Software, Registry | Search desktop packages, services, startup programs, drivers and endpoint scheduled tasks. Review receipt times and source coverage. Registry records come from Windows agents. |
+| Security Status | Check-in time, available platform security measurements, and the latest network isolation request. |
+| Compliance | Selected Linux and Windows control checks, their supporting evidence, and verified coverage. |
+| Remote Actions, Task History, Audit History | Request a fresh inventory snapshot, then track the exact task and its result. Audit History records registrations and attributed collection requests. |
+| Policies | Requested desktop policy revision, who changed it, and the endpoint’s latest report. Windows supports removable-disk write protection. |
 
-**Timeline** — unified chronological view of all events (alerts, process events, auth events, connections, FIM changes) for this agent.
+In **Software**, startup and endpoint scheduled-task source status lists the parts of a survey that refreshed successfully. A failed source retains its last accepted rows. Agent managers can run a new read and check **Task History** for the outcome. [Software inventory scope and freshness](agent-deployment.md#inspect-services-startup-and-drivers)
 
-**Tabs:**
-| Tab | What you see |
-|-----|-------------|
-| Processes | Running processes — PID, PPID, name, cmdline, exe path |
-| Connections | Active network connections with **PID and process name** per socket (Linux: /proc/net inode mapping; Windows: netstat + tasklist) |
-| Auth Events | Login/logout events, sudo, privilege escalation |
-| File Hashes | SHA-256 + MD5 inventory |
-| Services | Running services and their status |
-| Packages | Installed packages — tagged by source (dpkg/rpm/pip/snap/winget/etc.) |
-| Users | Local accounts — includes groups, sudo access, SSH key presence, last login, enabled/locked status |
-| Registry | Windows registry run/persistence keys (Windows agents only) |
-| FIM | File integrity monitoring — hash, mode, owner, mtime per file |
-| Vulnerabilities | CVEs matched against this agent's package inventory |
-| Auth Logs | Raw auth log lines |
-| Cron Jobs | Scheduled tasks from /etc/crontab + /etc/cron.d/* + user crontabs (Linux); Windows Scheduled Tasks (Windows) |
-| Kernel Modules | Loaded kernel modules (Linux) / drivers (Windows) — use to detect rootkits and unexpected persistence |
-| SUID Binaries | Files with SUID/SGID bit set — privilege escalation vector inventory (Linux only) |
-| Disk Usage | Capacity, used, and free per mount point / drive letter |
+The endpoint inventory lists local cron or Windows Task Scheduler entries. The **Scheduled Tasks** sidebar page manages XCloak automation schedules. [Endpoint scheduled-task collection](agent-deployment.md#inspect-endpoint-scheduled-tasks)
+
+The onboarding wizard uses the generated token to verify that specific enrollment. Use the server URL reachable from the endpoint. The desktop configuration uses `SERVER_URL`.
+
+### Schedule inventory collections
+
+Open **Scheduled Tasks → New Task** with the `manage_scheduler` permission. Select an inventory collector and choose all enrolled desktop endpoints, one endpoint, or selected endpoints. For cron schedules, use five fields in UTC. For a one-time run, enter the date and time shown in your browser's local timezone.
+
+Use **Task Library → Run** to queue a manual run. When approval is required, both manual and timed runs appear under **Approvals** before any endpoint job is queued. A different scheduler manager approves a manual request. A pending approval expires after 24 hours. Repeated requests reuse the current pending approval for that schedule.
+
+**Exec History** shows the outcome of each run and the number of agent tasks that succeeded or failed. A run waits for its linked agent tasks to finish. Pausing a schedule stops new timed runs. Runs already dispatched continue through the endpoint task queue. Existing schedules with an unavailable inventory collector stay in history and pause when their next timed run is evaluated.
+
+Each Scheduled Tasks tab loads independently. If a refresh fails, retry that section. A section with previously loaded data identifies it as the last successful response. Scheduler managers can mark notifications as read for the tenant. **Analytics** calculates the completion rate from completed and failed runs and shows the elapsed time of completed runs.
+
+In **Scheduled Tasks → Reports**, generate a current schedule inventory or select the last 7, 30, or 90 days in UTC for execution, failure, timed automation, audit, and approval evidence. Failure reports show the error message the scheduler recorded. Approval reports use the request date and show the decision recorded when the report was generated. Scheduler Audit Reports require `export_audit_logs`.
+
+**Download JSON** saves the structured report shown on screen, including its scope and up to 100 detail rows. Totals describe the full scope. A success rate appears when the period includes a completed or failed run. A failed read shows an error, and the page identifies the last generated report if one is still visible. Report generation uses the scheduler database and requires no AI provider.
 
 ### Remote actions
 
-From the agent detail page, click **Actions** to dispatch remote tasks:
+The **Remote Actions** tab offers process, connection, user, authentication-log, package, and service collection for Linux and Windows endpoints. Requesting collection requires `manage_agents`. **Task History** shows the assigned task ID and the server-recorded outcome.
 
-| Action | Permission required |
-|--------|-------------------|
-| Collect processes | Any authenticated user |
-| Collect connections | Any authenticated user |
-| Collect users | Any authenticated user |
-| Collect packages | Any authenticated user |
-| Collect cron jobs | Any authenticated user |
-| Collect kernel modules | Any authenticated user |
-| Collect SUID/SGID binaries | Any authenticated user |
-| Collect disk usage | Any authenticated user |
-| Kill process | `manage_agents` |
-| Isolate host (block all traffic) | `manage_agents` |
-| Quarantine file | `manage_agents` |
-| Run script | `run_scripts` |
-| Trigger vulnerability scan | `manage_agents` |
-| Trigger CIS benchmark scan | `manage_agents` |
-| Memory dump | `run_ai_analysis` |
-| Kill process tree | `manage_agents` |
+### Security Status
 
-**Script runner** — go to **Scripts → Run**. Select the target agent(s), choose a template or write a custom bash/python3 script, and click **Run**. Output streams back in real time. All script runs are logged in the audit trail.
+Open **Security Status** to see the check-in time, measurement time, and platform-specific checks. A stale result shows a previous measurement. Use the latest isolation request to look up its task outcome in **Task History**. [Supported checks and measurement timing](agent-deployment.md#check-endpoint-security-status)
 
-**Destructive actions** (isolate host, kill process, quarantine file, memory dump) require admin approval before the agent acts. Pending approvals appear in **Tasks → Pending Approval**. This applies to:
+### Desktop policy and USB storage
 
-- Actions manually triggered by a playbook with a human-in-the-loop gate
-- `quarantine_file` tasks **automatically created** by the platform when a FIM or YARA detection matches a critical file — see the sections below
+On a Windows endpoint, go to **Policies**, select **Deny removable disk writes**, then save. The Windows agent applies only this built-in removable disk setting and reports what it can read back. Local opt-in requires setting `XCLOAK_MANAGE_REMOVABLE_DISKS=true` in the Windows agent service environment and connecting over verified HTTPS. Keep the same setting under one policy authority per endpoint. Test the policy using a disposable removable disk before rolling it out. To withdraw the setting, save **Monitor only** and wait for the endpoint report before disabling the local opt-in. Existing Windows policy remains under its own administrator. [Microsoft removable disk policy](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-storage)
 
-Approve or reject tasks from **Tasks → Pending Approval** (`approve_soar_actions` permission). Unapproved destructive tasks expire after 15 minutes.
+Linux and Windows agents report USB storage snapshots every minute. **Device Control** shows when storage first appears or disappears from those snapshots. Plug and unplug activity between snapshots may be missed. Linux supports monitoring in this release.
+
+**Live Response** requests require both agent management and script permissions. A different signed-in operator with approval permission must review the request before delivery.
+
+### Replace a desktop endpoint token
+
+In **Agents → [endpoint]**, select **Rotate endpoint token**. Have access to the endpoint first because the current token stops working immediately. Copy the new token when it appears and install it on the original endpoint. The page shows **Awaiting reconnect** until the server records a fresh heartbeat. [Endpoint credential replacement](agent-deployment.md#replace-a-desktop-agent-credential)
+
+Desktop re-enrollment uses a new install token for the same machine. Android recovery uses a grant issued from the existing device record. A mobile grant use is counted when enrollment succeeds. Operators with **Manage Agents** can create and revoke mobile grants. Copy the grant when it is issued.
 
 ### File Integrity Monitoring (FIM)
 
-The agent monitors a configured set of paths for file creates, modifies, deletes, and permission changes.
-
-**Viewing FIM alerts** — go to the agent's **FIM** tab. Each alert shows the file path, change type, old/new hash, and the user that made the change.
-
-**Auto-quarantine for critical paths** — when a FIM violation is detected on a critical system path (`/bin/*`, `/sbin/*`, `/usr/bin/*`, `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/ssh/*`, `/etc/cron*`), the platform automatically creates a `quarantine_file` task in **pending approval**. Review it at **Tasks → Pending Approval** and approve or reject. The agent only quarantines the file after explicit approval.
-
-**Accepting a baseline** — after initial deployment, the agent scans monitored paths and reports them as the baseline. Go to **FIM → Baseline** on the agent and click **Accept Baseline** to mark the current state as trusted. Future changes generate alerts. Requires `manage_detection_rules` permission.
+Open **File Monitoring** to run a Linux file integrity scan, inspect its coverage, and search the trusted baseline. Expand a pending change to compare the recorded hashes and permissions. Use **Accept Into Baseline** and confirm after reviewing the evidence. The server requires `manage_detection_rules` and rejects outdated reviews. [Scan coverage and baseline review](agent-deployment.md#file-integrity-monitoring)
 
 ---
 
@@ -308,7 +315,7 @@ Go to **Vulnerabilities → Import**. Upload a Nessus XML (`.nessus`), Qualys XM
 
 ### Per-agent vulnerabilities
 
-The agent's **Vulnerabilities** tab shows CVEs specific to that endpoint's package inventory.
+The agent's **Vulnerabilities** tab shows imported findings for that endpoint and Debian package advisory matches. Endpoint managers can refresh packages under **Software** and run **Check Package Advisories**. Review the last completed check and its inventory time before using the result. [Debian package coverage and data handling](agent-deployment.md#check-debian-package-advisories)
 
 ---
 
@@ -333,6 +340,10 @@ Sigma rules are the primary custom detection layer. Each rule matches against pa
 **Enable / Disable** — use the toggle to turn rules on or off without deleting them.
 
 **Import** — click **Import YAML** to bulk-import Sigma rules from the community (e.g. SigmaHQ). Drag and drop one or more `.yml` files.
+
+**Replay** — open **Behavioral Detection → Testing → Sigma replay**. Pick a saved rule, including a disabled rule, or run all enabled rules against recent logs. The table reports eligible events, matches, and match rate for each rule. It shows when a run reaches the limit of 500 recent events or 256 rules, and it reports oversized events that were skipped.
+
+Choose **Labeled events** to check one rule against a JSON array of examples. Each entry has a `message`, an optional `source`, and a boolean `expected_match`. Replay reports missed matches and unexpected matches against those labels. It evaluates the same Sigma filters and rule logic as ingestion. Live alert counts and rule settings stay untouched.
 
 ### IOC Rules
 
@@ -449,14 +460,21 @@ XCloak integrates AI (Claude or Ollama, configured by your admin) in several pla
 | Alert AI Triage | Alert detail → Run AI Triage | `run_ai_analysis` |
 | Incident Summary | Incident detail → Summarize | Any auth user |
 | Incident Deep Dive | Incident detail → Deep Dive | Any auth user |
-| Anomaly Detection | Agents → Actions → Run Anomaly Detection | `run_ai_analysis` |
+| Endpoint AI Analysis | Agents → [endpoint] → AI Analysis → Run AI Assessment | `run_ai_analysis` |
 | Playbook Recommendations | Alert detail → Get Recommendations | Any auth user |
 | AI Chat | AI → Chat | Any auth user |
 | NBA Analysis | Network → NBA → Analyze | `run_ai_analysis` |
-| Risk Posture Refresh | Dashboard → Refresh | `run_ai_analysis` |
 | UEBA Analysis | UEBA → Analyze | `run_ai_analysis` |
 
 **AI Chat** — go to **AI → Chat** for a conversational interface. Ask about alerts, hunting queries, MITRE techniques, or incident context. Chat history is persisted per-user and can be cleared from **AI → Chat → Clear History**.
+
+### Endpoint AI Analysis
+
+Open **Agents → [endpoint] → AI Analysis**. For an endpoint with fresh inventory, choose **Run AI Assessment**. This requires `run_ai_analysis` and a configured Anthropic or Ollama instance. The assessment uses stored inventory. Use **Processes**, **Network**, or **User Activity** to refresh inventory if needed.
+
+Each attempt shows the inventory receipt times, which sources were fresh, and how many evidence entries were submitted. Process and socket snapshots must be no older than six minutes. Local account inventory must be no older than 31 minutes. The model receives a sample of process names, socket states and remote ports with address classes, and local account counts. Command lines, file paths, raw IP addresses, usernames, and credentials are excluded from the outbound inventory fields.
+
+Review the cited evidence before acting on a finding. A completed assessment with zero findings means the model flagged nothing in the reviewed sample. If the provider fails, the tab keeps the last completed assessment and identifies the failed attempt. Prior findings remain in history. [Provider setup](deployment-guide.md#ai)
 
 ---
 
@@ -474,13 +492,19 @@ Each framework shows a percentage coverage score based on the detection rules an
 
 ### Compliance Reports
 
-Go to **Compliance → Reports → Generate** to produce a point-in-time compliance report.
+Open **Compliance → Report Builder** or select **New Report** in the **Report Library**. Choose and order sections for alerts, incidents, vulnerabilities, and assessed framework scores. The optional executive summary uses the selected sections. The last 7, 30, or 90 days applies to alert activity and resolved incidents. Open incident and vulnerability counts describe the current backlog. Framework scores are unavailable until the server has assessment data.
 
-Reports are saved and can be downloaded as PDF. Old reports can be deleted (requires `manage_compliance`).
+**Preview with current data** shows the same fields and section order used for exports. Add a company name and a PDF accent color if needed. **Save Report** adds the definition to the library. **Save as Template** keeps a reusable layout. Applying a template copies its settings into the draft. Changing or deleting the template later leaves saved reports with their copied layout. Older definitions continue producing the default 30-day summary until a manager saves a layout for them.
 
-### CIS Benchmark
+From the library, choose PDF, CSV, JSON, or text and select **Run**. Open the download link or find the artifact in **History**. Manual runs and scheduled deliveries use the saved layout that exists when generation starts. Editing a layout affects future runs, and prior exports stay in History. Deleting a report pauses its active schedules. Previewing, creating, editing, running, and deleting definitions require `manage_compliance`. Read access to saved reports and their exports follows the signed-in tenant.
 
-Go to **Compliance → CIS** to see benchmark scores per agent. Trigger a CIS scan from the agent detail page (requires `manage_agents`). The scan checks configuration settings against the CIS benchmark for the agent's OS.
+### Endpoint control assessment
+
+Open **Agents → [endpoint] → Compliance → Run Assessment**. The action requires `manage_agents` and evaluates a selected set of CIS-aligned controls from stored Linux or Windows evidence. The tab shows when the server evaluated the endpoint, which evidence it used, and the result for each control. Use **Filter findings** to review failed, unknown, or unresolved checks.
+
+The pass rate is passing checks divided by checks with a verified pass or fail. Coverage is verified checks divided by all controls in the assessment. A warning needs operator review. Missing, stale, or insufficient evidence appears as **Unknown**. The pass rate is unavailable when there are no verified checks. Fleet summaries use assessments from the last seven hours. Use the controls and coverage as evidence for your review of the applicable CIS Benchmark. [CIS Benchmark catalog](https://www.cisecurity.org/cis-benchmarks)
+
+If evidence is out of date, refresh Linux packages, services, or local accounts from Agent Details. Local policy settings arrive with the desktop agent's periodic security measurements. Run the assessment after the relevant evidence has been received. [Endpoint evidence sources](agent-deployment.md#verify-endpoint-control-evidence)
 
 ### SOC Metrics
 
@@ -492,11 +516,43 @@ Go to **Compliance → SOC Metrics** to track:
 
 ### Executive Report
 
-Go to **Executive → Download Report** for a PDF-ready summary suitable for management and board-level reporting. Covers risk posture score, alert trends, top threats, compliance status, and recommended priorities.
+Open **Executive → Reports → Download Current PDF** to download a security summary of cases, linked alert-to-case timing, SLA outcomes, assets, online enrolled agents, 30-day alert volume, and recorded MITRE tactics. Timing and SLA tiles display **Unavailable** when there is no qualifying evidence. The SLA rate uses the deadlines recorded for closed cases.
+
+Open **New Email Schedule** in the same tab to email the PDF. Set a five-field UTC cron expression and up to 25 recipients. Creating, editing, pausing, resuming, and deleting schedules requires `manage_notifications`. The next scheduled time appears in the browser's timezone. New schedules default to paused if the worker is disabled, an SMTP relay is missing, or its configuration cannot be checked. The configuration check uses the same tenant relay and server fallback as the worker. The initial migration pauses earlier Executive email schedules. Verify the recipient list, SMTP connectivity, and UTC timing before resuming one.
+
+Use **Latest Attempt** to review the status, timestamp, and PDF the worker prepared for delivery. An SMTP acceptance confirms that the relay accepted the message. If delivery is unconfirmed, search the relay log using the displayed message ID before sending the file again. For older runs without a message ID, use the timestamp and recipient list. Pause or delete prevents future claims. An already claimed run can finish, and saved PDFs remain in **Compliance → History**. [Configure the SMTP relay](self-hosted.md#configure-scheduled-report-delivery)
+
+Open **Compliance → History → Delivery attempts** for earlier Executive and Compliance runs, including attempts that failed before a file was generated. The list retains the attempt after its schedule is deleted and provides a download when the export is still available.
+
+Use **History → Exports** to find generated files. A run can remain listed after its file is removed. It displays a download link while the file is available. If history cannot load, use **Retry** to reload the list.
+
+After downtime or a restore, an overdue Executive schedule can produce one catch-up email when the worker runs again. Keep the worker on hold while reviewing restored schedules. Use **Skip overdue run** to advance an active Executive schedule to the next future UTC occurrence. The skip is recorded in the report audit trail and preserves delivery history. [Recovery hold](self-hosted.md#back-up-upgrade-and-recover)
 
 ### Scheduled Reports
 
-Go to **Reports → Scheduled** to set up recurring email delivery of compliance or executive reports. Requires `manage_notifications` permission.
+Open **Compliance → Scheduled → New Schedule** and select a saved report. Creating, editing, pausing, resuming, and deleting schedules require `manage_notifications`. Choose PDF, CSV, JSON, or text. The **Download portal** keeps the file in the tenant's **History** tab. To send an attachment, select **Email** and enter up to 25 comma-separated addresses. [Configure the SMTP relay](self-hosted.md#configure-scheduled-report-delivery)
+
+New schedules default to paused while the worker is disabled. Email schedules also default to paused when the SMTP relay is missing or its configuration check is unavailable. Portal schedules use the worker without SMTP. You can change **Enabled** before saving.
+
+A one-time schedule uses the selected future date and time from your browser. Cron expressions use five fields in UTC. The list displays run times in your browser's timezone. Workers combine missed recurring occurrences into one run when they catch up.
+
+Use **Skip overdue run** during recovery to advance a recurring schedule to its next future occurrence while keeping its cadence. Skipping a one-time schedule closes it with status **skipped**. The action records an audit entry and leaves existing exports available.
+
+- **Available** means the portal export is ready. **SMTP accepted** means the relay accepted the message. Check the relay or receiving mailbox if you need to confirm delivery.
+- **Failed** means the server could not generate the report or hand it to SMTP. If a file was generated, it remains available for download.
+- **Unconfirmed** means the server could not determine whether SMTP accepted the message. Use the message ID and attempt time in **Latest Run** to search the relay log before sending the file again. The worker only attempts an occurrence once.
+
+After a worker interruption, Compliance shows a saved portal export as **Available**. An email interrupted before the worker records its SMTP attempt shows **Failed**. An interrupted SMTP attempt shows **Unconfirmed**. Older attempts with incomplete evidence may also show **Unconfirmed**.
+
+Pause to prevent future claims. A run that the worker already claimed can finish. Delete to remove the schedule and keep its exports in History. Recipient addresses are visible to users with `manage_notifications`. The upgrade pauses existing email schedules so a manager can review their stored recipients before resuming them.
+
+Open **Compliance → Audit Trail** to trace report and schedule changes. Search by action, actor, report name, schedule ID, or text from the recorded details. Rows show the event’s timestamp and full details. Use **Next** to page through older matching events.
+
+**Compliance → Analytics** calculates generation success from completed and failed report runs and averages recorded durations for completed runs. The reports list groups successful runs by report ID. Export totals and payload size count files that are still available. Review SMTP outcomes in **History → Delivery attempts**.
+
+Open **Compliance → Notifications** for recent report activity. **Mark shown as read** acknowledges the events displayed for your account. Other operators and new arrivals retain their read state. Notifications already marked read before the upgrade keep that status.
+
+Scheduled Executive and Compliance runs generate an outcome notification when a portal export is available, SMTP accepts the message, a run fails, or acceptance is unconfirmed. This includes outcomes recovered after a worker interruption. Choose **View delivery attempt** in the notification for the exact attempt time, Message-ID, and any saved export. The link can be opened by signed-in users in the same tenant.
 
 ### Audit Log
 
@@ -508,100 +564,76 @@ Audit logs are immutable — they are batch-exported to MinIO under Object Lock 
 
 ## Mobile Device Management (MDM)
 
-XCloak includes a built-in MDM layer for Android devices via the **XCloak Agent** Flutter app. It supports BYOD and managed corporate device scenarios.
+The Android agent reports device posture and app inventory through its XCloak enrollment. Operators with **Manage Agents** can suspend or revoke that enrollment.
 
-### Enrolling a device
+### Enroll and verify an Android device
 
-1. Go to **MDM → Enrollment Tokens** and click **Generate Token**. Set an expiry (default 48 h) and optional owner email.
-2. On the target Android device, install the XCloak Agent APK and tap **Enroll Device**.
-3. Enter the server URL and the enrollment token. Tap **Enroll**.
+1. Open **Agents → Enroll Agent → Mobile (Android)** and generate an enrollment token.
+2. On the Android device, install the signed XCloak Agent APK for your release. Open the app and enter the server URL and enrollment token.
+3. Allow the monitoring notification if Android prompts for permission. Use an Android app release that supports the server’s device-identity workflow.
+4. Open **MDM → Devices**. Select the device and check its enrollment state and most recent check-in time. **Agents** shows heartbeat freshness separately.
 
-At enrollment the agent captures and sends a rich device snapshot to the backend:
+The agent reports Android version, security patch, root indicators, developer options, USB debugging, battery, storage, and network status where Android makes them available. The agent reports posture on an approximately five-minute schedule and refreshes app inventory on an approximately thirty-minute schedule. Android package visibility and device permissions limit what the agent can observe.
 
-| Field | Description |
-|-------|-------------|
-| UDID (Android ID) | Stable per-device per-signing-key identifier |
-| Manufacturer / hardware | OEM and hardware board name |
-| OS version / SDK int | Android release string and API level |
-| Security patch level | Android monthly security patch date |
-| Build fingerprint | Cryptographic build fingerprint for forensic tracing |
-| Encryption status | Full-disk encryption (all Android 6+ devices) |
-| Root status | Heuristic — su binary paths + test-keys build tag + Magisk socket |
-| Developer options | `development_settings_enabled` system setting |
-| USB debugging | `adb_enabled` system setting |
-| Battery level | From `dumpsys battery` |
-| Network type | wifi / mobile / ethernet / none |
-| Storage (total / free) | From `df /data` |
-| RAM total | From `/proc/meminfo` |
+Open **MDM → Devices** and check the **Android app inventory** column. It shows when the server last received a package snapshot. An enrolled device is marked **Overdue** after one hour without a new snapshot. An Android device can check in while the console still shows **Awaiting snapshot**.
 
-### Device list
+Select a device and look under **Android apps** for its latest stored packages, versions, and installer package names when Android makes them available. Search by app or package name. **Unknown** means the agent supplied no installer evidence. Use the installer value as attribution only. Older agents can also submit a count-only summary, which updates **Last reported app scan** independently of the package snapshot.
 
-Go to **MDM → Devices** to see all enrolled devices.
+In Android **Agent Mode**, select **Upload Apps** to report the packages visible to the agent. The app displays the package count after the server acknowledges the snapshot. A failed collection or a rejected upload preserves the last accepted snapshot in the console.
 
-- **Status** — Online (check-in within 10 min) / Offline
-- **Posture score** — composite of root status, developer options, USB debugging, unknown-sources flag, sideloaded app count, screen lock
-- **Platform** — Android version and SDK
+Operators with **Manage Agents** can also select **Request app inventory** on an enrolled Android device linked to an agent. The agent uploads the package list when it polls for commands. Select **Reload device data** to see the command result, the updated snapshot, and its receipt time.
 
-Click a device to open its detail view with tabs: Posture, App Inventory, Command History, Check-in Timeline.
+App inventory and posture refreshes stay active while queued or awaiting acknowledgement. After ten minutes without acknowledgement, the server can deliver the same request again when the agent next polls. After three unacknowledged deliveries and a final ten-minute window, the next poll records **timed_out**. If a device stays offline, an operator with **Manage Agents** can find the active refresh at the top of command history and select **Cancel request**. Cancellation stops further delivery and lets the operator submit a fresh request. If the agent already received the request, collection may still finish. XCloak records the cancellation and operator in the audit log.
 
-### Device posture checks
+### Evaluate mobile compliance
 
-The agent re-evaluates and ships posture every 5 minutes (check-in). The posture tab shows a **pass/fail** for each control:
+Open **MDM → Policies** to review policies. Operators with **Manage Agents** can create, edit, and delete policies. Select Android or the platforms you intend to evaluate, add rules, and save the policy as active. The evaluator can check minimum OS version, storage encryption, secure screen lock, root indicators, developer options, firewall, supervision, and enrollment type where evidence is available. A policy controls how XCloak reports compliance. Device settings are changed on the device.
 
-| Check | Pass condition |
-|-------|---------------|
-| Root / Jailbreak | No su binary, no Magisk socket, no test-keys build |
-| Developer Mode | `development_settings_enabled` == 0 |
-| USB Debugging | `adb_enabled` == 0 |
-| Unknown Sources (API < 26) | `install_non_market_apps` == 0 |
-| Disk Encryption | Android 6+ enforces FBE — always pass |
-| Screen Lock | Requires Device Owner (DPC) — reported as null in BYOD mode |
-| Battery | ≥ 15% |
-| Storage | ≥ 1 GB free |
-| Network | Not offline |
-| VPN | Active VPN interface detected (`tun*`, `ppp*`, `vpn*`) |
+Open **MDM → Compliance**, then select a device to see the applicable policies and the observation behind each result.
 
-### App inventory
+| Result | Meaning |
+| --- | --- |
+| Compliant | At least one active rule applies, and every applicable rule passed. |
+| Non-compliant | At least one applicable rule failed. |
+| Unknown | No rule applies, an observation is unavailable, or the device has no linked agent or recent posture. The dashboard uses a 15-minute posture window. |
 
-The agent scans installed apps every 30 minutes. Go to **MDM → Devices → [Device] → App Inventory** to see:
+The summary includes enrolled devices. Open the tab or refresh it to evaluate the latest stored posture and active policies. Android storage encryption and secure screen lock reflect observations from the OS. Root checks reflect indicators visible to the app. Older Android builds may leave some controls Unknown.
 
-- All installed apps with package name, version, installer source, system app flag
-- **Sideloaded** — apps not installed via the Play Store and not system apps are flagged
-- **Sideloaded count** and **high-risk count** (sideloaded + sensitive permissions) are reported in each inventory submission
+### Manage access
 
-### MDM commands
+In **MDM → Devices**, select the registered endpoint.
 
-Dispatch commands to a device from **MDM → Devices → [Device] → Actions**:
+| Action | Effect |
+| --- | --- |
+| **Block access** | Suspends the device’s access to XCloak and cancels its pending and sent MDM commands. The device keeps its credential. |
+| **Unblock access** | Restores access with the existing credential. Wait for a new check-in to confirm the device is reporting. Cancelled commands remain cancelled. |
+| **Unenroll** | Revokes the existing credential and cancels pending and sent MDM commands. The device record and history remain visible. Issue a recovery grant from this record to reconnect it. |
 
-| Command | What it does |
-|---------|-------------|
-| `collect_posture` | Immediate posture refresh and upload |
-| `collect_apps` | Immediate app inventory scan |
-| `scan_threats` | Summarises total / sideloaded / system app counts and ships to backend |
-| `collect_logs` | Forwards a fresh logcat batch (security-relevant tags) |
-| `sync` | Full sync — posture + app inventory in one operation |
-| `message` | Displays an in-app message to the device user on next app open |
-| `rotate_token` | Issues a new agent bearer token (old token invalidated) |
-| `update_agent` | Notifies the user of a new APK URL to install |
-| `lock_screen` | Requires Device Owner profile (BYOD: returns error with explanation) |
-| `wipe` | Requires Device Owner profile (intentionally rejected in BYOD mode) |
+These actions manage access to the XCloak server. A command that the agent already fetched may have started on the device. An Android user can also open **Agent Mode → ⋮ → Unenroll Device**. The app clears its enrollment details after the server confirms revocation and keeps its separate admin session.
 
-The agent acknowledges every command (status: `executed` or `failed`) with a result string. Failed commands include the error reason so operators understand exactly why a command did not execute.
+### Recover an Android enrollment
 
-### Log forwarding
+1. Open **MDM → Devices** and select the existing record. If it is currently enrolled, select **Unenroll** to revoke its credential. If it is blocked, review its access state before changing it.
+2. On the unenrolled record, select **Issue recovery grant**. Copy the grant and share it with the authorized device user. It expires after 15 minutes, can be used once, and supersedes any earlier recovery grant for that record.
+3. In the current Android app, enter the server address and the recovery grant. Verify that the same device record shows a new check-in and retains its command history.
 
-Every 10 minutes the agent collects security-relevant `logcat` lines and ships them to `/api/logs/ingest` with `log_source: android_agent`. Each log line includes a `severity` field (critical / error / warning / info / debug) parsed from the logcat prefix.
+A normal Android grant from **Agents → Enroll Agent** is for new devices. Once an upgraded Android app checks in with its existing credential, the server can bind its new identity to the existing record automatically. If two phones previously shared a build-based enrollment, the phone holding the current credential can migrate that record. Register the other phone separately. Historical activity previously stored under the shared record stays there.
 
-Tags captured:
+### Command history
 
-`AndroidRuntime`, `ActivityManager`, `PackageManager`, `PackageInstaller`, `KeyStore`, `SELinux`, `Binder`, `WifiService`, `NetworkService`, `AccessibilityService`, `DevicePolicyManager`
+The device detail shows the live mobile command queue. **Pending** means waiting for a poll. **Sent** means the server assigned the command to a poll. **Acknowledged** and **Failed** reflect a result reported by the agent. **Cancelled** means access changed while the command was outstanding. If a poll response or result is lost, a command may remain **Sent** until an operator changes enrollment. The scheduler does not deliver commands through FCM or APNs.
 
-SELinux denials and AccessibilityService bind events are particularly useful for detecting privilege escalation and overlay-based malware.
+On an enrolled Android device with an agent, operators with **Manage Agents** can select **Request posture refresh**. The agent polls about every two minutes while monitoring is running and submits fresh posture when it claims the request. Use **Reload device data** to check the result and the device's latest check-in. The **Remote Actions** tab displays historical extended MDM records and their originally recorded statuses.
 
-### Unenrolling a device
+**Extended Devices → Inventory** shows records from the extended MDM inventory. Search by name, owner, IMEI, or serial number, or filter by platform, enrollment, or compliance. Select a device name to see its recorded details, timeline, and applications. Security fields with no stored value appear as **Unknown**.
 
-- **User-initiated** — tap the menu (⋮) in the XCloak Agent app → **Unenroll Device**. Credentials are wiped from the device's encrypted storage.
-- **Admin-initiated** — go to **MDM → Devices → [Device] → Unenroll**. The device is deprovisioned. On the next check-in, the agent receives a 403 response and automatically wipes its credentials.
+**Extended policies** displays stored configuration. **Extended compliance** shows recorded device statuses and observed control coverage separately. Missing observations count as **Unknown**. An OS version can be evaluated when the device has a numeric version and an enabled minimum applies to its platform or to all platforms. The check uses the highest applicable minimum. Use **Devices**, **Policies**, and **Compliance** for the enrolled Android agent workflow.
+
+**Applications** lists app groups recorded in the extended inventory. Search by name or package ID and filter by recorded status across the full inventory. Each row counts distinct devices in that group and shows the latest recorded installation date when available. The summary counts distinct known package IDs for each status across the organization. One package can appear in several groups and statuses.
+
+**Dashboard** summarizes extended fleet records, including unknown compliance and how many devices contributed to the average risk. **Recent Check-ins** lists only devices with a recorded check-in. **Analytics** shows enrollment dates by UTC calendar month for devices currently in the inventory. Its app rankings count distinct extended devices with each recorded app.
+
+**Threats** shows recorded findings, including root indicators reported during enrolled Android check-ins. The first positive observation opens a finding. Repeated or missing observations preserve the current episode. After an explicit negative observation and resolution of the old finding, a later positive report can open a new finding. Analysts and other users with write access can investigate or resolve it. The audit trail records each status change. App inventories and counts appear under the enrolled device.
 
 ---
 
@@ -611,17 +643,22 @@ Go to **Settings → Integrations** to configure outbound alerting.
 |-------------|-------------|
 | **Slack** | Posts alert cards to a Slack channel |
 | **Email** | Sends alert emails (configure SMTP rules per severity in Notifications → Email) |
-| **Webhook** | POSTs JSON alert payloads to any URL |
+| **Webhook** | POSTs JSON alert payloads to a permitted destination URL |
 | **PagerDuty** | Creates PagerDuty incidents from critical/high alerts |
 | **Microsoft Teams** | Posts adaptive cards to a Teams channel |
 | **Jira** | Auto-creates Jira issues from alerts |
 | **ServiceNow** | Creates ServiceNow incidents via Table API |
+| **Splunk** | Sends alerts and high-risk audit events to HTTP Event Collector |
 
-**Test** — after saving an integration, click **Test** to send a test payload and verify it works.
+**Queue Test Event** submits a synthetic event to the selected enabled integration. Generic webhook and Slack deliveries can retry transient network and server errors. Splunk audit deliveries also retry transient failures. The Splunk connection test reports the collector response from a single attempt.
 
-**Automatic retry** — all outbound deliveries (Slack, PagerDuty, Teams, Jira, ServiceNow, generic webhook) retry automatically on transient failures. The platform makes up to 3 attempts (immediate → 5 s → 30 s). HTTP 4xx responses are treated as permanent failures (configuration error — fix the URL/token, not a retry candidate). SSRF-blocked URLs fail immediately.
+### Splunk audit forwarding
 
-**Delivery log** — click **Delivery Log** to see the last 100 webhook deliveries with status codes, response bodies, and error messages. The outcome shown is the final attempt — if all 3 retries failed, the entry shows `failed` with the last error.
+Open **Settings → Integrations → Splunk HTTP Event Collector**. Enter a reachable HTTPS HEC URL, its token, and an optional index. Leave the index blank to use the token's default. Enable the integration and save it. A stored token stays hidden and leaving the token field blank keeps it when you edit the URL or index.
+
+Click **Test saved connection** to send one synthetic HEC event. The result shows whether HEC accepted it. **Recent Splunk Deliveries** shows the latest 50 test, alert, and audit results for your organization, including the final HTTP status and failure message.
+
+Real-time audit forwarding uses Kafka. It sends high-risk events such as role changes, password resets, credential revocations, and security policy changes to the HEC destination belonging to the affected organization. See [Splunk HEC deployment settings](deployment-guide.md#splunk-audit-forwarding).
 
 ### Email notification rules
 
@@ -646,17 +683,25 @@ Go to **Account → Profile** to update your display name and email. Click **Cha
 
 ### Sessions
 
-Go to **Account → Sessions** to see all active sessions (browser, API, SSO). Click **Revoke** to force-logout any session — useful if you suspect a session was compromised.
+Go to **Settings → Security → Authentication → Active Sessions** to review recorded sign-ins. **Revoke** ends the selected sign-in and blocks renewal, including after its access token was refreshed. Other sign-ins on the same account stay active. **Sign out** ends the current browser sign-in.
+
+Changing a user's role or password, deactivating or deleting their account, or suspending their organization invalidates that user's existing sign-in credentials. A reactivated user signs in again to obtain credentials with current access.
+
+After upgrading from a version that did not link refresh credentials to individual sign-ins, older refresh credentials require a new sign-in. Older access credentials can still expire normally unless their recorded session is revoked.
+
+Live Logs and real-time notifications recheck their session while the stream is open. Revoking the session or losing account access closes the stream. The console requests a fresh ticket when it reconnects. Notifications are routed to the organization that owns each event.
 
 ### API Keys
 
-Go to **Account → API Keys** (admin only to create). API keys let you integrate external scripts or tools with XCloak without using your user password. Keys are shown once at creation — store them in a secrets manager.
+Go to **Settings → System → API Management**. Signed-in administrators can generate a key. Choose a role with the access the integration needs and an expiry. The console defaults to 90 days. Select **Never** only when you intend to manage rotation yourself.
 
-Each key is scoped to a role. Keys are prefixed `xck_` for easy identification in logs.
+Copy the key while it is displayed and store it in your integration's secrets manager. Send it as `Authorization: Bearer <key>`. The inventory shows the masked prefix, creator, last use, expiry, and status. Last-use timestamps are updated at most once per minute. Administrators and roles granted **Manage API Keys** can list and revoke keys.
+
+To rotate a key, create the replacement, update the integration, verify it works, then revoke the old key. Revocation blocks subsequent requests. If a custom role is removed, its keys lose access. Creating a role with the same name leaves those keys disabled.
 
 ### 2FA
 
-Go to **Account → Security → 2FA** to enable or disable TOTP. Disabling requires your current TOTP code.
+Use **Settings → Security → Authentication → Your Account MFA**. Disabling requires a fresh code from your current authenticator. Enabling or disabling MFA ends other sign-ins on your account. Administrators can enable **Require MFA for interactive sign-ins** in the same Authentication section. With the policy on, users must enroll an authenticator and verify it to use the console, APIs, and live streams. Existing sign-ins without MFA proof are sent to enrollment or asked to sign in again. Users can disable their authenticator only when the policy is off. The policy applies to password and SSO accounts. Agent and API-key credentials are managed separately. For Android admin access, enroll through the web console first.
 
 ### Custom Roles (admin only)
 
@@ -664,4 +709,14 @@ Go to **Settings → Roles** to define granular custom roles. Each role is a nam
 
 `manage_firewall`, `manage_agents`, `manage_detection_rules`, `manage_threat_intel`, `manage_playbooks`, `manage_suppression`, `manage_compliance`, `manage_notifications`, `manage_integrations`, `manage_scheduler`, `manage_incidents`, `manage_quarantine`, `manage_users`, `manage_api_keys`, `manage_correlation_rules`, `export_audit_logs`, `run_scripts`, `approve_soar_actions`, `run_ai_analysis`, `sync_firewall`
 
-Assign custom roles to users from **Settings → Users**.
+Assign custom roles to users from **Settings → Users & RBAC**.
+
+### Invite team members
+
+An administrator opens **Settings → Users & RBAC**, enters the new team member's username and email, chooses a role, and clicks **Create Invitation**. When email delivery succeeds, Settings shows a confirmation. If the server has no SMTP configuration or delivery fails, Settings shows a one-time link and its expiry. Copy the link before dismissing it and share it privately with the intended recipient.
+
+The recipient opens the link, sets a password that meets the organization's policy, and signs in. Links expire after seven days when SMTP is unavailable, or after 24 hours when SMTP is configured. Redeeming a link consumes it.
+
+The directory shows **Invitation pending** until the recipient sets a password or signs in through the organization's SSO. Before demoting, deactivating, or deleting the last active administrator, have a second administrator accept their invitation. Settings and account containment from deception alerts enforce this check. A custom role with `manage_users` can deactivate or delete ordinary users. Changes to administrator accounts require the administrator role.
+
+For invitations issued before the directory tracked pending status, confirm the backup administrator can sign in before changing the current administrator's access. Older invitation and password-reset records used the same fields, so the directory may show an older invite as active. The server requires a prior sign-in or a cleared reset token before it counts such an account as a replacement.

@@ -33,7 +33,7 @@ func DeleteThreatFeed(c *gin.Context) {
 		return
 	}
 	username, _ := c.Get("username")
-	services.LogEvent("THREAT_FEED_DELETE", fmt.Sprintf("id=%s", id), fmt.Sprintf("%v", username))
+	services.LogTenantEvent(tenantIDFromContext(c), "THREAT_FEED_DELETE", fmt.Sprintf("id=%s", id), fmt.Sprintf("%v", username))
 	c.JSON(200, gin.H{"message": "deleted"})
 }
 

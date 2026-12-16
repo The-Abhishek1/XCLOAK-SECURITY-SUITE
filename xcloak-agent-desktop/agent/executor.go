@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"xcloak-agent-desktop/models"
@@ -47,7 +48,25 @@ func ExecuteTask(task models.AgentTask) {
 		slog.Warn("task timed out", "task_id", task.ID, "task_type", task.TaskType, "timeout", taskTimeout)
 	}
 
-	submitResult(task.ID, output)
+	submitResult(task.ID, output, taskResultStatus(task.TaskType, output))
+}
+
+func taskResultStatus(taskType, output string) string {
+	status := ""
+	switch taskType {
+	case "collect_processes", "collect_connections", "collect_services", "collect_startup", "collect_drivers", "collect_kernel_modules", "collect_cron_jobs", "collect_scheduled_tasks", "collect_packages", "collect_users", "collect_auth_logs", "collect_file_hashes", "fim_scan":
+		status = "completed"
+		if strings.HasPrefix(output, "inventory failed: ") || strings.HasPrefix(output, "task failed: ") ||
+			strings.HasPrefix(output, "task timed out ") {
+			status = "failed"
+		}
+	case "isolate_host":
+		status = "failed"
+		if output == "host isolated" {
+			status = "completed"
+		}
+	}
+	return status
 }
 
 func runTask(task models.AgentTask) string {
@@ -55,28 +74,40 @@ func runTask(task models.AgentTask) string {
 	switch task.TaskType {
 
 	case "collect_processes":
-		CollectProcesses(task.AgentID)
-		return "process inventory collected"
+		if err := CollectProcesses(task.AgentID); err != nil {
+			return "inventory failed: " + err.Error()
+		}
+		return "process inventory delivered"
 
 	case "collect_connections":
-		CollectConnections(task.AgentID)
-		return "connection inventory collected"
+		if err := CollectConnections(task.AgentID); err != nil {
+			return "inventory failed: " + err.Error()
+		}
+		return "connection inventory delivered"
 
 	case "collect_services":
-		CollectServices(task.AgentID)
-		return "service inventory collected"
+		if err := CollectServices(task.AgentID); err != nil {
+			return "inventory failed: " + err.Error()
+		}
+		return "service inventory delivered"
 
-	case "collect_packages":
-		CollectPackages(task.AgentID)
-		return "package inventory collected"
+	case "collect_packages", "vulnerability_scan":
+		if err := CollectPackages(task.AgentID); err != nil {
+			return "inventory failed: " + err.Error()
+		}
+		return "package inventory delivered"
 
 	case "collect_users":
-		CollectUsers(task.AgentID)
-		return "user inventory collected"
+		if err := CollectUsers(task.AgentID); err != nil {
+			return "inventory failed: " + err.Error()
+		}
+		return "user inventory delivered"
 
 	case "collect_auth_logs":
-		CollectAuthLogs(task.AgentID)
-		return "auth logs collected"
+		if err := CollectAuthLogs(task.AgentID); err != nil {
+			return "task failed: auth log check: " + err.Error()
+		}
+		return "auth log check completed"
 
 	case "kill_process":
 		if err := KillProcess(task); err != nil {
@@ -109,8 +140,10 @@ func runTask(task models.AgentTask) string {
 
 	case "collect_file_hashes":
 		hashes := CollectFileHashes(task.AgentID)
-		SendFileHashes(hashes)
-		return "file hashes collected"
+		if err := SendFileHashes(hashes); err != nil {
+			return "inventory failed: " + err.Error()
+		}
+		return fmt.Sprintf("%d file hashes delivered", len(hashes))
 
 	case "scan_yara":
 		var payload models.TaskPayload
@@ -124,15 +157,11 @@ func runTask(task models.AgentTask) string {
 		return fmt.Sprintf("YARA matches found: %d", len(matches))
 
 	case "fim_scan":
-		RunFIMScan(task.AgentID, task.Payload)
-		return "FIM scan completed"
-
-	// vulnerability_scan: collect packages so the backend can scan them.
-	// The actual CVE matching runs server-side via ScanAgentPackages().
-	// This task type is dispatched from POST /api/agents/:id/vulnerability-scan.
-	case "vulnerability_scan":
-		CollectPackages(task.AgentID)
-		return "packages collected for vulnerability scan"
+		count, err := RunFIMScan(task.AgentID, task.Payload)
+		if err != nil {
+			return "inventory failed: " + err.Error()
+		}
+		return fmt.Sprintf("FIM scan delivered for %d files", count)
 
 	// apply_firewall_rules: translate XCloak rules into iptables commands.
 	case "apply_firewall_rules":
@@ -146,13 +175,23 @@ func runTask(task models.AgentTask) string {
 	case "restore_file":
 		return RestoreQuarantinedFile(task)
 
-	case "collect_cron_jobs":
-		CollectCronJobs(task.AgentID)
-		return "cron job inventory collected"
+	case "collect_cron_jobs", "collect_scheduled_tasks":
+		if err := CollectScheduledTasks(task.AgentID); err != nil {
+			return "inventory failed: " + err.Error()
+		}
+		return "scheduled-task inventory delivered"
 
-	case "collect_kernel_modules":
-		CollectKernelModules(task.AgentID)
-		return "kernel modules collected"
+	case "collect_kernel_modules", "collect_drivers":
+		if err := CollectKernelModules(task.AgentID); err != nil {
+			return "inventory failed: " + err.Error()
+		}
+		return "driver inventory delivered"
+
+	case "collect_startup":
+		if err := CollectStartup(task.AgentID); err != nil {
+			return "inventory failed: " + err.Error()
+		}
+		return "startup inventory delivered"
 
 	case "collect_suid_binaries":
 		CollectSUIDBinaries(task.AgentID)
@@ -167,11 +206,12 @@ func runTask(task models.AgentTask) string {
 	}
 }
 
-func submitResult(taskID int, output string) {
+func submitResult(taskID int, output string, status string) {
 
 	result := models.TaskResult{
 		TaskID: taskID,
 		Result: output,
+		Status: status,
 	}
 
 	body, _ := json.Marshal(result)
@@ -183,5 +223,9 @@ func submitResult(taskID int, output string) {
 	}
 	defer resp.Body.Close()
 
-	slog.Info("task result submitted", "task_id", taskID, "result_preview", output[:min(len(output), 120)])
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		slog.Warn("task result rejected", "task_id", taskID, "http_status", resp.StatusCode)
+		return
+	}
+	slog.Info("task result submitted", "task_id", taskID)
 }

@@ -47,9 +47,8 @@ func isValidPermission(p string) bool {
 }
 
 // IsValidRole reports whether role is one of the built-in roles OR an
-// existing custom role for tenantID — the shared check InviteUser,
-// UpdateUserRole, and CreateAPIKey all use instead of each hardcoding their
-// own admin/analyst/viewer-only map.
+// existing custom role for tenantID. User administration uses this check
+// before assigning a role.
 func IsValidRole(role string, tenantID int) bool {
 	if builtinRoles[role] {
 		return true
@@ -77,7 +76,7 @@ func CreateCustomRole(tenantID int, name string, permissions []string, createdBy
 		return nil, err
 	}
 
-	LogEvent("CREATE_CUSTOM_ROLE", fmt.Sprintf("%s (%d permissions)", name, len(permissions)), createdBy)
+	LogTenantEvent(tenantID, "CREATE_CUSTOM_ROLE", fmt.Sprintf("%s (%d permissions)", name, len(permissions)), createdBy)
 	return role, nil
 }
 
@@ -94,7 +93,7 @@ func UpdateCustomRole(id, tenantID int, permissions []string, updatedBy string) 
 	if err := repositories.UpdateCustomRole(id, tenantID, permissions); err != nil {
 		return err
 	}
-	LogEvent("UPDATE_CUSTOM_ROLE", fmt.Sprintf("role id %d", id), updatedBy)
+	LogTenantEvent(tenantID, "UPDATE_CUSTOM_ROLE", fmt.Sprintf("role id %d", id), updatedBy)
 	return nil
 }
 
@@ -102,7 +101,7 @@ func DeleteCustomRole(id, tenantID int, deletedBy string) error {
 	if err := repositories.DeleteCustomRole(id, tenantID); err != nil {
 		return err
 	}
-	LogEvent("DELETE_CUSTOM_ROLE", fmt.Sprintf("role id %d", id), deletedBy)
+	LogTenantEvent(tenantID, "DELETE_CUSTOM_ROLE", fmt.Sprintf("role id %d", id), deletedBy)
 	return nil
 }
 
@@ -113,6 +112,9 @@ func DeleteCustomRole(id, tenantID int, deletedBy string) error {
 func HasPermission(role string, tenantID int, perm string) bool {
 	if role == "admin" {
 		return true
+	}
+	if role == "" || builtinRoles[role] {
+		return false
 	}
 	custom, err := repositories.GetCustomRoleByName(tenantID, role)
 	if err != nil {

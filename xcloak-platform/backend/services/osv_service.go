@@ -2,166 +2,211 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
-const (
-	osvBatchURL = "https://api.osv.dev/v1/querybatch"
-	osvVulnURL  = "https://api.osv.dev/v1/vulns/"
-	osvTimeout  = 15 * time.Second
-)
+const maxOSVResponse = 8 << 20
 
-// osvEcosystem is hardcoded to Debian because the only Linux package
-// collector in this codebase (xcloak-agent-desktop's CollectPackages) shells out to
-// dpkg-query — if an RPM-based or other collector is added later, this
-// needs to vary per-agent based on the host's actual distro.
-const osvEcosystem = "Debian"
+var osvClient = osvProvider{base: "https://api.osv.dev/v1", client: &http.Client{Timeout: 15 * time.Second}}
+var osvIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+var cveIDPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
+
+type osvProvider struct {
+	base   string
+	client *http.Client
+}
+
+type osvPackage struct {
+	Name      string `json:"name"`
+	Ecosystem string `json:"ecosystem"`
+}
 
 type osvQuery struct {
-	Package struct {
-		Name      string `json:"name"`
-		Ecosystem string `json:"ecosystem"`
-	} `json:"package"`
-	Version string `json:"version"`
+	Package   osvPackage `json:"package"`
+	Version   string     `json:"version"`
+	PageToken string     `json:"page_token,omitempty"`
 }
 
 type osvBatchResponse struct {
-	Results []struct {
+	Results []*struct {
 		Vulns []struct {
 			ID string `json:"id"`
 		} `json:"vulns"`
+		NextPageToken string `json:"next_page_token"`
 	} `json:"results"`
 }
 
-// OSVVulnDetail is the subset of the OSV vulnerability schema this service
-// uses to build a models.Vulnerability.
-type OSVVulnDetail struct {
-	ID       string   `json:"id"`
-	Summary  string   `json:"summary"`
-	Details  string   `json:"details"`
-	Aliases  []string `json:"aliases"`
-	Upstream []string `json:"upstream"`
-	Affected []struct {
-		Ranges []struct {
-			Events []map[string]string `json:"events"`
-		} `json:"ranges"`
+type osvAdvisory struct {
+	ID        string   `json:"id"`
+	Summary   string   `json:"summary"`
+	Details   string   `json:"details"`
+	Aliases   []string `json:"aliases"`
+	Upstream  []string `json:"upstream"`
+	Withdrawn string   `json:"withdrawn"`
+	Affected  []struct {
+		Package osvPackage `json:"package"`
 	} `json:"affected"`
 }
 
-// queryOSVBatch looks up known vulnerabilities for every (name, version)
-// pair in one request, returning a parallel slice of vuln-ID lists. OSV
-// does real version-range comparison server-side — passing the installed
-// version means a patched package correctly comes back with no hits,
-// unlike the previous name-substring-only check.
-func queryOSVBatch(pkgNames, pkgVersions []string) ([][]string, error) {
-	queries := make([]osvQuery, len(pkgNames))
-	for i := range pkgNames {
-		queries[i].Package.Name = pkgNames[i]
-		queries[i].Package.Ecosystem = osvEcosystem
-		queries[i].Version = pkgVersions[i]
-	}
-
-	body, err := json.Marshal(struct {
-		Queries []osvQuery `json:"queries"`
-	}{Queries: queries})
+func (p osvProvider) request(ctx context.Context, method, path string, body []byte, target any) error {
+	req, err := http.NewRequestWithContext(ctx, method, p.base+path, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	client := &http.Client{Timeout: osvTimeout}
-	resp, err := client.Post(osvBatchURL, "application/json", bytes.NewReader(body))
+	if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("OSV batch query failed: %w", err)
+		return err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("OSV batch query returned HTTP %d", resp.StatusCode)
+		return fmt.Errorf("OSV returned HTTP %d", resp.StatusCode)
 	}
-
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxOSVResponse+1))
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	var parsed osvBatchResponse
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return nil, fmt.Errorf("failed to parse OSV batch response: %w", err)
+	if len(data) > maxOSVResponse || json.Unmarshal(data, target) != nil {
+		return errors.New("invalid or oversized OSV response")
 	}
-
-	out := make([][]string, len(pkgNames))
-	for i, r := range parsed.Results {
-		if i >= len(out) {
-			break
-		}
-		for _, v := range r.Vulns {
-			out[i] = append(out[i], v.ID)
-		}
-	}
-	return out, nil
+	return nil
 }
 
-// getOSVVulnDetail fetches the full record for one OSV/Debian advisory ID —
-// the batch endpoint only returns IDs, not severity/remediation data.
-func getOSVVulnDetail(id string) (*OSVVulnDetail, error) {
-	client := &http.Client{Timeout: osvTimeout}
-	resp, err := client.Get(osvVulnURL + id)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("OSV vuln lookup for %s returned HTTP %d", id, resp.StatusCode)
-	}
-
-	var detail OSVVulnDetail
-	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
-		return nil, err
-	}
-	return &detail, nil
-}
-
-// cveAliasFor returns the CVE ID associated with an OSV advisory if one
-// exists (Debian advisories are usually namespaced as "DEBIAN-CVE-xxxx" or
-// carry the CVE as an alias/upstream reference), falling back to the OSV
-// ID itself for advisories with no CVE (e.g. pure GHSA/DSA).
-func (d OSVVulnDetail) cveAliasFor() string {
-	for _, a := range append(append([]string{}, d.Aliases...), d.Upstream...) {
-		if strings.HasPrefix(a, "CVE-") {
-			return a
+// OSV pagination tokens belong to individual queries. Send only unfinished
+// queries on subsequent requests and keep their original result positions.
+func (p osvProvider) query(ctx context.Context, queries []osvQuery) ([][]string, error) {
+	const batchSize = 250
+	const maxPages = 12
+	results := make([][]string, len(queries))
+	for start := 0; start < len(queries); start += batchSize {
+		var pending []int
+		for index := start; index < min(start+batchSize, len(queries)); index++ {
+			pending = append(pending, index)
+		}
+		for range maxPages {
+			if len(pending) == 0 {
+				break
+			}
+			batch := make([]osvQuery, 0, len(pending))
+			for _, index := range pending {
+				batch = append(batch, queries[index])
+			}
+			body, err := json.Marshal(struct {
+				Queries []osvQuery `json:"queries"`
+			}{batch})
+			if err != nil {
+				return nil, err
+			}
+			var parsed osvBatchResponse
+			if err := p.request(ctx, http.MethodPost, "/querybatch", body, &parsed); err != nil {
+				return nil, err
+			}
+			if len(parsed.Results) != len(pending) {
+				return nil, errors.New("OSV returned an incomplete batch")
+			}
+			next := pending[:0]
+			for i, entry := range parsed.Results {
+				index := pending[i]
+				if entry == nil {
+					return nil, errors.New("OSV returned a null package result")
+				}
+				for _, v := range entry.Vulns {
+					if !osvIDPattern.MatchString(v.ID) {
+						return nil, errors.New("OSV returned an invalid advisory identifier")
+					}
+					results[index] = append(results[index], v.ID)
+				}
+				if token := entry.NextPageToken; token != "" {
+					if len(token) > 4096 || token == queries[index].PageToken {
+						return nil, errors.New("OSV returned an invalid continuation token")
+					}
+					queries[index].PageToken = token
+					next = append(next, index)
+				}
+			}
+			pending = next
+		}
+		if len(pending) != 0 {
+			return nil, errors.New("OSV pagination is incomplete")
 		}
 	}
-	if idx := strings.Index(d.ID, "CVE-"); idx >= 0 {
-		return d.ID[idx:]
+	return results, nil
+}
+
+func (p osvProvider) details(ctx context.Context, matches [][]string) (map[string]osvAdvisory, error) {
+	unique := make(map[string]bool)
+	var ids []string
+	for _, group := range matches {
+		for _, id := range group {
+			if !unique[id] {
+				ids = append(ids, id)
+				unique[id] = true
+			}
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	fetched := make([]osvAdvisory, len(ids))
+	var group sync.WaitGroup
+	var first sync.Once
+	var failure error
+	workers := min(4, len(ids))
+	for worker := 0; worker < workers; worker++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for i := worker; i < len(ids) && ctx.Err() == nil; i += workers {
+				err := p.request(ctx, http.MethodGet, "/vulns/"+ids[i], nil, &fetched[i])
+				if err == nil && fetched[i].ID != ids[i] {
+					err = errors.New("OSV returned a different advisory")
+				}
+				if err != nil {
+					first.Do(func() { failure = err; cancel() })
+					return
+				}
+			}
+		}()
+	}
+	group.Wait()
+	if failure != nil {
+		return nil, failure
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	details := make(map[string]osvAdvisory, len(ids))
+	for i, id := range ids {
+		details[id] = fetched[i]
+	}
+	return details, nil
+}
+
+func (d osvAdvisory) cveAlias() string {
+	for _, candidate := range append(append([]string{d.ID}, d.Aliases...), d.Upstream...) {
+		candidate = strings.TrimPrefix(candidate, "DEBIAN-")
+		if cveIDPattern.MatchString(candidate) && len(candidate) <= 100 {
+			return candidate
+		}
 	}
 	return d.ID
 }
 
-// fixedVersion returns the first "fixed" version found in the advisory's
-// affected ranges, if any — used to build a concrete remediation string
-// instead of a generic "upgrade" suggestion.
-func (d OSVVulnDetail) fixedVersion() string {
-	for _, aff := range d.Affected {
-		for _, r := range aff.Ranges {
-			for _, ev := range r.Events {
-				if v, ok := ev["fixed"]; ok && v != "" {
-					return v
-				}
-			}
+func (d osvAdvisory) appliesTo(pkg osvPackage) bool {
+	for _, entry := range d.Affected {
+		if entry.Package == pkg {
+			return true
 		}
 	}
-	return ""
-}
-
-func (d OSVVulnDetail) descriptionText() string {
-	if d.Summary != "" {
-		return d.Summary
-	}
-	return truncate(d.Details, 500)
+	return false
 }

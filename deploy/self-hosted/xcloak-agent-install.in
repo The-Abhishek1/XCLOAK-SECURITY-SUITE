@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+release='@RELEASE_DOWNLOAD@'
+public_key='@SIGNING_PUBLIC_KEY@'
+config=/etc/xcloak-agent
+unit=/etc/systemd/system/xcloak-agent.service
+binary=/usr/local/bin/xcloak-agent
+token_file=/var/lib/xcloak-agent/xcloak-agent-desktop/token
+server='' ca='' assets='' install_token='' replacement_id='' auth_source=''
+
+fail() { printf 'XCloak agent: %s\n' "$*" >&2; exit 1; }
+usage() {
+  printf '%s\n' 'Usage: sudo bash xcloak-agent-install [--server https://HOST] [--ca PEM] [--assets DIRECTORY] [--auth-log-source auto|file|journal]' \
+    'Paste the one-time enrollment token when prompted, or provide it on standard input.' \
+    'Use --assets to install from local release binaries and detached signatures.' \
+    'Use --auth-log-source journal to grant journal read access and collect authentication events directly.' \
+    'Use --auth-log-source auto (default) or file to remove that grant.' \
+    'Use --replace-token AGENT_ID to update the credential of an installed agent.'
+}
+
+while (( $# )); do
+  case "$1" in
+    --help|-h) usage; exit ;;
+    --server|--ca|--assets|--replace-token|--auth-log-source)
+      (( $# >= 2 )) || fail "Missing value for $1."
+      case "$1" in
+        --server) server=$2 ;;
+        --ca) ca=$2 ;;
+        --assets) assets=$2 ;;
+        --auth-log-source)
+          case "$2" in
+            auto|file|journal) auth_source=$2 ;;
+            *) fail "Authentication log source must be auto, file, or journal." ;;
+          esac
+          ;;
+        --replace-token)
+          [[ "$2" =~ ^[1-9][0-9]*$ ]] || fail "Enter the agent ID from Agent Details."
+          replacement_id=$2 ;;
+      esac
+      shift 2 ;;
+    *) fail "Unknown option: $1." ;;
+  esac
+done
+[[ "$(id -u)" == 0 && "$(uname -s)" == Linux ]] || fail "Run on Linux with sudo."
+if [[ -n "$replacement_id" ]]; then
+  [[ -z "$server$ca$assets$auth_source" ]] || fail "Token replacement uses the installed agent's settings."
+  [[ -x "$binary" && -f "$unit" && -f "$config/agent.env" ]] || fail "Install the Linux bundle before replacing its token."
+  command -v systemd-run >/dev/null || fail "Token replacement requires systemd-run."
+  input_mode=--pipe
+  if [[ -t 0 && -t 1 ]]; then input_mode=--pty; fi
+  systemd-run --unit=xcloak-agent-token-replacement --wait --collect "$input_mode" \
+    --property=DynamicUser=yes --property=User=xcloak-agent --property=StateDirectory=xcloak-agent \
+    --property=NoNewPrivileges=yes --property=ProtectHome=read-only --property=ProtectSystem=strict \
+    --property=PrivateTmp=yes --property=UMask=0077 --property=WorkingDirectory=/var/lib/xcloak-agent --property=RuntimeMaxSec=180s \
+    --property="EnvironmentFile=$config/agent.env" --setenv=XDG_CONFIG_HOME=/var/lib/xcloak-agent \
+    "$binary" replace-token "$replacement_id" || fail "The replacement token could not be installed."
+  systemctl restart xcloak-agent.service
+  printf '%s\n' 'Agent restarted. Verify a fresh heartbeat in Agent Details.'
+  exit
+fi
+
+for tool in systemctl openssl curl base64; do
+  command -v "$tool" >/dev/null || fail "Install $tool first."
+done
+[[ -d /run/systemd/system ]] || fail "This installer requires a running systemd."
+case "$(uname -m)" in
+  x86_64) asset=xcloak-agent-linux-amd64 ;;
+  aarch64) asset=xcloak-agent-linux-arm64 ;;
+  *) fail "Supported architectures are x86-64 and ARM64." ;;
+esac
+
+if [[ -f "$unit" && ! -f "$config/agent.env" ]] ||
+   systemctl cat xcloak-agent-desktop.service >/dev/null 2>&1; then
+  fail "An existing XCloak service was found. Migrate it before installing this service."
+fi
+if [[ -f "$config/agent.env" ]]; then
+  saved_server=$(sed -n 's/^SERVER_URL=//p' "$config/agent.env")
+  [[ -z "$server" || "${server%/}" == "$saved_server" ]] ||
+    fail "This agent is already configured for $saved_server."
+  server=$saved_server
+  if [[ -z "$ca" && -f "$config/ca.crt" ]]; then ca=$config/ca.crt; fi
+  if [[ -z "$auth_source" ]]; then
+    auth_source=$(sed -n 's/^XCLOAK_AUTH_LOG_SOURCE=//p' "$config/agent.env")
+  fi
+fi
+auth_source=${auth_source:-auto}
+case "$auth_source" in
+  auto|file) ;;
+  journal)
+    command -v journalctl >/dev/null || fail "Journal collection requires journalctl."
+    getent group systemd-journal >/dev/null || fail "Journal collection requires the systemd-journal group."
+    ;;
+  *) fail "Authentication log source must be auto, file, or journal." ;;
+esac
+if [[ -z "$server" ]]; then
+  read -r -p 'XCloak server URL: ' server
+fi
+server=${server%/}
+[[ "$server" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "Enter the HTTPS server URL from the dashboard."
+curl_options=(--fail --silent --show-error --proto '=https' --connect-timeout 5 --max-time 10)
+if [[ -n "$ca" ]]; then
+  [[ -r "$ca" ]] || fail "Can't read the CA certificate."
+  curl_options+=(--cacert "$ca")
+fi
+curl "${curl_options[@]}" "$server/api/health" >/dev/null ||
+  fail "Verify the server address and certificate. For a private CA, pass --ca path/to/ca.crt."
+
+if [[ ! -s "$token_file" ]]; then
+  if [[ -t 0 ]]; then
+    read -rs -p 'One-time enrollment token: ' install_token
+    printf '\n'
+  else
+    read -r install_token
+  fi
+  [[ "$install_token" =~ ^[0-9a-f]{64}$ ]] || fail "Enter the desktop install token from Agent Onboarding."
+fi
+
+temp=$(mktemp -d)
+trap 'rm -rf -- "$temp"' EXIT
+for file in "$asset" "$asset.sig"; do
+  if [[ -n "$assets" ]]; then
+    cp -- "$assets/$file" "$temp/$file"
+  else
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 "$release/$file" -o "$temp/$file"
+  fi
+done
+
+# The release signer signs the binary's SHA-256 digest with Ed25519.
+signature=$(< "$temp/$asset.sig")
+[[ "$public_key" =~ ^[A-Za-z0-9_-]{43}$ && "$signature" =~ ^[A-Za-z0-9_-]{86}$ ]] ||
+  fail "Invalid release signing key or signature."
+{
+  printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'
+  printf '%s=' "$public_key" | tr '_-' '/+' | base64 -d
+} > "$temp/public.der"
+printf '%s==' "$signature" | tr '_-' '/+' | base64 -d > "$temp/signature"
+openssl dgst -sha256 -binary "$temp/$asset" > "$temp/digest"
+openssl pkeyutl -verify -pubin -keyform DER -inkey "$temp/public.der" -rawin \
+  -in "$temp/digest" -sigfile "$temp/signature" >/dev/null ||
+  fail "Release signature verification failed."
+
+install -d -m 755 "$config"
+if [[ -n "$ca" && "$ca" != "$config/ca.crt" ]]; then
+  install -m 644 -- "$ca" "$config/ca.crt"
+fi
+write_env() {
+  {
+    printf 'SERVER_URL=%s\nXCLOAK_MONITOR_ONLY=true\nXCLOAK_AUTH_LOG_SOURCE=%s\n' "$server" "$auth_source"
+    if [[ -f "$config/ca.crt" ]]; then printf 'XCLOAK_CA_CERT_PATH=%s/ca.crt\n' "$config"; fi
+    if [[ -n "$install_token" ]]; then printf 'XCLOAK_INSTALL_TOKEN=%s\n' "$install_token"; fi
+  } > "$config/.agent.env"
+  mv -f -- "$config/.agent.env" "$config/agent.env"
+}
+write_env
+install -m 755 "$temp/$asset" "$binary.new"
+mv -f -- "$binary.new" "$binary"
+{
+cat <<'UNIT'
+[Unit]
+Description=XCloak Security Agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/xcloak-agent
+EnvironmentFile=/etc/xcloak-agent/agent.env
+Environment=XDG_CONFIG_HOME=/var/lib/xcloak-agent
+WorkingDirectory=/var/lib/xcloak-agent
+StateDirectory=xcloak-agent
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+UMask=0077
+Restart=on-failure
+RestartSec=10s
+UNIT
+if [[ "$auth_source" == journal ]]; then
+  printf 'SupplementaryGroups=systemd-journal\n'
+fi
+cat <<'UNIT'
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+} > "$temp/xcloak-agent.service"
+install -m 644 "$temp/xcloak-agent.service" "$unit"
+systemctl daemon-reload
+systemctl enable xcloak-agent.service
+systemctl restart xcloak-agent.service
+
+for ((attempt = 1; attempt <= 20; attempt++)); do
+  if [[ -s "$token_file" ]] && systemctl is-active --quiet xcloak-agent.service; then
+    printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" > "$temp/authorization"
+    if curl "${curl_options[@]}" --header "@$temp/authorization" "$server/api/agents/me" >/dev/null; then
+      install_token=''
+      write_env
+      printf 'Agent is enrolled and running in monitor-only mode. Select Check Now in Agent Onboarding.\n'
+      exit
+    fi
+  fi
+  sleep 2
+done
+fail "Enrollment could not be confirmed. Run 'journalctl -u xcloak-agent -n 50' and retry."

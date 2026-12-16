@@ -1,13 +1,13 @@
-# XCloak Quickstart — minimal 5-service stack.
+# XCloak Quickstart — four services. Use --profile demo-data to add synthetic data.
 #
 # No Kafka, no MinIO, no PgBouncer, no Grafana.
-# Perfect for trying XCloak locally in under 5 minutes.
+# Use this stack to evaluate XCloak locally.
 #
 # Usage:
-#   docker compose -f docker-compose.quickstart.yml up -d --build
+#   bash install.sh
 #
-# Services & URLs (first run takes ~3 min to build):
-#   Dashboard   → http://localhost:3000   (create admin on first signup)
+# Services and URLs:
+#   Dashboard   → http://localhost:3000   (create admin with the setup code)
 #   Backend API → http://localhost:8080/api/health
 #
 # For the full production stack (Kafka, MinIO, Grafana, PgBouncer):
@@ -23,12 +23,13 @@ services:
     image: timescale/timescaledb-ha:pg16
     container_name: xcloak-qs-postgres
     restart: unless-stopped
+    mem_limit: "${QUICKSTART_POSTGRES_MEMORY:-512m}"
     environment:
       POSTGRES_USER: xcloak
       POSTGRES_PASSWORD: xcloak-dev
       POSTGRES_DB: ngfw
     volumes:
-      - qs_postgres_data:/var/lib/postgresql/data
+      - qs_postgres_data:/home/postgres/pgdata/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U xcloak -d ngfw"]
       interval: 5s
@@ -39,6 +40,7 @@ services:
     image: redis:7-alpine
     container_name: xcloak-qs-redis
     restart: unless-stopped
+    mem_limit: "${QUICKSTART_REDIS_MEMORY:-128m}"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -51,6 +53,7 @@ services:
       dockerfile: Dockerfile
     container_name: xcloak-qs-backend
     restart: unless-stopped
+    mem_limit: "${QUICKSTART_BACKEND_MEMORY:-640m}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,17 +63,28 @@ services:
       # Database — direct connection (no PgBouncer in quickstart)
       DB_HOST: postgres
       DB_PORT: "5432"
-      DB_USER: xcloak_app
-      DB_PASSWORD: xcloak-app-dev
+      DB_USER: xcloak
+      DB_PASSWORD: xcloak-dev
       DB_NAME: ngfw
       # Redis
       REDIS_ADDR: redis:6379
       # Security — generated automatically by install.sh; override for internet-facing deployments
       JWT_SECRET: ${JWT_SECRET:-quickstart-jwt-secret-replace-in-production}
       METRICS_TOKEN: ${METRICS_TOKEN:-quickstart-metrics-token}
+      XCLOAK_REQUIRE_SETUP_CODE: "true"
+      XCLOAK_SETUP_CODE_SHA256: ${QUICKSTART_SETUP_CODE_SHA256:-}
       CORS_ALLOWED_ORIGINS: http://localhost:3000
       # Kafka disabled — not needed for quickstart
       KAFKA_ENABLED: "false"
+      RPE_REPORT_DELIVERY_ENABLED: ${RPE_REPORT_DELIVERY_ENABLED:-true}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_TLS: ${SMTP_TLS:-true}
+      BACKEND_MEMORY_LIMIT_MB: "${QUICKSTART_BACKEND_MEMORY_LIMIT_MB:-384}"
+      XCLOAK_REDACT_LOG_IDENTIFIERS: "${XCLOAK_REDACT_LOG_IDENTIFIERS:-false}"
       # Agent self-update — set all three to enable signed automatic updates.
       # Generate: openssl rand 32 | base64 | tr '+/' '-_' | tr -d '='
       # AGENT_RELEASE_SIGNING_KEY: ""
@@ -78,12 +92,15 @@ services:
       # AGENT_RELEASE_CI_TOKEN: ""
       SKIP_LICENSE_CHECK: "true"
       # AI — Ollama (local) by default; set ANTHROPIC_API_KEY + LLM_PROVIDER=anthropic to use Claude
-      LLM_PROVIDER: ollama
-      OLLAMA_URL: http://host.docker.internal:11434
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "8080:8080"
+      - "${QUICKSTART_BIND_ADDRESS:-127.0.0.1}:8080:8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/api/health || exit 1"]
       interval: 10s
@@ -92,6 +109,7 @@ services:
       start_period: 20s
 
   seeder:
+    profiles: [demo-data]
     build:
       context: ./xcloak-platform/backend
       dockerfile: Dockerfile.seed
@@ -113,13 +131,20 @@ services:
       dockerfile: Dockerfile
     container_name: xcloak-qs-frontend
     restart: unless-stopped
+    mem_limit: "${QUICKSTART_FRONTEND_MEMORY:-512m}"
     depends_on:
       backend:
         condition: service_healthy
     environment:
       BACKEND_INTERNAL_URL: http://backend:8080
+      HOSTNAME: "0.0.0.0"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(response => { if (!response.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
     ports:
-      - "3000:3000"
+      - "${QUICKSTART_BIND_ADDRESS:-127.0.0.1}:3000:3000"
 
 volumes:
   qs_postgres_data:

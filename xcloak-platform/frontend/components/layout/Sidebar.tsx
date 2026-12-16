@@ -3,7 +3,6 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useRouter } from 'next/navigation';
 import { useUser } from '@/context/UserContext';
 import {
   LayoutDashboard, Cpu, Bell, AlertTriangle, Play,
@@ -19,6 +18,7 @@ import {
   PanelLeft,
 } from 'lucide-react';
 import api from '@/lib/api';
+import { logout } from '@/lib/auth';
 import type { UserProfile } from '@/types';
 
 const NAV = [
@@ -396,7 +396,6 @@ export function Sidebar({
   expandedWidth?: number;
 }) {
   const pathname = usePathname();
-  const router   = useRouter();
   const { profile } = useUser();
   const [badges, setBadges] = useState<Record<string, number>>({});
 
@@ -421,12 +420,6 @@ export function Sidebar({
     const t = setInterval(loadBadges, 60000);
     return () => clearInterval(t);
   }, []);
-
-  const logout = () => {
-    fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
-    document.cookie = 'logged_in=; path=/; expires=Thu, 01 Jan 1970 00:00:01 GMT;';
-    router.push('/login');
-  };
 
   const sidebarStyle = {
     background: 'var(--glass-bg)',

@@ -6,10 +6,10 @@ import (
 )
 
 func GetAgentSummary(
-	agentID string,
+	agentID string, tenantID int,
 ) (*models.AgentSummary, error) {
 
 	return repositories.GetAgentSummary(
-		agentID,
+		agentID, tenantID,
 	)
 }

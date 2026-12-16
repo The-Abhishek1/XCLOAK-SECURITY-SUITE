@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strings"
@@ -19,38 +21,12 @@ func GetCorrelationOverview(c *gin.Context) {
 	hours := parseHours(c, 24)
 
 	var (
-		totalRules, activeRules, disabledRules     int
-		matches24h, incidentsCreated24h            int
-		suppressionCount                           int
-		avgConfidence                              float64
-		highConfMatches                            int
+		totalRules, activeRules, disabledRules int
+		matches24h, incidentsCreated24h        int
+		suppressionCount                       int
+		avgConfidence                          float64
+		highConfMatches                        int
 	)
-
-	database.DB.QueryRow(`SELECT COUNT(*) FROM correlation_rules WHERE tenant_id=$1`, tid).Scan(&totalRules)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM correlation_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&activeRules)
-	disabledRules = totalRules - activeRules
-
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM correlation_matches WHERE tenant_id=$1 AND matched_at>=NOW()-($2 * INTERVAL '1 hour')`,
-		tid, hours).Scan(&matches24h)
-
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM correlation_matches WHERE tenant_id=$1 AND incident_id IS NOT NULL AND matched_at>=NOW()-($2 * INTERVAL '1 hour')`,
-		tid, hours).Scan(&incidentsCreated24h)
-
-	database.DB.QueryRow(`SELECT COUNT(*) FROM suppression_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&suppressionCount)
-
-	database.DB.QueryRow(`
-		SELECT COALESCE(AVG(confidence),0), COUNT(*) FILTER (WHERE confidence>=70)
-		FROM correlation_matches WHERE tenant_id=$1 AND matched_at>=NOW()-($2 * INTERVAL '1 hour')`,
-		tid, hours).Scan(&avgConfidence, &highConfMatches)
-
-	// FP rate proxy: low confidence matches vs total
-	fpRate := 0.0
-	if matches24h > 0 {
-		lowConf := matches24h - highConfMatches
-		fpRate = float64(lowConf) / float64(matches24h) * 100
-	}
 
 	// Rule type breakdown
 	type TypeCount struct {
@@ -58,23 +34,7 @@ func GetCorrelationOverview(c *gin.Context) {
 		Count           int    `json:"count"`
 		Enabled         int    `json:"enabled"`
 	}
-	ruleRows, _ := database.DB.Query(`
-		SELECT COALESCE(correlation_type,'simple'), COUNT(*),
-		       SUM(CASE WHEN enabled THEN 1 ELSE 0 END)
-		FROM correlation_rules WHERE tenant_id=$1
-		GROUP BY correlation_type`, tid)
 	breakdown := []TypeCount{}
-	if ruleRows != nil {
-		defer ruleRows.Close()
-		for ruleRows.Next() {
-			var t TypeCount
-			ruleRows.Scan(&t.CorrelationType, &t.Count, &t.Enabled)
-			breakdown = append(breakdown, t)
-		}
-	}
-	if breakdown == nil {
-		breakdown = []TypeCount{}
-	}
 
 	// Most active rules (top 5 by match_count)
 	type TopRule struct {
@@ -83,17 +43,65 @@ func GetCorrelationOverview(c *gin.Context) {
 		MatchCount int    `json:"match_count"`
 		Severity   string `json:"severity"`
 	}
-	topRows, _ := database.DB.Query(`
-		SELECT id, name, match_count, severity FROM correlation_rules
-		WHERE tenant_id=$1 AND enabled=true ORDER BY match_count DESC LIMIT 5`, tid)
 	topRules := []TopRule{}
-	if topRows != nil {
-		defer topRows.Close()
-		for topRows.Next() {
-			var r TopRule
-			topRows.Scan(&r.ID, &r.Name, &r.MatchCount, &r.Severity)
-			topRules = append(topRules, r)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM correlation_rules WHERE tenant_id=$1`, tid).Scan(&totalRules)
+		tx.QueryRow(`SELECT COUNT(*) FROM correlation_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&activeRules)
+		disabledRules = totalRules - activeRules
+
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM correlation_matches WHERE tenant_id=$1 AND matched_at>=NOW()-($2 * INTERVAL '1 hour')`,
+			tid, hours).Scan(&matches24h)
+
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM correlation_matches WHERE tenant_id=$1 AND incident_id IS NOT NULL AND matched_at>=NOW()-($2 * INTERVAL '1 hour')`,
+			tid, hours).Scan(&incidentsCreated24h)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM suppression_rules WHERE tenant_id=$1 AND enabled=true`, tid).Scan(&suppressionCount)
+
+		tx.QueryRow(`
+			SELECT COALESCE(AVG(confidence),0), COUNT(*) FILTER (WHERE confidence>=70)
+			FROM correlation_matches WHERE tenant_id=$1 AND matched_at>=NOW()-($2 * INTERVAL '1 hour')`,
+			tid, hours).Scan(&avgConfidence, &highConfMatches)
+
+		ruleRows, _ := tx.Query(`
+			SELECT COALESCE(correlation_type,'simple'), COUNT(*),
+			       SUM(CASE WHEN enabled THEN 1 ELSE 0 END)
+			FROM correlation_rules WHERE tenant_id=$1
+			GROUP BY correlation_type`, tid)
+		if ruleRows != nil {
+			defer ruleRows.Close()
+			for ruleRows.Next() {
+				var t TypeCount
+				ruleRows.Scan(&t.CorrelationType, &t.Count, &t.Enabled)
+				breakdown = append(breakdown, t)
+			}
 		}
+
+		topRows, _ := tx.Query(`
+			SELECT id, name, match_count, severity FROM correlation_rules
+			WHERE tenant_id=$1 AND enabled=true ORDER BY match_count DESC LIMIT 5`, tid)
+		if topRows != nil {
+			defer topRows.Close()
+			for topRows.Next() {
+				var r TopRule
+				topRows.Scan(&r.ID, &r.Name, &r.MatchCount, &r.Severity)
+				topRules = append(topRules, r)
+			}
+		}
+		return nil
+	})
+
+	// FP rate proxy: low confidence matches vs total
+	fpRate := 0.0
+	if matches24h > 0 {
+		lowConf := matches24h - highConfMatches
+		fpRate = float64(lowConf) / float64(matches24h) * 100
+	}
+
+	if breakdown == nil {
+		breakdown = []TypeCount{}
 	}
 	if topRules == nil {
 		topRules = []TopRule{}
@@ -119,32 +127,39 @@ func GetCorrelationTrends(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	hours := parseHours(c, 24)
 
-	rows, err := database.DB.Query(`
-		SELECT date_trunc('hour', matched_at) AS hour,
-		       COUNT(*) AS matches,
-		       COUNT(incident_id) AS incidents
-		FROM correlation_matches
-		WHERE tenant_id=$1 AND matched_at>=NOW()-($2 * INTERVAL '1 hour')
-		GROUP BY hour ORDER BY hour`, tid, hours)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"buckets": []interface{}{}})
-		return
-	}
-	defer rows.Close()
-
 	type Bucket struct {
 		Hour      string `json:"hour"`
 		Matches   int    `json:"matches"`
 		Incidents int    `json:"incidents"`
 	}
 	buckets := []Bucket{}
-	for rows.Next() {
-		var b Bucket
-		var t time.Time
-		if rows.Scan(&t, &b.Matches, &b.Incidents) == nil {
-			b.Hour = t.Format(time.RFC3339)
-			buckets = append(buckets, b)
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT date_trunc('hour', matched_at) AS hour,
+			       COUNT(*) AS matches,
+			       COUNT(incident_id) AS incidents
+			FROM correlation_matches
+			WHERE tenant_id=$1 AND matched_at>=NOW()-($2 * INTERVAL '1 hour')
+			GROUP BY hour ORDER BY hour`, tid, hours)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var b Bucket
+			var t time.Time
+			if rows.Scan(&t, &b.Matches, &b.Incidents) == nil {
+				b.Hour = t.Format(time.RFC3339)
+				buckets = append(buckets, b)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"buckets": []interface{}{}})
+		return
 	}
 	if buckets == nil {
 		buckets = []Bucket{}
@@ -156,26 +171,6 @@ func GetCorrelationTrends(c *gin.Context) {
 func GetCorrelationAnalytics(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-
-	rows, err := database.DB.Query(`
-		SELECT cr.id, cr.name, cr.severity, cr.correlation_type, cr.enabled, cr.match_count,
-		       COALESCE(cr.mitre_technique,''),
-		       COUNT(cm.id) AS matches_24h,
-		       COUNT(cm.incident_id) AS incidents_24h,
-		       MAX(cm.matched_at) AS last_triggered
-		FROM correlation_rules cr
-		LEFT JOIN correlation_matches cm ON cm.rule_id=cr.id
-		          AND cm.tenant_id=cr.tenant_id
-		          AND cm.matched_at>=NOW()-INTERVAL '24 hours'
-		WHERE cr.tenant_id=$1
-		GROUP BY cr.id, cr.name, cr.severity, cr.correlation_type, cr.enabled, cr.match_count, cr.mitre_technique
-		ORDER BY cr.match_count DESC, cr.id
-		LIMIT $2`, tid, limit)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"rules": []interface{}{}})
-		return
-	}
-	defer rows.Close()
 
 	type RuleAnalytic struct {
 		ID              int        `json:"id"`
@@ -190,11 +185,38 @@ func GetCorrelationAnalytics(c *gin.Context) {
 		LastTriggered   *time.Time `json:"last_triggered"`
 	}
 	rules := []RuleAnalytic{}
-	for rows.Next() {
-		var r RuleAnalytic
-		rows.Scan(&r.ID, &r.Name, &r.Severity, &r.CorrelationType, &r.Enabled, &r.MatchCount,
-			&r.MitreTechnique, &r.Matches24h, &r.Incidents24h, &r.LastTriggered)
-		rules = append(rules, r)
+
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT cr.id, cr.name, cr.severity, cr.correlation_type, cr.enabled, cr.match_count,
+			       COALESCE(cr.mitre_technique,''),
+			       COUNT(cm.id) AS matches_24h,
+			       COUNT(cm.incident_id) AS incidents_24h,
+			       MAX(cm.matched_at) AS last_triggered
+			FROM correlation_rules cr
+			LEFT JOIN correlation_matches cm ON cm.rule_id=cr.id
+			          AND cm.tenant_id=cr.tenant_id
+			          AND cm.matched_at>=NOW()-INTERVAL '24 hours'
+			WHERE cr.tenant_id=$1
+			GROUP BY cr.id, cr.name, cr.severity, cr.correlation_type, cr.enabled, cr.match_count, cr.mitre_technique
+			ORDER BY cr.match_count DESC, cr.id
+			LIMIT $2`, tid, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var r RuleAnalytic
+			rows.Scan(&r.ID, &r.Name, &r.Severity, &r.CorrelationType, &r.Enabled, &r.MatchCount,
+				&r.MitreTechnique, &r.Matches24h, &r.Incidents24h, &r.LastTriggered)
+			rules = append(rules, r)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"rules": []interface{}{}})
+		return
 	}
 	if rules == nil {
 		rules = []RuleAnalytic{}
@@ -207,20 +229,6 @@ func GetCorrelationAnalytics(c *gin.Context) {
 func GetCorrelationGraph(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	hours := parseHours(c, 24)
-
-	rows, err := database.DB.Query(`
-		SELECT m.rule_id, r.name, m.agent_id, COALESCE(a.hostname, '') AS hostname,
-		       m.incident_id, m.confidence, m.matched_at
-		FROM correlation_matches m
-		JOIN correlation_rules r ON r.id=m.rule_id
-		LEFT JOIN agents a ON a.id=m.agent_id
-		WHERE m.tenant_id=$1 AND m.matched_at>=NOW()-($2 * INTERVAL '1 hour')
-		ORDER BY m.matched_at DESC LIMIT 200`, tid, hours)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"nodes": []interface{}{}, "edges": []interface{}{}})
-		return
-	}
-	defer rows.Close()
 
 	type GraphNode struct {
 		ID    string `json:"id"`
@@ -245,34 +253,54 @@ func GetCorrelationGraph(c *gin.Context) {
 		}
 	}
 
-	for rows.Next() {
-		var (
-			ruleID     int
-			ruleName   string
-			agentID    int
-			hostname   string
-			incidentID *int
-			confidence int
-			matchedAt  time.Time
-		)
-		if rows.Scan(&ruleID, &ruleName, &agentID, &hostname, &incidentID, &confidence, &matchedAt) != nil {
-			continue
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT m.rule_id, r.name, m.agent_id, COALESCE(a.hostname, '') AS hostname,
+			       m.incident_id, m.confidence, m.matched_at
+			FROM correlation_matches m
+			JOIN correlation_rules r ON r.id=m.rule_id
+			LEFT JOIN agents a ON a.id=m.agent_id
+			WHERE m.tenant_id=$1 AND m.matched_at>=NOW()-($2 * INTERVAL '1 hour')
+			ORDER BY m.matched_at DESC LIMIT 200`, tid, hours)
+		if err != nil {
+			return err
 		}
-		ruleKey := fmt.Sprintf("rule:%d", ruleID)
-		agentKey := fmt.Sprintf("agent:%d", agentID)
-		agentLabel := hostname
-		if agentLabel == "" {
-			agentLabel = fmt.Sprintf("Agent #%d", agentID)
-		}
-		addNode(ruleKey, ruleName, "rule")
-		addNode(agentKey, agentLabel, "agent")
-		edges = append(edges, GraphEdge{Source: agentKey, Target: ruleKey, Confidence: confidence})
+		defer rows.Close()
 
-		if incidentID != nil {
-			incKey := fmt.Sprintf("incident:%d", *incidentID)
-			addNode(incKey, fmt.Sprintf("Incident #%d", *incidentID), "incident")
-			edges = append(edges, GraphEdge{Source: ruleKey, Target: incKey, Confidence: confidence})
+		for rows.Next() {
+			var (
+				ruleID     int
+				ruleName   string
+				agentID    int
+				hostname   string
+				incidentID *int
+				confidence int
+				matchedAt  time.Time
+			)
+			if rows.Scan(&ruleID, &ruleName, &agentID, &hostname, &incidentID, &confidence, &matchedAt) != nil {
+				continue
+			}
+			ruleKey := fmt.Sprintf("rule:%d", ruleID)
+			agentKey := fmt.Sprintf("agent:%d", agentID)
+			agentLabel := hostname
+			if agentLabel == "" {
+				agentLabel = fmt.Sprintf("Agent #%d", agentID)
+			}
+			addNode(ruleKey, ruleName, "rule")
+			addNode(agentKey, agentLabel, "agent")
+			edges = append(edges, GraphEdge{Source: agentKey, Target: ruleKey, Confidence: confidence})
+
+			if incidentID != nil {
+				incKey := fmt.Sprintf("incident:%d", *incidentID)
+				addNode(incKey, fmt.Sprintf("Incident #%d", *incidentID), "incident")
+				edges = append(edges, GraphEdge{Source: ruleKey, Target: incKey, Confidence: confidence})
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"nodes": []interface{}{}, "edges": []interface{}{}})
+		return
 	}
 
 	nodes := make([]*GraphNode, 0, len(nodeMap))
@@ -292,15 +320,6 @@ func GetCorrelationAlertGrouping(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	hours := parseHours(c, 24)
 
-	// By host
-	hostRows, _ := database.DB.Query(`
-		SELECT COALESCE(a.hostname,'unknown') AS host, al.agent_id,
-		       COUNT(*) AS alert_count, MAX(al.severity) AS max_severity
-		FROM alerts al
-		LEFT JOIN agents a ON a.id=al.agent_id
-		WHERE al.tenant_id=$1 AND al.created_at>=NOW()-($2 * INTERVAL '1 hour')
-		GROUP BY a.hostname, al.agent_id ORDER BY alert_count DESC LIMIT 20`, tid, hours)
-
 	type HostGroup struct {
 		Host        string `json:"host"`
 		AgentID     int    `json:"agent_id"`
@@ -308,59 +327,73 @@ func GetCorrelationAlertGrouping(c *gin.Context) {
 		MaxSeverity string `json:"max_severity"`
 	}
 	byHost := []HostGroup{}
-	if hostRows != nil {
-		defer hostRows.Close()
-		for hostRows.Next() {
-			var h HostGroup
-			hostRows.Scan(&h.Host, &h.AgentID, &h.AlertCount, &h.MaxSeverity)
-			byHost = append(byHost, h)
-		}
-	}
-	if byHost == nil {
-		byHost = []HostGroup{}
-	}
-
-	// By MITRE technique
-	mitreRows, _ := database.DB.Query(`
-		SELECT COALESCE(mitre_technique,'unknown') AS technique, COUNT(*) AS count
-		FROM alerts WHERE tenant_id=$1 AND mitre_technique!=''
-		AND created_at>=NOW()-($2 * INTERVAL '1 hour')
-		GROUP BY mitre_technique ORDER BY count DESC LIMIT 15`, tid, hours)
 
 	type MitreGroup struct {
 		Technique string `json:"technique"`
 		Count     int    `json:"count"`
 	}
 	byMitre := []MitreGroup{}
-	if mitreRows != nil {
-		defer mitreRows.Close()
-		for mitreRows.Next() {
-			var m MitreGroup
-			mitreRows.Scan(&m.Technique, &m.Count)
-			byMitre = append(byMitre, m)
-		}
-	}
-	if byMitre == nil {
-		byMitre = []MitreGroup{}
-	}
 
-	// By severity
-	sevRows, _ := database.DB.Query(`
-		SELECT severity, COUNT(*) FROM alerts WHERE tenant_id=$1
-		AND created_at>=NOW()-($2 * INTERVAL '1 hour')
-		GROUP BY severity ORDER BY COUNT(*) DESC`, tid, hours)
 	type SevGroup struct {
 		Severity string `json:"severity"`
 		Count    int    `json:"count"`
 	}
 	bySev := []SevGroup{}
-	if sevRows != nil {
-		defer sevRows.Close()
-		for sevRows.Next() {
-			var s SevGroup
-			sevRows.Scan(&s.Severity, &s.Count)
-			bySev = append(bySev, s)
+
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		// By host
+		hostRows, _ := tx.Query(`
+			SELECT COALESCE(a.hostname,'unknown') AS host, al.agent_id,
+			       COUNT(*) AS alert_count, MAX(al.severity) AS max_severity
+			FROM alerts al
+			LEFT JOIN agents a ON a.id=al.agent_id
+			WHERE al.tenant_id=$1 AND al.created_at>=NOW()-($2 * INTERVAL '1 hour')
+			GROUP BY a.hostname, al.agent_id ORDER BY alert_count DESC LIMIT 20`, tid, hours)
+		if hostRows != nil {
+			defer hostRows.Close()
+			for hostRows.Next() {
+				var h HostGroup
+				hostRows.Scan(&h.Host, &h.AgentID, &h.AlertCount, &h.MaxSeverity)
+				byHost = append(byHost, h)
+			}
 		}
+
+		// By MITRE technique
+		mitreRows, _ := tx.Query(`
+			SELECT COALESCE(mitre_technique,'unknown') AS technique, COUNT(*) AS count
+			FROM alerts WHERE tenant_id=$1 AND mitre_technique!=''
+			AND created_at>=NOW()-($2 * INTERVAL '1 hour')
+			GROUP BY mitre_technique ORDER BY count DESC LIMIT 15`, tid, hours)
+		if mitreRows != nil {
+			defer mitreRows.Close()
+			for mitreRows.Next() {
+				var m MitreGroup
+				mitreRows.Scan(&m.Technique, &m.Count)
+				byMitre = append(byMitre, m)
+			}
+		}
+
+		// By severity
+		sevRows, _ := tx.Query(`
+			SELECT severity, COUNT(*) FROM alerts WHERE tenant_id=$1
+			AND created_at>=NOW()-($2 * INTERVAL '1 hour')
+			GROUP BY severity ORDER BY COUNT(*) DESC`, tid, hours)
+		if sevRows != nil {
+			defer sevRows.Close()
+			for sevRows.Next() {
+				var s SevGroup
+				sevRows.Scan(&s.Severity, &s.Count)
+				bySev = append(bySev, s)
+			}
+		}
+		return nil
+	})
+
+	if byHost == nil {
+		byHost = []HostGroup{}
+	}
+	if byMitre == nil {
+		byMitre = []MitreGroup{}
 	}
 	if bySev == nil {
 		bySev = []SevGroup{}
@@ -389,22 +422,25 @@ func PostCorrelationAI(c *gin.Context) {
 
 	// Fetch recent match context for AI
 	recentMatches := []string{}
-	rows, _ := database.DB.Query(`
-		SELECT r.name, COALESCE(a.hostname,'unknown'), m.confidence, m.detail
-		FROM correlation_matches m
-		JOIN correlation_rules r ON r.id=m.rule_id
-		LEFT JOIN agents a ON a.id=m.agent_id
-		WHERE m.tenant_id=$1 AND m.matched_at>=NOW()-INTERVAL '24 hours'
-		ORDER BY m.matched_at DESC LIMIT 20`, tid)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var ruleName, hostname, detail string
-			var confidence int
-			rows.Scan(&ruleName, &hostname, &confidence, &detail)
-			recentMatches = append(recentMatches, fmt.Sprintf("[%s@%s conf=%d] %s", ruleName, hostname, confidence, detail))
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, _ := tx.Query(`
+			SELECT r.name, COALESCE(a.hostname,'unknown'), m.confidence, m.detail
+			FROM correlation_matches m
+			JOIN correlation_rules r ON r.id=m.rule_id
+			LEFT JOIN agents a ON a.id=m.agent_id
+			WHERE m.tenant_id=$1 AND m.matched_at>=NOW()-INTERVAL '24 hours'
+			ORDER BY m.matched_at DESC LIMIT 20`, tid)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var ruleName, hostname, detail string
+				var confidence int
+				rows.Scan(&ruleName, &hostname, &confidence, &detail)
+				recentMatches = append(recentMatches, fmt.Sprintf("[%s@%s conf=%d] %s", ruleName, hostname, confidence, detail))
+			}
 		}
-	}
+		return nil
+	})
 
 	matchCtx := "No recent matches."
 	if len(recentMatches) > 0 {
@@ -501,18 +537,6 @@ func PostCorrelationSimulate(c *gin.Context) {
 
 	tid := tenantIDFromContext(c)
 
-	// Fetch all temporal rules for this tenant
-	rows, err := database.DB.Query(`
-		SELECT id, name, severity, window_minutes, correlation_type
-		FROM correlation_rules
-		WHERE tenant_id=$1 AND enabled=true AND correlation_type IN ('temporal','temporal_ordered')
-		ORDER BY id`, tid)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"matches": []interface{}{}, "summary": "No temporal rules found"})
-		return
-	}
-	defer rows.Close()
-
 	type SimRule struct {
 		ID              int    `json:"id"`
 		Name            string `json:"name"`
@@ -521,20 +545,39 @@ func PostCorrelationSimulate(c *gin.Context) {
 		CorrelationType string `json:"correlation_type"`
 	}
 	temporalRules := []SimRule{}
-	for rows.Next() {
-		var r SimRule
-		rows.Scan(&r.ID, &r.Name, &r.Severity, &r.WindowMinutes, &r.CorrelationType)
-		temporalRules = append(temporalRules, r)
+
+	// Fetch all temporal rules for this tenant
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, name, severity, window_minutes, correlation_type
+			FROM correlation_rules
+			WHERE tenant_id=$1 AND enabled=true AND correlation_type IN ('temporal','temporal_ordered')
+			ORDER BY id`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var r SimRule
+			rows.Scan(&r.ID, &r.Name, &r.Severity, &r.WindowMinutes, &r.CorrelationType)
+			temporalRules = append(temporalRules, r)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"matches": []interface{}{}, "summary": "No temporal rules found"})
+		return
 	}
 
 	type SimMatch struct {
-		RuleID         int      `json:"rule_id"`
-		RuleName       string   `json:"rule_name"`
-		Severity       string   `json:"severity"`
-		Would_Fire     bool     `json:"would_fire"`
-		MatchedStages  []string `json:"matched_stages"`
-		MissedStages   []string `json:"missed_stages"`
-		Coverage       float64  `json:"coverage_pct"`
+		RuleID        int      `json:"rule_id"`
+		RuleName      string   `json:"rule_name"`
+		Severity      string   `json:"severity"`
+		Would_Fire    bool     `json:"would_fire"`
+		MatchedStages []string `json:"matched_stages"`
+		MissedStages  []string `json:"missed_stages"`
+		Coverage      float64  `json:"coverage_pct"`
 	}
 
 	matches := []SimMatch{}
@@ -619,12 +662,14 @@ func GetCorrelationPerformance(c *gin.Context) {
 
 	var totalRules, activeRules int
 	var matchesLastHour, incidentsLastHour int
-	database.DB.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN enabled THEN 1 ELSE 0 END) FROM correlation_rules WHERE tenant_id=$1`, tid).Scan(&totalRules, &activeRules)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM correlation_matches WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '1 hour'`, tid).Scan(&matchesLastHour)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM correlation_matches WHERE tenant_id=$1 AND incident_id IS NOT NULL AND matched_at>=NOW()-INTERVAL '1 hour'`, tid).Scan(&incidentsLastHour)
-
 	var totalMatches int
-	database.DB.QueryRow(`SELECT COALESCE(SUM(match_count),0) FROM correlation_rules WHERE tenant_id=$1`, tid).Scan(&totalMatches)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN enabled THEN 1 ELSE 0 END) FROM correlation_rules WHERE tenant_id=$1`, tid).Scan(&totalRules, &activeRules)
+		tx.QueryRow(`SELECT COUNT(*) FROM correlation_matches WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '1 hour'`, tid).Scan(&matchesLastHour)
+		tx.QueryRow(`SELECT COUNT(*) FROM correlation_matches WHERE tenant_id=$1 AND incident_id IS NOT NULL AND matched_at>=NOW()-INTERVAL '1 hour'`, tid).Scan(&incidentsLastHour)
+		tx.QueryRow(`SELECT COALESCE(SUM(match_count),0) FROM correlation_rules WHERE tenant_id=$1`, tid).Scan(&totalMatches)
+		return nil
+	})
 
 	// No real per-engine latency/uptime instrumentation exists — rule and
 	// match counts below are real queries; not fabricating status/avg_ms
@@ -637,11 +682,11 @@ func GetCorrelationPerformance(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"total_rules":          totalRules,
-		"active_rules":         activeRules,
-		"matches_last_hour":    matchesLastHour,
-		"incidents_last_hour":  incidentsLastHour,
-		"total_matches_all":    totalMatches,
-		"engines":              engines,
+		"total_rules":         totalRules,
+		"active_rules":        activeRules,
+		"matches_last_hour":   matchesLastHour,
+		"incidents_last_hour": incidentsLastHour,
+		"total_matches_all":   totalMatches,
+		"engines":             engines,
 	})
 }

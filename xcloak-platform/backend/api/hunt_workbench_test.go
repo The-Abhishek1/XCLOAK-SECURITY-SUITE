@@ -33,8 +33,8 @@ func insertTestHuntTemplate(t *testing.T, tenantID int) int {
 	var id int
 	err := database.DB.QueryRow(`
 		INSERT INTO hunt_templates
-		  (tenant_id, name, query_type, query_text, description, tags, created_by)
-		VALUES ($1, 'Test Template', 'process', 'nmap', 'desc', '{}', 'test')
+		  (tenant_id, name, kql_query, description, created_by)
+		VALUES ($1, 'Test Template', 'process:fixture', 'desc', 'test')
 		RETURNING id
 	`, tenantID).Scan(&id)
 	if err != nil {

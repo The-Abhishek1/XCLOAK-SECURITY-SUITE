@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../services/api_client.dart';
+import '../services/background_worker.dart';
 import '../services/enrollment_service.dart';
 import 'mode_select.dart';
 
@@ -36,13 +38,20 @@ class _SetupScreenState extends State<SetupScreen> {
         enrollToken: _tokenCtrl.text.trim(),
         ownerEmail:  _emailCtrl.text.trim(),
       );
+      final monitoringStarted = await startEnrolledMonitoring();
       if (!mounted) return;
+      if (!monitoringStarted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Device enrolled. Enable notifications and reopen Agent Mode to start monitoring.'),
+        ));
+      }
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(builder: (_) => const ModeSelectScreen()),
       );
-    } catch (e) {
-      setState(() => _error = e.toString());
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error is ApiException ? error.message : error.toString());
     } finally {
       if (mounted) setState(() => _loading = false);
     }

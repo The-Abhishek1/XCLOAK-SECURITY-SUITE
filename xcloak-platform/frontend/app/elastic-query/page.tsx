@@ -1,21 +1,22 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { elasticAPI } from '@/lib/api';
+import { csvCell } from '@/lib/csv';
 import {
   BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer,
 } from 'recharts';
-import { Activity, AlertCircle, ArrowUpDown, BookOpen, Bot, Braces, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Code2, Copy, Database, DatabaseZap, Download, FileJson, Filter, Hash, Layers, Lightbulb, Play, RefreshCw, RotateCcw, Save, Server, Table2, Terminal, Wand2 } from '@/lib/icon-stubs';
+import { Activity, AlertCircle, ArrowUpDown, BookOpen, Bot, Braces, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Code2, Copy, Database, DatabaseZap, Download, FileJson, Filter, Hash, Layers, Lightbulb, Play, RefreshCw, Save, Server, Table2, Terminal, Wand2 } from '@/lib/icon-stubs';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface ESHit {
-  _index: string; _id: string; _score: number; _source: Record<string, unknown>;
+  _index: string; _id: string; _score: number | null; _source?: Record<string, unknown>; fields?: Record<string, unknown>;
 }
 interface ESResult {
-  took: number; timed_out: boolean; total: number;
-  hits: { total: { value: number; relation?: string }; hits: ESHit[] };
+  took: number; timed_out: boolean; total: number | null;
+  hits: { total?: { value: number; relation?: string }; hits: ESHit[] };
   aggregations?: Record<string, unknown>;
   _shards?: { total: number; successful: number; skipped: number; failed: number };
   error?: string;
@@ -29,7 +30,7 @@ interface SavedQuery {
   created_at: string; starred: boolean; folder: string;
 }
 interface EditorTab { id: string; name: string; index: string; dsl: string; }
-interface HistoryEntry { dsl: string; index: string; ts: string; total: number; took: number; }
+interface HistoryEntry { dsl: string; index: string; ts: string; total: string; took: number; }
 
 // ── Query library ─────────────────────────────────────────────────────────────
 
@@ -39,7 +40,7 @@ const LIB: LibEntry[] = [
   // Threat Hunting
   { id:'th1', folder:'Threat Hunting', name:'Failed Logins (SSH + Windows)',
     desc:'Auth failures from SSH, PAM, and Windows 4625',
-    dsl: JSON.stringify({ query:{ bool:{ should:[{ match_phrase:{ log_message:'Failed password' } },{ match_phrase:{ log_message:'authentication failure' } },{ term:{ 'parsed_fields.event_id':'4625' } }], minimum_should_match:1, filter:[{ range:{ collected_at:{ gte:'now-24h' } } }] } }, aggs:{ by_ip:{ terms:{ field:'parsed_fields.src_ip', size:20 } }, by_user:{ terms:{ field:'parsed_fields.user', size:10 } } }, sort:[{ collected_at:{ order:'desc' } }], size:100 }, null, 2) },
+    dsl: JSON.stringify({ query:{ bool:{ should:[{ match_phrase:{ log_message:'Failed password' } },{ match_phrase:{ log_message:'authentication failure' } },{ term:{ 'parsed_fields.event_id':'4625' } }], minimum_should_match:1, filter:[{ range:{ collected_at:{ gte:'now-24h' } } }] } }, aggs:{ by_ip:{ terms:{ field:'parsed_fields.src_ip.keyword', size:20 } }, by_user:{ terms:{ field:'parsed_fields.user.keyword', size:10 } } }, sort:[{ collected_at:{ order:'desc' } }], size:100 }, null, 2) },
   { id:'th2', folder:'Threat Hunting', name:'PowerShell Execution (4103/4104)',
     desc:'PowerShell script block and module logging events',
     dsl: JSON.stringify({ query:{ bool:{ should:[{ match_phrase:{ log_message:'powershell.exe' } },{ match_phrase:{ log_message:'Invoke-Expression' } },{ term:{ 'parsed_fields.event_id':'4104' } }], minimum_should_match:1 } }, sort:[{ collected_at:{ order:'desc' } }], size:50 }, null, 2) },
@@ -51,13 +52,13 @@ const LIB: LibEntry[] = [
     dsl: JSON.stringify({ query:{ bool:{ should:[{ match_phrase:{ log_message:'lsass' } },{ match_phrase:{ log_message:'mimikatz' } },{ match_phrase:{ log_message:'sekurlsa' } },{ term:{ 'parsed_fields.event_id':'4656' } }], minimum_should_match:1 } }, sort:[{ collected_at:{ order:'desc' } }], size:50 }, null, 2) },
   { id:'th5', folder:'Threat Hunting', name:'Suspicious DNS (DGA / exfil)',
     desc:'NXDOMAIN storms, long subdomains, unusual TLDs',
-    dsl: JSON.stringify({ query:{ bool:{ filter:[{ term:{ log_source:'named' } }] } }, aggs:{ top_queries:{ terms:{ field:'parsed_fields.query_name', size:30 } }, nxdomain:{ filter:{ match_phrase:{ log_message:'NXDOMAIN' } } } }, sort:[{ collected_at:{ order:'desc' } }], size:50 }, null, 2) },
+    dsl: JSON.stringify({ query:{ bool:{ filter:[{ term:{ log_source:'named' } }] } }, aggs:{ top_queries:{ terms:{ field:'parsed_fields.query_name.keyword', size:30 } }, nxdomain:{ filter:{ match_phrase:{ log_message:'NXDOMAIN' } } } }, sort:[{ collected_at:{ order:'desc' } }], size:50 }, null, 2) },
   { id:'th6', folder:'Threat Hunting', name:'C2 Beaconing (periodic outbound)',
     desc:'Regular-interval outbound connections to same dest IP',
-    dsl: JSON.stringify({ query:{ bool:{ filter:[{ range:{ collected_at:{ gte:'now-6h' } } }], should:[{ match_phrase:{ log_message:'CONNECT' } },{ match_phrase:{ log_message:'outbound' } }], minimum_should_match:1 } }, aggs:{ by_dest:{ terms:{ field:'parsed_fields.dst_ip', size:20 }, aggs:{ over_time:{ date_histogram:{ field:'collected_at', fixed_interval:'5m' } } } } }, size:0 }, null, 2) },
+    dsl: JSON.stringify({ query:{ bool:{ filter:[{ range:{ collected_at:{ gte:'now-6h' } } }], should:[{ match_phrase:{ log_message:'CONNECT' } },{ match_phrase:{ log_message:'outbound' } }], minimum_should_match:1 } }, aggs:{ by_dest:{ terms:{ field:'parsed_fields.dst_ip.keyword', size:20 }, aggs:{ over_time:{ date_histogram:{ field:'collected_at', fixed_interval:'5m' } } } } }, size:0 }, null, 2) },
   { id:'th7', folder:'Threat Hunting', name:'Kerberoasting (Event 4769 RC4)',
     desc:'TGS requests with RC4-HMAC encryption (0x17)',
-    dsl: JSON.stringify({ query:{ bool:{ must:[{ term:{ 'parsed_fields.event_id':'4769' } }], should:[{ match_phrase:{ log_message:'0x17' } },{ match_phrase:{ log_message:'RC4-HMAC' } }], minimum_should_match:1 } }, aggs:{ by_user:{ terms:{ field:'parsed_fields.user', size:10 } } }, sort:[{ collected_at:{ order:'desc' } }], size:100 }, null, 2) },
+    dsl: JSON.stringify({ query:{ bool:{ must:[{ term:{ 'parsed_fields.event_id':'4769' } }], should:[{ match_phrase:{ log_message:'0x17' } },{ match_phrase:{ log_message:'RC4-HMAC' } }], minimum_should_match:1 } }, aggs:{ by_user:{ terms:{ field:'parsed_fields.user.keyword', size:10 } } }, sort:[{ collected_at:{ order:'desc' } }], size:100 }, null, 2) },
   { id:'th8', folder:'Threat Hunting', name:'DCSync (4662 — DS-Replication)',
     desc:'Domain controller replication right abuse',
     dsl: JSON.stringify({ query:{ bool:{ must:[{ term:{ 'parsed_fields.event_id':'4662' } }], should:[{ match_phrase:{ log_message:'1131f6aa' } },{ match_phrase:{ log_message:'DS-Replication' } }], minimum_should_match:1 } }, sort:[{ collected_at:{ order:'desc' } }], size:50 }, null, 2) },
@@ -67,7 +68,7 @@ const LIB: LibEntry[] = [
     dsl: JSON.stringify({ query:{ bool:{ should:[{ term:{ 'parsed_fields.event_id':'7045' } },{ match_phrase:{ log_message:'New service was installed' } }], minimum_should_match:1 } }, sort:[{ collected_at:{ order:'desc' } }], size:50 }, null, 2) },
   { id:'ir2', folder:'Incident Response', name:'Lateral Movement via RDP (4624 T3)',
     desc:'Remote interactive logons — lateral movement indicator',
-    dsl: JSON.stringify({ query:{ bool:{ must:[{ term:{ 'parsed_fields.event_id':'4624' } }], filter:[{ match_phrase:{ log_message:'RemoteInteractive' } }] } }, aggs:{ by_src:{ terms:{ field:'parsed_fields.src_ip', size:20 } } }, sort:[{ collected_at:{ order:'desc' } }], size:100 }, null, 2) },
+    dsl: JSON.stringify({ query:{ bool:{ must:[{ term:{ 'parsed_fields.event_id':'4624' } }], filter:[{ match_phrase:{ log_message:'RemoteInteractive' } }] } }, aggs:{ by_src:{ terms:{ field:'parsed_fields.src_ip.keyword', size:20 } } }, sort:[{ collected_at:{ order:'desc' } }], size:100 }, null, 2) },
   { id:'ir3', folder:'Incident Response', name:'Account Created / Added to Admins',
     desc:'4720 (created), 4732 (added to local admins)',
     dsl: JSON.stringify({ query:{ bool:{ should:[{ term:{ 'parsed_fields.event_id':'4720' } },{ term:{ 'parsed_fields.event_id':'4732' } },{ term:{ 'parsed_fields.event_id':'4728' } }], minimum_should_match:1 } }, sort:[{ collected_at:{ order:'desc' } }], size:50 }, null, 2) },
@@ -77,17 +78,17 @@ const LIB: LibEntry[] = [
   // Detection Engineering
   { id:'de1', folder:'Detection Engineering', name:'High-Volume Auth Failures (threshold)',
     desc:'Aggregation: IPs with >20 failures in 1h',
-    dsl: JSON.stringify({ query:{ bool:{ should:[{ match_phrase:{ log_message:'Failed password' } },{ term:{ 'parsed_fields.event_id':'4625' } }], minimum_should_match:1, filter:[{ range:{ collected_at:{ gte:'now-1h' } } }] } }, aggs:{ by_ip:{ terms:{ field:'parsed_fields.src_ip', size:50 }, aggs:{ per_minute:{ date_histogram:{ field:'collected_at', fixed_interval:'1m' } } } } }, size:0 }, null, 2) },
+    dsl: JSON.stringify({ query:{ bool:{ should:[{ match_phrase:{ log_message:'Failed password' } },{ term:{ 'parsed_fields.event_id':'4625' } }], minimum_should_match:1, filter:[{ range:{ collected_at:{ gte:'now-1h' } } }] } }, aggs:{ by_ip:{ terms:{ field:'parsed_fields.src_ip.keyword', size:50 }, aggs:{ per_minute:{ date_histogram:{ field:'collected_at', fixed_interval:'1m' } } } } }, size:0 }, null, 2) },
   { id:'de2', folder:'Detection Engineering', name:'Web Shell Detection',
     desc:'Suspicious web server processes — cmd.exe, powershell as children',
     dsl: JSON.stringify({ query:{ bool:{ should:[{ match_phrase:{ log_message:'cmd.exe' } },{ match_phrase:{ log_message:'/bin/bash' } },{ match_phrase:{ log_message:'whoami' } }], minimum_should_match:1, filter:[{ term:{ log_source:'nginx' } }] } }, sort:[{ collected_at:{ order:'desc' } }], size:50 }, null, 2) },
   // Compliance
   { id:'co1', folder:'Compliance', name:'Admin Login Audit (4672)',
     desc:'Special privileges assigned — admin logons',
-    dsl: JSON.stringify({ query:{ bool:{ should:[{ term:{ 'parsed_fields.event_id':'4672' } },{ match_phrase:{ log_message:'SeDebugPrivilege' } }], minimum_should_match:1, filter:[{ range:{ collected_at:{ gte:'now-7d' } } }] } }, aggs:{ by_user:{ terms:{ field:'parsed_fields.user', size:20 } }, by_day:{ date_histogram:{ field:'collected_at', calendar_interval:'1d' } } }, sort:[{ collected_at:{ order:'desc' } }], size:100 }, null, 2) },
+    dsl: JSON.stringify({ query:{ bool:{ should:[{ term:{ 'parsed_fields.event_id':'4672' } },{ match_phrase:{ log_message:'SeDebugPrivilege' } }], minimum_should_match:1, filter:[{ range:{ collected_at:{ gte:'now-7d' } } }] } }, aggs:{ by_user:{ terms:{ field:'parsed_fields.user.keyword', size:20 } }, by_day:{ date_histogram:{ field:'collected_at', calendar_interval:'1d' } } }, sort:[{ collected_at:{ order:'desc' } }], size:100 }, null, 2) },
   { id:'co2', folder:'Compliance', name:'Account Lockouts (4740)',
     desc:'Account lockout events for compliance report',
-    dsl: JSON.stringify({ query:{ bool:{ should:[{ term:{ 'parsed_fields.event_id':'4740' } },{ match_phrase:{ log_message:'account is locked out' } }], minimum_should_match:1 } }, aggs:{ by_user:{ terms:{ field:'parsed_fields.user', size:20 } } }, sort:[{ collected_at:{ order:'desc' } }], size:100 }, null, 2) },
+    dsl: JSON.stringify({ query:{ bool:{ should:[{ term:{ 'parsed_fields.event_id':'4740' } },{ match_phrase:{ log_message:'account is locked out' } }], minimum_should_match:1 } }, aggs:{ by_user:{ terms:{ field:'parsed_fields.user.keyword', size:20 } } }, sort:[{ collected_at:{ order:'desc' } }], size:100 }, null, 2) },
   // Daily
   { id:'da1', folder:'Daily', name:'Last 1 Hour — All Events',
     desc:'Recent log activity across all sources',
@@ -101,44 +102,23 @@ const LIB_FOLDERS = [...new Set(LIB.map(q => q.folder))];
 
 // ── ECS field explorer ────────────────────────────────────────────────────────
 
-interface FieldDef { path: string; type: string; example: string; desc: string; }
+interface ESField {
+  type?: string;
+  properties?: Record<string, ESField>;
+  fields?: Record<string, ESField>;
+}
+interface FieldDef { path: string; type: string; }
 
-const ECS_FIELDS: FieldDef[] = [
-  { path:'host.name',                type:'keyword', example:'web-prod-01',     desc:'Hostname of the source system' },
-  { path:'process.name',             type:'keyword', example:'powershell.exe',  desc:'Process executable name' },
-  { path:'process.command_line',     type:'text',    example:'powershell -enc…', desc:'Full command line string' },
-  { path:'process.pid',              type:'long',    example:'4512',            desc:'Process ID' },
-  { path:'process.parent.name',      type:'keyword', example:'winword.exe',     desc:'Parent process name' },
-  { path:'user.name',                type:'keyword', example:'jdoe',            desc:'Username performing action' },
-  { path:'user.domain',              type:'keyword', example:'CORP',            desc:'User domain / realm' },
-  { path:'file.path',                type:'keyword', example:'/tmp/malware.sh', desc:'Full file path' },
-  { path:'file.hash.sha256',         type:'keyword', example:'abc123…',         desc:'SHA-256 hash of file' },
-  { path:'registry.path',            type:'keyword', example:'HKLM\\\\Run\\\\evil', desc:'Registry key path' },
-  { path:'dns.question.name',        type:'keyword', example:'evil.c2.io',      desc:'DNS query hostname' },
-  { path:'network.direction',        type:'keyword', example:'outbound',        desc:'Network traffic direction' },
-  { path:'source.ip',                type:'ip',      example:'10.0.0.5',        desc:'Source IP address' },
-  { path:'destination.ip',           type:'ip',      example:'185.220.101.35',  desc:'Destination IP address' },
-  { path:'destination.port',         type:'long',    example:'443',             desc:'Destination port' },
-  { path:'event.category',           type:'keyword', example:'authentication',  desc:'High-level event category (ECS)' },
-  { path:'event.action',             type:'keyword', example:'user-logon',      desc:'Specific event action' },
-  { path:'event.outcome',            type:'keyword', example:'failure',         desc:'Event outcome: success/failure' },
-  { path:'winlog.event_id',          type:'keyword', example:'4625',            desc:'Windows event ID' },
-  { path:'winlog.channel',           type:'keyword', example:'Security',        desc:'Windows event channel' },
-  // XCloak native
-  { path:'log_source',               type:'keyword', example:'ssh',             desc:'XCloak log source type' },
-  { path:'log_message',              type:'text',    example:'Failed password…', desc:'Raw log line' },
-  { path:'collected_at',             type:'date',    example:'2026-07-14T…',    desc:'Ingest timestamp' },
-  { path:'agent_id',                 type:'long',    example:'3',               desc:'XCloak agent ID' },
-  { path:'parsed_fields.src_ip',     type:'ip',      example:'185.220.101.35',  desc:'Source IP (parsed)' },
-  { path:'parsed_fields.dst_ip',     type:'ip',      example:'1.2.3.4',         desc:'Destination IP (parsed)' },
-  { path:'parsed_fields.user',       type:'keyword', example:'root',            desc:'Username (parsed)' },
-  { path:'parsed_fields.process',    type:'keyword', example:'sshd',            desc:'Process name (parsed)' },
-  { path:'parsed_fields.event_id',   type:'keyword', example:'4625',            desc:'Windows Event ID (parsed)' },
-  { path:'parsed_fields.auth_result',type:'keyword', example:'failure',         desc:'Auth outcome (parsed)' },
-  { path:'parsed_fields.bytes',      type:'long',    example:'1048576',         desc:'Bytes transferred (parsed)' },
-  { path:'parsed_fields.method',     type:'keyword', example:'GET',             desc:'HTTP method (parsed)' },
-];
-
+function flattenMapping(properties: Record<string, ESField>, prefix = ''): FieldDef[] {
+  return Object.entries(properties).flatMap(([name, field]) => {
+    const path = prefix ? `${prefix}.${name}` : name;
+    return [
+      ...(field.type && field.type !== 'object' && field.type !== 'nested' ? [{ path, type: field.type }] : []),
+      ...flattenMapping(field.properties ?? {}, path),
+      ...flattenMapping(field.fields ?? {}, path),
+    ];
+  });
+}
 const TYPE_COLOR: Record<string, string> = {
   keyword: 'var(--blue)', text: 'var(--green)', date: 'var(--yellow)',
   long: 'var(--orange)', integer: 'var(--orange)', ip: 'var(--accent)',
@@ -150,12 +130,55 @@ const AGG_TEMPLATES = [
   { name:'Terms (top N)',        key:'top_terms',   agg:{ terms:{ field:'log_source', size:10 } } },
   { name:'Date Histogram',       key:'over_time',   agg:{ date_histogram:{ field:'collected_at', fixed_interval:'1h' } } },
   { name:'Avg',                  key:'avg_field',   agg:{ avg:{ field:'parsed_fields.bytes' } } },
-  { name:'Cardinality (unique)', key:'unique_vals', agg:{ cardinality:{ field:'parsed_fields.src_ip' } } },
+  { name:'Cardinality (unique)', key:'unique_vals', agg:{ cardinality:{ field:'parsed_fields.src_ip.keyword' } } },
   { name:'Top Hits',             key:'top_events',  agg:{ top_hits:{ size:3, _source:['log_message','collected_at'] } } },
   { name:'Filter bucket',        key:'failures',    agg:{ filter:{ term:{ 'parsed_fields.auth_result':'failure' } } } },
 ];
 
 // ── Utilities ─────────────────────────────────────────────────────────────────
+
+type ResultView = 'hits' | 'json' | 'aggs' | 'chart';
+interface Execution {
+  running?: boolean;
+  error?: string;
+  result?: ESResult;
+  view?: ResultView;
+  submitted?: EditorTab;
+}
+
+function parseDSL(input: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(input);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Enter a JSON object for the query.');
+  }
+  return value as Record<string, unknown>;
+}
+
+function displayTotal(result: ESResult): string {
+  if (result.total == null) return 'Unknown';
+  return `${result.hits.total?.relation === 'gte' ? '≥' : ''}${result.total.toLocaleString()}`;
+}
+
+function queryError(error: unknown, fallback: string): string {
+  const backend = (error as { response?: { data?: { error?: string } } })?.response?.data?.error;
+  return typeof backend === 'string' ? backend : fallback;
+}
+
+function hitSource(hit: ESHit): Record<string, unknown> {
+  return hit._source ?? hit.fields ?? {};
+}
+
+type CopyStatus = 'idle' | 'copied' | 'failed';
+
+async function copyText(text: string, setStatus: (status: CopyStatus) => void) {
+  try {
+    await navigator.clipboard.writeText(text);
+    setStatus('copied');
+  } catch {
+    setStatus('failed');
+  }
+  setTimeout(() => setStatus('idle'), 1500);
+}
 
 function flatSrc(src: Record<string, unknown>, prefix = ''): [string, string][] {
   const out: [string, string][] = [];
@@ -168,12 +191,19 @@ function flatSrc(src: Record<string, unknown>, prefix = ''): [string, string][] 
 }
 
 function tryGenCode(index: string, dsl: string, lang: 'curl' | 'python' | 'js', host: string): string {
-  let parsed: unknown;
-  try { parsed = JSON.parse(dsl); } catch { return '// invalid DSL — fix JSON first'; }
+  let parsed: Record<string, unknown>;
+  try { parsed = parseDSL(dsl); } catch { return '// Enter a valid JSON query first'; }
   const payload = JSON.stringify({ index: index || undefined, dsl: parsed }, null, 2);
-  if (lang === 'curl') return `curl -X POST "${host}/api/elastic/query" \\\n  -H "Content-Type: application/json" \\\n  -H "Cookie: session=<token>" \\\n  --data-raw '${payload}'`;
-  if (lang === 'python') return `import requests, json\n\nresp = requests.post(\n    "${host}/api/elastic/query",\n    json=${payload},\n    cookies={"session": "<token>"},\n)\nprint(json.dumps(resp.json(), indent=2))`;
-  return `const resp = await fetch("${host}/api/elastic/query", {\n  method: "POST",\n  headers: { "Content-Type": "application/json" },\n  credentials: "include",\n  body: JSON.stringify(${payload}),\n});\nconsole.log(await resp.json());`;
+  const url = `${host}/api/elastic/query`;
+  const shellPayload = "'" + payload.replace(/'/g, "'\\''") + "'";
+  if (lang === 'curl') return [
+    `curl --fail-with-body "${url}"`,
+    '-H "Authorization: Bearer $XCLOAK_API_TOKEN"',
+    '-H "Content-Type: application/json"',
+    `--data-raw ${shellPayload}`,
+  ].join(' \\\n  ');
+  if (lang === 'python') return `import json, os, requests\n\nresp = requests.post(\n    "${url}",\n    json=json.loads(${JSON.stringify(payload)}),\n    headers={"Authorization": "Bearer " + os.environ["XCLOAK_API_TOKEN"]},\n    timeout=15,\n)\nresp.raise_for_status()\nprint(resp.json())`;
+  return `const resp = await fetch("${url}", {\n  method: "POST",\n  headers: { "Content-Type": "application/json" },\n  credentials: "include",\n  body: JSON.stringify(${payload}),\n});\nconsole.log(await resp.json());`;
 }
 
 const CHART_COLORS = ['var(--accent)','var(--blue)','var(--green)','var(--orange)','var(--red)','var(--yellow)','#a855f7','#ec4899'];
@@ -189,15 +219,16 @@ function HitRow({ hit, idx, hiddenCols, allCols }: {
 }) {
   const [open, setOpen]   = useState(false);
   const [json, setJson]   = useState(false);
-  const [copied, setCopied] = useState(false);
-  const flat = flatSrc(hit._source);
+  const [copied, setCopied] = useState<CopyStatus>('idle');
+  const source = hitSource(hit);
+  const flat = flatSrc(source);
   const visibleCols = allCols.filter(c => !hiddenCols.has(c));
   const val = (col: string) => flat.find(([k]) => k === col)?.[1] ?? '';
 
   return (
     <div style={{ borderBottom:'1px solid var(--border)' }}>
       <button className="w-full text-left flex items-start gap-2 hover:bg-[var(--glass-hover)] transition-colors"
-        style={{ minHeight:32 }} onClick={() => setOpen(o => !o)}>
+        style={{ minHeight:32 }} aria-expanded={open} onClick={() => setOpen(o => !o)}>
         <span className="text-[10px] font-mono px-2 py-2 shrink-0 w-8 text-right" style={{ color:'var(--text-3)' }}>{idx+1}</span>
         <span className="mt-2 shrink-0">
           {open ? <ChevronDown className="h-3 w-3" style={{ color:'var(--text-3)' }} />
@@ -215,12 +246,12 @@ function HitRow({ hit, idx, hiddenCols, allCols }: {
           })}
           {!visibleCols.length && (
             <span className="text-[11px] font-mono truncate" style={{ color:'var(--text-2)' }}>
-              {String(hit._source.log_message ?? JSON.stringify(hit._source)).slice(0,120)}
+              {String(source.log_message ?? JSON.stringify(source)).slice(0,120)}
             </span>
           )}
         </div>
         <span className="text-[10px] font-mono shrink-0 px-2 py-2" style={{ color:'var(--text-3)' }}>
-          {hit._score.toFixed(2)}
+          {hit._score?.toFixed(2) ?? '—'}
         </span>
       </button>
 
@@ -237,17 +268,17 @@ function HitRow({ hit, idx, hiddenCols, allCols }: {
                     {m}
                   </button>
                 ))}
-                <button onClick={() => { navigator.clipboard.writeText(JSON.stringify(hit._source, null, 2)); setCopied(true); setTimeout(()=>setCopied(false),1500); }}
+                <button onClick={() => void copyText(JSON.stringify(source, null, 2), setCopied)}
                   className="text-[10px] px-2 py-0.5 rounded flex items-center gap-1"
                   style={{ background:'transparent', color:'var(--text-3)', border:'1px solid var(--border)' }}>
-                  {copied ? '✓' : 'Copy'}
+                  {copied === 'copied' ? 'Copied' : copied === 'failed' ? 'Copy failed' : 'Copy'}
                 </button>
               </div>
             </div>
             {json ? (
               <pre className="p-3 text-[10px] font-mono overflow-x-auto max-h-80 whitespace-pre-wrap break-all"
                 style={{ color:'var(--text-1)' }}>
-                {JSON.stringify(hit._source, null, 2)}
+                {JSON.stringify(source, null, 2)}
               </pre>
             ) : (
               <div className="grid grid-cols-2 gap-0 max-h-80 overflow-y-auto">
@@ -255,7 +286,7 @@ function HitRow({ hit, idx, hiddenCols, allCols }: {
                   <div key={k} className="flex items-start gap-2 px-3 py-1.5 text-[11px]"
                     style={{ background:i%2===0?'transparent':'rgba(255,255,255,0.01)', borderBottom:'1px solid var(--border)' }}>
                     <span className="font-mono shrink-0 w-40 truncate" style={{ color:'var(--text-3)' }} title={k}>{k}</span>
-                    <span className="font-mono break-all" style={{ color:TYPE_COLOR[ECS_FIELDS.find(f=>f.path===k)?.type??''] ?? 'var(--text-1)' }}>{v}</span>
+                    <span className="font-mono break-all" style={{ color:'var(--text-1)' }}>{v}</span>
                   </div>
                 ))}
               </div>
@@ -381,17 +412,22 @@ export default function ElasticQueryPage() {
   // Cluster
   const [indices,       setIndices]       = useState<ESIndex[]>([]);
   const [clusterStatus, setClusterStatus] = useState<Record<string,unknown>|null>(null);
-  const [mapping,       setMapping]       = useState<Record<string,{type:string}>|null>(null);
+  const [mappedFields, setMappedFields] = useState<FieldDef[]>([]);
   const [loadingMapping, setLoadingMapping] = useState(false);
+  const [mappingError, setMappingError] = useState('');
+  const [indexError, setIndexError] = useState('');
 
-  // Execution
-  const [result,  setResult]  = useState<ESResult|null>(null);
-  const [running, setRunning] = useState(false);
-  const [error,   setError]   = useState('');
+  // Keep results and pending requests scoped to the originating editor tab.
+  const [executions, setExecutions] = useState<Record<string, Execution>>({});
+  const pendingRuns = useRef(new Map<string, AbortController>());
+  const execution = executions[activeTab.id];
+  const result = execution?.result;
+  const running = execution?.running;
+  const error = execution?.error;
+  const resultTab = execution?.view ?? 'hits';
+  const setResultTab = (view: ResultView) =>
+    setExecutions(prev => ({ ...prev, [activeTab.id]: { ...prev[activeTab.id], view } }));
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-
-  // Results view
-  const [resultTab,  setResultTab]  = useState<'hits'|'json'|'aggs'|'chart'>('hits');
   const [sortField,  setSortField]  = useState<string|null>(null);
   const [sortDir,    setSortDir]    = useState<'asc'|'desc'>('asc');
   const [hiddenCols, setHiddenCols] = useState<Set<string>>(new Set());
@@ -408,6 +444,7 @@ export default function ElasticQueryPage() {
   const [showSave, setShowSave] = useState(false);
   const [saveName, setSaveName] = useState('');
   const [saveFolder, setSaveFolder] = useState('Personal');
+  const [savedError, setSavedError] = useState('');
 
   // Panels
   const [showAI,           setShowAI]           = useState(false);
@@ -422,121 +459,176 @@ export default function ElasticQueryPage() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiDsl,     setAiDsl]     = useState('');
   const [aiExpl,    setAiExpl]    = useState('');
+  const [aiError, setAiError] = useState('');
+  const [explainError, setExplainError] = useState('');
 
   // REST API
   const [restLang, setRestLang] = useState<'curl'|'python'|'js'>('curl');
-  const [copied,   setCopied]   = useState(false);
+  const [copied,   setCopied]   = useState<CopyStatus>('idle');
+  const [fieldCopy, setFieldCopy] = useState<CopyStatus>('idle');
 
   const host = typeof window !== 'undefined' ? window.location.origin : '';
 
-  // ── Load metadata ──────────────────────────────────────────────────────────
-  const loadMeta = useCallback(async () => {
-    const [h, i] = await Promise.allSettled([elasticAPI.health(), elasticAPI.indices()]);
-    if (h.status === 'fulfilled') setClusterStatus(h.value.data as Record<string,unknown>);
-    if (i.status === 'fulfilled') {
-      const idx: ESIndex[] = (i.value.data as { indices: ESIndex[] }).indices ?? [];
-      setIndices(idx);
-      if (!activeTab.index && idx.length) {
-        const preferred = idx.find(x => x.index.startsWith('xcloak-logs-')) ?? idx[0];
-        updateTab(activeTabId, { index: preferred.index });
+  const queryRestricted = clusterStatus?.query_allowed === false;
+  const mappingIndex = activeTab.index || indices.find(i => i.index.startsWith('xcloak-logs-'))?.index;
+  const codeTab = execution?.submitted ?? activeTab;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadMeta() {
+      try {
+        const { data } = await elasticAPI.health(controller.signal);
+        if (controller.signal.aborted) return;
+        if (!data) throw new Error('Elasticsearch status unavailable');
+        setClusterStatus(data);
+        if (data.query_allowed === false || data.enabled === false || data.status === 'unavailable' || data.status === 'not_configured') return;
+      } catch {
+        if (!controller.signal.aborted) setClusterStatus({ status: 'unavailable' });
+        return;
+      }
+      try {
+        const { data } = await elasticAPI.indices(controller.signal);
+        if (!controller.signal.aborted) setIndices(data?.indices ?? []);
+      } catch {
+        if (!controller.signal.aborted) setIndexError('Elasticsearch indices could not be loaded.');
       }
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    void loadMeta();
+    return () => controller.abort();
   }, []);
-
-  useEffect(() => { loadMeta(); }, [loadMeta]);
 
   useEffect(() => {
     try {
       const raw = localStorage.getItem(LS_SAVED);
-      if (raw) setSavedQueries(JSON.parse(raw) as SavedQuery[]);
-    } catch {}
+      if (raw) {
+        const saved: unknown = JSON.parse(raw);
+        if (Array.isArray(saved)) setSavedQueries(saved as SavedQuery[]);
+      }
+    } catch { /* Browser storage may be disabled. */ }
   }, []);
 
-  // Ctrl+Enter to run
   useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runQuery(); }
-    };
-    window.addEventListener('keydown', h);
-    return () => window.removeEventListener('keydown', h);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab]);
+    setMappedFields([]);
+    setMappingError('');
+    setLoadingMapping(false);
+    if (sidebarTab !== 'fields' || !mappingIndex || queryRestricted) return;
 
-  const loadMapping = async (index: string) => {
-    if (!index) return;
+    const controller = new AbortController();
     setLoadingMapping(true);
-    try {
-      const r = await elasticAPI.mapping(index);
-      const d = r.data as { mapping?: { properties?: Record<string,{type:string}> } };
-      setMapping(d.mapping?.properties ?? null);
-    } catch {} finally { setLoadingMapping(false); }
-  };
+    elasticAPI.mapping(mappingIndex, controller.signal).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      const properties = data?.[mappingIndex]?.mappings?.properties ?? data?.mapping?.properties ?? {};
+      setMappedFields(flattenMapping(properties));
+    }).catch((err: unknown) => {
+      if (!controller.signal.aborted) setMappingError(queryError(err, 'Index mapping could not be loaded.'));
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoadingMapping(false);
+    });
+    return () => controller.abort();
+  }, [mappingIndex, queryRestricted, sidebarTab]);
 
-  // ── Run ────────────────────────────────────────────────────────────────────
-  const runQuery = useCallback(async () => {
-    let parsedDSL: unknown;
-    try { parsedDSL = JSON.parse(activeTab.dsl); } catch { setError('Invalid JSON — fix DSL syntax'); return; }
-    setRunning(true); setError(''); setResult(null);
+  useEffect(() => {
+    const requests = pendingRuns.current;
+    return () => { requests.forEach(controller => controller.abort()); requests.clear(); };
+  }, []);
+
+  const runQuery = useCallback(async (tab: EditorTab) => {
+    if (queryRestricted || pendingRuns.current.has(tab.id)) return;
+    let dsl: Record<string, unknown>;
+    try { dsl = parseDSL(tab.dsl); } catch {
+      setExecutions(prev => ({ ...prev, [tab.id]: { error: 'Enter a valid JSON object for the query.' } }));
+      return;
+    }
+    const controller = new AbortController();
+    pendingRuns.current.set(tab.id, controller);
+    setExecutions(prev => ({ ...prev, [tab.id]: { running: true } }));
     try {
-      const res = await elasticAPI.query({ index: activeTab.index || undefined, dsl: parsedDSL });
-      const data = res.data as ESResult;
-      if (data.error) { setError(data.error); }
-      else {
-        setResult(data);
-        const hasAggs = data.aggregations && Object.keys(data.aggregations).length > 0;
-        setResultTab(hasAggs ? 'aggs' : 'hits');
-        setHistory(prev => [{
-          dsl: activeTab.dsl, index: activeTab.index,
-          ts: new Date().toLocaleTimeString(),
-          total: data.total, took: data.took,
-        }, ...prev.slice(0,49)]);
+      const { data } = await elasticAPI.query({ index: tab.index || undefined, dsl }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!data || data.error) throw new Error(data?.error || 'Search response was empty');
+      const result = data as ESResult;
+      const view = result.aggregations && Object.keys(result.aggregations).length ? 'aggs' : 'hits';
+      setExecutions(prev => ({ ...prev, [tab.id]: { result, view, submitted: tab } }));
+      setHistory(prev => [{
+        dsl: tab.dsl, index: tab.index, ts: new Date().toLocaleTimeString(),
+        total: displayTotal(result), took: result.took,
+      }, ...prev.slice(0, 49)]);
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setExecutions(prev => ({ ...prev, [tab.id]: { error: queryError(err, err instanceof Error ? err.message : 'Query failed') } }));
       }
-    } catch (e: unknown) {
-      const msg = (e as { response?: { data?: { error?: string } }; message?: string })?.response?.data?.error
-        ?? (e as { message?: string })?.message ?? 'Query failed';
-      setError(msg);
-    } finally { setRunning(false); }
-  }, [activeTab]);
+    } finally {
+      if (pendingRuns.current.get(tab.id) === controller) pendingRuns.current.delete(tab.id);
+    }
+  }, [queryRestricted]);
 
-  // ── Format ─────────────────────────────────────────────────────────────────
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        void runQuery(activeTab);
+      }
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [activeTab, runQuery]);
+
   const formatDSL = () => {
-    try { updateTab(activeTabId, { dsl: JSON.stringify(JSON.parse(activeTab.dsl), null, 2) }); } catch {}
+    try { updateTab(activeTabId, { dsl: JSON.stringify(parseDSL(activeTab.dsl), null, 2) }); } catch { /* Leave invalid drafts intact. */ }
   };
 
   const isValidDSL = useMemo(() => {
-    try { JSON.parse(activeTab.dsl); return true; } catch { return false; }
+    try { parseDSL(activeTab.dsl); return true; } catch { return false; }
   }, [activeTab.dsl]);
 
-  // ── Explain ────────────────────────────────────────────────────────────────
   const runExplain = async () => {
-    let dsl: unknown;
-    try { dsl = JSON.parse(activeTab.dsl); } catch { return; }
-    setShowExplain(true); setExplainResult(null);
+    let dsl: Record<string, unknown>;
+    try { dsl = parseDSL(activeTab.dsl); } catch { return; }
+    setShowExplain(true); setExplainResult(null); setExplainError('');
     try {
-      const r = await elasticAPI.explain({ index: activeTab.index, dsl });
-      setExplainResult(r.data as Record<string,unknown>);
-    } catch {}
+      const { data } = await elasticAPI.explain({ index: activeTab.index, dsl });
+      if (!data) throw new Error();
+      setExplainResult(data as Record<string, unknown>);
+    } catch (err) {
+      setExplainError(queryError(err, 'Could not explain this query.'));
+    }
   };
 
-  // ── AI ─────────────────────────────────────────────────────────────────────
   const runAI = async () => {
-    if (!aiPrompt.trim()) return;
-    setAiLoading(true); setAiDsl(''); setAiExpl('');
+    if (!aiPrompt.trim() || aiLoading) return;
+    setAiLoading(true); setAiDsl(''); setAiExpl(''); setAiError('');
     try {
-      const r = await elasticAPI.aiQuery(aiPrompt);
-      const d = r.data as { dsl: unknown; explanation?: string };
-      setAiDsl(JSON.stringify(d.dsl, null, 2));
-      setAiExpl(d.explanation ?? '');
-    } catch { setAiDsl('// AI query failed'); } finally { setAiLoading(false); }
+      const { data } = await elasticAPI.aiQuery(aiPrompt);
+      const dsl = parseDSL(JSON.stringify(data?.dsl));
+      setAiDsl(JSON.stringify(dsl, null, 2));
+      setAiExpl(data.explanation ?? '');
+    } catch (err) {
+      setAiError(queryError(err, 'AI query generation failed.'));
+    } finally {
+      setAiLoading(false);
+    }
   };
 
-  const acceptAiDsl = () => {
-    updateTab(activeTabId, { dsl: aiDsl });
+  const acceptAiDsl = (run: boolean) => {
+    const next = { ...activeTab, dsl: aiDsl };
+    updateTab(activeTabId, { dsl: next.dsl });
     setShowAI(false); setAiDsl(''); setAiPrompt('');
+    if (run) void runQuery(next);
   };
 
   // ── Save ───────────────────────────────────────────────────────────────────
+  const persistSaved = (queries: SavedQuery[]) => {
+    try {
+      localStorage.setItem(LS_SAVED, JSON.stringify(queries));
+    } catch {
+      setSavedError('Browser storage is unavailable. Saved queries could not be updated.');
+      return false;
+    }
+    setSavedQueries(queries);
+    setSavedError('');
+    return true;
+  };
+
   const doSave = () => {
     if (!saveName.trim()) return;
     const q: SavedQuery = {
@@ -544,19 +636,19 @@ export default function ElasticQueryPage() {
       index: activeTab.index, dsl: activeTab.dsl,
       created_at: new Date().toISOString(), starred: false, folder: saveFolder,
     };
-    const next = [q, ...savedQueries];
-    setSavedQueries(next); localStorage.setItem(LS_SAVED, JSON.stringify(next));
+    if (!persistSaved([q, ...savedQueries])) return;
+    setSidebarTab('library');
     setShowSave(false); setSaveName('');
   };
 
   const toggleStar = (id: string) => {
     const next = savedQueries.map(q => q.id === id ? { ...q, starred: !q.starred } : q);
-    setSavedQueries(next); localStorage.setItem(LS_SAVED, JSON.stringify(next));
+    persistSaved(next);
   };
 
   const deleteSaved = (id: string) => {
     const next = savedQueries.filter(q => q.id !== id);
-    setSavedQueries(next); localStorage.setItem(LS_SAVED, JSON.stringify(next));
+    persistSaved(next);
   };
 
   // ── Tabs ───────────────────────────────────────────────────────────────────
@@ -569,6 +661,9 @@ export default function ElasticQueryPage() {
     if (tabs.length === 1) return;
     const next = tabs.filter(t => t.id !== id);
     setTabs(next);
+    pendingRuns.current.get(id)?.abort();
+    pendingRuns.current.delete(id);
+    setExecutions(prev => { const next = { ...prev }; delete next[id]; return next; });
     if (activeTabId === id) setActiveTabId(next[next.length-1].id);
   };
 
@@ -577,8 +672,8 @@ export default function ElasticQueryPage() {
     const h = result?.hits?.hits ?? [];
     if (!sortField) return h;
     return [...h].sort((a, b) => {
-      const av = String(flatSrc(a._source).find(([k]) => k === sortField)?.[1] ?? '');
-      const bv = String(flatSrc(b._source).find(([k]) => k === sortField)?.[1] ?? '');
+      const av = String(flatSrc(hitSource(a)).find(([k]) => k === sortField)?.[1] ?? '');
+      const bv = String(flatSrc(hitSource(b)).find(([k]) => k === sortField)?.[1] ?? '');
       return sortDir === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av);
     });
   }, [result, sortField, sortDir]);
@@ -586,7 +681,7 @@ export default function ElasticQueryPage() {
   const allCols = useMemo(() => {
     if (!hits.length) return [];
     const keys = new Set<string>();
-    for (const h of hits.slice(0,20)) flatSrc(h._source).forEach(([k]) => keys.add(k));
+    for (const h of hits.slice(0,20)) flatSrc(hitSource(h)).forEach(([k]) => keys.add(k));
     return [...keys].slice(0,16);
   }, [hits]);
 
@@ -595,15 +690,14 @@ export default function ElasticQueryPage() {
   // ── Export ─────────────────────────────────────────────────────────────────
   const exportData = (fmt: 'csv' | 'json') => {
     if (!result) return;
+    const records = fmt === 'csv' ? hits.map(h => Object.fromEntries(flatSrc(hitSource(h)))) : [];
+    const exportFields = [...new Set(records.flatMap(Object.keys))];
     const content = fmt === 'json'
       ? JSON.stringify(result.hits.hits, null, 2)
       : [
-          ['_id','_index','_score',...allCols],
-          ...hits.map(h => {
-            const f = Object.fromEntries(flatSrc(h._source));
-            return [h._id, h._index, String(h._score), ...allCols.map(c => f[c] ?? '')];
-          }),
-        ].map(r => r.map(c => `"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
+          ['_id', '_index', '_score', ...exportFields],
+          ...hits.map((h, index) => [h._id, h._index, h._score?.toString() ?? '', ...exportFields.map(field => records[index][field] ?? '')]),
+        ].map(r => r.map(csvCell).join(',')).join('\n');
     const blob = new Blob([content], { type: fmt === 'csv' ? 'text/csv' : 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `es-results.${fmt}`; a.click();
@@ -618,17 +712,25 @@ export default function ElasticQueryPage() {
       : byFolder;
   }, [libFolder, libSearch]);
 
-  const filteredFields = useMemo(() =>
-    fieldSearch
-      ? ECS_FIELDS.filter(f => f.path.includes(fieldSearch.toLowerCase()) || f.desc.toLowerCase().includes(fieldSearch.toLowerCase()))
-      : ECS_FIELDS,
-  [fieldSearch]);
+  const filteredFields = useMemo(() => mappedFields.filter(
+    f => f.path.toLowerCase().includes(fieldSearch.toLowerCase()) || f.type.toLowerCase().includes(fieldSearch.toLowerCase()),
+  ), [mappedFields, fieldSearch]);
 
   const esNotConfigured = clusterStatus?.enabled === false || clusterStatus?.status === 'not_configured';
   const statusColor = esNotConfigured ? 'var(--text-3)'
     : (clusterStatus?.status === 'green') ? 'var(--green)'
     : (clusterStatus?.status === 'yellow') ? 'var(--yellow)'
     : clusterStatus ? 'var(--red)' : 'var(--text-3)';
+
+  if (queryRestricted) {
+    return (
+      <RootLayout title="ES Query" subtitle="Elasticsearch">
+        <div className="g-card p-4 text-sm">
+          Raw Elasticsearch queries require analyst access. Viewers can use <a href="/log-search" className="underline">Log Search</a>.
+        </div>
+      </RootLayout>
+    );
+  }
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
@@ -642,6 +744,8 @@ export default function ElasticQueryPage() {
             <span style={{ color: statusColor }}>
               {esNotConfigured
                 ? 'Elasticsearch not configured'
+                : clusterStatus?.status === 'unavailable'
+                ? 'Elasticsearch unavailable'
                 : clusterStatus
                 ? `${String(clusterStatus.cluster_name)} · ${String(clusterStatus.status)} · ${String(clusterStatus.number_of_nodes)}N`
                 : 'Connecting…'}
@@ -650,16 +754,17 @@ export default function ElasticQueryPage() {
 
           <select
             value={activeTab.index}
-            onChange={e => { updateTab(activeTabId, { index: e.target.value }); loadMapping(e.target.value); }}
+            onChange={e => updateTab(activeTabId, { index: e.target.value })}
+            aria-label="Elasticsearch index"
             className="g-select text-xs py-1 max-w-[220px]">
-            <option value="">Auto (all indices)</option>
+            <option value="">Default (tenant logs)</option>
             {indices.map(i => <option key={i.index} value={i.index}>{i.index}</option>)}
           </select>
 
           <div className="flex-1" />
 
           <div className="flex items-center gap-2 flex-wrap">
-            <button onClick={formatDSL} className="g-btn g-btn-ghost text-xs py-1">
+            <button onClick={formatDSL} disabled={!isValidDSL} className="g-btn g-btn-ghost text-xs py-1">
               <Code2 className="h-3.5 w-3.5" /> Format
             </button>
             <button onClick={runExplain} disabled={!isValidDSL} className="g-btn g-btn-ghost text-xs py-1">
@@ -676,13 +781,15 @@ export default function ElasticQueryPage() {
               style={{ background:showAI?'var(--accent-glow)':'var(--glass-bg)', color:showAI?'var(--accent)':'var(--text-2)', border:`1px solid ${showAI?'var(--accent-border)':'var(--border)'}` }}>
               <Bot className="h-3.5 w-3.5" /> AI Assist
             </button>
-            <button onClick={runQuery} disabled={running || !isValidDSL} className="g-btn g-btn-primary text-xs px-4">
+            <button onClick={() => void runQuery(activeTab)} disabled={running || !isValidDSL} className="g-btn g-btn-primary text-xs px-4">
               {running
                 ? <><RefreshCw className="h-3.5 w-3.5 animate-spin" /> Running…</>
                 : <><Play className="h-3.5 w-3.5" /> Run <span className="opacity-60 text-[10px] ml-1">⌘↵</span></>}
             </button>
           </div>
         </div>
+
+        {!!savedError && !showSave && <p className="g-card p-3 text-xs" role="alert">{savedError}</p>}
 
         {/* Editor tab strip */}
         <div className="flex items-center" style={{ borderBottom:'1px solid var(--border)' }}>
@@ -697,22 +804,22 @@ export default function ElasticQueryPage() {
               </button>
               {tabs.length > 1 && (
                 <button onClick={e => { e.stopPropagation(); closeTab(t.id); }}
-                  className="px-2 py-2 hover:opacity-70" style={{ color:'var(--text-3)' }} title="Close tab">
+                  className="px-2 py-2 hover:opacity-70" style={{ color:'var(--text-3)' }} title="Close tab" aria-label="Close tab">
                   ×
                 </button>
               )}
             </div>
           ))}
-          <button onClick={addTab} className="px-3 py-2 hover:opacity-70" style={{ color:'var(--text-3)', fontSize: 16 }} title="New query tab">
+          <button onClick={addTab} className="px-3 py-2 hover:opacity-70" style={{ color:'var(--text-3)', fontSize: 16 }} title="New query tab" aria-label="New query tab">
             +
           </button>
         </div>
 
         {/* Main body: sidebar + editor area */}
-        <div className="flex gap-4">
+        <div className="flex flex-col gap-4 lg:flex-row">
 
           {/* Sidebar */}
-          <aside className="w-56 shrink-0 space-y-2">
+          <aside className="shrink-0 space-y-2 lg:w-56">
             <div className="g-card flex overflow-hidden" style={{ padding:0 }}>
               {([
                 ['library', 'Library',  BookOpen],
@@ -789,8 +896,8 @@ export default function ElasticQueryPage() {
                 <div className="overflow-y-auto flex-1 space-y-0.5">
                   {filteredFields.map(f => (
                     <button key={f.path}
-                      onClick={() => navigator.clipboard.writeText(f.path)}
-                      title={`${f.desc} · Example: ${f.example}`}
+                      onClick={() => void copyText(f.path, setFieldCopy)}
+                      title={`Copy ${f.path}`}
                       className="w-full text-left px-2 py-1.5 rounded hover:bg-[var(--glass-hover)] transition-colors group">
                       <div className="flex items-center gap-1.5">
                         <span className="text-[9px] px-1 rounded shrink-0 font-mono"
@@ -800,25 +907,14 @@ export default function ElasticQueryPage() {
                         <span className="text-[10px] font-mono truncate" style={{ color:'var(--text-1)' }}>{f.path}</span>
                         <Copy className="h-2.5 w-2.5 opacity-0 group-hover:opacity-60 shrink-0 ml-auto" style={{ color:'var(--text-3)' }} />
                       </div>
-                      <p className="text-[9px] pl-1 mt-0.5 truncate" style={{ color:'var(--text-3)' }}>{f.desc}</p>
                     </button>
                   ))}
                 </div>
-                {mapping && (
-                  <div style={{ borderTop:'1px solid var(--border)', paddingTop:8 }}>
-                    <p className="text-[10px] font-bold uppercase tracking-wider mb-1.5" style={{ color:'var(--text-3)' }}>
-                      {loadingMapping ? 'Loading mapping…' : 'Index Mapping'}
-                    </p>
-                    {Object.entries(mapping).slice(0,15).map(([k,v]) => (
-                      <div key={k} className="flex items-center gap-2 text-[10px] py-0.5">
-                        <span className="text-[8px] px-1 rounded shrink-0"
-                          style={{ background:`${TYPE_COLOR[v.type]??'var(--text-3)'}22`, color:TYPE_COLOR[v.type]??'var(--text-3)' }}>
-                          {v.type}
-                        </span>
-                        <span className="font-mono truncate" style={{ color:'var(--text-2)' }}>{k}</span>
-                      </div>
-                    ))}
-                  </div>
+                {loadingMapping && <p className="text-[10px]" role="status">Loading mapping…</p>}
+                {mappingError && <p className="text-[10px]" role="alert">{mappingError}</p>}
+                {fieldCopy !== 'idle' && <p className="text-[10px]" role="status">{fieldCopy === 'copied' ? 'Field path copied.' : 'Could not copy field path.'}</p>}
+                {!loadingMapping && !mappingError && !filteredFields.length && (
+                  <p className="text-[10px]">{mappingIndex ? 'No mapped fields match.' : 'Choose a tenant index with data.'}</p>
                 )}
               </div>
             )}
@@ -841,7 +937,7 @@ export default function ElasticQueryPage() {
                       {h.dsl.replace(/\s+/g,' ').slice(0,60)}
                     </p>
                     <p className="text-[9px] mt-0.5" style={{ color:'var(--text-3)' }}>
-                      {h.total.toLocaleString()} hits · {h.index || 'auto'}
+                      {h.total} hits · {h.index || 'auto'}
                     </p>
                   </button>
                 ))}
@@ -868,7 +964,7 @@ export default function ElasticQueryPage() {
                     className="g-input flex-1 text-sm" />
                   <button onClick={runAI} disabled={aiLoading || !aiPrompt.trim()} className="g-btn g-btn-primary px-4">
                     {aiLoading
-                      ? <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      ? 'Generating…'
                       : <><Wand2 className="h-3.5 w-3.5" /> Generate</>}
                   </button>
                 </div>
@@ -887,6 +983,7 @@ export default function ElasticQueryPage() {
                     </button>
                   ))}
                 </div>
+                {aiError && <p className="text-xs" role="alert">{aiError}</p>}
                 {aiDsl && (
                   <div className="space-y-2">
                     {aiExpl && <p className="text-[11px] italic" style={{ color:'var(--text-3)' }}>{aiExpl}</p>}
@@ -895,10 +992,10 @@ export default function ElasticQueryPage() {
                       {aiDsl}
                     </pre>
                     <div className="flex gap-2">
-                      <button onClick={acceptAiDsl} className="g-btn g-btn-primary text-xs">
+                      <button onClick={() => acceptAiDsl(false)} className="g-btn g-btn-primary text-xs">
                         <Check className="h-3.5 w-3.5" /> Use this DSL
                       </button>
-                      <button onClick={() => { acceptAiDsl(); setTimeout(runQuery, 50); }} className="g-btn g-btn-ghost text-xs">
+                      <button onClick={() => acceptAiDsl(true)} className="g-btn g-btn-ghost text-xs">
                         <Play className="h-3.5 w-3.5" /> Use &amp; Run
                       </button>
                     </div>
@@ -948,16 +1045,17 @@ export default function ElasticQueryPage() {
                   </span>
                 )}
                 <div className="flex-1" />
-                <button onClick={() => { navigator.clipboard.writeText(activeTab.dsl); setCopied(true); setTimeout(()=>setCopied(false),1500); }}
+                <button onClick={() => void copyText(activeTab.dsl, setCopied)}
                   className="g-btn g-btn-ghost text-[10px] py-0.5 px-2">
-                  {copied ? <><Check className="h-3 w-3" /> Copied</> : <><Copy className="h-3 w-3" /> Copy</>}
+                  {copied === 'copied' ? 'Copied' : copied === 'failed' ? 'Copy failed' : 'Copy'}
                 </button>
                 <button onClick={() => updateTab(activeTabId, { dsl: DEFAULT_DSL })}
                   className="g-btn g-btn-ghost text-[10px] py-0.5 px-2" title="Reset to default">
-                  <RotateCcw className="h-3 w-3" />
+                  Reset
                 </button>
               </div>
               <textarea
+                aria-label="Query DSL"
                 value={activeTab.dsl}
                 onChange={e => updateTab(activeTabId, { dsl: e.target.value })}
                 spellCheck={false}
@@ -968,7 +1066,7 @@ export default function ElasticQueryPage() {
 
             {/* Error */}
             {error && (
-              <div className="flex items-start gap-2 px-4 py-3 rounded-xl text-xs"
+              <div role="alert" className="flex items-start gap-2 px-4 py-3 rounded-xl text-xs"
                 style={{ background:'rgba(248,81,73,0.08)', color:'var(--red)', border:'1px solid rgba(248,81,73,0.25)' }}>
                 <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
                 <p className="font-mono">{error}</p>
@@ -982,7 +1080,7 @@ export default function ElasticQueryPage() {
                 <div className="flex flex-wrap items-center gap-4 px-4 py-2.5"
                   style={{ borderBottom:'1px solid var(--border)', background:'var(--glass-bg)' }}>
                   {[
-                    { label:'Hits',    val:`${result.total.toLocaleString()} (${result.hits.hits.length} shown)` },
+                    { label:'Hits',    val:`${displayTotal(result)} (${result.hits.hits.length} shown)` },
                     { label:'Time',    val:`${result.took}ms`, color:'var(--accent)' },
                     { label:'Shards',  val:`${result._shards?.successful ?? '?'}/${result._shards?.total ?? '?'}` },
                     { label:'Timeout', val:result.timed_out ? 'YES' : 'No', color:result.timed_out?'var(--red)':undefined },
@@ -1003,6 +1101,13 @@ export default function ElasticQueryPage() {
                     <FileJson className="h-3 w-3" /> JSON
                   </button>
                 </div>
+
+                {execution?.submitted && (execution.submitted.dsl !== activeTab.dsl || execution.submitted.index !== activeTab.index) && (
+                  <p role="status" className="px-4 py-2 text-xs">Showing results from this tab’s last run.</p>
+                )}
+                {(result.timed_out || !!result._shards?.failed) && (
+                  <p role="status" className="px-4 py-2 text-xs">Elasticsearch returned partial results.</p>
+                )}
 
                 {/* Result tabs */}
                 <div className="flex items-center justify-between px-4" style={{ borderBottom:'1px solid var(--border)' }}>
@@ -1105,7 +1210,7 @@ export default function ElasticQueryPage() {
         {/* Index Explorer */}
         <div className="g-card overflow-hidden">
           <button className="w-full flex items-center gap-2 px-4 py-3 hover:bg-[var(--glass-hover)] transition-colors"
-            onClick={() => setShowIndexExp(v => !v)}>
+            onClick={() => setShowIndexExp(v => !v)} aria-expanded={showIndexExp}>
             <Server className="h-3.5 w-3.5" style={{ color:'var(--text-3)' }} />
             <span className="text-xs font-semibold" style={{ color:'var(--text-2)' }}>
               Index Explorer ({indices.length} indices)
@@ -1117,6 +1222,8 @@ export default function ElasticQueryPage() {
           </button>
           {showIndexExp && (
             <div className="overflow-x-auto">
+              {indexError && <p role="alert" className="px-4 py-2 text-xs">{indexError}</p>}
+              {!indexError && !indices.length && <p className="px-4 py-2 text-xs">No tenant indices are available.</p>}
               <table className="w-full text-xs">
                 <thead>
                   <tr style={{ borderTop:'1px solid var(--border)', borderBottom:'1px solid var(--border)' }}>
@@ -1137,11 +1244,11 @@ export default function ElasticQueryPage() {
                       <td className="px-4 py-2.5">
                         <span className="text-[10px] px-1.5 py-0.5 rounded"
                           style={{ background:'var(--glass-bg)', color:'var(--text-3)', border:'1px solid var(--border)' }}>
-                          {idx.status || 'open'}
+                          {idx.status || '—'}
                         </span>
                       </td>
                       <td className="px-4 py-2.5 tabular-nums" style={{ color:'var(--text-2)' }}>
-                        {Number(idx.docs_count || 0).toLocaleString()}
+                        {idx.docs_count ? Number(idx.docs_count).toLocaleString() : '—'}
                       </td>
                       <td className="px-4 py-2.5" style={{ color:'var(--text-2)' }}>{idx.store_size}</td>
                       <td className="px-4 py-2.5" style={{ color:'var(--text-3)' }}>{idx.pri ?? '—'}</td>
@@ -1149,12 +1256,12 @@ export default function ElasticQueryPage() {
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-2">
                           <button
-                            onClick={() => { updateTab(activeTabId, { index:idx.index }); loadMapping(idx.index); setSidebarTab('fields'); }}
+                            onClick={() => updateTab(activeTabId, { index: idx.index })}
                             className="text-[10px] px-2 py-0.5 rounded transition-colors"
                             style={{ background:activeTab.index===idx.index?'var(--accent-glow)':'var(--glass-bg)', color:activeTab.index===idx.index?'var(--accent)':'var(--text-3)', border:`1px solid ${activeTab.index===idx.index?'var(--accent-border)':'var(--border)'}` }}>
                             {activeTab.index===idx.index ? 'selected' : 'use'}
                           </button>
-                          <button onClick={() => loadMapping(idx.index)}
+                          <button onClick={() => { updateTab(activeTabId, { index: idx.index }); setSidebarTab('fields'); }}
                             className="text-[10px] px-2 py-0.5 rounded"
                             style={{ background:'var(--glass-bg)', color:'var(--text-3)', border:'1px solid var(--border)' }}>
                             mapping
@@ -1193,7 +1300,8 @@ export default function ElasticQueryPage() {
                   ))}
                 </select>
               </div>
-              <p className="text-[11px]" style={{ color:'var(--text-3)' }}>Saved to browser localStorage.</p>
+              <p className="text-[11px]" style={{ color:'var(--text-3)' }}>Saved in this browser.</p>
+              {savedError && <p className="text-xs" role="alert">{savedError}</p>}
             </div>
             <div className="flex gap-3 px-5 pb-5">
               <button onClick={() => setShowSave(false)} className="g-btn g-btn-ghost flex-1 justify-center">Cancel</button>
@@ -1229,16 +1337,18 @@ export default function ElasticQueryPage() {
               <div className="relative group">
                 <pre className="rounded-xl p-4 text-[11px] font-mono overflow-x-auto max-h-80 whitespace-pre-wrap break-all"
                   style={{ background:'var(--bg-0)', border:'1px solid var(--border)', color:'var(--text-1)' }}>
-                  {tryGenCode(activeTab.index, activeTab.dsl, restLang, host)}
+                  {tryGenCode(codeTab.index, codeTab.dsl, restLang, host)}
                 </pre>
                 <button
-                  onClick={() => { navigator.clipboard.writeText(tryGenCode(activeTab.index,activeTab.dsl,restLang,host)); setCopied(true); setTimeout(()=>setCopied(false),1500); }}
+                  onClick={() => void copyText(tryGenCode(codeTab.index, codeTab.dsl, restLang, host), setCopied)}
                   className="absolute top-2 right-2 px-2 py-1 rounded text-[10px] opacity-0 group-hover:opacity-100 transition-opacity"
-                  style={{ background:'var(--glass-bg)', border:'1px solid var(--border)', color: copied ? 'var(--green)' : 'var(--text-3)' }}>
-                  {copied ? '✓ Copied' : 'Copy'}
+                  style={{ background:'var(--glass-bg)', border:'1px solid var(--border)', color: copied === 'copied' ? 'var(--green)' : 'var(--text-3)' }}>
+                  {copied === 'copied' ? 'Copied' : copied === 'failed' ? 'Copy failed' : 'Copy'}
                 </button>
               </div>
-              <p className="text-[11px]" style={{ color:'var(--text-3)' }}>Replace the session token with your actual auth cookie or API key.</p>
+              <p className="text-[11px]" style={{ color:'var(--text-3)' }}>
+                {restLang === 'js' ? 'Run this from the dashboard while signed in.' : 'Set XCLOAK_API_TOKEN to an analyst API key or access token.'}
+              </p>
             </div>
           </div>
         </div>
@@ -1255,12 +1365,15 @@ export default function ElasticQueryPage() {
               </div>
               <button onClick={() => setShowExplain(false)} className="g-btn g-btn-ghost text-sm py-0.5 px-1.5" style={{ color:'var(--text-3)' }} title="Close">×</button>
             </div>
-            {!explainResult ? (
+            {explainError ? (
+              <p role="alert" className="p-5 text-xs">{explainError}</p>
+            ) : !explainResult ? (
               <div className="py-10 text-center">
                 <RefreshCw className="h-5 w-5 animate-spin mx-auto" style={{ color:'var(--text-3)' }} />
               </div>
             ) : (
               <div className="p-5 space-y-4 overflow-y-auto max-h-[70vh]">
+                <p className="text-xs">{explainResult.source === 'static' ? 'General guidance' : 'AI guidance'}. Run the query to measure execution.</p>
                 {([
                   ['Parsed Query',   JSON.stringify(explainResult.parsed_query, null, 2)],
                   ['Execution Plan', String(explainResult.execution_plan ?? '')],

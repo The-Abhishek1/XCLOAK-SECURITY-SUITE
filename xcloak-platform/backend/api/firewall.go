@@ -11,6 +11,7 @@ import (
 	"xcloak-platform/models"
 	"xcloak-platform/repositories"
 	"xcloak-platform/services"
+	"xcloak-platform/validators"
 )
 
 // startTime is set when the package is first loaded so DeepHealth can report
@@ -82,6 +83,10 @@ func UpdateRule(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": err.Error(),
 		})
+		return
+	}
+	if err := validators.ValidateFirewallRule(rule); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -159,10 +164,10 @@ func Health(c *gin.Context) {
 // returns pool stats + replication lag. Used by monitoring dashboards, not LBs.
 func DeepHealth(c *gin.Context) {
 	type dbResult struct {
-		Reachable   bool              `json:"reachable"`
-		LatencyMs   float64           `json:"latency_ms"`
-		Pool        database.DBStats  `json:"pool"`
-		ReplicaLag  float64           `json:"replica_lag_seconds,omitempty"`
+		Reachable  bool             `json:"reachable"`
+		LatencyMs  float64          `json:"latency_ms"`
+		Pool       database.DBStats `json:"pool"`
+		ReplicaLag float64          `json:"replica_lag_seconds,omitempty"`
 	}
 
 	pingLatency := func(db *sql.DB) (bool, float64) {

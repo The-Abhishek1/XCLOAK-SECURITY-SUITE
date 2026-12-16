@@ -2,12 +2,17 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/smtp"
+	"net/textproto"
 	"os"
 	"strings"
 	"text/template"
@@ -15,6 +20,7 @@ import (
 
 	"xcloak-platform/database"
 	"xcloak-platform/models"
+	"xcloak-platform/repositories"
 	"xcloak-platform/secrets"
 )
 
@@ -47,30 +53,42 @@ func loadSMTPConfig() *SMTPConfig {
 	}
 }
 
-// LoadSMTPConfigForTenant returns the tenant's own SMTP config if configured,
-// falling back to the system .env SMTP. Returns nil when neither is available.
+// LoadSMTPConfigForTenant resolves the relay for an active tenant.
 func LoadSMTPConfigForTenant(tenantID int) *SMTPConfig {
-	if tenantID > 0 {
-		if row, err := loadTenantSMTPRow(tenantID); err == nil && row.Host != "" {
-			return row
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg, err := resolveTenantSMTP(ctx, tenantID)
+	if err != nil {
+		slog.Warn("could not load tenant email settings", "tenant_id", tenantID, "error", err)
+		return nil
 	}
-	return loadSMTPConfig()
+	return cfg
 }
 
-// loadTenantSMTPRow reads the per-tenant SMTP config from DB.
-// Imported lazily to avoid an import cycle (repositories → services).
-var loadTenantSMTPRow = func(tenantID int) (*SMTPConfig, error) {
-	var host, port, user, pass, from string
-	var tls bool
-	err := database.DB.QueryRow(`
-		SELECT host, port, username, password, from_addr, tls
-		FROM tenant_smtp_configs WHERE tenant_id=$1 AND host != ''
-	`, tenantID).Scan(&host, &port, &user, &pass, &from, &tls)
+func resolveTenantSMTP(ctx context.Context, tid int) (*SMTPConfig, error) {
+	if tid <= 0 {
+		return loadSMTPConfig(), nil
+	}
+	row, err := repositories.GetTenantSMTPConfig(ctx, tid)
 	if err != nil {
 		return nil, err
 	}
-	return &SMTPConfig{Host: host, Port: port, Username: user, Password: pass, From: from, TLS: tls}, nil
+	if row.Host == "" {
+		return loadSMTPConfig(), nil
+	}
+	return &SMTPConfig{Host: row.Host, Port: row.Port, Username: row.Username, Password: row.Password, From: row.FromAddr, TLS: row.TLS}, nil
+}
+
+// ReportSMTPStatus describes configuration without connecting to a relay.
+func ReportSMTPStatus(ctx context.Context, tenantID int) string {
+	configured, err := repositories.HasTenantSMTPRelay(ctx, tenantID)
+	if err != nil {
+		return "unavailable"
+	}
+	if configured || os.Getenv("SMTP_HOST") != "" {
+		return "configured"
+	}
+	return "not_configured"
 }
 
 func appURL() string {
@@ -421,8 +439,8 @@ func SendTestEmail(recipient string, tenantID int) error {
 		SevLabel:  "OK",
 		Rows: []emailRow{
 			{"SMTP Host", cfg.Host + ":" + cfg.Port},
-			{"From",      cfg.From},
-			{"Sent",      ts},
+			{"From", cfg.From},
+			{"Sent", ts},
 		},
 		Body:      "Your XCloak SMTP integration is configured correctly. Alert and incident emails will be delivered to this address.",
 		CTALink:   base + "/settings",
@@ -531,99 +549,42 @@ func envelopeAddr(from string) string {
 	return strings.TrimSpace(from)
 }
 
-// transmit connects to SMTP and delivers the raw message bytes.
-// SMTP_TLS=true + port 465 → implicit TLS (tls.Dial)
-// SMTP_TLS=true + port 587 → STARTTLS (plain dial then upgrade)
-// SMTP_TLS=false            → smtp.SendMail (auto-negotiates STARTTLS if offered)
+var errSMTPAcceptanceUnknown = errors.New("SMTP acceptance could not be confirmed")
+
+// transmit uses implicit TLS on port 465 when enabled. Other ports use
+// STARTTLS when required by configuration or advertised by the relay.
 func transmit(cfg *SMTPConfig, from string, to []string, msg []byte) error {
-	addr := cfg.Host + ":" + cfg.Port
+	addr := net.JoinHostPort(cfg.Host, cfg.Port)
 	tlsCfg := &tls.Config{ServerName: cfg.Host}
-	envelopeFrom := envelopeAddr(from)
-
-	if cfg.TLS && cfg.Port == "465" {
-		// Implicit TLS — server expects TLS immediately.
-		conn, err := tls.Dial("tcp4", addr, tlsCfg)
-		if err != nil {
-			return fmt.Errorf("SMTP TLS dial: %w", err)
-		}
-		client, err := smtp.NewClient(conn, cfg.Host)
-		if err != nil {
-			return fmt.Errorf("SMTP client: %w", err)
-		}
-		defer client.Close()
-		if cfg.Username != "" {
-			if err := client.Auth(smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)); err != nil {
-				return fmt.Errorf("SMTP auth: %w", err)
-			}
-		}
-		if err := client.Mail(envelopeFrom); err != nil {
-			return err
-		}
-		for _, r := range to {
-			if err := client.Rcpt(r); err != nil {
-				return err
-			}
-		}
-		w, err := client.Data()
-		if err != nil {
-			return err
-		}
-		if _, err = w.Write(msg); err != nil {
-			return err
-		}
-		return w.Close()
+	deadline := time.Now().Add(25 * time.Second)
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Deadline: deadline}
+	implicitTLS := cfg.TLS && cfg.Port == "465"
+	var conn net.Conn
+	var err error
+	// Keep IPv4 behavior for installations that rely on it.
+	if implicitTLS {
+		conn, err = tls.DialWithDialer(dialer, "tcp4", addr, tlsCfg)
+	} else {
+		conn, err = dialer.Dial("tcp4", addr)
 	}
-
-	if cfg.TLS {
-		// STARTTLS — plain connect, then upgrade (port 587 / most providers).
-		conn, err := net.Dial("tcp4", addr)
-		if err != nil {
-			return fmt.Errorf("SMTP dial: %w", err)
-		}
-		client, err := smtp.NewClient(conn, cfg.Host)
-		if err != nil {
-			return fmt.Errorf("SMTP client: %w", err)
-		}
-		defer client.Close()
-		if err := client.StartTLS(tlsCfg); err != nil {
-			return fmt.Errorf("SMTP STARTTLS: %w", err)
-		}
-		if cfg.Username != "" {
-			if err := client.Auth(smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)); err != nil {
-				return fmt.Errorf("SMTP auth: %w", err)
-			}
-		}
-		if err := client.Mail(envelopeFrom); err != nil {
-			return err
-		}
-		for _, r := range to {
-			if err := client.Rcpt(r); err != nil {
-				return err
-			}
-		}
-		w, err := client.Data()
-		if err != nil {
-			return err
-		}
-		if _, err = w.Write(msg); err != nil {
-			return err
-		}
-		return w.Close()
-	}
-
-	// Force IPv4 — smtp.SendMail resolves to IPv6 on dual-stack hosts.
-	conn, err := net.Dial("tcp4", addr)
 	if err != nil {
 		return fmt.Errorf("SMTP dial: %w", err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return fmt.Errorf("SMTP deadline: %w", err)
 	}
 	client, err := smtp.NewClient(conn, cfg.Host)
 	if err != nil {
 		return fmt.Errorf("SMTP client: %w", err)
 	}
 	defer client.Close()
-	if ok, _ := client.Extension("STARTTLS"); ok {
-		if err := client.StartTLS(&tls.Config{ServerName: cfg.Host}); err != nil {
-			return fmt.Errorf("SMTP STARTTLS: %w", err)
+	if !implicitTLS {
+		supported, _ := client.Extension("STARTTLS")
+		if cfg.TLS || supported {
+			if err := client.StartTLS(tlsCfg); err != nil {
+				return fmt.Errorf("SMTP STARTTLS: %w", err)
+			}
 		}
 	}
 	if cfg.Username != "" {
@@ -631,11 +592,11 @@ func transmit(cfg *SMTPConfig, from string, to []string, msg []byte) error {
 			return fmt.Errorf("SMTP auth: %w", err)
 		}
 	}
-	if err := client.Mail(envelopeFrom); err != nil {
+	if err := client.Mail(envelopeAddr(from)); err != nil {
 		return err
 	}
-	for _, r := range to {
-		if err := client.Rcpt(r); err != nil {
+	for _, recipient := range to {
+		if err := client.Rcpt(recipient); err != nil {
 			return err
 		}
 	}
@@ -643,31 +604,49 @@ func transmit(cfg *SMTPConfig, from string, to []string, msg []byte) error {
 	if err != nil {
 		return err
 	}
-	if _, err = w.Write(msg); err != nil {
+	if _, err := w.Write(msg); err != nil {
 		return err
 	}
-	return w.Close()
+	err = w.Close()
+	if err != nil {
+		var reply *textproto.Error
+		if !errors.As(err, &reply) {
+			return fmt.Errorf("%w: %w", errSMTPAcceptanceUnknown, err)
+		}
+	}
+	return err
 }
 
-// GetEmailRecipients returns enabled recipients for a given severity, scoped
-// to the tenant that owns agentID.
-func GetEmailRecipients(severity string, agentID int) []string {
-	rows, err := database.DB.Query(`
-		SELECT recipient FROM email_alert_rules
-		WHERE enabled = TRUE
-		  AND (severity = $1 OR severity = 'any')
-		  AND tenant_id = (SELECT tenant_id FROM agents WHERE id = $2)
-	`, severity, agentID)
-	if err != nil {
+// GetEmailRecipients returns enabled rules for the authenticated alert's tenant and agent.
+func GetEmailRecipients(severity string, tenantID, agentID int) []string {
+	if tenantID <= 0 || agentID <= 0 {
 		return nil
 	}
-	defer rows.Close()
-	recipients := []string{}
-	for rows.Next() {
-		var r string
-		if rows.Scan(&r) == nil {
-			recipients = append(recipients, r)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var recipients []string
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT DISTINCT recipient FROM email_alert_rules
+			WHERE tenant_id=$1 AND enabled AND (severity=$2 OR severity='any')
+			AND EXISTS (SELECT 1 FROM agents WHERE tenant_id=$1 AND id=$3)
+			ORDER BY recipient`, tenantID, strings.ToLower(severity), agentID)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var recipient string
+			if err := rows.Scan(&recipient); err != nil {
+				return err
+			}
+			recipients = append(recipients, recipient)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		slog.Warn("could not read alert email recipients", "tenant_id", tenantID, "error", err)
+		return nil
 	}
 	return recipients
 }

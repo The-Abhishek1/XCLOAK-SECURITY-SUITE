@@ -91,7 +91,7 @@ func DispatchScript(c *gin.Context) {
 			AgentID:  agentID,
 			TaskType: "execute_script",
 			Payload:  payload,
-		})
+		}, tenantID)
 		if err != nil {
 			tasks = append(tasks, taskRow{AgentID: agentID, Hostname: hostname, Error: err.Error()})
 			continue

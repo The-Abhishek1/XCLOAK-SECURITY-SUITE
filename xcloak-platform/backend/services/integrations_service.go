@@ -18,6 +18,7 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -141,7 +142,7 @@ func deliverTeams(alert models.Alert) {
 
 	// Adaptive Card format for Teams (modern format, replaces legacy connectors)
 	card := map[string]any{
-		"type":        "message",
+		"type": "message",
 		"attachments": []map[string]any{{
 			"contentType": "application/vnd.microsoft.card.adaptive",
 			"content": map[string]any{
@@ -190,7 +191,7 @@ func deliverJira(alert models.Alert) {
 		return
 	}
 
-	baseURL, _ := cfg["base_url"].(string)   // e.g. "https://company.atlassian.net"
+	baseURL, _ := cfg["base_url"].(string) // e.g. "https://company.atlassian.net"
 	email, _ := cfg["email"].(string)
 	apiToken, _ := cfg["api_token"].(string)
 	project, _ := cfg["project_key"].(string) // e.g. "SEC"
@@ -273,7 +274,7 @@ func deliverServiceNow(alert models.Alert) {
 		return
 	}
 
-	instance, _ := cfg["instance"].(string)  // e.g. "company.service-now.com"
+	instance, _ := cfg["instance"].(string) // e.g. "company.service-now.com"
 	username, _ := cfg["username"].(string)
 	password, _ := cfg["password"].(string)
 
@@ -302,9 +303,9 @@ func deliverServiceNow(alert models.Alert) {
 			alert.RuleName, alert.Severity, alert.AgentID,
 			alert.MitreTechnique, truncateStr(alert.LogMessage, 1000),
 		),
-		"impact":    impact,
-		"urgency":   urgency,
-		"category":  "Security",
+		"impact":      impact,
+		"urgency":     urgency,
+		"category":    "Security",
 		"subcategory": "Threat",
 	}
 
@@ -447,47 +448,16 @@ func deliverDatadog(alert models.Alert) {
 // ── Splunk HEC ────────────────────────────────────────────────────────────────
 
 func deliverSplunkHEC(alert models.Alert) {
-	cfg, ok := loadIntegrationConfig("splunk", alert.TenantID)
-	if !ok {
-		return
-	}
-
-	hecURL, _ := cfg["url"].(string)
-	token, _ := cfg["token"].(string)
-	if secrets.Enabled() {
-		if v, ok2 := secrets.GetKV(integrationVaultPath(alert.TenantID, "splunk"), "token"); ok2 {
-			token = v
-		}
-	}
-	if hecURL == "" || token == "" {
-		return
-	}
-
-	payload := map[string]any{
-		"time":       time.Now().Unix(),
-		"source":     "xcloak",
-		"sourcetype": "xcloak:alert",
-		"event": map[string]any{
-			"severity":        alert.Severity,
-			"rule_name":       alert.RuleName,
-			"agent_id":        alert.AgentID,
-			"mitre_technique": alert.MitreTechnique,
-			"mitre_tactic":    alert.MitreTactic,
-			"fingerprint":     alert.Fingerprint,
-			"message":         truncateStr(alert.LogMessage, 1000),
-		},
-	}
-	if index, _ := cfg["index"].(string); index != "" {
-		payload["index"] = index
-	}
-
-	body, _ := json.Marshal(payload)
-	url := strings.TrimRight(hecURL, "/") + "/services/collector/event"
-	deliverIntegration("splunk", "alert.created", url,
-		body, map[string]string{
-			"Content-Type":  "application/json",
-			"Authorization": "Splunk " + token,
-		}, alert.TenantID)
+	deliverSplunkEvent(context.Background(), alert.TenantID, "splunk", "alert.created", "xcloak:alert", time.Now().Unix(), map[string]any{
+		"tenant_id":       alert.TenantID,
+		"severity":        alert.Severity,
+		"rule_name":       alert.RuleName,
+		"agent_id":        alert.AgentID,
+		"mitre_technique": alert.MitreTechnique,
+		"mitre_tactic":    alert.MitreTactic,
+		"fingerprint":     alert.Fingerprint,
+		"message":         truncateStr(alert.LogMessage, 1000),
+	}, false)
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

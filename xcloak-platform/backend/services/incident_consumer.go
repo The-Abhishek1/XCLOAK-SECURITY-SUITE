@@ -59,12 +59,8 @@ func processIncidentEvent(raw []byte) {
 	}
 
 	FireIncidentWebhook(incident)
-	PublishEventBroadcast(
-		"incident",
-		incident.ID,
-		incident.Severity,
-		incident.Title,
-		incident.AgentID,
-		"New incident: "+incident.Title,
-	)
+	PublishEventBroadcast(NotificationEvent{
+		TenantID: incident.TenantID, Type: "incident", ID: incident.ID, Severity: incident.Severity,
+		RuleName: incident.Title, AgentID: incident.AgentID, Message: "New incident: " + incident.Title,
+	})
 }

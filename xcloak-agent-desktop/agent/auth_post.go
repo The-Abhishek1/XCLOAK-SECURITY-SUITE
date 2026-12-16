@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 
 	"xcloak-agent-desktop/config"
@@ -13,11 +14,16 @@ import (
 // since these routes now require RequireAgentAuth() on the backend.
 //
 // Usage:
-//   OLD: http.Post(config.ServerURL+"/api/agents/packages", "application/json", bytes.NewBuffer(body))
-//   NEW: authPost("/api/agents/packages", body)
+//
+//	OLD: http.Post(config.ServerURL+"/api/agents/packages", "application/json", bytes.NewBuffer(body))
+//	NEW: authPost("/api/agents/packages", body)
 func authPost(path string, body []byte) (*http.Response, error) {
+	return authPostContext(context.Background(), path, body)
+}
 
-	req, err := http.NewRequest(
+func authPostContext(ctx context.Context, path string, body []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(
+		ctx,
 		"POST",
 		config.ServerURL()+path,
 		bytes.NewBuffer(body),

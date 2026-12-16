@@ -4,7 +4,7 @@ package agent
 
 import (
 	"bufio"
-	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -17,15 +17,18 @@ import (
 
 // CollectUsers builds an enriched user inventory from /etc/passwd + /etc/group
 // + sudoers + SSH authorized_keys + last login timestamps.
-func CollectUsers(agentID int) {
-	users := parsePasswd(agentID)
+func CollectUsers(agentID int) error {
+	users, err := parsePasswd(agentID)
+	if err != nil {
+		return err
+	}
 	if len(users) == 0 {
 		slog.Warn("no users found in /etc/passwd")
-		return
+		return errInventoryUnavailable
 	}
 
-	groupMap := parseGroupFile()     // username → []groupName
-	sudoUsers := parseSudoers()      // set of usernames with sudo
+	groupMap := parseGroupFile() // username → []groupName
+	sudoUsers := parseSudoers()  // set of usernames with sudo
 
 	for i := range users {
 		u := &users[i]
@@ -36,21 +39,17 @@ func CollectUsers(agentID int) {
 		u.Enabled = isAccountEnabled(u.Username)
 	}
 
-	body, _ := json.Marshal(users)
-	resp, err := authPost("/api/agents/users", body)
-	if err != nil {
-		slog.Error("failed sending users", "err", err)
-		return
+	if err := uploadInventory("/api/agents/users", users); err != nil {
+		return err
 	}
-	defer resp.Body.Close()
 	slog.Info("users sent", "count", len(users))
+	return nil
 }
 
-func parsePasswd(agentID int) []models.User {
+func parsePasswd(agentID int) ([]models.User, error) {
 	f, err := os.Open("/etc/passwd")
 	if err != nil {
-		slog.Error("failed to open /etc/passwd", "err", err)
-		return nil
+		return nil, err
 	}
 	defer f.Close()
 
@@ -58,26 +57,29 @@ func parsePasswd(agentID int) []models.User {
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := sc.Text()
-		if strings.HasPrefix(line, "#") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		fields := strings.Split(line, ":")
-		if len(fields) < 7 {
-			continue
+		if len(fields) != 7 || fields[0] == "" {
+			return nil, errors.New("invalid local account record")
 		}
-		uid, _ := strconv.Atoi(fields[2])
-		gid, _ := strconv.Atoi(fields[3])
+		uid, uidErr := strconv.ParseInt(fields[2], 10, 32)
+		gid, gidErr := strconv.ParseInt(fields[3], 10, 32)
+		if uidErr != nil || gidErr != nil || uid < 0 || gid < 0 {
+			return nil, errors.New("invalid local account UID or GID")
+		}
 		users = append(users, models.User{
 			AgentID:  agentID,
 			Username: fields[0],
-			UID:      uid,
-			GID:      gid,
+			UID:      int(uid),
+			GID:      int(gid),
 			HomeDir:  fields[5],
 			Shell:    fields[6],
 			Enabled:  true,
 		})
 	}
-	return users
+	return users, sc.Err()
 }
 
 // parseGroupFile returns a map from username to list of supplementary group names.

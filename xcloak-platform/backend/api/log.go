@@ -1,10 +1,18 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 
+	"xcloak-platform/middleware"
 	"xcloak-platform/models"
 	"xcloak-platform/services"
 )
@@ -12,43 +20,70 @@ import (
 const maxAgentLogBytes = 10 << 20 // 10 MiB per batch — matches /api/ingest limit
 
 func ReceiveLogs(c *gin.Context) {
+	agent := middleware.AgentFromContext(c)
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAgentLogBytes)
 
-	logs := []models.Log{}
+	var batch []struct {
+		models.Log
+		EventUID string `json:"event_uid"`
+	}
 
-	if err := c.ShouldBindJSON(&logs); err != nil {
-
-		c.JSON(400, gin.H{
-			"error": err.Error(),
-		})
-
+	if err := c.ShouldBindJSON(&batch); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "agent log batch exceeds 10 MiB"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid agent log batch"})
 		return
 	}
 
-	// The agent never sends tenant_id (it doesn't know its own tenant), and
-	// this handler used to insert whatever was in the JSON body — always the
-	// Go zero-value 0 — straight into endpoint_logs.tenant_id, overriding the
-	// column's DEFAULT 1. Every real auth.log/syslog line ingested through
-	// this endpoint landed under tenant_id=0, invisible to every tenant-
-	// scoped reader (UEBA, log search, etc.) despite auth already resolving
-	// the agent's real tenant via RequireAgentAuth. Trust that, not the body.
-	tid := tenantIDFromContext(c)
-	for i := range logs {
-		logs[i].TenantID = tid
+	logs := make([]models.Log, 0, len(batch))
+	for _, entry := range batch {
+		log := entry.Log
+		if utf8.RuneCountInString(log.LogSource) > 100 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "agent log source exceeds 100 characters"})
+			return
+		}
+		if entry.EventUID != "" {
+			var prefix string
+			switch log.LogSource {
+			case "auth.log", "secure":
+				prefix = "linux-file-v1:"
+			case "journal.auth":
+				prefix = "linux-journal-v1:"
+			}
+			id, ok := strings.CutPrefix(entry.EventUID, prefix)
+			if prefix == "" || !ok || len(id) != 64 || id != strings.ToLower(id) {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid agent log event ID"})
+				return
+			}
+			if _, err := hex.DecodeString(id); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid agent log event ID"})
+				return
+			}
+			key := sha256.Sum256([]byte(log.LogSource + "\x00" + entry.EventUID))
+			log.ReceiptKey = key[:]
+		}
+		log.AgentID = agent.ID
+		log.TenantID = agent.TenantID
+		logs = append(logs, log)
 	}
 
-	err := services.SaveLogs(logs)
-
+	stored, err := services.SaveAgentLogs(c.Request.Context(), logs)
 	if err != nil {
-
-		c.JSON(500, gin.H{
-			"error": err.Error(),
-		})
-
+		var dbError *pq.Error
+		var state string
+		if errors.As(err, &dbError) {
+			state = string(dbError.Code)
+		}
+		slog.Error("agent log batch failed", "agent_id", agent.ID, "tenant_id", agent.TenantID,
+			"count", len(logs), "sqlstate", state, "request_id", c.GetString("request_id"))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to store agent logs"})
 		return
 	}
 
-	c.JSON(200, gin.H{
-		"message": "Logs Received",
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Logs Received", "received": len(logs), "stored": stored, "duplicates": len(logs) - stored,
 	})
 }

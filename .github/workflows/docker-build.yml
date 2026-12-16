@@ -3,7 +3,6 @@ name: docker-build
 on:
   push:
     branches: [main]
-    tags: ['v*']
     paths:
       - 'xcloak-platform/backend/**'
       - 'xcloak-platform/frontend/**'
@@ -54,7 +53,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # git SHA on every build, `latest` only on main, semver on git tags.
+      # Release workflow builds versioned images for tagged releases.
       # PRs build (to catch a broken Dockerfile) but never push.
       - name: Compute image metadata
         id: meta
@@ -64,11 +63,9 @@ jobs:
           tags: |
             type=sha,format=short
             type=raw,value=latest,enable={{is_default_branch}}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
 
       # PRs: build amd64 only (fast feedback, no push).
-      # main / tags: build both amd64 + arm64 and push to GHCR.
+      # main: build both amd64 + arm64 and push to GHCR.
       - name: Build and push
         uses: docker/build-push-action@v6
         with:

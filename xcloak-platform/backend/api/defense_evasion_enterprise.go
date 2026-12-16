@@ -612,7 +612,7 @@ func PostDEResponse(c *gin.Context) {
 	}
 	dispatch := func(agentID int, taskType string, payload map[string]any) error {
 		payloadJSON, _ := json.Marshal(payload)
-		return repositories.CreateTaskPendingApproval(models.AgentTask{AgentID: agentID, TaskType: taskType, Payload: payloadJSON})
+		return repositories.CreateTaskPendingApproval(models.AgentTask{AgentID: agentID, TaskType: taskType, Payload: payloadJSON}, tid)
 	}
 
 	switch body.Action {

@@ -1,0 +1,21 @@
+{
+	http_port {$XCLOAK_HTTP_PORT}
+	https_port {$XCLOAK_HTTPS_PORT}
+	{$XCLOAK_CADDY_OPTIONS}
+}
+
+http://{$XCLOAK_HOST}:{$XCLOAK_HTTP_PORT} {
+	redir {$XCLOAK_URL}{uri} 308
+}
+
+{$XCLOAK_HOST} {
+	@api path /api/*
+	handle @api {
+		reverse_proxy backend:8080 {
+			header_up -X-Real-IP
+		}
+	}
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

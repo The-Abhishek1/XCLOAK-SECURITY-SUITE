@@ -1,6 +1,9 @@
 package repositories
 
 import (
+	"context"
+	"database/sql"
+
 	"xcloak-platform/database"
 	"xcloak-platform/models"
 )
@@ -26,50 +29,26 @@ func CreateIncidentEvent(
 	return err
 }
 
-func GetIncidentEvents(
-	incidentID string,
-) ([]models.IncidentEvent, error) {
-
-	rows, err := database.DB.Query(`
-		SELECT
-			id,
-			incident_id,
-			event_type,
-			details,
-			created_at
-		FROM incident_events
-		WHERE incident_id = $1
-		ORDER BY created_at
-	`,
-		incidentID,
-	)
-
-	if err != nil {
-		return nil, err
-	}
-
-	defer rows.Close()
-
+func GetIncidentEvents(incidentID string, tenantID int) ([]models.IncidentEvent, error) {
 	events := []models.IncidentEvent{}
-
-	for rows.Next() {
-
-		var event models.IncidentEvent
-
-		err := rows.Scan(
-			&event.ID,
-			&event.IncidentID,
-			&event.EventType,
-			&event.Details,
-			&event.CreatedAt,
-		)
-
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT e.id, e.incident_id, COALESCE(e.event_type,''), COALESCE(e.details,''), e.created_at AT TIME ZONE 'UTC'
+			FROM incident_events e JOIN incidents i ON i.id = e.incident_id
+			WHERE i.id = $1 AND i.tenant_id = $2 AND e.tenant_id = $2
+			ORDER BY e.created_at, e.id`, incidentID, tenantID)
 		if err != nil {
-			continue
+			return err
 		}
-
-		events = append(events, event)
-	}
-
-	return events, nil
+		defer rows.Close()
+		for rows.Next() {
+			var event models.IncidentEvent
+			if err := rows.Scan(&event.ID, &event.IncidentID, &event.EventType, &event.Details, &event.CreatedAt); err != nil {
+				return err
+			}
+			events = append(events, event)
+		}
+		return rows.Err()
+	})
+	return events, err
 }

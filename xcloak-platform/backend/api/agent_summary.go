@@ -17,13 +17,13 @@ func GetAgentSummary(c *gin.Context) {
 	}
 
 	summary, err := services.GetAgentSummary(
-		agentID,
+		agentID, tenantIDFromContext(c),
 	)
 
 	if err != nil {
 
-		c.JSON(404, gin.H{
-			"error": err.Error(),
+		c.JSON(500, gin.H{
+			"error": "unable to load agent inventory summary",
 		})
 
 		return

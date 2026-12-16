@@ -11,7 +11,6 @@ import (
 	"xcloak-platform/services"
 )
 
-
 func CreateSigmaRule(
 	c *gin.Context,
 ) {
@@ -56,10 +55,10 @@ func CreateSigmaRule(
 }
 
 func GetSigmaRules(c *gin.Context) {
-	page, _    := strconv.Atoi(c.DefaultQuery("page", "1"))
-	limit, _   := strconv.Atoi(c.DefaultQuery("limit", "50"))
-	search     := c.Query("search")
-	severity   := c.Query("severity")
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	search := c.Query("search")
+	severity := c.Query("severity")
 
 	result, err := repositories.GetSigmaRulesPaged(tenantIDFromContext(c), page, limit, search, severity)
 	if err != nil {
@@ -178,7 +177,7 @@ func DeleteSigmaRule(
 	}
 
 	username, _ := c.Get("username")
-	services.LogEvent("SIGMA_RULE_DELETE", fmt.Sprintf("id=%s", id), fmt.Sprintf("%v", username))
+	services.LogTenantEvent(tenantIDFromContext(c), "SIGMA_RULE_DELETE", fmt.Sprintf("id=%s", id), fmt.Sprintf("%v", username))
 	c.JSON(
 		200,
 		gin.H{

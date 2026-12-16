@@ -40,21 +40,21 @@ func DetectThreats(log models.Log) {
 		ruleName string
 		severity string
 	}{
-		{"accepted password",    "Successful Login",      "low"},
-		{"sudo:",                "Sudo Usage",            "medium"},
-		{"useradd",              "New User Created",      "high"},
-		{"/dev/tcp",             "Reverse Shell",         "critical"},
-		{"bash -i",              "Reverse Shell",         "critical"},
-		{"base64 -d",            "Base64 Encoded Command","high"},
-		{"chmod 777",            "Suspicious Permission", "medium"},
-		{"crontab -e",           "Cron Job Modified",     "medium"},
-		{"authorized_keys",      "SSH Key Added",         "high"},
-		{"wget http",            "Suspicious Download",   "medium"},
-		{"curl http",            "Suspicious Download",   "medium"},
-		{"rm -rf /",             "Destructive Command",   "critical"},
-		{"passwd",               "Password Change",       "medium"},
-		{"nmap",                 "Network Scan",          "high"},
-		{"masscan",              "Network Scan",          "high"},
+		{"accepted password", "Successful Login", "low"},
+		{"sudo:", "Sudo Usage", "medium"},
+		{"useradd", "New User Created", "high"},
+		{"/dev/tcp", "Reverse Shell", "critical"},
+		{"bash -i", "Reverse Shell", "critical"},
+		{"base64 -d", "Base64 Encoded Command", "high"},
+		{"chmod 777", "Suspicious Permission", "medium"},
+		{"crontab -e", "Cron Job Modified", "medium"},
+		{"authorized_keys", "SSH Key Added", "high"},
+		{"wget http", "Suspicious Download", "medium"},
+		{"curl http", "Suspicious Download", "medium"},
+		{"rm -rf /", "Destructive Command", "critical"},
+		{"passwd", "Password Change", "medium"},
+		{"nmap", "Network Scan", "high"},
+		{"masscan", "Network Scan", "high"},
 	}
 
 	for _, h := range heuristics {
@@ -65,6 +65,7 @@ func DetectThreats(log models.Log) {
 
 		alert := models.Alert{
 			AgentID:     log.AgentID,
+			TenantID:    log.TenantID,
 			Severity:    h.severity,
 			RuleName:    h.ruleName,
 			LogMessage:  log.LogMessage,

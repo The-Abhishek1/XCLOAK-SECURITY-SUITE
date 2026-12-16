@@ -43,17 +43,19 @@ type FeedSyncLog struct {
 }
 
 type Session struct {
-	ID           int       `json:"id"`
-	TenantID     int       `json:"tenant_id"`
-	UserID       *int      `json:"user_id,omitempty"`
-	Username     string    `json:"username"`
-	IPAddress    string    `json:"ip_address"`
-	UserAgent    string    `json:"user_agent"`
-	TokenHash    string    `json:"-"`
-	CreatedAt    time.Time `json:"created_at"`
-	LastActiveAt time.Time `json:"last_active_at"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	Revoked      bool      `json:"revoked"`
+	ID             int       `json:"id"`
+	TenantID       int       `json:"tenant_id"`
+	UserID         *int      `json:"user_id,omitempty"`
+	Username       string    `json:"username"`
+	IPAddress      string    `json:"ip_address"`
+	UserAgent      string    `json:"user_agent"`
+	TokenHash      string    `json:"-"`
+	AccountVersion int64     `json:"-"`
+	SessionKey     string    `json:"-"`
+	CreatedAt      time.Time `json:"created_at"`
+	LastActiveAt   time.Time `json:"last_active_at"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	Revoked        bool      `json:"revoked"`
 }
 
 type TenantSecurityPolicy struct {

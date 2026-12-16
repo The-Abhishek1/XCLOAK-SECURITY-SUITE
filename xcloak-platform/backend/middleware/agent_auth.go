@@ -1,6 +1,9 @@
 package middleware
 
 import (
+	"database/sql"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -12,11 +15,17 @@ import (
 // AgentKey is the gin context key for the authenticated agent.
 const AgentKey = "authenticated_agent"
 
-// RequireAgentAuth validates an agent bearer token by looking it up in the
-// database via services.GetAgentByToken. This matches the backend's token
-// design: agents receive a random hex token on registration which is stored
-// in the agents table and validated here on every request.
+// RequireAgentAuth resolves the endpoint identity from its bearer credential digest.
 func RequireAgentAuth() gin.HandlerFunc {
+	return requireAgentAuth(false)
+}
+
+// RequireAgentAuthForUnenrollment lets a blocked device revoke its own enrollment.
+func RequireAgentAuthForUnenrollment() gin.HandlerFunc {
+	return requireAgentAuth(true)
+}
+
+func requireAgentAuth(allowBlocked bool) gin.HandlerFunc {
 
 	return func(c *gin.Context) {
 
@@ -37,9 +46,19 @@ func RequireAgentAuth() gin.HandlerFunc {
 		}
 
 		agent, err := services.GetAgentByToken(tokenString)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			slog.Error("agent authentication lookup failed", "err", err)
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "agent authentication temporarily unavailable"})
+			return
+		}
 		if err != nil || agent == nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid agent token"})
 			c.Abort()
+			return
+		}
+
+		if agent.DeviceBlocked && !allowBlocked {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "device is blocked", "code": "device_blocked"})
 			return
 		}
 

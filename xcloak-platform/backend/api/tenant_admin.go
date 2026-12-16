@@ -12,9 +12,9 @@ import (
 
 // CreateTenantHandler — POST /api/platform/tenants (platform admin only)
 // Body: { "name": "...", "slug": "...", "admin_username": "...", "admin_email": "..." }
-// Creates the tenant and invites its first admin via the existing
-// password-reset-token email flow.
+// Creates the tenant and invites its first administrator.
 func CreateTenantHandler(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 
 	var body struct {
 		Name          string `json:"name"`
@@ -40,7 +40,7 @@ func CreateTenantHandler(c *gin.Context) {
 	}
 	if result.InviteLink != "" {
 		resp["invite_link"] = result.InviteLink
-		resp["message"] = "Tenant created — SMTP not configured, share this invite link with " + body.AdminUsername
+		resp["message"] = "Tenant created. Share the invitation link with " + body.AdminUsername
 	} else {
 		resp["message"] = "tenant created — invite sent to " + body.AdminEmail
 	}

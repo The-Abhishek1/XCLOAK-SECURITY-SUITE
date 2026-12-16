@@ -2,12 +2,31 @@
 
 import { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import Image from 'next/image';
+import QRCode from 'qrcode';
 import { ShieldCheck, Eye, EyeOff, Lock, User, AlertCircle, Mail, UserPlus, KeyRound, ArrowLeft, Building2, Loader2 } from 'lucide-react';
 import { useTheme } from '@/context/ThemeContext';
 import { Sun, Moon } from 'lucide-react';
 import { ssoAPI } from '@/lib/api';
+import { RecoveryCodes } from '@/components/auth/RecoveryCodes';
 
 type Tab = 'login' | 'register' | 'forgot';
+type AuthenticatorRecovery =
+  | { stage: 'code' }
+  | { stage: 'setup'; token: string }
+  | { stage: 'verify'; token: string; secret: string; qr: string }
+  | { stage: 'complete'; codes: string[] };
+
+async function postRecovery<T>(path: string, body: Record<string, string>): Promise<T> {
+  const response = await fetch(`/api/auth/login/2fa/recovery${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Unable to continue authenticator recovery.');
+  return data;
+}
 
 export default function LoginPage() {
   if (IS_DEMO_ONLY) return <DemoOnlyLanding />;
@@ -192,8 +211,9 @@ function LoginContent() {
   const searchParams = useSearchParams();
   const { theme, toggle } = useTheme();
   const [tab, setTab]           = useState<Tab>('login');
+  const [canRegister, setCanRegister] = useState(false);
   const [showPass, setShowPass]  = useState(false);
-  const [error, setError]        = useState(searchParams.get('sso_error') || '');
+  const [error, setError]        = useState(searchParams.get('sso_error') || (searchParams.get('mfa_required') === '1' ? 'Sign in again to verify your authenticator.' : ''));
   const [success, setSuccess]    = useState('');
   const [loading, setLoading]    = useState(false);
   const [showSSO, setShowSSO]       = useState(false);
@@ -211,13 +231,32 @@ function LoginContent() {
   const [forgotEmail, setForgotEmail] = useState('');
 
   // 2FA state
-  const [needs2FA, setNeeds2FA]   = useState(false);
+  const [needs2FA, setNeeds2FA]   = useState(() => searchParams.get('oidc_mfa') === '1');
   const [tempToken, setTempToken] = useState('');
   const [totpCode, setTotpCode]   = useState('');
+  const [recovery, setRecovery] = useState<AuthenticatorRecovery | null>(null);
+  const [recoveryCode, setRecoveryCode] = useState('');
 
   useEffect(() => {
     const loggedIn = document.cookie.split(';').some(c => c.trim().startsWith('logged_in='));
-    if (loggedIn) router.push('/dashboard');
+    if (loggedIn) {
+      router.push('/dashboard');
+      return;
+    }
+    const request = new AbortController();
+    fetch('/api/auth/setup', { cache: 'no-store', signal: request.signal })
+      .then(async response => {
+        if (response.status === 404) {
+          setCanRegister(true);
+          return;
+        }
+        if (!response.ok) return;
+        const status = await response.json();
+        if (status.required) router.replace('/setup');
+        setCanRegister(!status.enabled);
+      })
+      .catch(() => {});
+    return () => request.abort();
   }, [router]);
 
   const startSSO = (e: React.FormEvent) => {
@@ -241,6 +280,20 @@ function LoginContent() {
     } finally { setSsoDiscovering(false); }
   };
 
+  const signInDestination = (requireMfaSetup: boolean) => {
+    if (requireMfaSetup) return '/mfa/enroll';
+    const next = searchParams.get('next');
+    if (next?.startsWith('/')) {
+      try {
+        const target = new URL(next, window.location.origin);
+        if (target.origin === window.location.origin) return target.href;
+      } catch {
+        // Fall back to the dashboard for malformed destinations.
+      }
+    }
+    return '/dashboard';
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true); setError('');
@@ -260,9 +313,7 @@ function LoginContent() {
       }
 
       if (!data.ok) throw new Error('Login failed');
-      window.location.href = data.mfa_setup_required
-        ? '/settings?mfa_setup=1'
-        : '/dashboard';
+      window.location.href = signInDestination(data.mfa_setup_required === true);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -281,9 +332,7 @@ function LoginContent() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Invalid code');
-      window.location.href = data.mfa_setup_required
-        ? '/settings?mfa_setup=1'
-        : '/dashboard';
+      window.location.href = signInDestination(data.mfa_setup_required === true);
     } catch (err: any) {
       setError(err.message);
       setTotpCode('');
@@ -291,6 +340,51 @@ function LoginContent() {
       setLoading(false);
     }
   };
+
+  function exitSecondFactor() {
+    setNeeds2FA(false);
+    setRecovery(null);
+    setRecoveryCode('');
+    setTempToken('');
+    setTotpCode('');
+    setError('');
+  }
+
+  async function handleRecovery(e: React.FormEvent) {
+    e.preventDefault();
+    if (!recovery || recovery.stage === 'complete') return;
+    setLoading(true);
+    setError('');
+    try {
+      switch (recovery.stage) {
+        case 'code': {
+          const result = await postRecovery<{ recovery_token: string }>('', { temp_token: tempToken, recovery_code: recoveryCode });
+          setRecoveryCode('');
+          setTempToken('');
+          setRecovery({ stage: 'setup', token: result.recovery_token });
+          break;
+        }
+        case 'setup': {
+          const result = await postRecovery<{ secret: string; qr_url: string }>('/setup', { recovery_token: recovery.token });
+          const qr = await QRCode.toDataURL(result.qr_url);
+          setRecovery({ stage: 'verify', token: recovery.token, secret: result.secret, qr });
+          setTotpCode('');
+          break;
+        }
+        case 'verify': {
+          const result = await postRecovery<{ recovery_codes: string[] }>('/verify', { recovery_token: recovery.token, code: totpCode });
+          setRecovery({ stage: 'complete', codes: result.recovery_codes });
+          setTotpCode('');
+          setLoginForm(form => ({ ...form, password: '' }));
+          break;
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to continue authenticator recovery.');
+    } finally {
+      setLoading(false);
+    }
+  }
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -317,15 +411,21 @@ function LoginContent() {
     e.preventDefault();
     setLoading(true); setError(''); setSuccess('');
     try {
-      await fetch('/api/auth/forgot-password', {
+      const res = await fetch('/api/auth/forgot-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: forgotEmail }),
+        body: JSON.stringify({ email: forgotEmail.trim() }),
       });
-      // Always show success — prevent email enumeration
-      setSuccess('If an account with that email exists, you will receive a reset link shortly.');
+      if (res.status === 429) {
+        setError('Too many requests. Wait a minute before trying again.');
+      } else if (res.ok) {
+        const data = await res.json();
+        setSuccess(data.message);
+      } else {
+        setError('Could not request a reset link. Check the email address and try again.');
+      }
     } catch {
-      setSuccess('If an account with that email exists, you will receive a reset link shortly.');
+      setError('Could not reach the server. Try again when the connection is available.');
     } finally {
       setLoading(false);
     }
@@ -362,7 +462,36 @@ function LoginContent() {
           </div>
 
           {/* ── 2FA step ── */}
-          {needs2FA ? (
+          {recovery?.stage === 'complete' ? (
+            <div className="space-y-3">
+              <SuccessMsg msg="Authenticator replaced. Wait for a fresh code before signing in again." />
+              <RecoveryCodes codes={recovery.codes} doneLabel="Return to sign in" onDone={exitSecondFactor} />
+            </div>
+          ) : recovery ? (
+            <form onSubmit={handleRecovery} className="space-y-4">
+              <h2 className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>Recover your authenticator</h2>
+              {recovery.stage === 'code' ? (
+                <>
+                  <p className="text-sm" style={{ color: 'var(--text-2)' }}>A recovery code can be used once to set up a replacement authenticator.</p>
+                  <input aria-label="Recovery code" className="g-input" autoComplete="off" spellCheck={false} required maxLength={80}
+                    value={recoveryCode} onChange={e => setRecoveryCode(e.target.value)} />
+                </>
+              ) : recovery.stage === 'setup' ? (
+                <p className="text-sm" style={{ color: 'var(--text-2)' }}>Your code was accepted. Start setup on your replacement device.</p>
+              ) : (
+                <>
+                  <p className="text-sm" style={{ color: 'var(--text-2)' }}>Scan the QR code or enter the key in your new authenticator, then enter the displayed code.</p>
+                  <Image src={recovery.qr} alt="Replacement authenticator QR code" width={160} height={160} unoptimized className="mx-auto rounded" />
+                  <p className="break-all rounded p-2 font-mono text-xs select-text" style={{ background: 'var(--bg-2)' }}>{recovery.secret}</p>
+                  <input aria-label="Replacement authenticator code" className="g-input" autoComplete="one-time-code" inputMode="numeric" required minLength={6} maxLength={6}
+                    value={totpCode} onChange={e => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />
+                </>
+              )}
+              {error && <ErrMsg msg={error} />}
+              <SubmitBtn loading={loading} label={recovery.stage === 'code' ? 'Verify recovery code' : recovery.stage === 'setup' ? 'Set up replacement' : 'Confirm replacement'} />
+              <button type="button" disabled={loading} onClick={exitSecondFactor} className="w-full text-xs underline">Back to sign in</button>
+            </form>
+          ) : needs2FA ? (
             <form onSubmit={handleTOTP} className="space-y-4">
               <div className="text-center mb-2">
                 <KeyRound className="h-8 w-8 mx-auto mb-2" style={{ color: 'var(--accent)' }} />
@@ -375,13 +504,18 @@ function LoginContent() {
                 value={totpCode}
                 onChange={e => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                 placeholder="000000"
+                aria-label="Authenticator code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
                 maxLength={6}
                 className="g-input w-full text-center text-2xl mono tracking-[0.5em] font-bold"
                 autoFocus
               />
               {error && <ErrMsg msg={error} />}
               <SubmitBtn loading={loading} label="Verify Code" />
-              <button type="button" onClick={() => { setNeeds2FA(false); setError(''); setTotpCode(''); }}
+              <button type="button" disabled={loading} onClick={() => { setError(''); setTotpCode(''); setRecovery({ stage: 'code' }); }}
+                className="w-full text-xs underline">Use a recovery code</button>
+              <button type="button" disabled={loading} onClick={exitSecondFactor}
                 className="w-full text-xs flex items-center justify-center gap-1 mt-1"
                 style={{ color: 'var(--text-3)' }}>
                 <ArrowLeft className="h-3 w-3" /> Back to login
@@ -415,7 +549,7 @@ function LoginContent() {
           ) : (
             <>
               {/* Tab switcher */}
-              <div className="flex gap-1 p-1 rounded-xl mb-6"
+              {canRegister && <div className="flex gap-1 p-1 rounded-xl mb-6"
                 style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
                 {(['login', 'register'] as Tab[]).map(t => (
                   <button key={t} onClick={() => { setTab(t); setError(''); setSuccess(''); }}
@@ -429,7 +563,7 @@ function LoginContent() {
                     {t === 'login' ? 'Sign In' : 'Register'}
                   </button>
                 ))}
-              </div>
+              </div>}
 
               {success && <SuccessMsg msg={success} />}
 
@@ -612,7 +746,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 function ErrMsg({ msg }: { msg: string }) {
   return (
-    <div className="flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm"
+    <div role="alert" className="flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm"
       style={{ background: 'var(--red-bg)', border: '1px solid var(--red-border)', color: 'var(--red)' }}>
       <AlertCircle className="h-4 w-4 shrink-0" /> {msg}
     </div>
@@ -621,9 +755,10 @@ function ErrMsg({ msg }: { msg: string }) {
 
 function SuccessMsg({ msg }: { msg: string }) {
   return (
-    <div className="flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm mb-4"
+    <div role="status" className="flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm mb-4"
       style={{ background: 'var(--green-bg)', border: '1px solid var(--green-border)', color: 'var(--green)' }}>
-      ✓ {msg}
+      <span aria-hidden="true">✓</span>
+      <span>{msg}</span>
     </div>
   );
 }

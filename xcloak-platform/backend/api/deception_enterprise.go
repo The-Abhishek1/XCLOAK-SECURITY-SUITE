@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -886,7 +887,7 @@ func PostDeceptionResponse(c *gin.Context) {
 		}
 		payload, _ := json.Marshal(map[string]any{"reason": "deception trigger", "source": "deception", "trigger_id": body.TriggerID})
 		task := models.AgentTask{AgentID: agentID, TaskType: "isolate_host", Payload: payload}
-		if err := repositories.CreateTaskPendingApproval(task); err != nil {
+		if err := repositories.CreateTaskPendingApproval(task, tid); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to dispatch: " + err.Error()})
 			return
 		}
@@ -908,25 +909,21 @@ func PostDeceptionResponse(c *gin.Context) {
 		result = fmt.Sprintf("IP %s blocked via firewall rule", body.AttackerIP)
 
 	case "disable_user":
+		if c.GetString("role") != "admin" {
+			c.JSON(http.StatusForbidden, gin.H{"error": "only administrators can disable an account from a deception alert"})
+			return
+		}
 		if body.Username == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "username required"})
 			return
 		}
-		var rowsAffected int64
-		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			tag, err := tx.Exec(`UPDATE users SET is_active=false WHERE tenant_id=$1 AND username=$2`, tid, body.Username)
-			if err != nil {
-				return err
-			}
-			rowsAffected, _ = tag.RowsAffected()
-			return nil
-		})
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to disable user: " + err.Error()})
+		err := repositories.SetUserActiveByUsername(c.Request.Context(), body.Username, false, tid, true)
+		if errors.Is(err, repositories.ErrUserNotFound) {
+			c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": fmt.Sprintf("no real account named '%s' — likely a fake credential the attacker used", body.Username)})
 			return
 		}
-		if rowsAffected == 0 {
-			c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": fmt.Sprintf("no real account named '%s' — likely a fake credential the attacker used", body.Username)})
+		if err != nil {
+			writeUserChangeError(c, err)
 			return
 		}
 		result = fmt.Sprintf("account '%s' disabled", body.Username)

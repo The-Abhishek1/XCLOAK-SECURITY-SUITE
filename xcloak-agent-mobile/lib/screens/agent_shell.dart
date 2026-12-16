@@ -13,6 +13,7 @@ import '../services/posture_collector.dart';
 import '../services/secure_storage.dart';
 import '../services/threat_detector.dart';
 import 'mode_select.dart';
+import 'setup_screen.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -137,7 +138,7 @@ class _AgentShellState extends State<AgentShell> {
                   builder: (_) => AlertDialog(
                     title: const Text('Unenroll Device'),
                     content: const Text(
-                      'This will remove the device from XCloak and stop all monitoring. Continue?'),
+                      'Revoke this device’s XCloak credential and stop monitoring? Registration history will be retained.'),
                     actions: [
                       TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
                       FilledButton(
@@ -149,7 +150,15 @@ class _AgentShellState extends State<AgentShell> {
                   ),
                 );
                 if (confirm == true && context.mounted) {
-                  await EnrollmentService.unenroll();
+                  try {
+                    await EnrollmentService.unenroll();
+                  } catch (error) {
+                    if (context.mounted) {
+                      final detail = error is ApiException ? error.agentAccessMessage ?? error.message : 'Unable to confirm unenrollment.';
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(detail)));
+                    }
+                    return;
+                  }
                   if (context.mounted) {
                     Navigator.pushAndRemoveUntil(
                       context,
@@ -223,7 +232,6 @@ class _OverviewTabState extends State<_OverviewTab>
   bool   _loading = true;
   Map<String, dynamic> _summary = {};
   List   _alerts    = [];
-  List   _sideloaded = [];
   DevicePosture? _posture;
   int    _taskCount  = 0;
   String? _agentVersion;
@@ -232,6 +240,8 @@ class _OverviewTabState extends State<_OverviewTab>
   int?   _agentId;
   int?   _pingMs;
   bool   _serverOnline  = false;
+  String? _accessMessage;
+  bool _needsEnrollment = false;
 
   @override
   void initState() {
@@ -275,7 +285,7 @@ class _OverviewTabState extends State<_OverviewTab>
 
     await Future.wait([
       _fetchSummary(c), _fetchAlerts(c), _fetchTasks(c),
-      _fetchSideloaded(), _fetchPosture(), _checkRelease(c), _ping(c),
+      _fetchPosture(), _checkRelease(c),
     ]);
 
     if (!mounted) return;
@@ -287,26 +297,24 @@ class _OverviewTabState extends State<_OverviewTab>
   }
 
   Future<void> _fetchSummary(ApiClient c) async {
+    _summary = {};
+    _accessMessage = null;
+    _needsEnrollment = false;
+    _serverOnline = false;
+    _pingMs = null;
     try {
+      final stopwatch = Stopwatch()..start();
       _summary = await c.get('/api/agents/self/summary');
-    } on ApiException catch (e) {
-      if (e.statusCode == 403 || e.statusCode == 401) _handleUnenrolled();
+      _pingMs = stopwatch.elapsedMilliseconds;
+      _serverOnline = true;
+    } on ApiException catch (error) {
+      _accessMessage = error.agentAccessMessage;
+      _needsEnrollment = error.statusCode == 401;
     } catch (_) {}
   }
 
-  // Called when the server rejects a request because the device was unenrolled.
-  void _handleUnenrolled() {
-    EnrollmentService.unenroll().then((_) {
-      if (!mounted) return;
-      Navigator.pushAndRemoveUntil(
-        context,
-        MaterialPageRoute(builder: (_) => const ModeSelectScreen()),
-        (_) => false,
-      );
-    });
-  }
-
   Future<void> _fetchAlerts(ApiClient c) async {
+    _alerts = [];
     try {
       final r = await c.get('/api/agents/self/alerts');
       _alerts = (r['alerts'] ?? []) as List;
@@ -314,14 +322,11 @@ class _OverviewTabState extends State<_OverviewTab>
   }
 
   Future<void> _fetchTasks(ApiClient c) async {
+    _taskCount = 0;
     try {
       final r = await c.get('/api/agents/self/tasks');
       _taskCount = (r['count'] ?? 0) as int;
     } catch (_) {}
-  }
-
-  Future<void> _fetchSideloaded() async {
-    _sideloaded = await ThreatDetector.sideloadedPackages();
   }
 
   Future<void> _fetchPosture() async {
@@ -338,23 +343,10 @@ class _OverviewTabState extends State<_OverviewTab>
     } catch (_) {}
   }
 
-  Future<void> _ping(ApiClient c) async {
-    try {
-      final sw = Stopwatch()..start();
-      await c.get('/api/agents/self/summary');
-      sw.stop();
-      _pingMs = sw.elapsedMilliseconds;
-      _serverOnline = true;
-    } catch (_) {
-      _serverOnline = false;
-      _pingMs = null;
-    }
-  }
-
   _ProtLevel get _level {
     if (_posture?.isRooted == true)                          return _ProtLevel.compromised;
     if (_criticalCount > 0)                                  return _ProtLevel.alert;
-    if (_alerts.isNotEmpty || _sideloaded.isNotEmpty)        return _ProtLevel.warning;
+    if (_alerts.isNotEmpty)        return _ProtLevel.warning;
     if (!_serverOnline)                                      return _ProtLevel.monitoring;
     return _ProtLevel.protected;
   }
@@ -368,10 +360,9 @@ class _OverviewTabState extends State<_OverviewTab>
     if (_posture == null) return 100;
     int s = 100;
     if (_posture!.isRooted)              s -= 40;
-    if (_posture!.developerModeOn)       s -= 15;
-    if (_posture!.usbDebuggingEnabled)   s -= 10;
-    if (_posture!.unknownSourcesEnabled) s -= 10;
-    s -= (_sideloaded.length * 8).clamp(0, 30);
+    if (_posture!.developerModeOn == true)       s -= 15;
+    if (_posture!.usbDebuggingEnabled == true)   s -= 10;
+    if (_posture!.unknownSourcesEnabled == true) s -= 10;
     return s.clamp(0, 100);
   }
 
@@ -386,6 +377,19 @@ class _OverviewTabState extends State<_OverviewTab>
       child: ListView(
         padding: const EdgeInsets.only(bottom: 24),
         children: [
+
+          if (_accessMessage case final message?)
+            ListTile(
+              leading: const Icon(Icons.info_outline),
+              title: Text(message),
+              subtitle: _needsEnrollment ? Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SetupScreen())),
+                  child: const Text('Re-enroll device'),
+                ),
+              ) : null,
+            ),
 
           // ── Gradient header with protection ring ───────────────────────
           Container(
@@ -475,7 +479,7 @@ class _OverviewTabState extends State<_OverviewTab>
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(children: [
               _StatChip(
-                value: _loading ? '–' : '${_alerts.length}',
+                value: _loading || !_serverOnline ? '–' : '${_alerts.length}',
                 label: 'Threats',
                 color: _alerts.isEmpty ? _kGreen : _kRed),
               const SizedBox(width: 8),
@@ -485,14 +489,9 @@ class _OverviewTabState extends State<_OverviewTab>
                 color: _postureScore >= 80 ? _kGreen : _postureScore >= 60 ? _kAmber : _kRed),
               const SizedBox(width: 8),
               _StatChip(
-                value: _loading ? '–' : '$_taskCount',
+                value: _loading || !_serverOnline ? '–' : '$_taskCount',
                 label: 'Tasks',
                 color: _taskCount > 0 ? _kAmber : _kBlue),
-              const SizedBox(width: 8),
-              _StatChip(
-                value: _loading ? '–' : '${_sideloaded.length}',
-                label: 'Sideloaded',
-                color: _sideloaded.isEmpty ? _kGreen : _kOrange),
             ]),
           ),
           const SizedBox(height: 16),
@@ -610,7 +609,7 @@ class _OverviewTabState extends State<_OverviewTab>
                     if (deviceId == null) throw Exception('not enrolled');
                     final c = await ApiClient.fromStorage();
                     final posture = await PostureCollector.collect();
-                    await c.put('/api/mdm/devices/$deviceId/checkin', posture.toJson());
+                    await c.put('/api/mdm/devices/$deviceId/checkin', await PostureCollector.checkInBody(posture));
                     await ThreatDetector.runInventoryScan();
                     if (!mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -625,37 +624,18 @@ class _OverviewTabState extends State<_OverviewTab>
               ),
               const SizedBox(width: 8),
               _ActionTile(
-                icon: Icons.bug_report_outlined, label: 'Scan\nThreats', color: _kOrange,
+                icon: Icons.apps, label: 'Upload\nApps', color: _kOrange,
                 onTap: () async {
-                  // Was purely local (sideloadedPackages() only, no network
-                  // call) — always said "No threats detected" regardless of
-                  // anything, since it never submitted inventory or checked
-                  // for server-side alerts. Now runs a real on-demand scan:
-                  // upload the current app inventory (server-side sideload/
-                  // high-risk counts) and a threat-scan summary, then refresh
-                  // so any resulting alerts actually show up.
                   try {
-                    final apps = await ThreatDetector.sideloadedPackages();
-                    await ThreatDetector.runInventoryScan();
-                    final deviceId = await SecureStore.deviceId();
-                    if (deviceId != null) {
-                      final client  = await ApiClient.fromStorage();
-                      final summary = await ThreatDetector.threatSummary();
-                      await client.post(
-                        '/api/mdm/devices/$deviceId/threat-scan', summary);
-                    }
+                    final count = await ThreatDetector.runInventoryScan();
                     if (!mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                      content: Text(apps.isEmpty
-                        ? 'Scan complete — no threats detected'
-                        : '${apps.length} sideloaded app(s) found'),
-                      backgroundColor: apps.isEmpty ? _kGreen : _kAmber));
+                      content: Text('App inventory uploaded: $count packages')));
                   } catch (_) {
                     if (!mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                      content: Text('Scan failed'), backgroundColor: _kRed));
+                      content: Text('App inventory upload failed'), backgroundColor: _kRed));
                   }
-                  _load();
                 },
               ),
               const SizedBox(width: 8),
@@ -693,9 +673,8 @@ class _ThreatsTab extends StatefulWidget {
 class _ThreatsTabState extends State<_ThreatsTab> {
   bool  _loading    = true;
   List  _alerts     = [];
-  List  _sideloaded = [];
+  bool _alertsUnavailable = false;
   _Sev? _filter;
-  bool  _sideExpanded = true;
   final Set<int> _expanded = {};
 
   @override
@@ -703,14 +682,16 @@ class _ThreatsTabState extends State<_ThreatsTab> {
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    List sa = [], sl = [];
+    List sa = [];
+    var unavailable = false;
     try {
       final r = await (await ApiClient.fromStorage()).get('/api/agents/self/alerts');
-      sa = (r['alerts'] ?? []) as List;
-    } catch (_) {}
-    sl = await ThreatDetector.sideloadedPackages();
+      sa = r['alerts'] as List;
+    } catch (_) {
+      unavailable = true;
+    }
     if (!mounted) return;
-    setState(() { _loading = false; _alerts = sa; _sideloaded = sl; });
+    setState(() { _loading = false; _alerts = sa; _alertsUnavailable = unavailable; });
   }
 
   List get _filtered => _filter == null
@@ -726,14 +707,12 @@ class _ThreatsTabState extends State<_ThreatsTab> {
     final cs       = Theme.of(context).colorScheme;
     final filtered = _filtered;
 
-    if (_alerts.isEmpty && _sideloaded.isEmpty) {
+    if (_alerts.isEmpty) {
       return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Icon(Icons.verified_user_outlined, size: 72, color: _kGreen.withValues(alpha: .5)),
+        Icon(Icons.info_outline, size: 56, color: cs.onSurface.withValues(alpha: .5)),
         const SizedBox(height: 16),
-        const Text('No Threats Detected',
+        Text(_alertsUnavailable ? 'Server alerts unavailable' : 'No server alerts reported',
           style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 6),
-        Text('Your device is clean.', style: TextStyle(color: cs.onSurface.withValues(alpha: .5))),
         const SizedBox(height: 24),
         TextButton.icon(onPressed: _load, icon: const Icon(Icons.refresh),
           label: const Text('Refresh')),
@@ -786,42 +765,6 @@ class _ThreatsTabState extends State<_ThreatsTab> {
                 style: TextStyle(color: cs.onSurface.withValues(alpha: .4))),
             )),
 
-          // Sideloaded apps
-          if (_sideloaded.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            GestureDetector(
-              onTap: () => setState(() => _sideExpanded = !_sideExpanded),
-              child: Row(children: [
-                Container(width: 3, height: 16,
-                  decoration: BoxDecoration(color: _kOrange,
-                    borderRadius: BorderRadius.circular(2))),
-                const SizedBox(width: 8),
-                Text('Sideloaded Apps (${_sideloaded.length})',
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-                const Spacer(),
-                Icon(_sideExpanded ? Icons.expand_less : Icons.expand_more,
-                  size: 18, color: Colors.grey),
-              ]),
-            ),
-            if (_sideExpanded) ...[
-              const SizedBox(height: 8),
-              ..._sideloaded.map((pkg) => Container(
-                margin: const EdgeInsets.only(bottom: 6),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: _kOrange.withValues(alpha: .05),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: _kOrange.withValues(alpha: .2))),
-                child: Row(children: [
-                  const Icon(Icons.android, color: _kOrange, size: 18),
-                  const SizedBox(width: 10),
-                  Expanded(child: Text(pkg.toString(),
-                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500))),
-                  _Pill(label: 'RISK', color: _kOrange),
-                ]),
-              )),
-            ],
-          ],
           const SizedBox(height: 12),
         ],
       ),
@@ -847,7 +790,6 @@ class _PostureTabState extends State<_PostureTab>
   bool _loading     = true;
   bool _devExpanded = false;
   DevicePosture?     _posture;
-  List<String>       _sideloaded = [];
   AndroidDeviceInfo? _devInfo;
 
   @override
@@ -865,11 +807,10 @@ class _PostureTabState extends State<_PostureTab>
   Future<void> _load() async {
     setState(() => _loading = true);
     final p  = await PostureCollector.collect();
-    final sl = await ThreatDetector.sideloadedPackages();
     AndroidDeviceInfo? di;
     try { di = await DeviceInfoPlugin().androidInfo; } catch (_) {}
     if (!mounted) return;
-    setState(() { _posture = p; _sideloaded = sl; _devInfo = di; _loading = false; });
+    setState(() { _posture = p; _devInfo = di; _loading = false; });
     _anim = Tween(begin: 0.0, end: _score / 100)
         .animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic));
     _ctrl.forward(from: 0);
@@ -879,14 +820,13 @@ class _PostureTabState extends State<_PostureTab>
     if (_posture == null) return 100;
     int s = 100;
     if (_posture!.isRooted)                      s -= 40;
-    if (_posture!.developerModeOn)               s -= 15;
-    if (_posture!.usbDebuggingEnabled)           s -= 10;
-    if (_posture!.unknownSourcesEnabled)         s -= 10;
+    if (_posture!.developerModeOn == true)               s -= 15;
+    if (_posture!.usbDebuggingEnabled == true)           s -= 10;
+    if (_posture!.unknownSourcesEnabled == true)         s -= 10;
     if (!(_posture!.isEncrypted ?? true))        s -= 15;
     if (!(_posture!.hasPasscode  ?? true))       s -= 10;
     final batt = _posture!.batteryLevel;
     if (batt >= 0 && batt < 10)                 s -= 5;
-    s -= (_sideloaded.length * 8).clamp(0, 25);
     return s.clamp(0, 100);
   }
 
@@ -909,8 +849,6 @@ class _PostureTabState extends State<_PostureTab>
     if (!(_posture?.hasPasscode  ?? true)) s -= 40;
     return s.clamp(0, 100);
   }
-
-  int get _appScore => (100 - (_sideloaded.length * 15).clamp(0, 100)).clamp(0, 100);
 
   int get _hardwareScore {
     final p = _posture;
@@ -940,8 +878,6 @@ class _PostureTabState extends State<_PostureTab>
       r.add('Battery critically low (${batt}%) — charge device to maintain monitoring');
     if ((_posture?.storageFreeGb ?? 1) < 1)
       r.add('Storage nearly full — free space to ensure agent can write logs');
-    if (_sideloaded.isNotEmpty)
-      r.add('Uninstall ${_sideloaded.length} sideloaded app(s) from unknown sources');
     return r;
   }
 
@@ -999,7 +935,6 @@ class _PostureTabState extends State<_PostureTab>
               Row(children: [
                 _SubScore(label: 'Device',   score: _deviceScore),
                 _SubScore(label: 'Data',     score: _dataScore),
-                _SubScore(label: 'Apps',     score: _appScore),
                 _SubScore(label: 'Hardware', score: _hardwareScore),
               ]),
             ]),
@@ -1012,19 +947,19 @@ class _PostureTabState extends State<_PostureTab>
             _CheckRow(label: 'Root / Jailbreak', pass: !p.isRooted,
               detail: p.isRooted
                 ? 'Device is rooted — data isolation broken'
-                : 'Device has not been rooted'),
-            _CheckRow(label: 'Developer Mode', pass: !p.developerModeOn,
-              detail: p.developerModeOn
+                : 'No root indicators detected'),
+            _CheckRow(label: 'Developer Mode', pass: p.developerModeOn == null ? null : p.developerModeOn == false,
+              detail: p.developerModeOn == null ? 'Unavailable' : p.developerModeOn == true
                 ? 'Developer options enabled — ADB access possible'
                 : 'Developer options are disabled'),
-            _CheckRow(label: 'USB Debugging', pass: !p.usbDebuggingEnabled,
-              detail: p.usbDebuggingEnabled
+            _CheckRow(label: 'USB Debugging', pass: p.usbDebuggingEnabled == null ? null : p.usbDebuggingEnabled == false,
+              detail: p.usbDebuggingEnabled == null ? 'Unavailable' : p.usbDebuggingEnabled == true
                 ? 'USB debugging on — ADB commands accepted when connected'
                 : 'USB debugging is disabled'),
-            _CheckRow(label: 'Unknown Sources', pass: !p.unknownSourcesEnabled,
-              detail: p.unknownSourcesEnabled
-                ? 'Install from unknown sources enabled — sideload risk elevated'
-                : 'Unknown app installation is blocked'),
+            _CheckRow(label: 'Unknown Sources', pass: p.unknownSourcesEnabled == null ? null : p.unknownSourcesEnabled == false,
+              detail: p.unknownSourcesEnabled == null ? 'Unavailable' : p.unknownSourcesEnabled == true
+                ? 'This app can request unknown app installation'
+                : 'This app cannot install unknown apps'),
             const SizedBox(height: 16),
 
             // Data Protection
@@ -1033,7 +968,7 @@ class _PostureTabState extends State<_PostureTab>
               detail: p.isEncrypted == null
                 ? 'Not verified on this device'
                 : p.isEncrypted!
-                  ? 'Full-disk encryption is active'
+                  ? 'Storage encryption is active'
                   : 'Disk encryption not confirmed'),
             _CheckRow(label: 'Screen Lock', pass: p.hasPasscode,
               detail: p.hasPasscode == null
@@ -1073,27 +1008,12 @@ class _PostureTabState extends State<_PostureTab>
                 : 'No VPN — network traffic may be unencrypted'),
             const SizedBox(height: 16),
 
-            // App Security
-            _GroupHeader(label: 'App Security', score: _appScore),
-            _CheckRow(label: 'Sideloaded Apps', pass: _sideloaded.isEmpty,
-              detail: _sideloaded.isEmpty
-                ? 'No apps installed outside official store'
-                : '${_sideloaded.length} app(s) from unknown sources'),
-            if (_sideloaded.isNotEmpty)
-              ..._sideloaded.map((pkg) => Container(
-                margin: const EdgeInsets.only(bottom: 4, left: 16),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                decoration: BoxDecoration(
-                  color: _kRed.withValues(alpha: .05),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: _kRed.withValues(alpha: .15))),
-                child: Row(children: [
-                  const Icon(Icons.android, size: 14, color: _kRed),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text(pkg,
-                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500))),
-                ]),
-              )),
+            _GroupHeader(label: 'App Security', score: null),
+            const _CheckRow(
+              label: 'Installer source',
+              pass: null,
+              detail: 'See reported installers in the server inventory',
+            ),
             const SizedBox(height: 16),
 
             // Recommendations

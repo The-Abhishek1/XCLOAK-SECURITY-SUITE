@@ -20,9 +20,7 @@ func GetIncidentEvents(c *gin.Context) {
 		return
 	}
 
-	events, err := services.GetIncidentEvents(
-		incidentID,
-	)
+	events, err := services.GetIncidentEvents(incidentID, tenantIDFromContext(c))
 
 	if err != nil {
 

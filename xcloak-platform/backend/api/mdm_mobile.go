@@ -19,83 +19,113 @@ package api
 //     - POST /api/agents/heartbeat              (existing endpoint)
 
 import (
-	"fmt"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
-	"xcloak-platform/middleware"
+	"xcloak-platform/database"
 	"xcloak-platform/models"
+	"xcloak-platform/repositories"
 	"xcloak-platform/services"
 )
 
-// ── Enrollment token management (RequireAuth — admin/analyst) ─────────────────
+// ── Enrollment token management (manage_agents) ──────────────────────────────
 
-// CreateEnrollmentToken — POST /api/mdm/enrollment-tokens
+// CreateEnrollmentToken issues a grant for a new mobile endpoint.
 func CreateEnrollmentToken(c *gin.Context) {
-	var req struct {
+	c.Header("Cache-Control", "private, no-store")
+	req := struct {
 		Label     string `json:"label"`
-		Platform  string `json:"platform"`   // android|ios|any
-		MaxUses   *int   `json:"max_uses"`   // nil = unlimited
-		ExpiresIn *int   `json:"expires_in"` // seconds from now; nil = never
-	}
+		Platform  string `json:"platform"`
+		MaxUses   int    `json:"max_uses"`
+		ExpiresIn int    `json:"expires_in"`
+	}{Label: "Android enrollment", Platform: "android", MaxUses: 1, ExpiresIn: 86400}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid mobile enrollment grant"})
 		return
 	}
-	if req.Label == "" {
-		req.Label = "mobile-enroll"
-	}
-
-	var expiresAt *time.Time
-	if req.ExpiresIn != nil && *req.ExpiresIn > 0 {
-		t := time.Now().Add(time.Duration(*req.ExpiresIn) * time.Second)
-		expiresAt = &t
-	}
-
-	userID, _ := c.Get("user_id")
-	uid, _ := userID.(float64)
-	token, err := services.CreateEnrollmentToken(
-		tenantIDFromContext(c), req.Label, req.Platform,
-		req.MaxUses, expiresAt, int(uid),
-	)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	if len(req.Label) > 120 || req.MaxUses < 1 || req.MaxUses > 1000 || req.ExpiresIn < 1 || req.ExpiresIn > 7*86400 ||
+		(req.Platform != "android" && req.Platform != "ios" && req.Platform != "any") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide a valid platform, up to 1,000 uses, and an expiry within seven days"})
 		return
 	}
-
-	username, _ := c.Get("username")
-	services.LogEvent("MDM_ENROLL_TOKEN_CREATE",
-		fmt.Sprintf("label=%s platform=%s", req.Label, req.Platform),
-		fmt.Sprintf("%v", username))
-	c.JSON(201, token)
+	writeMobileGrant(c, 0, req.Label, req.Platform, req.MaxUses, time.Duration(req.ExpiresIn)*time.Second)
 }
 
-// ListEnrollmentTokens — GET /api/mdm/enrollment-tokens
+func CreateMDMRecoveryGrant(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device id"})
+		return
+	}
+	writeMobileGrant(c, id, "", "", 0, 0)
+}
+
+func writeMobileGrant(c *gin.Context, targetID int, label, platform string, maxUses int, ttl time.Duration) {
+	grant, err := services.CreateEnrollmentToken(c.Request.Context(), tenantIDFromContext(c), userIDFromContext(c), targetID,
+		label, platform, maxUses, ttl, usernameFromContext(c))
+	if err != nil {
+		writeMDMError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, grant)
+}
+
 func ListEnrollmentTokens(c *gin.Context) {
-	tokens, err := services.ListEnrollmentTokens(tenantIDFromContext(c))
+	c.Header("Cache-Control", "private, no-store")
+	tokens, err := services.ListEnrollmentTokens(c.Request.Context(), tenantIDFromContext(c))
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		writeMDMError(c, err)
 		return
 	}
-	c.JSON(200, tokens)
+	c.JSON(http.StatusOK, tokens)
 }
 
-// RevokeEnrollmentToken — DELETE /api/mdm/enrollment-tokens/:id
+// GetEnrollmentTokenStatus verifies one wizard enrollment without returning its secret.
+func GetEnrollmentTokenStatus(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id < 1 {
+		c.JSON(400, gin.H{"error": "invalid enrollment token ID"})
+		return
+	}
+	tid := tenantIDFromContext(c)
+	ctx := c.Request.Context()
+	var count int
+	var expiresAt sql.NullTime
+	err = database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT used_count, expires_at FROM mdm_enrollment_tokens WHERE id=$1 AND tenant_id=$2`,
+			id, tid).Scan(&count, &expiresAt)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(404, gin.H{"error": "enrollment token not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": "unable to check mobile enrollment"})
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(200, gin.H{"used_count": count, "expired": expiresAt.Valid && time.Now().After(expiresAt.Time)})
+}
+
 func RevokeEnrollmentToken(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		c.JSON(400, gin.H{"error": "invalid id"})
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid enrollment grant id"})
 		return
 	}
-	if err := services.RevokeEnrollmentToken(id, tenantIDFromContext(c)); err != nil {
-		c.JSON(404, gin.H{"error": err.Error()})
+	if err := services.RevokeEnrollmentToken(c.Request.Context(), tenantIDFromContext(c), id, usernameFromContext(c)); err != nil {
+		writeMDMError(c, err)
 		return
 	}
-	username, _ := c.Get("username")
-	services.LogEvent("MDM_ENROLL_TOKEN_REVOKE", fmt.Sprintf("id=%d", id), fmt.Sprintf("%v", username))
-	c.JSON(200, gin.H{"message": "token revoked"})
+	c.JSON(http.StatusOK, gin.H{"message": "grant revoked"})
 }
 
 // ── Self-enrollment (no user auth, only enrollment token) ─────────────────────
@@ -104,19 +134,21 @@ func RevokeEnrollmentToken(c *gin.Context) {
 // Called by the mobile agent during first-time setup. Returns an agent_token
 // that the device stores in secure storage and uses for all future calls.
 func SelfEnrollDevice(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	var req struct {
-		EnrollToken  string `json:"enroll_token"`
-		UDID         string `json:"udid"`
-		DeviceName   string `json:"device_name"`
-		Model        string `json:"model"`
-		OSVersion    string `json:"os_version"`
-		BuildVersion string `json:"build_version"`
-		OwnerEmail   string `json:"owner_email"`
-		PushToken    string `json:"push_token"` // FCM token for push delivery
-		IsEncrypted  *bool  `json:"is_encrypted"`
-		HasPasscode  *bool  `json:"has_passcode"`
-		IsRooted     bool   `json:"is_rooted"`
-		DevModeOn    bool   `json:"developer_mode_on"`
+		EnrollToken     string `json:"enroll_token"`
+		DeviceIdentity  string `json:"device_identity"`
+		DeviceName      string `json:"device_name"`
+		Model           string `json:"model"`
+		OSVersion       string `json:"os_version"`
+		BuildVersion    string `json:"build_version"`
+		OwnerEmail      string `json:"owner_email"`
+		PushToken       string `json:"push_token"` // FCM token for push delivery
+		IsEncrypted     *bool  `json:"is_encrypted"`
+		HasPasscode     *bool  `json:"has_passcode"`
+		IsRooted        *bool  `json:"is_rooted"`
+		DevModeOn       *bool  `json:"developer_mode_on"`
+		DevModeObserved bool   `json:"developer_mode_observed"`
 
 		SecurityPatchLevel    string   `json:"security_patch_level"`
 		AndroidSDKVersion     *int     `json:"android_sdk_version"`
@@ -139,13 +171,13 @@ func SelfEnrollDevice(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "enroll_token is required"})
 		return
 	}
-	if req.UDID == "" {
-		c.JSON(400, gin.H{"error": "udid is required"})
+	if !services.ValidMobileDeviceIdentity(req.DeviceIdentity) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "upgrade the Android agent to enroll with a device identity", "code": "android_identity_required"})
 		return
 	}
 
 	device := services.MDMDevice{
-		UDID:            req.UDID,
+		DeviceIdentity:  req.DeviceIdentity,
 		DeviceName:      req.DeviceName,
 		Model:           req.Model,
 		Platform:        "android",
@@ -157,7 +189,7 @@ func SelfEnrollDevice(c *gin.Context) {
 		IsEncrypted:     req.IsEncrypted,
 		HasPasscode:     req.HasPasscode,
 		IsJailbroken:    req.IsRooted,
-		DeveloperModeOn: req.DevModeOn,
+		DeveloperModeOn: observedDeveloperMode(req.DevModeOn, req.DevModeObserved),
 
 		SecurityPatchLevel:    req.SecurityPatchLevel,
 		AndroidSDKVersion:     req.AndroidSDKVersion,
@@ -173,9 +205,17 @@ func SelfEnrollDevice(c *gin.Context) {
 		BuildFingerprint:      req.BuildFingerprint,
 	}
 
-	result, err := services.SelfEnrollDevice(req.EnrollToken, device)
-	if err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+	result, err := services.SelfEnrollDevice(c.Request.Context(), req.EnrollToken, device)
+	switch {
+	case errors.Is(err, services.ErrMobileEnrollmentRejected):
+		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		return
+	case errors.Is(err, services.ErrMobileRecoveryUnavailable), errors.Is(err, services.ErrMobileIdentityConflict):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	case err != nil:
+		slog.Error("mobile device enrollment failed", "err", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to enroll the device"})
 		return
 	}
 
@@ -194,37 +234,27 @@ func SelfEnrollDevice(c *gin.Context) {
 // the device_id matches the calling agent before updating.
 func MobileDeviceCheckIn(c *gin.Context) {
 	deviceID, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
+	if err != nil || deviceID <= 0 {
 		c.JSON(400, gin.H{"error": "invalid device id"})
 		return
 	}
 
-	// Verify the calling agent owns this device.
-	agentRaw, _ := c.Get(middleware.AgentKey)
-	if agentRaw == nil {
-		c.JSON(401, gin.H{"error": "agent auth required"})
-		return
-	}
-	tenantID, _ := c.Get("tenant_id")
-	tid := int(tenantID.(int))
-
-	linkedDeviceID, err := services.LookupDeviceByAgent(
-		c.GetInt("agent_id"), tid,
-	)
-	if err != nil || linkedDeviceID != deviceID {
-		c.JSON(403, gin.H{"error": "device does not belong to this agent"})
+	agent, ok := selfAgent(c)
+	if !ok {
 		return
 	}
 
 	var req struct {
-		OSVersion    string `json:"os_version"`
-		BuildVersion string `json:"build_version"`
-		IsEncrypted  *bool  `json:"is_encrypted"`
-		HasPasscode  *bool  `json:"has_passcode"`
-		PasscodeOK   *bool  `json:"passcode_compliant"`
-		IsRooted     bool   `json:"is_rooted"`
-		DevModeOn    bool   `json:"developer_mode_on"`
-		PushToken    string `json:"push_token"`
+		DeviceIdentity  string `json:"device_identity"`
+		OSVersion       string `json:"os_version"`
+		BuildVersion    string `json:"build_version"`
+		IsEncrypted     *bool  `json:"is_encrypted"`
+		HasPasscode     *bool  `json:"has_passcode"`
+		PasscodeOK      *bool  `json:"passcode_compliant"`
+		IsRooted        *bool  `json:"is_rooted"`
+		DevModeOn       *bool  `json:"developer_mode_on"`
+		DevModeObserved bool   `json:"developer_mode_observed"`
+		PushToken       string `json:"push_token"`
 
 		SecurityPatchLevel    string   `json:"security_patch_level"`
 		AndroidSDKVersion     *int     `json:"android_sdk_version"`
@@ -246,15 +276,20 @@ func MobileDeviceCheckIn(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
+	if req.DeviceIdentity != "" && !services.ValidMobileDeviceIdentity(req.DeviceIdentity) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid Android device identity"})
+		return
+	}
 
 	d := services.MDMDevice{
+		DeviceIdentity:    req.DeviceIdentity,
 		OSVersion:         req.OSVersion,
 		BuildVersion:      req.BuildVersion,
 		IsEncrypted:       req.IsEncrypted,
 		HasPasscode:       req.HasPasscode,
 		PasscodeCompliant: req.PasscodeOK,
 		IsJailbroken:      req.IsRooted,
-		DeveloperModeOn:   req.DevModeOn,
+		DeveloperModeOn:   observedDeveloperMode(req.DevModeOn, req.DevModeObserved),
 		PushToken:         req.PushToken,
 
 		SecurityPatchLevel:    req.SecurityPatchLevel,
@@ -273,42 +308,49 @@ func MobileDeviceCheckIn(c *gin.Context) {
 		StorageFreeGB:         req.StorageFreeGB,
 		RAMTotalMB:            req.RAMTotalMB,
 	}
-	if err := services.DeviceCheckIn(deviceID, tid, d); err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	err = services.DeviceCheckIn(c.Request.Context(), deviceID, agent, d)
+	if errors.Is(err, services.ErrMobileIdentityConflict) {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error(), "code": "device_identity_conflict"})
+		return
+	}
+	if errors.Is(err, services.ErrMobileCheckInDenied) {
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		return
+	}
+	if err != nil {
+		slog.Error("mobile device check-in failed", "err", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to record device check-in"})
 		return
 	}
 	c.JSON(200, gin.H{"ok": true})
 }
 
-// GetPendingMobileCommands — GET /api/mdm/devices/:id/commands/pending
-// Mobile agent polls this endpoint (RequireAgentAuth) to receive queued commands
-// when FCM push is unavailable or not configured.
+// GetPendingMobileCommands claims the next batch for an enrolled agent.
 func GetPendingMobileCommands(c *gin.Context) {
 	deviceID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || deviceID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device id"})
+		return
+	}
+	agent, ok := selfAgent(c)
+	if !ok {
+		return
+	}
+	cmds, err := services.GetPendingMobileCommands(c.Request.Context(), deviceID, agent)
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "device is unavailable for this agent"})
+		return
+	}
 	if err != nil {
-		c.JSON(400, gin.H{"error": "invalid device id"})
+		slog.Error("MDM command claim failed", "err", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to obtain device commands"})
 		return
 	}
-
-	tenantID, _ := c.Get("tenant_id")
-	tid := int(tenantID.(int))
-
-	linkedDeviceID, err := services.LookupDeviceByAgent(c.GetInt("agent_id"), tid)
-	if err != nil || linkedDeviceID != deviceID {
-		c.JSON(403, gin.H{"error": "device does not belong to this agent"})
-		return
-	}
-
-	cmds, err := services.GetPendingMobileCommands(deviceID, tid)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(200, gin.H{"commands": cmds})
+	c.JSON(http.StatusOK, gin.H{"commands": cmds})
 }
 
 // SubmitAppInventory — POST /api/mdm/devices/:id/apps
-// The mobile agent uploads the full app list for sideload / threat detection.
+// The mobile agent uploads the current visible app inventory.
 func SubmitAppInventory(c *gin.Context) {
 	deviceID, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -316,12 +358,8 @@ func SubmitAppInventory(c *gin.Context) {
 		return
 	}
 
-	tenantID, _ := c.Get("tenant_id")
-	tid := int(tenantID.(int))
-
-	linkedDeviceID, err := services.LookupDeviceByAgent(c.GetInt("agent_id"), tid)
-	if err != nil || linkedDeviceID != deviceID {
-		c.JSON(403, gin.H{"error": "device does not belong to this agent"})
+	agent, ok := selfAgent(c)
+	if !ok {
 		return
 	}
 
@@ -338,30 +376,41 @@ func SubmitAppInventory(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "app list exceeds 1000 entries"})
 		return
 	}
+	packages := make(map[string]struct{}, len(req.Apps))
+	for _, app := range req.Apps {
+		if strings.TrimSpace(app.PackageName) == "" {
+			c.JSON(400, gin.H{"error": "each app requires a package name"})
+			return
+		}
+		if _, exists := packages[app.PackageName]; exists {
+			c.JSON(400, gin.H{"error": "app snapshot contains duplicate package names"})
+			return
+		}
+		packages[app.PackageName] = struct{}{}
+	}
 
-	if err := services.SubmitAppInventory(deviceID, tid, req.Apps, req.SideloadedCount, req.HighRiskCount); err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	if err := services.SubmitAppInventory(c.Request.Context(), agent, deviceID, req.Apps, req.SideloadedCount, req.HighRiskCount); err != nil {
+		if errors.Is(err, services.ErrMDMDeviceNotFound) {
+			c.JSON(403, gin.H{"error": "device does not belong to this agent"})
+			return
+		}
+		writeMDMError(c, err)
 		return
 	}
 	c.JSON(200, gin.H{"received": len(req.Apps)})
 }
 
 // PostMDMThreatScan — POST /api/mdm/devices/:id/threat-scan
-// The mobile agent posts its periodic on-device threat-scan summary
-// (sideloaded app count etc.) here every ~15 minutes.
+// Older mobile agents post standalone app counts through this endpoint.
 func PostMDMThreatScan(c *gin.Context) {
 	deviceID, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
+	if err != nil || deviceID <= 0 {
 		c.JSON(400, gin.H{"error": "invalid device id"})
 		return
 	}
 
-	tenantID, _ := c.Get("tenant_id")
-	tid := int(tenantID.(int))
-
-	linkedDeviceID, err := services.LookupDeviceByAgent(c.GetInt("agent_id"), tid)
-	if err != nil || linkedDeviceID != deviceID {
-		c.JSON(403, gin.H{"error": "device does not belong to this agent"})
+	agent, ok := selfAgent(c)
+	if !ok {
 		return
 	}
 
@@ -374,9 +423,18 @@ func PostMDMThreatScan(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
+	if req.TotalApps <= 0 || req.SystemAppCount < 0 || req.SystemAppCount > req.TotalApps ||
+		req.SideloadedCount < 0 || req.SideloadedCount > req.TotalApps-req.SystemAppCount {
+		c.JSON(400, gin.H{"error": "app scan counts are empty or inconsistent"})
+		return
+	}
 
-	if err := services.RecordThreatScan(deviceID, tid, req.TotalApps, req.SideloadedCount, req.SystemAppCount); err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	if err := services.RecordThreatScan(c.Request.Context(), agent, deviceID, req.TotalApps, req.SideloadedCount, req.SystemAppCount); err != nil {
+		if errors.Is(err, services.ErrMDMDeviceNotFound) {
+			c.JSON(403, gin.H{"error": "device does not belong to this agent"})
+			return
+		}
+		writeMDMError(c, err)
 		return
 	}
 	c.JSON(200, gin.H{"ok": true})
@@ -467,26 +525,39 @@ func PostMDMDeviceLogs(c *gin.Context) {
 // body so the device can update its own secure storage immediately; the old
 // token stops working the instant this call succeeds.
 func PostMDMRotateToken(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	deviceID, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		c.JSON(400, gin.H{"error": "invalid device id"})
+	if err != nil || deviceID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device id"})
 		return
 	}
 
-	tenantID, _ := c.Get("tenant_id")
-	tid := int(tenantID.(int))
-	agentID := c.GetInt("agent_id")
-
-	linkedDeviceID, err := services.LookupDeviceByAgent(agentID, tid)
+	agent, ok := selfAgent(c)
+	if !ok {
+		return
+	}
+	linkedDeviceID, err := services.LookupDeviceByAgent(agent.ID, agent.TenantID)
 	if err != nil || linkedDeviceID != deviceID {
-		c.JSON(403, gin.H{"error": "device does not belong to this agent"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "device does not belong to this agent"})
 		return
 	}
 
-	newToken, err := services.RotateAgentToken(agentID, tid, "self-service:mobile-agent")
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	newToken, _, err := services.RotateAgentToken(c.Request.Context(), agent.ID, agent.TenantID, "self-service:mobile-agent", agent.CredentialDigest)
+	if errors.Is(err, repositories.ErrAgentTokenUnchanged) {
+		c.JSON(http.StatusConflict, gin.H{"error": "agent credential changed before rotation"})
 		return
 	}
-	c.JSON(200, gin.H{"agent_token": newToken})
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to rotate agent token"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"agent_token": newToken})
+}
+
+// Older Android builds used false when the background platform channel was unavailable.
+func observedDeveloperMode(enabled *bool, observed bool) *bool {
+	if !observed && enabled != nil && !*enabled {
+		return nil
+	}
+	return enabled
 }

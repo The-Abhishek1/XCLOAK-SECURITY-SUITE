@@ -108,12 +108,6 @@ func EnsureAssetForAgent(agentID, tenantID int, hostname, ip string) error {
 	return err
 }
 
-func GetAssetCounts(tenantID int) (total, critical int) {
-	database.DB.QueryRow(`SELECT COUNT(*) FROM assets WHERE tenant_id=$1`, tenantID).Scan(&total)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM assets WHERE tenant_id=$1 AND criticality='critical'`, tenantID).Scan(&critical)
-	return
-}
-
 func scanAssets(rows interface {
 	Next() bool
 	Scan(...any) error

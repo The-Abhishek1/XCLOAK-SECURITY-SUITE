@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -37,15 +38,15 @@ func TestFIMScan_EstablishesBaseline(t *testing.T) {
 	clearFIMData(t, agentID)
 
 	r := gin.New()
-	r.Use(injectClaims(1, 1, "admin"))
+	r.Use(injectAgent(agentID))
 	r.POST("/api/agents/fim", ReceiveFIMScan)
 
 	payload := map[string]any{
 		"agent_id": agentID,
 		"files": []map[string]any{
 			{
-				"file_path":   "/etc/passwd",
-				"sha256_hash": "abc123",
+				"file_path":   "/var/lib/fim-fixture/passwd",
+				"sha256_hash": strings.Repeat("a", 64),
 				"file_size":   1024,
 				"mode":        "-rw-r--r--",
 				"uid":         0,
@@ -73,7 +74,7 @@ func TestFIMScan_EstablishesBaseline(t *testing.T) {
 	if baseline[0].FileMode != "-rw-r--r--" {
 		t.Errorf("file_mode = %q, want -rw-r--r--", baseline[0].FileMode)
 	}
-	if baseline[0].SHA256 != "abc123" {
+	if baseline[0].SHA256 != strings.Repeat("a", 64) {
 		t.Errorf("sha256_hash = %q, want abc123", baseline[0].SHA256)
 	}
 
@@ -92,14 +93,14 @@ func TestFIMScan_DetectsHashChange(t *testing.T) {
 	clearFIMData(t, agentID)
 
 	r := gin.New()
-	r.Use(injectClaims(1, 1, "admin"))
+	r.Use(injectAgent(agentID))
 	r.POST("/api/agents/fim", ReceiveFIMScan)
 
 	scanOnce := func(hash, mode string) {
 		payload := map[string]any{
 			"agent_id": agentID,
 			"files": []map[string]any{
-				{"file_path": "/etc/passwd", "sha256_hash": hash, "file_size": 512, "mode": mode, "uid": 0},
+				{"file_path": "/var/lib/fim-fixture/passwd", "sha256_hash": hash, "file_size": 512, "mode": mode, "uid": 0},
 			},
 		}
 		body, _ := json.Marshal(payload)
@@ -108,8 +109,8 @@ func TestFIMScan_DetectsHashChange(t *testing.T) {
 			bytes.NewBuffer(body)))
 	}
 
-	scanOnce("hash-original", "-rw-r--r--") // establishes baseline
-	scanOnce("hash-changed", "-rw-r--r--")   // triggers alert
+	scanOnce(strings.Repeat("a", 64), "-rw-r--r--") // establishes baseline
+	scanOnce(strings.Repeat("b", 64), "-rw-r--r--") // triggers alert
 
 	alerts, err := repositories.GetFIMAlerts(fmt.Sprintf("%d", agentID))
 	if err != nil {
@@ -122,10 +123,10 @@ func TestFIMScan_DetectsHashChange(t *testing.T) {
 	if a.ChangeType != "modified" {
 		t.Errorf("change_type = %q, want modified", a.ChangeType)
 	}
-	if a.OldHash != "hash-original" {
+	if a.OldHash != strings.Repeat("a", 64) {
 		t.Errorf("old_hash = %q, want hash-original", a.OldHash)
 	}
-	if a.NewHash != "hash-changed" {
+	if a.NewHash != strings.Repeat("b", 64) {
 		t.Errorf("new_hash = %q, want hash-changed", a.NewHash)
 	}
 }
@@ -138,16 +139,16 @@ func TestFIMScan_DetectsPermissionChange(t *testing.T) {
 	clearFIMData(t, agentID)
 
 	r := gin.New()
-	r.Use(injectClaims(1, 1, "admin"))
+	r.Use(injectAgent(agentID))
 	r.POST("/api/agents/fim", ReceiveFIMScan)
 
-	const sameHash = "hash-unchanged"
+	sameHash := strings.Repeat("c", 64)
 
 	scanOnce := func(mode string) {
 		payload := map[string]any{
 			"agent_id": agentID,
 			"files": []map[string]any{
-				{"file_path": "/usr/bin/sudo", "sha256_hash": sameHash, "file_size": 200000, "mode": mode, "uid": 0},
+				{"file_path": "/var/lib/fim-fixture/executable", "sha256_hash": sameHash, "file_size": 200000, "mode": mode, "uid": 0},
 			},
 		}
 		body, _ := json.Marshal(payload)
@@ -156,8 +157,8 @@ func TestFIMScan_DetectsPermissionChange(t *testing.T) {
 			bytes.NewBuffer(body)))
 	}
 
-	scanOnce("-rwxr-xr-x")  // baseline: normal sudo binary
-	scanOnce("-rwsr-xr-x")  // setuid bit added — classic backdoor pattern
+	scanOnce("-rwxr-xr-x") // baseline: normal sudo binary
+	scanOnce("-rwsr-xr-x") // setuid bit added — classic backdoor pattern
 
 	alerts, err := repositories.GetFIMAlerts(fmt.Sprintf("%d", agentID))
 	if err != nil {
@@ -190,30 +191,31 @@ func TestFIMScan_DetectsDeletedFile(t *testing.T) {
 	clearFIMData(t, agentID)
 
 	r := gin.New()
-	r.Use(injectClaims(1, 1, "admin"))
+	r.Use(injectAgent(agentID))
 	r.POST("/api/agents/fim", ReceiveFIMScan)
 
 	sendFiles := func(filePaths []string) {
-		var files []map[string]any
+		files := []map[string]any{}
 		for _, p := range filePaths {
 			files = append(files, map[string]any{
-				"file_path": p, "sha256_hash": "somehash", "file_size": 100,
+				"file_path": p, "sha256_hash": strings.Repeat("a", 64), "file_size": 100,
 			})
 		}
-		payload := map[string]any{"agent_id": agentID, "files": files}
+		payload := map[string]any{"agent_id": agentID, "files": files,
+			"watch_paths": []string{"/var/lib/fim-fixture"}, "complete_paths": []string{"/var/lib/fim-fixture"}}
 		body, _ := json.Marshal(payload)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/agents/fim",
 			bytes.NewBuffer(body)))
 	}
 
-	sendFiles([]string{"/etc/passwd", "/etc/hosts"}) // baseline
-	sendFiles([]string{"/etc/passwd"})                // /etc/hosts missing → deleted
+	sendFiles([]string{"/var/lib/fim-fixture/passwd", "/var/lib/fim-fixture/hosts"}) // baseline
+	sendFiles([]string{"/var/lib/fim-fixture/passwd"})                               // /etc/hosts missing → deleted
 
 	alerts, _ := repositories.GetFIMAlerts(fmt.Sprintf("%d", agentID))
 	var found bool
 	for _, a := range alerts {
-		if a.FilePath == "/etc/hosts" && a.ChangeType == "deleted" {
+		if a.FilePath == "/var/lib/fim-fixture/hosts" && a.ChangeType == "deleted" {
 			found = true
 			break
 		}

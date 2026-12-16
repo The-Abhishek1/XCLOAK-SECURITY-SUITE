@@ -48,7 +48,7 @@ func ReleaseQuarantinedFile(c *gin.Context) {
 			AgentID:  agentID,
 			TaskType: "restore_file",
 			Payload:  payload,
-		})
+		}, tenantIDFromContext(c))
 	}
 
 	_, err = database.DB.Exec(`DELETE FROM quarantined_files WHERE id=$1 AND tenant_id=$2`, id, tenantIDFromContext(c))

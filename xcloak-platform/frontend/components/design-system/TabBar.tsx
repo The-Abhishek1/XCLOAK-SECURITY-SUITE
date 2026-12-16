@@ -27,6 +27,7 @@ export function TabBar({ tabs, active, onChange, className = '' }: TabBarProps) 
         return (
           <button
             key={tab.key}
+            aria-pressed={isActive}
             onClick={() => onChange(tab.key)}
             className="text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-1.5"
             style={{

@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { agentsAPI, timelineAPI } from '@/lib/api';
+import { csvCell } from '@/lib/csv';
 import { TimelineEvent, Agent } from '@/types';
 import { formatDate, timeAgo } from '@/lib/utils';
 import { Activity, AlertTriangle, Bookmark, BookmarkCheck, Check, Clock, Copy, Cpu, Database, Download, Eye, FileText, Filter, Flame, Globe, HardDrive, LogIn, Monitor, Play, Search, Server, Shield, SlidersHorizontal, X, Zap } from '@/lib/icon-stubs';
@@ -51,6 +52,10 @@ const DATE_RANGES = [
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+function eventKey(event: TimelineEvent) {
+  return `${event.event_type}:${event.id ?? `${event.created_at}:${event.message}`}`;
+}
+
 function dayKey(iso: string) {
   const d = new Date(iso);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -72,23 +77,23 @@ function exportJSON(events: TimelineEvent[]) {
   a.href     = url;
   a.download = `xcloak-timeline-${new Date().toISOString().slice(0,10)}.json`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function exportCSV(events: TimelineEvent[]) {
   const header = 'timestamp,event_type,severity,message,hostname,username,process,mitre,source';
   const rows   = events.map(e => [
-    e.created_at, e.event_type, e.severity ?? '', e.message.replace(/,/g, ';'),
+    e.created_at, e.event_type, e.severity ?? '', e.message,
     e.hostname ?? '', e.username ?? '', e.process_name ?? '',
     e.mitre_technique ?? '', e.source ?? '',
-  ].map(v => `"${v}"`).join(','));
+  ].map(csvCell).join(','));
   const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv' });
   const url  = URL.createObjectURL(blob);
   const a    = document.createElement('a');
   a.href     = url;
   a.download = `xcloak-timeline-${new Date().toISOString().slice(0,10)}.csv`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // ── Evidence Panel ────────────────────────────────────────────────────────────
@@ -101,13 +106,19 @@ function EvidencePanel({ ev, onClose, bookmarked, onBookmark }: {
 }) {
   const [showRaw, setShowRaw] = useState(false);
   const [copied, setCopied]   = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const cat = CATEGORY[ev.event_type] ?? { label: ev.event_type, color: 'var(--accent)', Icon: Activity };
   const sev = ev.severity ?? 'info';
 
-  const copyJSON = () => {
-    navigator.clipboard.writeText(JSON.stringify(ev, null, 2));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+  const copyJSON = async () => {
+    setCopyFailed(false);
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(ev, null, 2));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopyFailed(true);
+    }
   };
 
   const details = ev.details ? Object.entries(ev.details).filter(([, v]) => v !== null && v !== '' && v !== 0) : [];
@@ -141,6 +152,7 @@ function EvidencePanel({ ev, onClose, bookmarked, onBookmark }: {
       </div>
 
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4" style={{ fontSize: 12 }}>
+        {copyFailed && <p role="status">Clipboard unavailable.</p>}
         {/* Severity + time */}
         <div className="flex items-center gap-2 flex-wrap">
           {sev !== 'info' && (
@@ -425,7 +437,7 @@ function StatsBar({ stats, activeTypes, onToggle }: {
   return (
     <div className="flex items-center gap-1.5 flex-wrap">
       <span className="text-[10px] font-semibold uppercase mr-1" style={{ color: 'var(--text-3)' }}>
-        7d stats:
+        Organization · past 7 days
       </span>
       {Object.entries(stats)
         .sort((a, b) => b[1] - a[1])
@@ -457,8 +469,11 @@ export default function TimelinePage() {
   const [events, setEvents]               = useState<TimelineEvent[]>([]);
   const [stats, setStats]                 = useState<Record<string, number>>({});
   const [loading, setLoading]             = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [metadataError, setMetadataError] = useState(false);
   const [refreshing, setRefreshing]       = useState(false);
   const [search, setSearch]               = useState('');
+  const [hostname, setHostname] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [catFilter, setCatFilter]         = useState<string[]>([]);
   const [severityFilter, setSeverityFilter] = useState('');
@@ -466,13 +481,13 @@ export default function TimelinePage() {
   const [rangeHours, setRangeHours]       = useState(24);
   const [liveMode, setLiveMode]           = useState(false);
   const [selectedEvent, setSelectedEvent] = useState<TimelineEvent | null>(null);
-  const [bookmarks, setBookmarks]         = useState<Set<number>>(new Set());
+  const [bookmarks, setBookmarks]         = useState<Set<string>>(new Set());
   const [showBookmarksOnly, setShowBookmarksOnly] = useState(false);
   const [contextMenu, setContextMenu]     = useState<{ x: number; y: number; ev: TimelineEvent } | null>(null);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showFilters, setShowFilters]     = useState(false);
   const liveTimer                         = useRef<ReturnType<typeof setInterval> | null>(null);
-  const loadRequestId                     = useRef(0);
+  const pendingLoad                       = useRef<AbortController | null>(null);
 
   // Debounce search
   useEffect(() => {
@@ -487,53 +502,52 @@ export default function TimelinePage() {
     return { from: from.toISOString(), to: to.toISOString() };
   }, [rangeHours]);
 
+  const loadMetadata = useCallback(async () => {
+    const [endpointList, totals] = await Promise.allSettled([agentsAPI.getAll(), timelineAPI.stats()]);
+    if (endpointList.status === 'fulfilled') setAgents(endpointList.value.data ?? []);
+    if (totals.status === 'fulfilled') setStats(totals.value.data);
+    setMetadataError(endpointList.status === 'rejected' || totals.status === 'rejected');
+  }, []);
+
   const load = useCallback(async (spin = false) => {
-    const requestId = ++loadRequestId.current;
+    pendingLoad.current?.abort();
+    const controller = new AbortController();
+    pendingLoad.current = controller;
     if (spin) setRefreshing(true);
     else setLoading(true);
-    try {
-      const [agRes, statsRes] = await Promise.all([
-        agentsAPI.getAll(),
-        timelineAPI.stats(),
-      ]);
+    setLoadError('');
 
-      const params: Parameters<typeof timelineAPI.get>[0] = {
+    try {
+      const { data } = await timelineAPI.get({
         limit: 500,
-        event_types: catFilter.length > 0 ? catFilter.join(',') : undefined,
+        event_types: catFilter.length ? catFilter.join(',') : undefined,
         severity: severityFilter || undefined,
         agent_id: agentId === 'all' ? undefined : agentId,
         search: debouncedSearch || undefined,
+        hostname: hostname || undefined,
         ...buildTimeParams(),
-      };
-
-      // Route agent selection through the general filtered endpoint (which
-      // already accepts agent_id) rather than the dedicated per-agent
-      // endpoint — the latter ignores severity/category/search/time-range
-      // filters entirely, so picking an agent used to silently drop every
-      // other active filter while the toolbar kept showing them as applied.
-      const res = (await timelineAPI.get(params)) as { data: TimelineEvent[] | null };
-
-      // A newer load() started while this one was in flight — discard this
-      // stale response so it can't overwrite fresher state (was causing the
-      // timeline to flash empty/wrong data when filters changed quickly).
-      if (requestId !== loadRequestId.current) return;
-
-      setAgents(agRes.data || []);
-      setStats(statsRes.data || {});
-
-      const all: TimelineEvent[] = (res?.data || []);
-      all.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-      setEvents(all);
+      }, controller.signal);
+      if (!controller.signal.aborted) setEvents(data ?? []);
+    } catch {
+      if (!controller.signal.aborted) {
+        setEvents([]);
+        setLoadError('Could not load timeline events. Refresh to try again.');
+      }
     } finally {
-      if (requestId === loadRequestId.current) {
+      if (!controller.signal.aborted) {
         setLoading(false);
         setRefreshing(false);
       }
     }
-  }, [catFilter, severityFilter, agentId, debouncedSearch, buildTimeParams]);
+  }, [catFilter, severityFilter, agentId, debouncedSearch, hostname, buildTimeParams]);
 
-  // Initial + filter change load
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { loadMetadata(); }, [loadMetadata]);
+  useEffect(() => {
+    setSelectedEvent(null);
+    setContextMenu(null);
+    load();
+    return () => pendingLoad.current?.abort();
+  }, [load]);
 
   // Live mode timer
   useEffect(() => {
@@ -548,7 +562,7 @@ export default function TimelinePage() {
   const filtered = useMemo(() => {
     let list = events;
     if (showBookmarksOnly) {
-      list = list.filter(e => e.id != null && bookmarks.has(e.id));
+      list = list.filter(e => bookmarks.has(eventKey(e)));
     }
     return list;
   }, [events, showBookmarksOnly, bookmarks]);
@@ -570,10 +584,11 @@ export default function TimelinePage() {
   };
 
   const toggleBookmark = (ev: TimelineEvent) => {
-    if (ev.id == null) return;
-    setBookmarks(b => {
-      const next = new Set(b);
-      next.has(ev.id!) ? next.delete(ev.id!) : next.add(ev.id!);
+    const key = eventKey(ev);
+    setBookmarks(previous => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   };
@@ -584,8 +599,7 @@ export default function TimelinePage() {
   };
 
   const filterByHost = (hostname: string) => {
-    const match = agents.find(a => a.hostname === hostname);
-    if (match) setAgentId(match.id);
+    setHostname(hostname);
   };
 
   const allEventTypes = useMemo(() => {
@@ -598,11 +612,14 @@ export default function TimelinePage() {
     !!severityFilter,
     agentId !== 'all',
     showBookmarksOnly,
+    !!hostname,
+    !!search,
+    rangeHours !== 24,
   ].filter(Boolean).length;
 
   return (
-    <RootLayout title="Timeline" subtitle="Forensic investigation backbone"
-      onRefresh={() => load(true)} refreshing={refreshing}>
+    <RootLayout title="Timeline" subtitle="Alerts, incidents, and endpoint activity"
+      onRefresh={() => { load(true); loadMetadata(); }} refreshing={refreshing}>
 
       <div className="flex gap-0" style={{ height: 'calc(100vh - 140px)', overflow: 'hidden' }}>
 
@@ -619,10 +636,8 @@ export default function TimelinePage() {
                 placeholder="Search message, host, user, process…"
                 className="g-input pl-9" style={{ width: '100%' }} />
               {search && (
-                <button onClick={() => setSearch('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2">
-                  <X className="h-3 w-3" style={{ color: 'var(--text-3)' }} />
-                </button>
+                <button onClick={() => setSearch('')} aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 px-2 text-sm">×</button>
               )}
             </div>
 
@@ -642,7 +657,7 @@ export default function TimelinePage() {
             </div>
 
             {/* Agent selector */}
-            <select value={agentId}
+            <select aria-label="Endpoint" value={agentId}
               onChange={e => setAgentId(e.target.value === 'all' ? 'all' : Number(e.target.value))}
               className="g-select" style={{ minWidth: 160 }}>
               <option value="all">All Agents</option>
@@ -665,7 +680,7 @@ export default function TimelinePage() {
 
             {/* Live mode */}
             <button
-              onClick={() => setLiveMode(x => !x)}
+              onClick={() => setLiveMode(x => !x)} aria-pressed={liveMode}
               className="g-btn g-btn-ghost flex items-center gap-1.5"
               style={{ color: liveMode ? 'var(--green)' : undefined }}>
               <Zap className={`h-3.5 w-3.5 ${liveMode ? 'animate-pulse' : ''}`} />
@@ -673,7 +688,7 @@ export default function TimelinePage() {
             </button>
 
             {/* Bookmarks toggle */}
-            <button onClick={() => setShowBookmarksOnly(x => !x)}
+            <button onClick={() => setShowBookmarksOnly(x => !x)} aria-pressed={showBookmarksOnly}
               className="g-btn g-btn-ghost flex items-center gap-1.5"
               style={{ color: showBookmarksOnly ? 'var(--accent)' : undefined }}>
               Bookmarks{bookmarks.size > 0 ? ` (${bookmarks.size})` : ''}
@@ -764,6 +779,12 @@ export default function TimelinePage() {
             </div>
           )}
 
+          {hostname && <button className="g-btn g-btn-ghost mb-2 self-start" onClick={() => setHostname('')}>
+            Host {hostname} ×
+          </button>}
+          {metadataError && <p role="status" className="mb-2 text-xs">Could not load the endpoint list or organization counts.</p>}
+          {events.length === 500 && <p className="mb-2 text-xs">Showing the latest 500 matching events.</p>}
+
           {/* 7-day stats bar */}
           {Object.keys(stats).length > 0 && (
             <div className="mb-3">
@@ -773,7 +794,9 @@ export default function TimelinePage() {
 
           {/* Timeline body */}
           <div className="flex-1 overflow-y-auto pr-1" style={{ scrollbarWidth: 'thin' }}>
-            {loading ? (
+            {loadError ? (
+              <p role="alert" className="g-card p-4">{loadError}</p>
+            ) : loading ? (
               <div className="py-16 text-center animate-pulse text-sm" style={{ color: 'var(--text-3)' }}>
                 Loading timeline…
               </div>
@@ -783,7 +806,7 @@ export default function TimelinePage() {
                 <p className="text-sm" style={{ color: 'var(--text-2)' }}>No events match your filters.</p>
                 {activeFilterCount > 0 && (
                   <button className="mt-3 text-xs" style={{ color: 'var(--accent)' }}
-                    onClick={() => { setCatFilter([]); setSeverityFilter(''); setSearch(''); setShowBookmarksOnly(false); }}>
+                    onClick={() => { setCatFilter([]); setSeverityFilter(''); setSearch(''); setHostname(''); setAgentId('all'); setRangeHours(24); setShowBookmarksOnly(false); }}>
                     Clear all filters
                   </button>
                 )}
@@ -810,14 +833,14 @@ export default function TimelinePage() {
                     <div className="relative">
                       <div className="absolute left-[13px] top-0 bottom-0 w-px"
                         style={{ background: 'var(--border)' }} />
-                      {evs.map((ev, i) => (
+                      {evs.map(ev => (
                         <EventCard
-                          key={ev.id ?? i}
+                          key={eventKey(ev)}
                           ev={ev}
-                          selected={selectedEvent?.id === ev.id && selectedEvent?.created_at === ev.created_at}
-                          bookmarked={ev.id != null && bookmarks.has(ev.id)}
+                          selected={selectedEvent !== null && eventKey(selectedEvent) === eventKey(ev)}
+                          bookmarked={bookmarks.has(eventKey(ev))}
                           onSelect={() => setSelectedEvent(s =>
-                            s?.id === ev.id && s?.created_at === ev.created_at ? null : ev
+                            s !== null && eventKey(s) === eventKey(ev) ? null : ev
                           )}
                           onBookmark={() => toggleBookmark(ev)}
                           onContextMenu={(e) => handleContextMenu(e, ev)}
@@ -834,9 +857,10 @@ export default function TimelinePage() {
         {/* ── Evidence panel ── */}
         {selectedEvent && (
           <EvidencePanel
+            key={eventKey(selectedEvent)}
             ev={selectedEvent}
             onClose={() => setSelectedEvent(null)}
-            bookmarked={selectedEvent.id != null && bookmarks.has(selectedEvent.id)}
+            bookmarked={bookmarks.has(eventKey(selectedEvent))}
             onBookmark={() => toggleBookmark(selectedEvent)}
           />
         )}
@@ -848,7 +872,7 @@ export default function TimelinePage() {
           x={contextMenu.x}
           y={contextMenu.y}
           ev={contextMenu.ev}
-          bookmarked={contextMenu.ev.id != null && bookmarks.has(contextMenu.ev.id)}
+          bookmarked={bookmarks.has(eventKey(contextMenu.ev))}
           onBookmark={() => toggleBookmark(contextMenu.ev)}
           onFilterByHost={filterByHost}
           onClose={() => setContextMenu(null)}

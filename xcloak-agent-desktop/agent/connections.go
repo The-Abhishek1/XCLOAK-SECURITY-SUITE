@@ -4,10 +4,10 @@ package agent
 
 import (
 	"bufio"
-	"encoding/hex"
-	"encoding/json"
-	"log/slog"
-	"net"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,46 +16,38 @@ import (
 	"xcloak-agent-desktop/models"
 )
 
-// CollectConnections uses ss -tunpo which includes process info (PID, process
-// name) per socket. Falls back to the simpler ss -tun on error.
-func CollectConnections(agentID int) {
-	conns := collectConnectionsWithProc(agentID)
-	if len(conns) == 0 {
-		slog.Warn("connection collection returned 0 entries")
-		return
-	}
-	body, _ := json.Marshal(conns)
-	resp, err := authPost("/api/agents/connections", body)
+// CollectConnections reads the Linux socket tables and attaches visible process owners.
+func CollectConnections(agentID int) error {
+	connectionCollectionMu.Lock()
+	defer connectionCollectionMu.Unlock()
+	conns, err := collectConnectionsWithProc(agentID, "/proc/net", buildInodePIDMap(), buildPIDNameMap())
 	if err != nil {
-		slog.Error("failed sending connections", "err", err)
-		return
+		return err
 	}
-	defer resp.Body.Close()
-	slog.Info("connections sent", "count", len(conns))
+	return uploadConnectionSnapshot(conns)
 }
 
-// collectConnectionsWithProc builds the connection list using /proc/net/{tcp,tcp6,udp,udp6}
-// combined with an inode→PID map built from /proc/<pid>/fd/ symlinks.
-// This is more reliable than parsing ss -tunpo text output.
-func collectConnectionsWithProc(agentID int) []models.Connection {
-	inodeMap := buildInodePIDMap()
-	pidNames := buildPIDNameMap()
-
+func collectConnectionsWithProc(agentID int, socketDir string, inodeMap map[string]int, pidNames map[int]string) ([]models.Connection, error) {
 	var conns []models.Connection
-	for _, entry := range []struct{ proto, path string }{
-		{"tcp", "/proc/net/tcp"},
-		{"tcp6", "/proc/net/tcp6"},
-		{"udp", "/proc/net/udp"},
-		{"udp6", "/proc/net/udp6"},
+	for _, entry := range []struct {
+		name, protocol string
+		optional       bool
+	}{
+		{"tcp", "tcp", false},
+		{"tcp6", "tcp6", true},
+		{"udp", "udp", false},
+		{"udp6", "udp6", true},
 	} {
-		entries, err := parseProcNetFile(entry.path, entry.proto, agentID, inodeMap, pidNames)
-		if err != nil {
-			slog.Debug("proc net file unavailable", "path", entry.path, "err", err)
+		entries, err := parseProcNetFile(filepath.Join(socketDir, entry.name), entry.protocol, agentID, inodeMap, pidNames)
+		if errors.Is(err, os.ErrNotExist) && entry.optional {
 			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read socket table %s: %w", entry.name, err)
 		}
 		conns = append(conns, entries...)
 	}
-	return conns
+	return conns, nil
 }
 
 // buildInodePIDMap reads /proc/<pid>/fd/* symlinks (which point at
@@ -87,7 +79,9 @@ func buildInodePIDMap() map[string]int {
 			// links look like "socket:[12345678]"
 			if strings.HasPrefix(link, "socket:[") && strings.HasSuffix(link, "]") {
 				inode := link[8 : len(link)-1]
-				m[inode] = pid
+				if current, exists := m[inode]; !exists || pid < current {
+					m[inode] = pid
+				}
 			}
 		}
 	}
@@ -133,27 +127,42 @@ func parseProcNetFile(path, proto string, agentID int, inodeMap map[string]int, 
 
 	var conns []models.Connection
 	sc := bufio.NewScanner(f)
-	first := true
-	for sc.Scan() {
-		if first {
-			first = false
-			continue
+	if !sc.Scan() {
+		if err := sc.Err(); err != nil {
+			return nil, err
 		}
+		return nil, errors.New("socket table has no header")
+	}
+	header := strings.Fields(sc.Text())
+	if len(header) < 4 || header[0] != "sl" || header[1] != "local_address" ||
+		(header[2] != "rem_address" && header[2] != "remote_address") || header[3] != "st" {
+		return nil, errors.New("unrecognized socket table header")
+	}
+	for line := 2; sc.Scan(); line++ {
 		fields := strings.Fields(sc.Text())
 		if len(fields) < 10 {
-			continue
+			return nil, fmt.Errorf("incomplete socket entry on line %d", line)
 		}
 		local := hexToAddr(fields[1])
 		remote := hexToAddr(fields[2])
-		state := stateNames[strings.ToUpper(fields[3])]
+		rawState := strings.ToUpper(fields[3])
+		if _, err := strconv.ParseUint(rawState, 16, 8); err != nil || len(rawState) != 2 || local == "" || remote == "" {
+			return nil, fmt.Errorf("invalid socket entry on line %d", line)
+		}
+		state := stateNames[rawState]
 		if state == "" {
-			state = fields[3]
+			state = rawState
+		}
+		if strings.HasPrefix(proto, "udp") {
+			state = "UNCONNECTED"
+			if rawState == "01" {
+				state = "CONNECTED"
+			}
 		}
 		inode := fields[9]
 		pid := inodeMap[inode]
 		name := pidNames[pid]
 
-		// Skip pure loopback ESTABLISHED connections unless process enrichment is useful
 		c := models.Connection{
 			AgentID:       agentID,
 			Protocol:      proto,
@@ -170,45 +179,33 @@ func parseProcNetFile(path, proto string, agentID int, inodeMap map[string]int, 
 		}
 		conns = append(conns, c)
 	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
 	return conns, nil
 }
 
-// hexToAddr converts a /proc/net hex address "0100007F:1F90" → "127.0.0.1:8080".
-// IPv6 addresses are 32 hex chars: four little-endian 32-bit words, so each
-// 8-char (4-byte) group must be byte-reversed to get the real address bytes.
+// /proc lists addresses as native-endian words and the port as a hex number.
 func hexToAddr(s string) string {
-	parts := strings.SplitN(s, ":", 2)
-	if len(parts) != 2 {
-		return s
+	address, portHex, ok := strings.Cut(s, ":")
+	if !ok || (len(address) != 8 && len(address) != 32) || len(portHex) != 4 {
+		return ""
 	}
-	addrHex := parts[0]
-	portHex := parts[1]
-
-	port, _ := strconv.ParseInt(portHex, 16, 32)
-
-	if len(addrHex) == 8 {
-		// IPv4 — little-endian 32-bit word
-		n, _ := strconv.ParseUint(addrHex, 16, 32)
-		return strconv.Itoa(int(n&0xff)) + "." +
-			strconv.Itoa(int((n>>8)&0xff)) + "." +
-			strconv.Itoa(int((n>>16)&0xff)) + "." +
-			strconv.Itoa(int((n>>24)&0xff)) +
-			":" + strconv.Itoa(int(port))
+	port, err := strconv.ParseUint(portHex, 16, 16)
+	if err != nil {
+		return ""
 	}
-
-	if len(addrHex) == 32 {
-		raw, err := hex.DecodeString(addrHex)
-		if err == nil && len(raw) == 16 {
-			ip := make(net.IP, 16)
-			for word := 0; word < 4; word++ {
-				for b := 0; b < 4; b++ {
-					ip[word*4+b] = raw[word*4+(3-b)]
-				}
-			}
-			return "[" + ip.String() + "]:" + strconv.Itoa(int(port))
+	var raw [16]byte
+	for index := 0; index < len(address)/8; index++ {
+		word, err := strconv.ParseUint(address[index*8:index*8+8], 16, 32)
+		if err != nil {
+			return ""
 		}
+		binary.NativeEndian.PutUint32(raw[index*4:index*4+4], uint32(word))
 	}
-
-	// Unrecognized length — fall back to raw hex rather than guessing.
-	return "[" + addrHex + "]:" + strconv.Itoa(int(port))
+	ip := netip.AddrFrom16(raw)
+	if len(address) == 8 {
+		ip = netip.AddrFrom4([4]byte(raw[:4]))
+	}
+	return netip.AddrPortFrom(ip, uint16(port)).String()
 }

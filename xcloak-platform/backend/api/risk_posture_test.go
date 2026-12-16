@@ -109,6 +109,9 @@ func TestComputeRiskPosture_SnoozedAlertCountReported(t *testing.T) {
 // stale snapshot regardless of age.
 func TestGetRiskPosture_AutoRefreshesStaleSnapshot(t *testing.T) {
 	setupIntegration(t)
+	if _, err := database.DB.Exec(`DELETE FROM risk_posture_snapshots WHERE tenant_id = 1`); err != nil {
+		t.Fatal(err)
+	}
 
 	// Insert a snapshot that is 2 hours old.
 	var oldID int

@@ -15,10 +15,10 @@ func CreateIncidentEvent(
 }
 
 func GetIncidentEvents(
-	incidentID string,
+	incidentID string, tenantID int,
 ) ([]models.IncidentEvent, error) {
 
 	return repositories.GetIncidentEvents(
-		incidentID,
+		incidentID, tenantID,
 	)
 }

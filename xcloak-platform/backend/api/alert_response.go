@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -94,9 +97,9 @@ func DispatchAlertResponse(c *gin.Context) {
 	user := fmt.Sprintf("%v", username)
 	requiresApproval := services.IsDestructiveTask(body.ActionType)
 	if requiresApproval {
-		err = repositories.CreateTaskPendingApproval(task)
+		err = repositories.CreateTaskPendingApproval(task, tenantIDFromContext(c))
 	} else {
-		err = repositories.CreateTask(task)
+		err = repositories.CreateTask(task, tenantIDFromContext(c))
 	}
 	if err != nil {
 		c.JSON(500, gin.H{"error": "failed to dispatch task: " + err.Error()})
@@ -135,36 +138,42 @@ func DispatchAlertResponse(c *gin.Context) {
 // GetAlertWithTriage — GET /api/alerts/:id
 // Returns the alert plus any AI triage data.
 func GetAlertWithTriage(c *gin.Context) {
-	id := c.Param("id")
-
-	var alert models.Alert
-	var aiSummary, aiAction string
-	// status/acknowledged_by/acknowledged_at/note were never selected here —
-	// this handler always returned a lifecycle-blank alert regardless of
-	// real DB state, so the detail sheet (and anything checking it after an
-	// Ack/Resolve tap) could never see the real status.
-	err := database.DB.QueryRow(`
-		SELECT id, COALESCE(agent_id,0), COALESCE(severity,''), COALESCE(rule_name,''), COALESCE(fingerprint,''),
-		       COALESCE(mitre_tactic,''), COALESCE(mitre_technique,''), COALESCE(mitre_name,''),
-		       COALESCE(log_message,''), created_at,
-		       COALESCE(status,'open'), COALESCE(acknowledged_by,''), acknowledged_at, COALESCE(note,''),
-		       COALESCE(ai_summary,''), COALESCE(ai_action,'')
-		FROM alerts WHERE id=$1 AND tenant_id=$2
-	`, id, tenantIDFromContext(c)).Scan(
-		&alert.ID, &alert.AgentID, &alert.Severity, &alert.RuleName,
-		&alert.Fingerprint, &alert.MitreTactic, &alert.MitreTechnique,
-		&alert.MitreName, &alert.LogMessage, &alert.CreatedAt,
-		&alert.Status, &alert.AcknowledgedBy, &alert.AcknowledgedAt, &alert.Note,
-		&aiSummary, &aiAction,
-	)
-	if err != nil {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id < 1 {
+		c.JSON(400, gin.H{"error": "invalid alert id"})
+		return
+	}
+	alert, err := loadAlertDetails(c.Request.Context(), tenantIDFromContext(c), id)
+	if errors.Is(err, sql.ErrNoRows) {
 		c.JSON(404, gin.H{"error": "alert not found"})
 		return
 	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": "could not load alert"})
+		return
+	}
+	c.JSON(200, gin.H{"alert": alert, "ai_summary": alert.AISummary, "ai_action": alert.AIAction})
+}
 
-	c.JSON(200, gin.H{
-		"alert":      alert,
-		"ai_summary": aiSummary,
-		"ai_action":  aiAction,
+func loadAlertDetails(ctx context.Context, tenantID, id int) (models.Alert, error) {
+	alert := models.Alert{TenantID: tenantID}
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `
+			SELECT a.id, COALESCE(a.agent_id, 0), COALESCE(host.hostname, ''), COALESCE(a.severity, ''), COALESCE(a.rule_name, ''), COALESCE(a.fingerprint, ''),
+			       COALESCE(a.mitre_tactic, ''), COALESCE(a.mitre_technique, ''), COALESCE(a.mitre_name, ''),
+			       COALESCE(a.log_message, ''), a.created_at AT TIME ZONE 'UTC',
+			       COALESCE(a.status, 'open'), COALESCE(a.acknowledged_by, ''), a.acknowledged_at, COALESCE(a.note, ''),
+			       COALESCE(a.resolved_by, ''), a.resolved_at, a.suppressed_until,
+			       COALESCE(a.ai_summary, ''), COALESCE(a.ai_action, ''), a.ai_triaged_at
+			FROM alerts a LEFT JOIN agents host ON host.id = a.agent_id AND host.tenant_id = a.tenant_id
+			WHERE a.id = $1 AND a.tenant_id = $2
+		`, id, tenantID).Scan(
+			&alert.ID, &alert.AgentID, &alert.Hostname, &alert.Severity, &alert.RuleName, &alert.Fingerprint,
+			&alert.MitreTactic, &alert.MitreTechnique, &alert.MitreName, &alert.LogMessage, &alert.CreatedAt,
+			&alert.Status, &alert.AcknowledgedBy, &alert.AcknowledgedAt, &alert.Note,
+			&alert.ResolvedBy, &alert.ResolvedAt, &alert.SuppressedUntil,
+			&alert.AISummary, &alert.AIAction, &alert.AITriagedAt,
+		)
 	})
+	return alert, err
 }

@@ -23,18 +23,35 @@ func tokenPath() string {
 	return filepath.Join(configDir, "xcloak-agent-desktop", "token")
 }
 
-func SaveToken(token string) {
+func SaveToken(token string) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return fmt.Errorf("agent token is empty")
+	}
 	path := tokenPath()
-	// Ensure directory exists
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		fmt.Printf("[agent] Warning: could not create token dir: %v\n", err)
-		return
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("create token directory: %w", err)
 	}
-	if err := os.WriteFile(path, []byte(strings.TrimSpace(token)), 0600); err != nil {
-		fmt.Printf("[agent] Warning: could not save token: %v\n", err)
-		return
+	file, err := os.CreateTemp(dir, ".token-*")
+	if err != nil {
+		return fmt.Errorf("create private token file: %w", err)
 	}
-	fmt.Printf("[agent] Token saved to %s\n", path)
+	defer os.Remove(file.Name())
+	defer file.Close()
+	if _, err := file.WriteString(token); err != nil {
+		return fmt.Errorf("write private token file: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("sync private token file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close private token file: %w", err)
+	}
+	if err := os.Rename(file.Name(), path); err != nil {
+		return fmt.Errorf("replace saved agent token: %w", err)
+	}
+	return nil
 }
 
 func LoadToken() string {
@@ -43,10 +60,4 @@ func LoadToken() string {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
-}
-
-func ClearToken() {
-	path := tokenPath()
-	os.Remove(path)
-	fmt.Printf("[agent] Cleared saved token at %s\n", path)
 }

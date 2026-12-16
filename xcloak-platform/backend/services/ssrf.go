@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/url"
@@ -76,33 +77,31 @@ func CheckURL(rawURL string) error {
 		return fmt.Errorf("ssrf: missing host")
 	}
 
-	// Block known metadata hostnames before resolution.
-	lower := strings.ToLower(host)
+	_, err = resolveIntegrationHost(context.Background(), host)
+	return err
+}
+
+// resolveIntegrationHost checks every DNS answer and returns the checked addresses
+// so outbound clients can connect without a second DNS lookup.
+func resolveIntegrationHost(ctx context.Context, host string) ([]net.IPAddr, error) {
 	for _, blocked := range blockedHostnames {
-		if lower == blocked {
-			return fmt.Errorf("ssrf: host %q is a blocked metadata endpoint", host)
+		if strings.EqualFold(strings.TrimSuffix(host, "."), blocked) {
+			return nil, fmt.Errorf("ssrf: host %q is a blocked metadata endpoint", host)
 		}
 	}
-
-	// Resolve hostname to IPs and check every address.
-	addrs, err := net.LookupHost(host)
-	if err != nil {
-		// Unresolvable hosts are blocked — they may be internal names that
-		// would resolve inside a private network but not from the internet.
-		return fmt.Errorf("ssrf: cannot resolve host %q: %w", host, err)
+	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil || len(addresses) == 0 {
+		return nil, fmt.Errorf("ssrf: cannot resolve host %q", host)
 	}
-
-	for _, addr := range addrs {
-		ip := net.ParseIP(addr)
-		if ip == nil {
-			continue
+	for _, address := range addresses {
+		if !address.IP.IsGlobalUnicast() || address.IP.IsPrivate() {
+			return nil, fmt.Errorf("ssrf: host %q resolves to a blocked address", host)
 		}
 		for _, cidr := range blockedCIDRs {
-			if cidr.Contains(ip) {
-				return fmt.Errorf("ssrf: host %q resolves to blocked address %s (%s)", host, addr, cidr)
+			if cidr.Contains(address.IP) {
+				return nil, fmt.Errorf("ssrf: host %q resolves to blocked address %s (%s)", host, address.IP, cidr)
 			}
 		}
 	}
-
-	return nil
+	return addresses, nil
 }

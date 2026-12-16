@@ -3,149 +3,26 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"math"
 	"math/rand"
+	"mime"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"xcloak-platform/database"
 	"xcloak-platform/services"
 )
-
-// ── table creation ──────────────────────────────────────────────────────────
-
-func createRPETables() {
-	db := database.DB
-	queries := []string{
-		`CREATE TABLE IF NOT EXISTS rpe_reports (
-			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-			report_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT,
-			category TEXT NOT NULL DEFAULT 'security',
-			report_type TEXT NOT NULL DEFAULT 'custom',
-			template_id TEXT, data_sources TEXT DEFAULT '[]',
-			filters TEXT DEFAULT '{}', sections TEXT DEFAULT '[]',
-			owner TEXT NOT NULL DEFAULT 'system',
-			status TEXT NOT NULL DEFAULT 'active',
-			tags TEXT DEFAULT '[]',
-			last_generated_at TIMESTAMP, last_generated_by TEXT,
-			generation_count INTEGER DEFAULT 0,
-			schedule_id TEXT,
-			created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW(),
-			UNIQUE(tenant_id, report_id)
-		)`,
-		`CREATE TABLE IF NOT EXISTS rpe_templates (
-			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-			template_id TEXT NOT NULL, name TEXT NOT NULL,
-			description TEXT, category TEXT NOT NULL DEFAULT 'security',
-			is_builtin BOOLEAN DEFAULT FALSE,
-			sections TEXT DEFAULT '[]',
-			default_data_sources TEXT DEFAULT '[]',
-			default_filters TEXT DEFAULT '{}',
-			thumbnail TEXT, owner TEXT,
-			use_count INTEGER DEFAULT 0,
-			created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW(),
-			UNIQUE(tenant_id, template_id)
-		)`,
-		`CREATE TABLE IF NOT EXISTS rpe_schedules (
-			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-			schedule_id TEXT NOT NULL, report_id TEXT NOT NULL,
-			report_name TEXT NOT NULL,
-			frequency TEXT NOT NULL DEFAULT 'weekly',
-			cron_expr TEXT,
-			delivery_method TEXT NOT NULL DEFAULT 'email',
-			recipients TEXT DEFAULT '[]',
-			webhook_url TEXT, cloud_bucket TEXT,
-			export_format TEXT NOT NULL DEFAULT 'pdf',
-			status TEXT NOT NULL DEFAULT 'active',
-			last_run_at TIMESTAMP, next_run_at TIMESTAMP,
-			run_count INTEGER DEFAULT 0,
-			success_count INTEGER DEFAULT 0, failure_count INTEGER DEFAULT 0,
-			created_by TEXT NOT NULL DEFAULT 'system',
-			created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW(),
-			UNIQUE(tenant_id, schedule_id)
-		)`,
-		`CREATE TABLE IF NOT EXISTS rpe_executions (
-			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-			execution_id TEXT NOT NULL,
-			report_id TEXT NOT NULL, report_name TEXT NOT NULL,
-			schedule_id TEXT,
-			started_at TIMESTAMP DEFAULT NOW(), completed_at TIMESTAMP,
-			duration_ms INTEGER,
-			status TEXT NOT NULL DEFAULT 'running',
-			export_format TEXT DEFAULT 'pdf',
-			triggered_by TEXT NOT NULL DEFAULT 'manual',
-			executed_by TEXT NOT NULL DEFAULT 'system',
-			file_size_bytes BIGINT DEFAULT 0,
-			error_message TEXT,
-			download_url TEXT,
-			created_at TIMESTAMP DEFAULT NOW()
-		)`,
-		`CREATE TABLE IF NOT EXISTS rpe_exports (
-			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-			export_id TEXT NOT NULL,
-			report_id TEXT NOT NULL, report_name TEXT NOT NULL,
-			execution_id TEXT,
-			format TEXT NOT NULL DEFAULT 'pdf',
-			file_size_bytes BIGINT DEFAULT 0,
-			exported_by TEXT NOT NULL,
-			download_url TEXT,
-			expires_at TIMESTAMP,
-			created_at TIMESTAMP DEFAULT NOW()
-		)`,
-		`CREATE TABLE IF NOT EXISTS rpe_versions (
-			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-			report_id TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
-			author TEXT NOT NULL, changes TEXT,
-			snapshot TEXT DEFAULT '{}',
-			generated_at TIMESTAMP,
-			created_at TIMESTAMP DEFAULT NOW()
-		)`,
-		`CREATE TABLE IF NOT EXISTS rpe_shared (
-			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-			share_id TEXT NOT NULL UNIQUE,
-			report_id TEXT NOT NULL, report_name TEXT NOT NULL,
-			execution_id TEXT,
-			shared_by TEXT NOT NULL,
-			share_type TEXT NOT NULL DEFAULT 'internal',
-			password_hash TEXT,
-			allowed_roles TEXT DEFAULT '[]',
-			view_count INTEGER DEFAULT 0,
-			expires_at TIMESTAMP,
-			created_at TIMESTAMP DEFAULT NOW()
-		)`,
-		`CREATE TABLE IF NOT EXISTS rpe_notifications (
-			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-			event_type TEXT NOT NULL,
-			title TEXT NOT NULL, message TEXT NOT NULL,
-			report_id TEXT, report_name TEXT,
-			severity TEXT NOT NULL DEFAULT 'info',
-			read BOOLEAN DEFAULT FALSE,
-			created_at TIMESTAMP DEFAULT NOW()
-		)`,
-		`CREATE TABLE IF NOT EXISTS rpe_audit (
-			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-			action TEXT NOT NULL,
-			object_type TEXT NOT NULL,
-			object_id TEXT, object_name TEXT,
-			actor TEXT NOT NULL,
-			details TEXT,
-			created_at TIMESTAMP DEFAULT NOW()
-		)`,
-	}
-	for _, q := range queries {
-		if _, err := db.Exec(q); err != nil {
-			panic("rpe table: " + err.Error())
-		}
-	}
-	// content holds the real generated report text/JSON/CSV so
-	// GetRPEDownload can serve it back — added after the initial CREATE
-	// TABLE since existing rows/tables predate this fix.
-	db.Exec(`ALTER TABLE rpe_exports ADD COLUMN IF NOT EXISTS content TEXT`)
-}
-
-func InitRPETables() { createRPETables() }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -213,7 +90,7 @@ func GetRPEDashboard(c *gin.Context) {
 
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
 		tx.QueryRow(`SELECT COUNT(*) FROM rpe_reports WHERE tenant_id=$1 AND status='active'`, tid).Scan(&totalReports)
-		tx.QueryRow(`SELECT COUNT(*) FROM rpe_schedules WHERE tenant_id=$1 AND status='active'`, tid).Scan(&scheduledReports)
+		tx.QueryRow(`SELECT COUNT(*) FROM rpe_schedules WHERE tenant_id=$1 AND executive_schedule_id IS NULL AND status='active'`, tid).Scan(&scheduledReports)
 		tx.QueryRow(`SELECT COUNT(*) FROM rpe_executions WHERE tenant_id=$1 AND started_at > NOW()-INTERVAL '24h' AND status='completed'`, tid).Scan(&generatedToday)
 		tx.QueryRow(`SELECT COUNT(*) FROM rpe_executions WHERE tenant_id=$1 AND started_at > NOW()-INTERVAL '24h' AND status='failed'`, tid).Scan(&failedReports)
 		tx.QueryRow(`SELECT COUNT(*) FROM rpe_templates WHERE tenant_id=$1`, tid).Scan(&reportTemplates)
@@ -242,8 +119,8 @@ func GetRPEDashboard(c *gin.Context) {
 			}
 		}
 
-		srows, _ := tx.Query(`SELECT schedule_id, report_name, frequency, next_run_at
-			FROM rpe_schedules WHERE tenant_id=$1 AND status='active' ORDER BY next_run_at ASC LIMIT 5`, tid)
+		srows, _ := tx.Query(`SELECT schedule_id, report_name, frequency, next_run_at AT TIME ZONE 'UTC'
+			FROM rpe_schedules WHERE tenant_id=$1 AND executive_schedule_id IS NULL AND status='active' AND next_run_at IS NOT NULL ORDER BY next_run_at ASC LIMIT 5`, tid)
 		if srows != nil {
 			defer srows.Close()
 			for srows.Next() {
@@ -282,8 +159,8 @@ func GetRPEReports(c *gin.Context) {
 	status := c.Query("status")
 
 	q := `SELECT id, report_id, name, description, category, report_type, template_id,
-		data_sources, filters, sections, owner, status, tags,
-		last_generated_at, last_generated_by, generation_count, schedule_id, created_at, updated_at
+		COALESCE(data_sources,'[]'), COALESCE(filters,'{}'), COALESCE(sections,'[]'), owner, status, COALESCE(tags,'[]'),
+		last_generated_at, last_generated_by, COALESCE(generation_count,0), schedule_id, created_at, updated_at, layout
 		FROM rpe_reports WHERE tenant_id=$1`
 	args := []interface{}{tid}
 	idx := 2
@@ -305,28 +182,29 @@ func GetRPEReports(c *gin.Context) {
 	q += ` ORDER BY updated_at DESC LIMIT 200`
 
 	type Row struct {
-		ID              int        `json:"id"`
-		ReportID        string     `json:"report_id"`
-		Name            string     `json:"name"`
-		Description     *string    `json:"description"`
-		Category        string     `json:"category"`
-		ReportType      string     `json:"report_type"`
-		TemplateID      *string    `json:"template_id"`
-		DataSources     string     `json:"data_sources"`
-		Filters         string     `json:"filters"`
-		Sections        string     `json:"sections"`
-		Owner           string     `json:"owner"`
-		Status          string     `json:"status"`
-		Tags            string     `json:"tags"`
-		LastGeneratedAt *time.Time `json:"last_generated_at"`
-		LastGeneratedBy *string    `json:"last_generated_by"`
-		GenerationCount int        `json:"generation_count"`
-		ScheduleID      *string    `json:"schedule_id"`
-		CreatedAt       time.Time  `json:"created_at"`
-		UpdatedAt       time.Time  `json:"updated_at"`
+		ID              int             `json:"id"`
+		ReportID        string          `json:"report_id"`
+		Name            string          `json:"name"`
+		Description     *string         `json:"description"`
+		Category        string          `json:"category"`
+		ReportType      string          `json:"report_type"`
+		TemplateID      *string         `json:"template_id"`
+		DataSources     string          `json:"data_sources"`
+		Filters         string          `json:"filters"`
+		Sections        string          `json:"sections"`
+		Owner           string          `json:"owner"`
+		Status          string          `json:"status"`
+		Tags            string          `json:"tags"`
+		LastGeneratedAt *time.Time      `json:"last_generated_at"`
+		LastGeneratedBy *string         `json:"last_generated_by"`
+		GenerationCount int             `json:"generation_count"`
+		ScheduleID      *string         `json:"schedule_id"`
+		CreatedAt       *time.Time      `json:"created_at"`
+		UpdatedAt       *time.Time      `json:"updated_at"`
+		Layout          json.RawMessage `json:"layout"`
 	}
 	results := []Row{}
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
 		rows, err := tx.Query(q, args...)
 		if err != nil {
 			return err
@@ -334,19 +212,69 @@ func GetRPEReports(c *gin.Context) {
 		defer rows.Close()
 		for rows.Next() {
 			var r Row
-			rows.Scan(&r.ID, &r.ReportID, &r.Name, &r.Description, &r.Category, &r.ReportType, &r.TemplateID,
+			var layout []byte
+			if err := rows.Scan(&r.ID, &r.ReportID, &r.Name, &r.Description, &r.Category, &r.ReportType, &r.TemplateID,
 				&r.DataSources, &r.Filters, &r.Sections, &r.Owner, &r.Status, &r.Tags,
-				&r.LastGeneratedAt, &r.LastGeneratedBy, &r.GenerationCount, &r.ScheduleID,
-				&r.CreatedAt, &r.UpdatedAt)
+				&r.LastGeneratedAt, &r.LastGeneratedBy, &r.GenerationCount, &r.ScheduleID, &r.CreatedAt, &r.UpdatedAt, &layout); err != nil {
+				return err
+			}
+			r.Layout = layout
 			results = append(results, r)
 		}
-		return nil
+		return rows.Err()
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load saved reports"})
 		return
 	}
 	c.JSON(http.StatusOK, results)
+}
+
+func GetRPEBuilderOptions(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"can_manage": services.HasPermission(c.GetString("role"), tenantIDFromContext(c), "manage_compliance")})
+}
+
+func PostRPEPreview(c *gin.Context) {
+	var body struct {
+		Name   string              `json:"name"`
+		Layout *services.RPELayout `json:"layout"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid report preview"})
+		return
+	}
+	if err := body.Layout.Validate(); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	title := strings.TrimSpace(body.Name)
+	if title == "" {
+		title = "Security report"
+	}
+	if len(title) > 480 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "the report name is too long"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	snapshot, err := services.PreviewRPEReport(ctx, tenantIDFromContext(c), title, usernameFromContext(c), body.Layout)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not preview the report"})
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(http.StatusOK, snapshot)
+}
+
+func rpeLayoutJSON(layout *services.RPELayout) (any, error) {
+	if layout == nil {
+		return nil, nil
+	}
+	if err := layout.Validate(); err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(layout)
+	return string(raw), err
 }
 
 func PostRPEReport(c *gin.Context) {
@@ -354,18 +282,19 @@ func PostRPEReport(c *gin.Context) {
 	actor := usernameFromContext(c)
 
 	var body struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		Category    string `json:"category"`
-		ReportType  string `json:"report_type"`
-		TemplateID  string `json:"template_id"`
-		DataSources string `json:"data_sources"`
-		Filters     string `json:"filters"`
-		Sections    string `json:"sections"`
-		Owner       string `json:"owner"`
-		Tags        string `json:"tags"`
+		Name        string              `json:"name"`
+		Description string              `json:"description"`
+		Category    string              `json:"category"`
+		ReportType  string              `json:"report_type"`
+		TemplateID  string              `json:"template_id"`
+		DataSources string              `json:"data_sources"`
+		Filters     string              `json:"filters"`
+		Sections    string              `json:"sections"`
+		Owner       string              `json:"owner"`
+		Tags        string              `json:"tags"`
+		Layout      *services.RPELayout `json:"layout"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Name == "" {
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Name) == "" || len(body.Name) > 480 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name required"})
 		return
 	}
@@ -391,121 +320,213 @@ func PostRPEReport(c *gin.Context) {
 		body.Owner = actor
 	}
 
-	rid := rpeID("RPT")
-	var id int
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		return tx.QueryRow(
-			`INSERT INTO rpe_reports (tenant_id, report_id, name, description, category, report_type, template_id, data_sources, filters, sections, owner, tags)
-			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-			tid, rid, body.Name, body.Description, body.Category, body.ReportType,
-			rpeNullStr(body.TemplateID), body.DataSources, body.Filters, body.Sections, body.Owner, body.Tags,
-		).Scan(&id)
-	})
+	body.Name = strings.TrimSpace(body.Name)
+	layout, err := rpeLayoutJSON(body.Layout)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	rpeAudit(tid, "report_created", "report", rid, body.Name, actor, fmt.Sprintf("Category: %s, Type: %s", body.Category, body.ReportType))
+	rid := "RPT-" + uuid.NewString()
+	var id int
+	ctx := c.Request.Context()
+	err = database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		if body.TemplateID != "" {
+			var templateLayout sql.NullString
+			if err := tx.QueryRowContext(ctx, `UPDATE rpe_templates SET use_count=COALESCE(use_count,0)+1
+				WHERE tenant_id=$1 AND template_id=$2 RETURNING layout::text`, tid, body.TemplateID).Scan(&templateLayout); err != nil {
+				return err
+			}
+			if layout == nil && templateLayout.Valid {
+				layout = templateLayout.String
+			}
+		}
+		if err := tx.QueryRowContext(ctx, `INSERT INTO rpe_reports
+			(tenant_id,report_id,name,description,category,report_type,template_id,data_sources,filters,sections,owner,tags,layout)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb) RETURNING id`,
+			tid, rid, body.Name, body.Description, body.Category, body.ReportType, rpeNullStr(body.TemplateID),
+			body.DataSources, body.Filters, body.Sections, body.Owner, body.Tags, layout).Scan(&id); err != nil {
+			return err
+		}
+		return writeRPEAudit(ctx, tx, tid, "report_created", "report", rid, body.Name, actor)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "report template not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not create the report"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"id": id, "report_id": rid})
 }
 
 func PatchRPEReport(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
-	id := c.Param("id")
-
-	var body map[string]interface{}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	id, idErr := strconv.Atoi(c.Param("id"))
+	var body map[string]json.RawMessage
+	if idErr != nil || id < 1 || c.ShouldBindJSON(&body) != nil || len(body) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid report update"})
 		return
 	}
-	var name, rid string
-	sets := []string{"updated_at=NOW()"}
-	args := []interface{}{}
-	i := 1
-	for _, k := range []string{"name", "description", "status", "owner", "tags", "data_sources", "filters", "sections", "category", "report_type"} {
-		if v, ok := body[k]; ok {
-			sets = append(sets, fmt.Sprintf("%s=$%d", k, i))
-			args = append(args, v)
-			i++
+	sets := []string{"updated_at=now()"}
+	args := []any{tenantIDFromContext(c), id}
+	for _, field := range []string{"name", "description", "status", "owner", "tags", "data_sources", "filters", "sections", "category", "report_type"} {
+		raw, ok := body[field]
+		if !ok {
+			continue
 		}
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil || string(raw) == "null" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid " + field})
+			return
+		}
+		if field == "name" {
+			value = strings.TrimSpace(value)
+			if value == "" || len(value) > 480 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "provide a report name"})
+				return
+			}
+		}
+		if field == "status" && value != "active" && value != "inactive" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid report status"})
+			return
+		}
+		args = append(args, value)
+		sets = append(sets, fmt.Sprintf("%s=$%d", field, len(args)))
 	}
-	args = append(args, id, tid)
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT name, report_id FROM rpe_reports WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &rid)
-		_, err := tx.Exec(fmt.Sprintf(`UPDATE rpe_reports SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(sets, ","), i, i+1), args...)
-		return err
+	if raw, ok := body["layout"]; ok {
+		var layout *services.RPELayout
+		if json.Unmarshal(raw, &layout) != nil || layout == nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid report layout"})
+			return
+		}
+		value, err := rpeLayoutJSON(layout)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		args = append(args, value)
+		sets = append(sets, fmt.Sprintf("layout=$%d::jsonb", len(args)))
+	}
+	if len(args) == 2 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no supported report settings supplied"})
+		return
+	}
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		var name, rid string
+		if err := tx.QueryRowContext(ctx, `UPDATE rpe_reports SET `+strings.Join(sets, ",")+
+			` WHERE tenant_id=$1 AND id=$2 RETURNING report_id,name`, args...).Scan(&rid, &name); err != nil {
+			return err
+		}
+		return writeRPEAudit(ctx, tx, tid, "report_modified", "report", rid, name, usernameFromContext(c))
 	})
-	rpeAudit(tid, "report_modified", "report", rid, name, actor, "Report definition updated")
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	respondRPEChange(c, err, "report")
 }
 
 func DeleteRPEReport(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
-	id := c.Param("id")
-
-	var name, rid string
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT name, report_id FROM rpe_reports WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &rid)
-		_, err := tx.Exec(`DELETE FROM rpe_reports WHERE id=$1 AND tenant_id=$2`, id, tid)
-		return err
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid report ID"})
+		return
+	}
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	err = database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		var name, rid string
+		if err := tx.QueryRowContext(ctx, `DELETE FROM rpe_reports WHERE tenant_id=$1 AND id=$2 RETURNING report_id,name`,
+			tid, id).Scan(&rid, &name); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE rpe_schedules SET status='paused',updated_at=now()
+			WHERE tenant_id=$1 AND report_id=$2 AND status='active'`, tid, rid); err != nil {
+			return err
+		}
+		return writeRPEAudit(ctx, tx, tid, "report_deleted", "report", rid, name, usernameFromContext(c))
 	})
-	rpeAudit(tid, "report_deleted", "report", rid, name, actor, "")
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	respondRPEChange(c, err, "report")
+}
+
+func writeRPEAudit(ctx context.Context, tx *sql.Tx, tid int, action, objectType, id, name, actor string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO rpe_audit (tenant_id,action,object_type,object_id,object_name,actor)
+		VALUES ($1,$2,$3,$4,$5,$6)`, tid, action, objectType, id, name, actor)
+	return err
+}
+
+func respondRPEChange(c *gin.Context, err error, object string) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		c.JSON(http.StatusNotFound, gin.H{"error": object + " not found"})
+	case err != nil:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not change the " + object})
+	default:
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
 }
 
 // ── templates ────────────────────────────────────────────────────────────────
 
 func GetRPETemplates(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	type Row struct {
-		ID          int       `json:"id"`
-		TemplateID  string    `json:"template_id"`
-		Name        string    `json:"name"`
-		Description *string   `json:"description"`
-		Category    string    `json:"category"`
-		IsBuiltin   bool      `json:"is_builtin"`
-		Sections    string    `json:"sections"`
-		DataSources string    `json:"default_data_sources"`
-		Owner       *string   `json:"owner"`
-		UseCount    int       `json:"use_count"`
-		CreatedAt   time.Time `json:"created_at"`
+	type row struct {
+		ID          int             `json:"id"`
+		TemplateID  string          `json:"template_id"`
+		Name        string          `json:"name"`
+		Description *string         `json:"description"`
+		Category    string          `json:"category"`
+		IsBuiltin   bool            `json:"is_builtin"`
+		Sections    string          `json:"sections"`
+		DataSources string          `json:"default_data_sources"`
+		Owner       *string         `json:"owner"`
+		UseCount    int             `json:"use_count"`
+		CreatedAt   *time.Time      `json:"created_at"`
+		Layout      json.RawMessage `json:"layout"`
 	}
-	result := []Row{}
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, _ := tx.Query(
-			`SELECT id, template_id, name, description, category, is_builtin, sections, default_data_sources, owner, use_count, created_at
-			 FROM rpe_templates WHERE tenant_id=$1 ORDER BY is_builtin DESC, use_count DESC`, tid)
-		if rows == nil {
-			return nil
+	result := []row{}
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id,template_id,name,description,category,COALESCE(is_builtin,false),
+			COALESCE(sections,'[]'),COALESCE(default_data_sources,'[]'),owner,COALESCE(use_count,0),created_at,layout
+			FROM rpe_templates WHERE tenant_id=$1 ORDER BY is_builtin DESC NULLS LAST, use_count DESC NULLS LAST,id`, tid)
+		if err != nil {
+			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var r Row
-			rows.Scan(&r.ID, &r.TemplateID, &r.Name, &r.Description, &r.Category, &r.IsBuiltin, &r.Sections, &r.DataSources, &r.Owner, &r.UseCount, &r.CreatedAt)
+			var r row
+			var layout []byte
+			if err := rows.Scan(&r.ID, &r.TemplateID, &r.Name, &r.Description, &r.Category, &r.IsBuiltin, &r.Sections, &r.DataSources,
+				&r.Owner, &r.UseCount, &r.CreatedAt, &layout); err != nil {
+				return err
+			}
+			r.Layout = layout
 			result = append(result, r)
 		}
-		return nil
+		return rows.Err()
 	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load report templates"})
+		return
+	}
 	c.JSON(http.StatusOK, result)
 }
 
 func PostRPETemplate(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
-
 	var body struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		Category    string `json:"category"`
-		Sections    string `json:"sections"`
-		DataSources string `json:"default_data_sources"`
+		Name        string              `json:"name"`
+		Description string              `json:"description"`
+		Category    string              `json:"category"`
+		Sections    string              `json:"sections"`
+		DataSources string              `json:"default_data_sources"`
+		Layout      *services.RPELayout `json:"layout"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Name == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "name required"})
+	if c.ShouldBindJSON(&body) != nil || strings.TrimSpace(body.Name) == "" || len(body.Name) > 480 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide a template name and valid settings"})
 		return
 	}
+	layout, err := rpeLayoutJSON(body.Layout)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
 	if body.Category == "" {
 		body.Category = "security"
 	}
@@ -515,253 +536,405 @@ func PostRPETemplate(c *gin.Context) {
 	if body.DataSources == "" {
 		body.DataSources = "[]"
 	}
-	tid2 := rpeID("TPL")
+	tmplID := "TPL-" + uuid.NewString()
 	var id int
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		return tx.QueryRow(
-			`INSERT INTO rpe_templates (tenant_id, template_id, name, description, category, sections, default_data_sources, owner)
-			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-			tid, tid2, body.Name, body.Description, body.Category, body.Sections, body.DataSources, actor,
-		).Scan(&id)
+	ctx, tid, actor := c.Request.Context(), tenantIDFromContext(c), usernameFromContext(c)
+	err = database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `INSERT INTO rpe_templates
+			(tenant_id,template_id,name,description,category,sections,default_data_sources,owner,layout)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb) RETURNING id`, tid, tmplID, body.Name, body.Description,
+			body.Category, body.Sections, body.DataSources, actor, layout).Scan(&id); err != nil {
+			return err
+		}
+		return writeRPEAudit(ctx, tx, tid, "template_created", "template", tmplID, body.Name, actor)
 	})
-	rpeAudit(tid, "template_created", "template", tid2, body.Name, actor, "")
-	c.JSON(http.StatusOK, gin.H{"id": id, "template_id": tid2})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not save the template"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"id": id, "template_id": tmplID})
 }
 
 func DeleteRPETemplate(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
-	id := c.Param("id")
-	var name, tmplID string
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT name, template_id FROM rpe_templates WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &tmplID)
-		_, err := tx.Exec(`DELETE FROM rpe_templates WHERE id=$1 AND tenant_id=$2`, id, tid)
-		return err
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid template ID"})
+		return
+	}
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	err = database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		var templateID, name string
+		if err := tx.QueryRowContext(ctx, `DELETE FROM rpe_templates WHERE tenant_id=$1 AND id=$2 AND is_builtin IS NOT TRUE
+			RETURNING template_id,name`, tid, id).Scan(&templateID, &name); err != nil {
+			return err
+		}
+		return writeRPEAudit(ctx, tx, tid, "template_deleted", "template", templateID, name, usernameFromContext(c))
 	})
-	rpeAudit(tid, "template_deleted", "template", tmplID, name, actor, "")
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	respondRPEChange(c, err, "template")
 }
 
 // ── schedules ────────────────────────────────────────────────────────────────
 
-func GetRPESchedules(c *gin.Context) {
+func GetRPEScheduleOptions(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	type Row struct {
-		ID             int        `json:"id"`
-		ScheduleID     string     `json:"schedule_id"`
-		ReportID       string     `json:"report_id"`
-		ReportName     string     `json:"report_name"`
-		Frequency      string     `json:"frequency"`
-		CronExpr       *string    `json:"cron_expr"`
-		DeliveryMethod string     `json:"delivery_method"`
-		Recipients     string     `json:"recipients"`
-		WebhookURL     *string    `json:"webhook_url"`
-		ExportFormat   string     `json:"export_format"`
-		Status         string     `json:"status"`
-		LastRunAt      *time.Time `json:"last_run_at"`
-		NextRunAt      *time.Time `json:"next_run_at"`
-		RunCount       int        `json:"run_count"`
-		SuccessCount   int        `json:"success_count"`
-		FailureCount   int        `json:"failure_count"`
-		CreatedBy      string     `json:"created_by"`
-		CreatedAt      time.Time  `json:"created_at"`
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+	defer cancel()
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(http.StatusOK, gin.H{
+		"can_manage":     services.HasPermission(c.GetString("role"), tid, "manage_notifications"),
+		"worker_enabled": services.RPEReportDeliveryEnabled(),
+		"smtp_status":    services.ReportSMTPStatus(ctx, tid),
+	})
+}
+
+func GetRPESchedules(c *gin.Context) {
+	type row struct {
+		ID                 int        `json:"id"`
+		ScheduleID         string     `json:"schedule_id"`
+		ReportID           string     `json:"report_id"`
+		ReportName         string     `json:"report_name"`
+		Frequency          string     `json:"frequency"`
+		CronExpr           *string    `json:"cron_expr"`
+		DeliveryMethod     string     `json:"delivery_method"`
+		Recipients         string     `json:"recipients"`
+		WebhookURL         *string    `json:"webhook_url"`
+		ExportFormat       string     `json:"export_format"`
+		Status             string     `json:"status"`
+		LastRunAt          *time.Time `json:"last_run_at"`
+		NextRunAt          *time.Time `json:"next_run_at"`
+		RunCount           int        `json:"run_count"`
+		SuccessCount       int        `json:"success_count"`
+		FailureCount       int        `json:"failure_count"`
+		CreatedBy          string     `json:"created_by"`
+		CreatedAt          *time.Time `json:"created_at"`
+		DeliveryStatus     *string    `json:"last_delivery_status"`
+		DeliveryError      *string    `json:"last_delivery_error"`
+		ExecutionID        *string    `json:"last_execution_id"`
+		DeliveryStartedAt  *time.Time `json:"last_delivery_started_at,omitempty"`
+		DeliveryFinishedAt *time.Time `json:"last_delivery_finished_at,omitempty"`
+		SMTPMessageID      *string    `json:"last_smtp_message_id,omitempty"`
 	}
-	result := []Row{}
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, _ := tx.Query(
-			`SELECT id, schedule_id, report_id, report_name, frequency, cron_expr, delivery_method,
-			 recipients, webhook_url, export_format, status, last_run_at, next_run_at, run_count,
-			 success_count, failure_count, created_by, created_at
-			 FROM rpe_schedules WHERE tenant_id=$1 ORDER BY next_run_at ASC`, tid)
-		if rows == nil {
-			return nil
+	result := []row{}
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	canManage := services.HasPermission(c.GetString("role"), tid, "manage_notifications")
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.schedule_id,s.report_id,COALESCE(r.name,s.report_name),s.frequency,s.cron_expr,s.delivery_method,
+			CASE WHEN $2 THEN COALESCE(s.recipients,'[]') ELSE '[]' END,
+			CASE WHEN $2 THEN s.webhook_url END,s.export_format,s.status,s.last_run_at AT TIME ZONE 'UTC',
+			s.next_run_at AT TIME ZONE 'UTC',COALESCE(s.run_count,0),COALESCE(s.success_count,0),COALESCE(s.failure_count,0),
+			s.created_by,s.created_at,d.status,d.error_message,d.execution_id,d.started_at,d.finished_at,d.smtp_message_id
+			FROM rpe_schedules s LEFT JOIN rpe_reports r ON r.tenant_id=s.tenant_id AND r.report_id=s.report_id
+			LEFT JOIN LATERAL (
+				SELECT status,error_message,execution_id,started_at,finished_at,smtp_message_id FROM rpe_deliveries
+				WHERE tenant_id=s.tenant_id AND schedule_id=s.schedule_id ORDER BY due_at DESC LIMIT 1
+			) d ON true WHERE s.tenant_id=$1 AND s.executive_schedule_id IS NULL ORDER BY s.next_run_at NULLS LAST,s.id`, tid, canManage)
+		if err != nil {
+			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var r Row
-			rows.Scan(&r.ID, &r.ScheduleID, &r.ReportID, &r.ReportName, &r.Frequency, &r.CronExpr,
-				&r.DeliveryMethod, &r.Recipients, &r.WebhookURL, &r.ExportFormat, &r.Status,
-				&r.LastRunAt, &r.NextRunAt, &r.RunCount, &r.SuccessCount, &r.FailureCount,
-				&r.CreatedBy, &r.CreatedAt)
+			var r row
+			if err := rows.Scan(&r.ID, &r.ScheduleID, &r.ReportID, &r.ReportName, &r.Frequency, &r.CronExpr, &r.DeliveryMethod, &r.Recipients,
+				&r.WebhookURL, &r.ExportFormat, &r.Status, &r.LastRunAt, &r.NextRunAt, &r.RunCount, &r.SuccessCount, &r.FailureCount,
+				&r.CreatedBy, &r.CreatedAt, &r.DeliveryStatus, &r.DeliveryError, &r.ExecutionID,
+				&r.DeliveryStartedAt, &r.DeliveryFinishedAt, &r.SMTPMessageID); err != nil {
+				return err
+			}
 			result = append(result, r)
 		}
-		return nil
+		return rows.Err()
 	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load report schedules"})
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
 	c.JSON(http.StatusOK, result)
 }
 
-func PostRPESchedule(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
+type rpeScheduleConfig struct {
+	Frequency string `json:"frequency"`
+	Cron      string `json:"cron_expr"`
+	Method    string `json:"delivery_method"`
+	Addresses string `json:"recipients"`
+	Format    string `json:"export_format"`
+}
 
-	var body struct {
-		ReportID       string `json:"report_id"`
-		ReportName     string `json:"report_name"`
-		Frequency      string `json:"frequency"`
-		CronExpr       string `json:"cron_expr"`
-		DeliveryMethod string `json:"delivery_method"`
-		Recipients     string `json:"recipients"`
-		WebhookURL     string `json:"webhook_url"`
-		ExportFormat   string `json:"export_format"`
+func (s *rpeScheduleConfig) validate() error {
+	if _, err := services.NextRPESchedule(s.Frequency, s.Cron, time.Now()); err != nil {
+		return err
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.ReportID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "report_id required"})
+	recipients, err := services.ValidateRPEDelivery(s.Method, s.Format, s.Addresses)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(recipients)
+	s.Addresses = string(raw)
+	return err
+}
+
+func PostRPESchedule(c *gin.Context) {
+	body := struct {
+		rpeScheduleConfig
+		ReportID string     `json:"report_id"`
+		RunAt    *time.Time `json:"run_at"`
+		Status   string     `json:"status"`
+	}{rpeScheduleConfig: rpeScheduleConfig{Frequency: "weekly", Method: "email", Format: "pdf"}, Status: "active"}
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.ReportID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide a saved report ID and valid schedule settings"})
 		return
 	}
-	if body.Frequency == "" {
-		body.Frequency = "weekly"
+	if body.Status != "active" && body.Status != "paused" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be active or paused"})
+		return
 	}
-	if body.DeliveryMethod == "" {
-		body.DeliveryMethod = "email"
+	if err := body.validate(); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
-	if body.ExportFormat == "" {
-		body.ExportFormat = "pdf"
+	now := time.Now().UTC()
+	next, _ := services.NextRPESchedule(body.Frequency, body.Cron, now)
+	if body.RunAt != nil {
+		if body.Frequency != "one_time" || !body.RunAt.After(now) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "a custom run time must be in the future and use the one-time frequency"})
+			return
+		}
+		next = body.RunAt.UTC()
 	}
-	if body.Recipients == "" {
-		body.Recipients = "[]"
-	}
-
-	// This used to always be "now + 24h" regardless of the selected
-	// frequency, so e.g. a "monthly" schedule would silently be treated as
-	// daily by anything that read next_run_at. NextRPERunTime computes it
-	// per the real chosen frequency (and is also what the scheduler tick
-	// uses to advance it after each real dispatch).
-	nextRun := services.NextRPERunTime(body.Frequency, body.CronExpr)
-
-	sid := rpeID("SCH")
-	var id int
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		return tx.QueryRow(
-			`INSERT INTO rpe_schedules (tenant_id, schedule_id, report_id, report_name, frequency, cron_expr, delivery_method, recipients, webhook_url, export_format, next_run_at, created_by)
-			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-			tid, sid, body.ReportID, body.ReportName, body.Frequency, rpeNullStr(body.CronExpr),
-			body.DeliveryMethod, body.Recipients, rpeNullStr(body.WebhookURL), body.ExportFormat, nextRun, actor,
-		).Scan(&id)
+	ctx, tid, actor := c.Request.Context(), tenantIDFromContext(c), usernameFromContext(c)
+	sid, id := "SCH-"+uuid.NewString(), 0
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		var name string
+		if err := tx.QueryRowContext(ctx, `SELECT name FROM rpe_reports WHERE tenant_id=$1 AND report_id=$2 FOR SHARE`, tid, body.ReportID).Scan(&name); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `INSERT INTO rpe_schedules
+			(tenant_id,schedule_id,report_id,report_name,frequency,cron_expr,delivery_method,recipients,export_format,next_run_at,created_by,status)
+			VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),$7,$8,$9,$10,$11,$12) RETURNING id`, tid, sid, body.ReportID, name,
+			body.Frequency, body.Cron, body.Method, body.Addresses, body.Format, next, actor, body.Status).Scan(&id); err != nil {
+			return err
+		}
+		if err := writeRPEAudit(ctx, tx, tid, "report_scheduled", "schedule", sid, name, actor); err != nil {
+			return err
+		}
+		message := "Scheduled: " + name
+		if body.Status == "paused" {
+			message = "Created paused: " + name
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO rpe_notifications (tenant_id,event_type,title,message,report_id,report_name)
+			VALUES ($1,'report_scheduled','Report Schedule Created',$2,$3,$4)`, tid, message, body.ReportID, name)
+		return err
 	})
-	rpeAudit(tid, "report_scheduled", "schedule", sid, body.ReportName, actor, fmt.Sprintf("Frequency: %s, Delivery: %s", body.Frequency, body.DeliveryMethod))
-	rpeNotify(tid, "report_scheduled", "Report Scheduled", fmt.Sprintf("'%s' scheduled (%s)", body.ReportName, body.Frequency), "info", body.ReportID, body.ReportName)
-	c.JSON(http.StatusOK, gin.H{"id": id, "schedule_id": sid})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		c.JSON(http.StatusNotFound, gin.H{"error": "saved report not found"})
+	case err != nil:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not create report schedule"})
+	default:
+		c.JSON(http.StatusOK, gin.H{"id": id, "schedule_id": sid, "status": body.Status})
+	}
 }
 
 func PatchRPESchedule(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
-	id := c.Param("id")
-
-	var body map[string]interface{}
-	c.ShouldBindJSON(&body)
-	var name, sid string
-	sets := []string{"updated_at=NOW()"}
-	args := []interface{}{}
-	i := 1
-	for _, k := range []string{"frequency", "cron_expr", "delivery_method", "recipients", "status", "export_format"} {
-		if v, ok := body[k]; ok {
-			sets = append(sets, fmt.Sprintf("%s=$%d", k, i))
-			args = append(args, v)
-			i++
-		}
+	id, parseErr := strconv.Atoi(c.Param("id"))
+	var body struct {
+		Frequency *string    `json:"frequency"`
+		Cron      *string    `json:"cron_expr"`
+		Method    *string    `json:"delivery_method"`
+		Addresses *string    `json:"recipients"`
+		Format    *string    `json:"export_format"`
+		Status    *string    `json:"status"`
+		RunAt     *time.Time `json:"run_at"`
 	}
-	args = append(args, id, tid)
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT report_name, schedule_id FROM rpe_schedules WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &sid)
-		_, err := tx.Exec(fmt.Sprintf(`UPDATE rpe_schedules SET %s WHERE id=$%d AND tenant_id=$%d`, strings.Join(sets, ","), i, i+1), args...)
-		return err
+	if parseErr != nil || id < 1 || c.ShouldBindJSON(&body) != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid schedule update"})
+		return
+	}
+	if body.Status != nil && *body.Status != "active" && *body.Status != "paused" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be active or paused"})
+		return
+	}
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	var invalid string
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		var settings rpeScheduleConfig
+		var sid, name, status, reportID string
+		var next *time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT schedule_id,report_name,status,report_id,frequency,COALESCE(cron_expr,''),delivery_method,
+			COALESCE(recipients,'[]'),export_format,next_run_at AT TIME ZONE 'UTC'
+			FROM rpe_schedules WHERE tenant_id=$1 AND id=$2 AND executive_schedule_id IS NULL FOR UPDATE`, tid, id).
+			Scan(&sid, &name, &status, &reportID, &settings.Frequency, &settings.Cron, &settings.Method, &settings.Addresses, &settings.Format, &next); err != nil {
+			return err
+		}
+		if status == "completed" {
+			invalid = "completed schedules cannot be changed"
+			return errors.New(invalid)
+		}
+		if status == "skipped" {
+			invalid = "skipped one-time schedules cannot be changed"
+			return errors.New(invalid)
+		}
+		if body.Status != nil {
+			status = *body.Status
+		}
+		if status == "active" {
+			var present bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM rpe_reports WHERE tenant_id=$1 AND report_id=$2)`, tid, reportID).Scan(&present); err != nil {
+				return err
+			}
+			if !present {
+				invalid = "the saved report was deleted"
+				return errors.New(invalid)
+			}
+		}
+		for _, field := range []struct{ value, target *string }{
+			{body.Frequency, &settings.Frequency}, {body.Cron, &settings.Cron}, {body.Method, &settings.Method},
+			{body.Addresses, &settings.Addresses}, {body.Format, &settings.Format},
+		} {
+			if field.value != nil {
+				*field.target = *field.value
+			}
+		}
+		ruleChanged := body.Frequency != nil || body.Cron != nil
+		if status == "active" || ruleChanged || body.Method != nil || body.Addresses != nil || body.Format != nil || body.RunAt != nil {
+			if err := settings.validate(); err != nil {
+				invalid = err.Error()
+				return err
+			}
+		}
+		now := time.Now().UTC()
+		switch {
+		case body.RunAt != nil:
+			if settings.Frequency != "one_time" || !body.RunAt.After(now) {
+				invalid = "a custom run time must be in the future and use the one-time frequency"
+				return errors.New(invalid)
+			}
+			run := body.RunAt.UTC()
+			next = &run
+		case ruleChanged || (status == "active" && body.Status != nil && (next == nil || !next.After(now))):
+			run, err := services.NextRPESchedule(settings.Frequency, settings.Cron, now)
+			if err != nil {
+				invalid = err.Error()
+				return err
+			}
+			next = &run
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE rpe_schedules SET status=$3,frequency=$4,cron_expr=NULLIF($5,''),delivery_method=$6,
+			recipients=$7,export_format=$8,next_run_at=$9,updated_at=now() WHERE tenant_id=$1 AND id=$2`,
+			tid, id, status, settings.Frequency, settings.Cron, settings.Method, settings.Addresses, settings.Format, next); err != nil {
+			return err
+		}
+		return writeRPEAudit(ctx, tx, tid, "schedule_modified", "schedule", sid, name, usernameFromContext(c))
 	})
-	rpeAudit(tid, "schedule_modified", "schedule", sid, name, actor, "")
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		c.JSON(http.StatusNotFound, gin.H{"error": "report schedule not found"})
+	case invalid != "":
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalid})
+	case err != nil:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not update report schedule"})
+	default:
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
 }
 
 func DeleteRPESchedule(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
-	id := c.Param("id")
-	var name, sid string
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT report_name, schedule_id FROM rpe_schedules WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&name, &sid)
-		_, err := tx.Exec(`DELETE FROM rpe_schedules WHERE id=$1 AND tenant_id=$2`, id, tid)
-		return err
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid report schedule ID"})
+		return
+	}
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	err = database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		var sid, name string
+		if err := tx.QueryRowContext(ctx, `DELETE FROM rpe_schedules WHERE tenant_id=$1 AND id=$2 AND executive_schedule_id IS NULL RETURNING schedule_id,report_name`,
+			tid, id).Scan(&sid, &name); err != nil {
+			return err
+		}
+		return writeRPEAudit(ctx, tx, tid, "schedule_deleted", "schedule", sid, name, usernameFromContext(c))
 	})
-	rpeAudit(tid, "schedule_deleted", "schedule", sid, name, actor, "")
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		c.JSON(http.StatusNotFound, gin.H{"error": "report schedule not found"})
+	case err != nil:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not delete report schedule"})
+	default:
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
 }
 
-// ── generate ─────────────────────────────────────────────────────────────────
-
-// PostRPEGenerate used to be a "// Simulate execution" stub: duration_ms
-// and file_size_bytes were pure random numbers, no real report content was
-// ever produced, and the download_url it returned pointed at
-// /api/rpe/download/:id — a route that was never registered anywhere, so
-// every "Download" link this page ever showed (Dashboard quick-actions and
-// the History tab) 404'd. Now delegates to services.GenerateRPEReport,
-// which produces real content and stores it for GetRPEDownload to serve.
 func PostRPEGenerate(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
-	reportID := c.Param("id")
-
-	var body struct {
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	body := struct {
 		Format string `json:"format"`
-	}
-	c.ShouldBindJSON(&body)
+	}{Format: "pdf"}
+	_ = c.ShouldBindJSON(&body)
 	if body.Format == "" {
 		body.Format = "pdf"
 	}
-
-	var reportName string
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT name FROM rpe_reports WHERE report_id=$1 AND tenant_id=$2`, reportID, tid).Scan(&reportName)
-	})
-	if reportName == "" {
-		reportName = "Report " + reportID
-	}
-
-	execID, err := services.GenerateRPEReport(tid, reportID, reportName, actor, body.Format, "manual")
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	execID, err := services.GenerateRPEReport(ctx, tid, c.Param("id"), usernameFromContext(c), body.Format)
+	if errors.Is(err, services.ErrRPEReportNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "saved report not found"})
 		return
 	}
-
-	var durMs int
-	var fileSize int64
-	var downloadURL string
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT duration_ms, file_size_bytes, download_url FROM rpe_executions WHERE execution_id=$1 AND tenant_id=$2`, execID, tid).
-			Scan(&durMs, &fileSize, &downloadURL)
-	})
-
-	c.JSON(http.StatusOK, gin.H{
-		"execution_id": execID,
-		"status":       "completed",
-		"duration_ms":  durMs,
-		"file_size":    fileSize,
-		"download_url": downloadURL,
-	})
+	var duration int
+	var size int64
+	var url string
+	if err == nil {
+		err = database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+			return tx.QueryRowContext(ctx, `SELECT duration_ms,file_size_bytes,download_url FROM rpe_executions
+				WHERE tenant_id=$1 AND execution_id=$2`, tid, execID).Scan(&duration, &size, &url)
+		})
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not generate the report"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"execution_id": execID, "status": "completed", "duration_ms": duration, "file_size": size, "download_url": url})
 }
 
-// GET /api/rpe/download/:execution_id
 func GetRPEDownload(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	execID := c.Param("execution_id")
-
-	var content, format, reportName string
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT content, format, report_name FROM rpe_exports WHERE execution_id=$1 AND tenant_id=$2`, execID, tid).
-			Scan(&content, &format, &reportName)
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	var legacy, format, reportName string
+	var content []byte
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT COALESCE(content,''),binary_content,format,report_name
+			FROM rpe_exports WHERE tenant_id=$1 AND execution_id=$2`, tid, c.Param("execution_id")).Scan(&legacy, &content, &format, &reportName)
 	})
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && len(content) == 0 && legacy == "") {
 		c.JSON(http.StatusNotFound, gin.H{"error": "export not found"})
 		return
 	}
-	contentType := "text/plain"
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load the report export"})
+		return
+	}
+	if len(content) == 0 {
+		content = []byte(legacy)
+		if format == "pdf" && !strings.HasPrefix(legacy, "%PDF-") {
+			format = "txt"
+		}
+	}
+	contentType := "text/plain; charset=utf-8"
 	switch format {
+	case "pdf":
+		contentType = "application/pdf"
+	case "csv":
+		contentType = "text/csv; charset=utf-8"
 	case "json":
 		contentType = "application/json"
-	case "csv":
-		contentType = "text/csv"
+	default:
+		format = "txt"
 	}
-	filename := fmt.Sprintf("%s.%s", strings.ReplaceAll(reportName, " ", "_"), format)
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	c.Data(http.StatusOK, contentType, []byte(content))
+	name := strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 || r == '/' || r == '\\' {
+			return '_'
+		}
+		return r
+	}, reportName)
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + "." + format}))
+	c.Data(http.StatusOK, contentType, content)
 }
 
 // ── executions ───────────────────────────────────────────────────────────────
@@ -775,7 +948,7 @@ func GetRPEExecutions(c *gin.Context) {
 		ReportID      string     `json:"report_id"`
 		ReportName    string     `json:"report_name"`
 		ScheduleID    *string    `json:"schedule_id"`
-		StartedAt     time.Time  `json:"started_at"`
+		StartedAt     *time.Time `json:"started_at"`
 		CompletedAt   *time.Time `json:"completed_at"`
 		DurationMs    *int       `json:"duration_ms"`
 		Status        string     `json:"status"`
@@ -787,23 +960,41 @@ func GetRPEExecutions(c *gin.Context) {
 		DownloadURL   *string    `json:"download_url"`
 	}
 	result := []Row{}
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, _ := tx.Query(
-			`SELECT id, execution_id, report_id, report_name, schedule_id, started_at, completed_at, duration_ms, status, export_format, triggered_by, executed_by, file_size_bytes, error_message, download_url
-			 FROM rpe_executions WHERE tenant_id=$1 ORDER BY started_at DESC LIMIT $2`, tid, limit)
-		if rows == nil {
-			return nil
+	ctx := c.Request.Context()
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT e.id,e.execution_id,e.report_id,e.report_name,e.schedule_id,e.started_at AT TIME ZONE 'UTC',
+			       e.completed_at AT TIME ZONE 'UTC',e.duration_ms,e.status,COALESCE(e.export_format,''),
+			       COALESCE(e.triggered_by,''),COALESCE(e.executed_by,''),COALESCE(e.file_size_bytes,0),e.error_message,
+			       EXISTS (SELECT 1 FROM rpe_exports x WHERE x.tenant_id=e.tenant_id AND x.execution_id=e.execution_id
+			               AND (octet_length(x.binary_content)>0 OR COALESCE(x.content,'')<>''))
+			FROM rpe_executions e WHERE e.tenant_id=$1 ORDER BY e.started_at DESC NULLS LAST,e.id DESC LIMIT $2
+		`, tid, limit)
+		if err != nil {
+			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var r Row
-			rows.Scan(&r.ID, &r.ExecutionID, &r.ReportID, &r.ReportName, &r.ScheduleID,
+			var hasExport bool
+			if err := rows.Scan(&r.ID, &r.ExecutionID, &r.ReportID, &r.ReportName, &r.ScheduleID,
 				&r.StartedAt, &r.CompletedAt, &r.DurationMs, &r.Status, &r.Format,
-				&r.TriggeredBy, &r.ExecutedBy, &r.FileSizeBytes, &r.ErrorMessage, &r.DownloadURL)
+				&r.TriggeredBy, &r.ExecutedBy, &r.FileSizeBytes, &r.ErrorMessage, &hasExport); err != nil {
+				return err
+			}
+			if hasExport {
+				download := "/api/rpe/download/" + url.PathEscape(r.ExecutionID)
+				r.DownloadURL = &download
+			}
 			result = append(result, r)
 		}
-		return nil
+		return rows.Err()
 	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load report execution history"})
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
 	c.JSON(http.StatusOK, result)
 }
 
@@ -947,105 +1138,145 @@ func PostRPEShare(c *gin.Context) {
 // ── notifications ────────────────────────────────────────────────────────────
 
 func GetRPENotifications(c *gin.Context) {
-	tid := tenantIDFromContext(c)
+	ctx, tid, uid := c.Request.Context(), tenantIDFromContext(c), userIDFromContext(c)
 	type Row struct {
-		ID         int       `json:"id"`
-		EventType  string    `json:"event_type"`
-		Title      string    `json:"title"`
-		Message    string    `json:"message"`
-		Severity   string    `json:"severity"`
-		ReportID   *string   `json:"report_id"`
-		ReportName *string   `json:"report_name"`
-		Read       bool      `json:"read"`
-		CreatedAt  time.Time `json:"created_at"`
+		ID                int        `json:"id"`
+		EventType         string     `json:"event_type"`
+		Title             string     `json:"title"`
+		Message           string     `json:"message"`
+		Severity          string     `json:"severity"`
+		ReportID          *string    `json:"report_id"`
+		ReportName        *string    `json:"report_name"`
+		Read              bool       `json:"read"`
+		CreatedAt         *time.Time `json:"created_at"`
+		DeliveryAttemptID *int64     `json:"delivery_attempt_id,string,omitempty"`
 	}
 	result := []Row{}
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, _ := tx.Query(
-			`SELECT id, event_type, title, message, severity, report_id, report_name, read, created_at
-			 FROM rpe_notifications WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, tid)
-		if rows == nil {
-			return nil
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SELECT set_config('app.rpe_notification_user_id',$1,true)`, strconv.Itoa(uid)); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `
+			SELECT n.id,n.event_type,n.title,n.message,n.severity,n.report_id,n.report_name,
+			       COALESCE(n.read,false) OR r.notification_id IS NOT NULL,n.created_at AT TIME ZONE 'UTC',n.delivery_attempt_id
+			FROM rpe_notifications n LEFT JOIN rpe_notification_receipts r
+			  ON r.tenant_id=n.tenant_id AND r.notification_id=n.id AND r.user_id=$2
+			WHERE n.tenant_id=$1 ORDER BY n.created_at DESC NULLS LAST,n.id DESC LIMIT 100`, tid, uid)
+		if err != nil {
+			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var r Row
-			rows.Scan(&r.ID, &r.EventType, &r.Title, &r.Message, &r.Severity, &r.ReportID, &r.ReportName, &r.Read, &r.CreatedAt)
+			if err := rows.Scan(&r.ID, &r.EventType, &r.Title, &r.Message, &r.Severity, &r.ReportID, &r.ReportName,
+				&r.Read, &r.CreatedAt, &r.DeliveryAttemptID); err != nil {
+				return err
+			}
 			result = append(result, r)
 		}
-		return nil
+		return rows.Err()
 	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load report notifications"})
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
 	c.JSON(http.StatusOK, result)
 }
 
 func PatchRPENotificationsRead(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE rpe_notifications SET read=TRUE WHERE tenant_id=$1`, tid)
+	ctx, tid, uid := c.Request.Context(), tenantIDFromContext(c), userIDFromContext(c)
+	if uid <= 0 {
+		c.JSON(http.StatusForbidden, gin.H{"error": "a user account is required to mark notifications read"})
+		return
+	}
+	var body struct {
+		IDs []int `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&body); (err != nil && !errors.Is(err, io.EOF)) || len(body.IDs) > 100 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide up to 100 notification IDs"})
+		return
+	}
+	for _, id := range body.IDs {
+		if id <= 0 || id > math.MaxInt32 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid notification ID"})
+			return
+		}
+	}
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SELECT set_config('app.rpe_notification_user_id',$1,true)`, strconv.Itoa(uid)); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO rpe_notification_receipts (tenant_id,user_id,notification_id)
+			SELECT tenant_id,$2,id FROM rpe_notifications
+			WHERE tenant_id=$1 AND read IS NOT TRUE AND ($3::int[] IS NULL OR id=ANY($3))
+			ON CONFLICT DO NOTHING`, tid, uid, pq.Array(body.IDs))
 		return err
 	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not mark report notifications read"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 // ── analytics ────────────────────────────────────────────────────────────────
 
 func GetRPEAnalytics(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-
-	type mostGen struct {
-		ReportName string `json:"report_name"`
-		Count      int    `json:"count"`
-	}
-	type formatStat struct {
-		Format string `json:"format"`
-		Count  int    `json:"count"`
-	}
-	mostGenerated := []mostGen{}
-	byFormat := []formatStat{}
-	var totalExecs, successExecs, failedExecs int
-	var avgDurationMs float64
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	var mostGenerated, byFormat json.RawMessage
+	var totalExecs, successExecs, failedExecs, retainedExports int64
+	var avgDurationMs *float64
 	var storageBytes int64
 
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, _ := tx.Query(
-			`SELECT report_name, COUNT(*) as cnt FROM rpe_executions WHERE tenant_id=$1 GROUP BY report_name ORDER BY cnt DESC LIMIT 8`, tid)
-		if rows != nil {
-			defer rows.Close()
-			for rows.Next() {
-				var r mostGen
-				rows.Scan(&r.ReportName, &r.Count)
-				mostGenerated = append(mostGenerated, r)
-			}
-		}
-
-		frows, _ := tx.Query(
-			`SELECT format, COUNT(*) FROM rpe_exports WHERE tenant_id=$1 GROUP BY format ORDER BY COUNT(*) DESC`, tid)
-		if frows != nil {
-			defer frows.Close()
-			for frows.Next() {
-				var r formatStat
-				frows.Scan(&r.Format, &r.Count)
-				byFormat = append(byFormat, r)
-			}
-		}
-
-		tx.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END), SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END), COALESCE(AVG(duration_ms),0) FROM rpe_executions WHERE tenant_id=$1`, tid).
-			Scan(&totalExecs, &successExecs, &failedExecs, &avgDurationMs)
-		tx.QueryRow(`SELECT COALESCE(SUM(file_size_bytes),0) FROM rpe_exports WHERE tenant_id=$1`, tid).Scan(&storageBytes)
-		return nil
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `
+			WITH generated AS (
+				SELECT report_id, count(*) AS count, max(id) AS latest_id
+				FROM rpe_executions WHERE tenant_id=$1 AND status='completed'
+				GROUP BY report_id ORDER BY count DESC, report_id LIMIT 8
+			), retained AS (
+				SELECT COALESCE(NULLIF(format,''),'unknown') AS format,
+				       COALESCE(NULLIF(octet_length(binary_content),0),octet_length(content),0) AS bytes
+				FROM rpe_exports WHERE tenant_id=$1
+			), formats AS (
+				SELECT format,count(*) AS count,sum(bytes) AS bytes
+				FROM retained WHERE bytes>0 GROUP BY format
+			)
+			SELECT count(*),count(*) FILTER (WHERE status='completed'),count(*) FILTER (WHERE status='failed'),
+			       avg(duration_ms) FILTER (WHERE status='completed' AND duration_ms>=0),
+			       (SELECT COALESCE(sum(count),0) FROM formats),
+			       (SELECT COALESCE(sum(bytes),0) FROM formats),
+			       (SELECT COALESCE(jsonb_agg(jsonb_build_object('report_id',g.report_id,'report_name',e.report_name,'count',g.count)
+			                        ORDER BY g.count DESC,g.report_id),'[]'::jsonb)
+			        FROM generated g JOIN rpe_executions e ON e.id=g.latest_id AND e.tenant_id=$1),
+			       (SELECT COALESCE(jsonb_agg(jsonb_build_object('format',format,'count',count)
+			                        ORDER BY count DESC,format),'[]'::jsonb) FROM formats)
+			FROM rpe_executions WHERE tenant_id=$1
+		`, tid).Scan(&totalExecs, &successExecs, &failedExecs, &avgDurationMs,
+			&retainedExports, &storageBytes, &mostGenerated, &byFormat)
 	})
-
-	successRate := 0.0
-	if totalExecs > 0 {
-		successRate = float64(successExecs) / float64(totalExecs) * 100
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load report analytics"})
+		return
 	}
 
+	var successRate *string
+	if terminal := successExecs + failedExecs; terminal > 0 {
+		formatted := fmt.Sprintf("%.1f", float64(successExecs)/float64(terminal)*100)
+		successRate = &formatted
+	}
+
+	c.Header("Cache-Control", "private, no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"total_executions":   totalExecs,
 		"success_executions": successExecs,
 		"failed_executions":  failedExecs,
-		"success_rate":       fmt.Sprintf("%.1f", successRate),
-		"avg_duration_ms":    int(avgDurationMs),
+		"other_executions":   totalExecs - successExecs - failedExecs,
+		"success_rate":       successRate,
+		"avg_duration_ms":    avgDurationMs,
+		"retained_exports":   retainedExports,
 		"storage_bytes":      storageBytes,
 		"most_generated":     mostGenerated,
 		"by_export_format":   byFormat,
@@ -1055,34 +1286,69 @@ func GetRPEAnalytics(c *gin.Context) {
 // ── audit ────────────────────────────────────────────────────────────────────
 
 func GetRPEAudit(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	limit := parseLimit(c, 100)
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	limit := min(parseLimit(c, 100), 100)
+	query := strings.TrimSpace(c.Query("q"))
+	if utf8.RuneCountInString(query) > 200 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "audit search is too long"})
+		return
+	}
+	var before *int
+	if raw, present := c.GetQuery("before_id"); present {
+		id, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil || id <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid report audit cursor"})
+			return
+		}
+		value := int(id)
+		before = &value
+	}
 	type Row struct {
-		ID         int       `json:"id"`
-		Action     string    `json:"action"`
-		ObjectType string    `json:"object_type"`
-		ObjectID   *string   `json:"object_id"`
-		ObjectName *string   `json:"object_name"`
-		Actor      string    `json:"actor"`
-		Details    *string   `json:"details"`
-		CreatedAt  time.Time `json:"created_at"`
+		ID         int        `json:"id"`
+		Action     string     `json:"action"`
+		ObjectType string     `json:"object_type"`
+		ObjectID   *string    `json:"object_id"`
+		ObjectName *string    `json:"object_name"`
+		Actor      string     `json:"actor"`
+		Details    *string    `json:"details"`
+		CreatedAt  *time.Time `json:"created_at"`
 	}
 	result := []Row{}
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, _ := tx.Query(
-			`SELECT id, action, object_type, object_id, object_name, actor, details, created_at
-			 FROM rpe_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
-		if rows == nil {
-			return nil
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT a.id,a.action,a.object_type,a.object_id,a.object_name,a.actor,a.details,a.created_at AT TIME ZONE 'UTC'
+			FROM rpe_audit a LEFT JOIN rpe_audit anchor ON anchor.tenant_id=a.tenant_id AND anchor.id=$3
+			WHERE a.tenant_id=$1
+			  AND ($2='' OR strpos(lower(concat_ws(' ',a.action,replace(a.action,'_',' '),a.object_type,
+			           a.object_id,a.object_name,a.actor,a.details)),lower($2))>0)
+			  AND ($3::int IS NULL OR (anchor.id IS NOT NULL AND (
+			       (a.created_at,a.id)<(anchor.created_at,anchor.id)
+			       OR (a.created_at IS NULL AND (anchor.created_at IS NOT NULL OR a.id<anchor.id))
+			  )))
+			ORDER BY a.created_at DESC NULLS LAST,a.id DESC LIMIT $4
+		`, tid, query, before, limit+1)
+		if err != nil {
+			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var r Row
-			rows.Scan(&r.ID, &r.Action, &r.ObjectType, &r.ObjectID, &r.ObjectName, &r.Actor, &r.Details, &r.CreatedAt)
+			if err := rows.Scan(&r.ID, &r.Action, &r.ObjectType, &r.ObjectID, &r.ObjectName, &r.Actor, &r.Details, &r.CreatedAt); err != nil {
+				return err
+			}
 			result = append(result, r)
 		}
-		return nil
+		return rows.Err()
 	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load report audit history"})
+		return
+	}
+	if len(result) > limit {
+		result = result[:limit]
+		c.Header("X-Next-Audit-ID", strconv.Itoa(result[limit-1].ID))
+	}
+	c.Header("Cache-Control", "private, no-store")
 	c.JSON(http.StatusOK, result)
 }
 

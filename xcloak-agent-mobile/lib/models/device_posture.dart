@@ -10,9 +10,9 @@ class DevicePosture {
   final bool? passcodeCompliant;
   final bool? biometricEnrolled;
   final bool isRooted;
-  final bool developerModeOn;
-  final bool usbDebuggingEnabled;
-  final bool unknownSourcesEnabled;
+  final bool? developerModeOn;
+  final bool? usbDebuggingEnabled;
+  final bool? unknownSourcesEnabled;
   final bool vpnActive;
   final int batteryLevel;          // 0–100
   final bool batteryCharging;
@@ -36,8 +36,8 @@ class DevicePosture {
     this.biometricEnrolled,
     required this.isRooted,
     required this.developerModeOn,
-    this.usbDebuggingEnabled = false,
-    this.unknownSourcesEnabled = false,
+    this.usbDebuggingEnabled,
+    this.unknownSourcesEnabled,
     this.vpnActive = false,
     this.batteryLevel = -1,
     this.batteryCharging = false,
@@ -63,16 +63,20 @@ class DevicePosture {
         if (passcodeCompliant != null) 'passcode_compliant': passcodeCompliant,
         if (biometricEnrolled != null) 'biometric_enrolled': biometricEnrolled,
         'is_rooted':            isRooted,
-        'developer_mode_on':    developerModeOn,
-        'usb_debugging_enabled': usbDebuggingEnabled,
-        'unknown_sources_enabled': unknownSourcesEnabled,
+        if (developerModeOn != null) ...{
+          'developer_mode_on': developerModeOn,
+          'developer_mode_observed': true,
+        },
+        if (usbDebuggingEnabled != null) 'usb_debugging_enabled': usbDebuggingEnabled,
+        if (unknownSourcesEnabled != null) 'unknown_sources_enabled': unknownSourcesEnabled,
         'vpn_active':           vpnActive,
         if (batteryLevel >= 0)  'battery_level': batteryLevel,
         'battery_charging':     batteryCharging,
         'network_type':         networkType,
         if (wifiSsid.isNotEmpty) 'wifi_ssid': wifiSsid,
         if (storageTotalGb > 0) 'storage_total_gb': storageTotalGb,
-        if (storageFreeGb > 0)  'storage_free_gb': storageFreeGb,
+        if (storageTotalGb > 0 && storageFreeGb >= 0)
+          'storage_free_gb': storageFreeGb,
         if (ramTotalMb > 0)     'ram_total_mb': ramTotalMb,
         if (pushToken.isNotEmpty) 'push_token': pushToken,
       };

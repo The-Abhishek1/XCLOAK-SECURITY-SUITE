@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:device_info_plus/device_info_plus.dart';
-import 'package:flutter/services.dart';
+import 'package:android_posture/android_posture.dart';
 
 import '../models/device_posture.dart';
 
@@ -12,22 +12,11 @@ import '../models/device_posture.dart';
 class PostureCollector {
   static final _deviceInfo = DeviceInfoPlugin();
 
-  // Battery level/charging, developer-options, ADB, and unknown-sources
-  // state all require real Android APIs (BatteryManager, Settings.Global/
-  // Secure ContentResolver reads, PackageManager.canRequestPackageInstalls)
-  // — the previous Process.run('dumpsys'/'settings', ...) approach throws
-  // SecurityException/"Permission Denial" for a regular app's own process
-  // on every real device (dumpsys/settings require shell or system UID),
-  // so those fields silently and permanently returned defaults in
-  // production. Confirmed via `adb shell run-as <pkg> dumpsys battery` →
-  // "Can't find service: battery"; `settings get ...` → SecurityException.
-  static const _posture = MethodChannel('xcloak.agent/posture');
-
   static Future<DevicePosture> collect() async {
     final androidInfo = await _deviceInfo.androidInfo;
     final storage     = await _storageStats();
     final network     = await _networkInfo();
-    final battery     = await _batteryInfo();
+    final native      = await AndroidPosture.read();
 
     return DevicePosture(
       osVersion:           'Android ${androidInfo.version.release}',
@@ -36,17 +25,17 @@ class PostureCollector {
       androidSdkVersion:   androidInfo.version.sdkInt,
       manufacturer:        androidInfo.manufacturer,
       hardware:            androidInfo.hardware,
-      isEncrypted:         null, // requires StorageManager method channel — not guessed
-      hasPasscode:         null, // requires DevicePolicyManager method channel
+      isEncrypted:         native['is_encrypted'] as bool?,
+      hasPasscode:         native['has_passcode'] as bool?,
       passcodeCompliant:   null,
       biometricEnrolled:   null,
       isRooted:            await _checkRooted(androidInfo),
-      developerModeOn:     await _checkDeveloperOptions(),
-      usbDebuggingEnabled: await _checkUsbDebugging(),
-      unknownSourcesEnabled: await _checkUnknownSources(),
+      developerModeOn:     native['developer_mode_on'] as bool?,
+      usbDebuggingEnabled: native['usb_debugging_enabled'] as bool?,
+      unknownSourcesEnabled: native['unknown_sources_enabled'] as bool?,
       vpnActive:           network['vpn'] as bool,
-      batteryLevel:        battery['level'] as int,
-      batteryCharging:     battery['charging'] as bool,
+      batteryLevel:        native['battery_level'] as int? ?? -1,
+      batteryCharging:     native['battery_charging'] as bool? ?? false,
       networkType:         network['type'] as String,
       wifiSsid:            network['ssid'] as String,
       storageTotalGb:      storage['total'] as double,
@@ -63,7 +52,7 @@ class PostureCollector {
       '/system/app/Superuser.apk', '/sbin/su', '/system/bin/su',
       '/system/xbin/su', '/data/local/xbin/su', '/data/local/bin/su',
       '/data/local/su', '/system/sd/xbin/su', '/system/bin/failsafe/su',
-      '/system/xbin/busybox', '/data/local/tmp/su',
+      '/data/local/tmp/su',
     ];
     for (final path in suPaths) {
       if (await File(path).exists()) return true;
@@ -74,37 +63,6 @@ class PostureCollector {
       if (result.exitCode == 0) return true;
     } catch (_) {}
     return false;
-  }
-
-  // ── Developer options / USB debugging / unknown sources ──────────────────
-  // Read via native Settings.Global/Secure + PackageManager APIs (see
-  // MainActivity.kt) — these need no special permission from a regular
-  // app's own process, unlike shelling out to the "settings" CLI tool.
-
-  static Future<bool> _checkDeveloperOptions() async {
-    try {
-      return await _posture.invokeMethod<bool>('getDeveloperOptionsEnabled')
-          ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static Future<bool> _checkUsbDebugging() async {
-    try {
-      return await _posture.invokeMethod<bool>('getAdbEnabled') ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static Future<bool> _checkUnknownSources() async {
-    try {
-      return await _posture.invokeMethod<bool>('getUnknownSourcesEnabled')
-          ?? false;
-    } catch (_) {
-      return false;
-    }
   }
 
   // ── Storage ───────────────────────────────────────────────────────────────
@@ -195,30 +153,14 @@ class PostureCollector {
     return {'type': type, 'ssid': ssid, 'vpn': vpn};
   }
 
-  // ── Battery ───────────────────────────────────────────────────────────────
-  // Read via native BatteryManager sticky-intent (see MainActivity.kt) — no
-  // permission required, and works on every Android version, unlike the
-  // former Process.run('dumpsys', ['battery']) approach which always failed
-  // ("Can't find service: battery" — dumpsys requires shell/system UID).
-
-  static Future<Map<String, dynamic>> _batteryInfo() async {
-    try {
-      final r = await _posture.invokeMethod<Map>('getBatteryInfo');
-      if (r == null) return {'level': -1, 'charging': false};
-      return {
-        'level':    (r['level'] as int?) ?? -1,
-        'charging': (r['charging'] as bool?) ?? false,
-      };
-    } catch (_) {
-      return {'level': -1, 'charging': false};
-    }
-  }
-
   // ── Device identity ───────────────────────────────────────────────────────
 
-  static Future<String> deviceUDID() async {
-    final info = await _deviceInfo.androidInfo;
-    return info.id; // ANDROID_ID — stable per-device per-app-signing-key
+  static Future<Map<String, dynamic>> checkInBody(DevicePosture posture) async {
+    final identity = await AndroidPosture.deviceIdentity();
+    return {
+      ...posture.toJson(),
+      if (identity != null) 'device_identity': identity,
+    };
   }
 
   static Future<String> deviceName() async {

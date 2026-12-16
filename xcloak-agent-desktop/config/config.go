@@ -39,6 +39,12 @@ func DisableSelfUpdate() bool {
 	return os.Getenv("XCLOAK_DISABLE_SELF_UPDATE") == "true"
 }
 
+// MonitorOnly keeps heartbeat and autonomous telemetry while disabling remote
+// task polling and automatic binary replacement on this host.
+func MonitorOnly() bool {
+	return os.Getenv("XCLOAK_MONITOR_ONLY") == "true"
+}
+
 // InsecureSkipVerify disables TLS certificate verification. Off by default;
 // named loudly so it isn't reached for casually — only for development
 // against a self-signed cert with no CA bundle handy.

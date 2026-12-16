@@ -5,8 +5,9 @@
 // base64url-encoded ed25519 signature to stdout.
 //
 // The agent's self_update.go verifies this signature before replacing itself:
-//   digest := sha256.Sum256(binaryContent)
-//   ed25519.Verify(embeddedPublicKey, digest[:], signature)
+//
+//	digest := sha256.Sum256(binaryContent)
+//	ed25519.Verify(embeddedPublicKey, digest[:], signature)
 //
 // Usage (in release.yml):
 //
@@ -23,7 +24,7 @@ import (
 
 func main() {
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: sign <binary-path>")
+		fmt.Fprintln(os.Stderr, "usage: sign <binary-path> | --public-key")
 		os.Exit(1)
 	}
 
@@ -39,13 +40,18 @@ func main() {
 		os.Exit(1)
 	}
 
+	privKey := ed25519.NewKeyFromSeed(seed)
+	if os.Args[1] == "--public-key" {
+		fmt.Println(base64.RawURLEncoding.EncodeToString(privKey.Public().(ed25519.PublicKey)))
+		return
+	}
+
 	content, err := os.ReadFile(os.Args[1])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "read binary:", err)
 		os.Exit(1)
 	}
 
-	privKey := ed25519.NewKeyFromSeed(seed)
 	digest := sha256.Sum256(content)
 	sig := ed25519.Sign(privKey, digest[:])
 

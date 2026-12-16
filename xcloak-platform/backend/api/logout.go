@@ -1,62 +1,51 @@
 package api
 
 import (
+	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 
 	"xcloak-platform/auth"
 	"xcloak-platform/repositories"
 	"xcloak-platform/services"
 )
 
-// Logout — POST /api/auth/logout
-// Revokes the current JWT so it can't be reused even within its 8h window.
+// Logout ends the current sign-in, including its refresh credential.
 func Logout(c *gin.Context) {
-	tokenString := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
-	// Also accept the httpOnly session cookie.
-	if tokenString == "" {
-		if cookie, err := c.Request.Cookie("token"); err == nil {
-			tokenString = cookie.Value
+	token := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
+	if token == "" {
+		token, _ = c.Cookie("token")
+	}
+	claims, err := auth.ParseUserToken(token)
+	if err != nil {
+		// The browser's refresh cookie is only sent within /api/auth/refresh.
+		token, _ = c.Cookie("refresh_token")
+		claims, err = auth.ParseUserToken(token)
+	}
+	if err == nil && (claims.Type == "" || claims.Type == "refresh") {
+		if revokeErr := endSignIn(c, claims, token); revokeErr != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not end session"})
+			return
 		}
+		services.LogEvent("LOGOUT", "user logged out", claims.Username)
 	}
-	if tokenString == "" {
-		clearAuthCookies(c)
-		c.JSON(200, gin.H{"message": "logged out"})
-		return
-	}
-
-	// Parse to get expiry time for blacklist TTL.
-	token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
-		return auth.JwtSecret(), nil
-	})
-
-	expiry := time.Now().Add(8 * time.Hour) // fallback
-	if err == nil && token.Valid {
-		if claims, ok := token.Claims.(jwt.MapClaims); ok {
-			if exp, ok := claims["exp"].(float64); ok {
-				expiry = time.Unix(int64(exp), 0)
-			}
-		}
-	}
-
-	services.RevokeToken(tokenString, expiry)
-	// Also mark the DB session row revoked — previously only the Redis
-	// blacklist was updated on logout, so a logged-out session (correctly
-	// unable to make API calls) kept showing as "active" in Settings'
-	// Active Sessions list until it naturally expired.
-	repositories.RevokeSessionByHash(tokenString)
 	clearAuthCookies(c)
+	c.JSON(http.StatusOK, gin.H{"message": "logged out successfully"})
+}
 
-	username, _ := c.Get("username")
-	services.LogEvent("LOGOUT", "user logged out", func() string {
-		if username != nil {
-			return username.(string)
+func endSignIn(c *gin.Context, claims auth.UserClaims, token string) error {
+	if claims.SessionKey != "" {
+		var refresh string
+		if claims.Type == "refresh" {
+			refresh = token
 		}
-		return "unknown"
-	}())
-
-	c.JSON(200, gin.H{"message": "logged out successfully"})
+		return repositories.RevokeSessionByKey(c.Request.Context(), claims.SessionKey, claims.UserID, claims.TenantID, refresh)
+	}
+	if claims.Type == "" {
+		services.RevokeToken(token, claims.ExpiresAt.Time)
+		services.RevokeTokenHash(repositories.HashToken(token), claims.ExpiresAt.Time)
+		repositories.RevokeSessionByHash(token)
+	}
+	return nil
 }

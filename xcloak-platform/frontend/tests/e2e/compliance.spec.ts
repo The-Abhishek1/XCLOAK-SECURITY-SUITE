@@ -143,14 +143,14 @@ test.describe('Reports — regression guard: report generation produces a real, 
 });
 
 test.describe('Reports — regression guard: schedule next_run_at reflects the real frequency', () => {
-  test('a monthly schedule lands ~30 days out, not always +24h', async ({ page }) => {
+  test('a monthly schedule advances by one calendar month', async ({ page }) => {
     const create = await page.request.post('/api/rpe/schedules', {
-      data: { report_id: 'RPT-001', report_name: 'e2e-monthly-check', frequency: 'monthly' },
+      data: { report_id: 'RPT-001', frequency: 'monthly', delivery_method: 'download_portal' },
     });
     expect(create.ok()).toBeTruthy();
     const created = await create.json();
 
-    const withinWindow = PSQL(`SELECT (next_run_at BETWEEN NOW() + INTERVAL '29 days' AND NOW() + INTERVAL '31 days') FROM rpe_schedules WHERE id=${created.id};`);
+    const withinWindow = PSQL(`SELECT (next_run_at BETWEEN (NOW() AT TIME ZONE 'UTC') + INTERVAL '27 days' AND (NOW() AT TIME ZONE 'UTC') + INTERVAL '32 days') FROM rpe_schedules WHERE id=${created.id};`);
     expect(withinWindow).toBe('t');
 
     PSQL(`DELETE FROM rpe_audit WHERE tenant_id='9999' AND object_id='${created.schedule_id}'; DELETE FROM rpe_schedules WHERE id=${created.id};`);
@@ -161,14 +161,14 @@ test.describe('Reports — regression guard: scheduled dispatch actually recurs'
   test('a schedule seeded already-due gets dispatched by the live scheduler and advances its own real interval', async ({ page }) => {
     const id = Number(PSQL(`SELECT id FROM rpe_schedules WHERE tenant_id='9999' AND schedule_id='SCH-002';`));
     expect(id).toBeGreaterThan(0);
-    const before = PSQL(`SELECT run_count FROM rpe_schedules WHERE id=${id};`);
-    PSQL(`UPDATE rpe_schedules SET next_run_at = NOW() - INTERVAL '1 minute' WHERE id=${id};`);
+    const before = PSQL(`SELECT success_count FROM rpe_schedules WHERE id=${id};`);
+    PSQL(`UPDATE rpe_schedules SET next_run_at = (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 minute', status='active', delivery_method='download_portal', export_format='pdf' WHERE id=${id};`);
 
     await expect.poll(async () => {
-      return PSQL(`SELECT run_count FROM rpe_schedules WHERE id=${id};`);
+      return PSQL(`SELECT success_count FROM rpe_schedules WHERE id=${id};`);
     }, { timeout: 40_000, intervals: [5000] }).not.toBe(before);
 
-    const row = PSQL(`SELECT frequency, next_run_at > NOW() + INTERVAL '6 days' AND next_run_at < NOW() + INTERVAL '8 days' FROM rpe_schedules WHERE id=${id};`);
+    const row = PSQL(`SELECT frequency, next_run_at > (NOW() AT TIME ZONE 'UTC') + INTERVAL '6 days' AND next_run_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '8 days' FROM rpe_schedules WHERE id=${id};`);
     expect(row).toContain('weekly');
     expect(row.split('|')[1].trim()).toBe('t');
 

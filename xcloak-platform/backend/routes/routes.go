@@ -26,15 +26,19 @@ func SetupRoutes(router *gin.Engine) {
 	router.Use(middleware.SaasGuard())
 
 	// ── Firewall ──────────────────────────────────────────────────
-	router.POST("/api/firewall/rules", middleware.RequireAuth(), api.CreateRule)
+	router.POST("/api/firewall/rules", middleware.RequireAuth(), middleware.RequirePermission("manage_firewall"), api.CreateRule)
 	router.GET("/api/firewall/rules", middleware.RequireAuth(), api.GetRules)
 	router.GET("/api/firewall/rules/:id", middleware.RequireAuth(), api.GetRuleByID)
-	router.PUT("/api/firewall/rules/:id", middleware.RequireAuth(), api.UpdateRule)
+	router.PUT("/api/firewall/rules/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_firewall"), api.UpdateRule)
 	router.DELETE("/api/firewall/rules/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_firewall"), api.DeleteRule)
 
 	// ── Demo ──────────────────────────────────────────────────────
 	// No auth required — issues a short-lived read-only demo JWT.
-	router.GET("/api/demo/start", middleware.RateLimitAuth(), api.DemoStart)
+	if !api.SetupCodeRequired() {
+		router.GET("/api/demo/start", middleware.RateLimitAuth(), api.DemoStart)
+	}
+	router.POST("/api/auth/refresh/logout", api.Logout)
+	router.POST("/api/ws/ticket", middleware.RequireAuth(), api.IssueWSTicket)
 
 	// DemoReadOnly blocks mutations for demo sessions on all subsequent routes.
 	router.Use(middleware.DemoReadOnly())
@@ -43,10 +47,15 @@ func SetupRoutes(router *gin.Engine) {
 	// In DEMO_ONLY mode these routes are blocked at the route level so that
 	// the demo database stays free of real user accounts.
 	if os.Getenv("DEMO_ONLY") != "true" {
-		router.POST("/api/auth/register", middleware.RateLimitAuth(), api.Register)
+		router.GET("/api/auth/setup", api.SetupStatus)
 		router.POST("/api/auth/login", middleware.RateLimitAuth(), api.Login)
 		router.POST("/api/auth/refresh", middleware.RateLimitAuth(), api.RefreshToken)
-		router.POST("/api/signup", middleware.RateLimitAuth(), api.Signup)
+		if api.SetupCodeRequired() {
+			router.POST("/api/auth/setup", middleware.RateLimitAuth(), api.CompleteSetup)
+		} else {
+			router.POST("/api/auth/register", middleware.RateLimitAuth(), api.Register)
+			router.POST("/api/signup", middleware.RateLimitAuth(), api.Signup)
+		}
 	}
 
 	// ── SSO (OIDC) ────────────────────────────────────────────────
@@ -71,6 +80,9 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/agents/registry", middleware.RequireAgentAuth(), api.ReceiveRegistry)
 	router.POST("/api/agents/connections", middleware.RequireAgentAuth(), api.ReceiveConnections)
 	router.POST("/api/agents/services", middleware.RequireAgentAuth(), api.ReceiveServices)
+	router.POST("/api/agents/scheduled-tasks", middleware.RequireAgentAuth(), api.ReceiveScheduledTaskSurvey)
+	router.POST("/api/agents/startup", middleware.RequireAgentAuth(), api.ReceiveStartup)
+	router.POST("/api/agents/kernel_modules", middleware.RequireAgentAuth(), api.ReceiveDrivers)
 	router.POST("/api/agents/packages", middleware.RequireAgentAuth(), api.ReceivePackages)
 	router.POST("/api/agents/users", middleware.RequireAgentAuth(), api.ReceiveUsers)
 	router.POST("/api/agents/file", middleware.RequireAgentAuth(), api.ReceiveFile)
@@ -78,6 +90,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/agents/fim", middleware.RequireAgentAuth(), api.ReceiveFIMScan)
 
 	router.GET("/api/agents/health", middleware.RequireAuth(), api.GetAgentHealthScores)
+	router.GET("/api/agents/fleet-health", middleware.RequireAuth(), middleware.RateLimitAPI(), api.GetFleetHealth)
 	router.POST("/api/agents/health/refresh", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.RefreshAgentHealth)
 
 	router.GET("/api/agents", middleware.RequireAuth(), api.GetAgentsByPlatform)
@@ -107,22 +120,25 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/agents/:id/fim/baseline/accept", middleware.RequireAuth(), middleware.RequirePermission("manage_detection_rules"), api.AcceptFIMBaseline)
 	router.GET("/api/agents/:id/fim/alerts", middleware.RequireAuth(), api.GetFIMAlerts)
 	router.GET("/api/agents/:id/logs/stream", api.LiveLogsWS) // WS — auth via ?ticket= (see IssueWSTicket)
+	router.GET("/api/notifications/stream", api.NotificationsWS)
 	router.POST("/api/agents/:id/rotate-token", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.RotateAgentTokenHandler)
 
 	// ── Dashboard ─────────────────────────────────────────────────
 	router.GET("/api/dashboard/overview", middleware.RequireAuth(), middleware.RateLimitAPI(), api.DashboardOverview)
+	router.GET("/api/dashboard/snapshot", middleware.RequireAuth(), middleware.RateLimitAPI(), api.GetDashboardSnapshot)
 
 	// ── Tasks ─────────────────────────────────────────────────────
-	router.POST("/api/tasks", middleware.RequireAuth(), api.CreateTask)
+	router.POST("/api/tasks", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.CreateTask)
 	router.GET("/api/tasks/agent/:id", middleware.RequireAgentAuth(), api.GetAgentTasks)
 	router.POST("/api/tasks/result", middleware.RequireAgentAuth(), api.SubmitTaskResult)
-	router.GET("/api/tasks/pending-approval", middleware.RequireAuth(), api.GetPendingApprovalTasks)
+	router.GET("/api/tasks/pending-approval", middleware.RequireAuth(), middleware.RequirePermission("approve_soar_actions"), api.GetPendingApprovalTasks)
 	router.POST("/api/tasks/:id/approve", middleware.RequireAuth(), middleware.RequirePermission("approve_soar_actions"), api.ApproveTask)
 	router.POST("/api/tasks/:id/reject", middleware.RequireAuth(), middleware.RequirePermission("approve_soar_actions"), api.RejectTask)
 
 	// ── Alerts ───────────────────────────────────────────────────
 	router.GET("/api/alerts", middleware.RequireAuth(), api.GetAlerts)
 	router.GET("/api/alerts/paginated", middleware.RequireAuth(), middleware.RateLimitAPI(), api.GetAlertsPaginated)
+	router.GET("/api/alerts/:id/evidence", middleware.RequireAuth(), middleware.RateLimitAPI(), api.GetAlertEvidence)
 
 	// ── Attack path graph ────────────────────────────────────────
 	router.GET("/api/attack-path", middleware.RequireAuth(), api.GetAttackPathGraph)
@@ -146,11 +162,11 @@ func SetupRoutes(router *gin.Engine) {
 	router.GET("/api/incidents/:id", middleware.RequireAuth(), api.GetIncidentByIDHandler)
 	router.GET("/api/incidents/:id/events", middleware.RequireAuth(), api.GetIncidentEvents)
 	router.GET("/api/incidents/:id/alerts", middleware.RequireAuth(), api.GetIncidentAlerts)
-	router.PUT("/api/incidents/:id/status", middleware.RequireAuth(), api.UpdateIncidentStatus)
-	router.PATCH("/api/incidents/:id/severity", middleware.RequireAuth(), api.UpdateIncidentSeverity)
+	router.PUT("/api/incidents/:id/status", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.UpdateIncidentStatus)
+	router.PATCH("/api/incidents/:id/severity", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.UpdateIncidentSeverity)
 	router.GET("/api/incidents/:id/tasks", middleware.RequireAuth(), api.GetIncidentTaskList)
-	router.POST("/api/incidents/:id/tasks", middleware.RequireAuth(), api.CreateIncidentTask)
-	router.PATCH("/api/incidents/:id/tasks/:tid", middleware.RequireAuth(), api.ToggleIncidentTask)
+	router.POST("/api/incidents/:id/tasks", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.CreateIncidentTask)
+	router.PATCH("/api/incidents/:id/tasks/:tid", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.ToggleIncidentTask)
 	router.POST("/api/incidents/:id/response-action", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.DispatchIncidentResponseAction)
 	router.POST("/api/incidents/:id/ai-root-cause", middleware.RequireAuth(), api.AIIncidentRootCause)
 	router.GET("/api/incidents/:id/similar", middleware.RequireAuth(), api.GetSimilarIncidents)
@@ -203,6 +219,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/fwe/report", middleware.RequireAuth(), api.PostFWEReport)
 
 	// ── Scheduled Tasks Enterprise ──────────────────────────────────────────
+	router.GET("/api/ste/options", middleware.RequireAuth(), api.GetSTEOptions)
 	router.GET("/api/ste/dashboard", middleware.RequireAuth(), api.GetSTEDashboard)
 	router.GET("/api/ste/tasks", middleware.RequireAuth(), api.GetSTETasks)
 	router.GET("/api/ste/tasks/:id", middleware.RequireAuth(), api.GetSTETask)
@@ -218,7 +235,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/ste/ai", middleware.RequireAuth(), api.PostSTEAI)
 	router.POST("/api/ste/report", middleware.RequireAuth(), api.PostSTEReport)
 	router.PATCH("/api/ste/tasks/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_scheduler"), api.PatchSTETask)
-	router.PATCH("/api/ste/notifications/read", middleware.RequireAuth(), api.PatchSTENotificationsRead)
+	router.PATCH("/api/ste/notifications/read", middleware.RequireAuth(), middleware.RequirePermission("manage_scheduler"), api.PatchSTENotificationsRead)
 	router.DELETE("/api/ste/tasks/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_scheduler"), api.DeleteSTETask)
 
 	// ── Quarantine Enterprise ────────────────────────────────────────────────
@@ -411,6 +428,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/integrations/:name/test", middleware.RequireAuth(), middleware.RequirePermission("manage_integrations"), api.TestIntegration)
 	router.GET("/api/integrations/deliveries", middleware.RequireAuth(), api.GetWebhookDeliveries)
 	router.GET("/api/integrations/install-tokens", middleware.RequireAuth(), middleware.RequirePermission("manage_integrations"), api.GetInstallTokens)
+	router.GET("/api/integrations/install-tokens/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_integrations"), api.GetInstallTokenStatus)
 	router.POST("/api/integrations/install-tokens", middleware.RequireAuth(), middleware.RequirePermission("manage_integrations"), api.GenerateInstallToken)
 
 	// ── Live log statistics + AI log explain ─────────────────────────────────
@@ -419,7 +437,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/ai/summarize-logs", middleware.RequireAuth(), api.SummarizeLogs)
 
 	// ── AI ────────────────────────────────────────────────────────
-	router.POST("/api/ai/triage/:id", middleware.RequireAuth(), api.TriageAlertHandler)
+	router.POST("/api/ai/triage/:id", middleware.RequireAuth(), middleware.RequirePermission("run_ai_analysis"), api.TriageAlertHandler)
 	router.POST("/api/ai/incidents/:id/summarize", middleware.RequireAuth(), api.SummarizeIncidentHandler)
 	router.POST("/api/ai/anomaly/:agent_id", middleware.RequireAuth(), middleware.RequirePermission("run_ai_analysis"), api.RunAnomalyDetectionHandler)
 	router.GET("/api/ai/anomalies", middleware.RequireAuth(), api.GetAnomaliesHandler)
@@ -439,20 +457,23 @@ func SetupRoutes(router *gin.Engine) {
 	router.GET("/api/logs/export", middleware.RequireAuth(), middleware.RateLimitAPI(), api.ExportLogs)
 	router.GET("/api/logs/stats", middleware.RequireAuth(), api.GetLogStats)
 	router.GET("/api/logs/searches", middleware.RequireAuth(), api.GetSavedLogSearches)
-	router.POST("/api/logs/searches", middleware.RequireAuth(), api.SaveLogSearch)
-	router.DELETE("/api/logs/searches/:id", middleware.RequireAuth(), api.DeleteSavedLogSearch)
-	router.POST("/api/logs/searches/:id/run", middleware.RequireAuth(), api.RunSavedLogSearch)
+	router.POST("/api/logs/searches", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.SaveLogSearch)
+	router.PATCH("/api/logs/searches/:id/visibility", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.SetSavedLogSearchVisibility)
+	router.DELETE("/api/logs/searches/:id", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.DeleteSavedLogSearch)
+	router.POST("/api/logs/searches/:id/run", middleware.RequireAuth(), middleware.RateLimitAPI(), api.RunSavedLogSearch)
 	router.GET("/api/logs/retention", middleware.RequireAuth(), api.GetRetentionPolicy)
 	router.PUT("/api/logs/retention", middleware.RequireAuth(), middleware.RequireRole("admin"), api.SetRetentionPolicy)
 	// enterprise log search extensions
+	router.POST("/api/logs/ioc-matches", middleware.RequireAuth(), middleware.RateLimitAPI(), api.GetLogIOCMatches)
 	router.GET("/api/logs/fields", middleware.RequireAuth(), api.GetLogFields)
 	router.GET("/api/logs/templates", middleware.RequireAuth(), api.GetSearchTemplates)
 	router.POST("/api/logs/ai-query", middleware.RequireAuth(), api.AIQuery)
 	router.POST("/api/logs/ai-explain", middleware.RequireAuth(), api.AIExplainResults)
 	router.POST("/api/logs/build-detection", middleware.RequireAuth(), api.BuildDetection)
 	router.GET("/api/logs/scheduled", middleware.RequireAuth(), api.GetScheduledSearches)
-	router.POST("/api/logs/scheduled", middleware.RequireAuth(), api.CreateScheduledSearch)
-	router.DELETE("/api/logs/scheduled/:id", middleware.RequireAuth(), api.DeleteScheduledSearch)
+	router.POST("/api/logs/scheduled", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.CreateScheduledSearch)
+	router.POST("/api/logs/scheduled/:id/run", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.RunScheduledSearch)
+	router.DELETE("/api/logs/scheduled/:id", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.DeleteScheduledSearch)
 
 	// ── Elasticsearch raw query interface ─────────────────────────
 	router.POST("/api/elastic/query", middleware.RequireAuth(), middleware.RateLimitAPI(), api.ElasticQueryHandler)
@@ -502,14 +523,16 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/sigma/import", middleware.RequireAuth(), middleware.RequirePermission("manage_detection_rules"), api.ImportSigmaYAML)
 	router.GET("/api/sigma/stats", middleware.RequireAuth(), api.GetSigmaStats)
 	router.GET("/api/compliance/reports/:id/scores", middleware.RequireAuth(), api.GetComplianceFrameworkScores)
-	router.POST("/api/incidents/:id/notes", middleware.RequireAuth(), api.AddIncidentNote)
+	router.POST("/api/incidents/:id/notes", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.AddIncidentNote)
 	router.GET("/api/incidents/:id/deepdive", middleware.RequireAuth(), api.GetIncidentDeepDive)
-	router.POST("/api/alerts/:id/acknowledge", middleware.RequireAuth(), api.AcknowledgeAlert)
-	router.POST("/api/alerts/:id/resolve", middleware.RequireAuth(), api.ResolveAlert)
-	router.PATCH("/api/alerts/:id/note", middleware.RequireAuth(), api.UpdateAlertNote)
-	router.PATCH("/api/alerts/:id/snooze", middleware.RequireAuth(), api.SnoozeAlert)
-	router.POST("/api/alerts/bulk-acknowledge", middleware.RequireAuth(), middleware.RateLimitAPI(), api.BulkAcknowledgeAlerts)
-	router.POST("/api/alerts/:id/respond", middleware.RequireAuth(), api.DispatchAlertResponse)
+	router.POST("/api/alerts/:id/acknowledge", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.AcknowledgeAlert)
+	router.POST("/api/alerts/:id/resolve", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.ResolveAlert)
+	router.PATCH("/api/alerts/:id/note", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.UpdateAlertNote)
+	router.PATCH("/api/alerts/:id/snooze", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.SnoozeAlert)
+	router.DELETE("/api/alerts/:id/snooze", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.ResumeAlert)
+	router.POST("/api/alerts/bulk-acknowledge", middleware.RequireAuth(), middleware.RequireWriteAccess(), middleware.RateLimitAPI(), api.BulkAcknowledgeAlerts)
+	router.POST("/api/alerts/bulk-resolve", middleware.RequireAuth(), middleware.RequireWriteAccess(), middleware.RateLimitAPI(), api.BulkResolveAlerts)
+	router.POST("/api/alerts/:id/respond", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.DispatchAlertResponse)
 	router.GET("/api/alerts/:id", middleware.RequireAuth(), api.GetAlertWithTriage)
 	router.POST("/api/iocs/bulk", middleware.RequireAuth(), middleware.RateLimitAPI(), middleware.RequirePermission("manage_detection_rules"), api.BulkImportIOCs)
 	router.POST("/api/firewall/sync", middleware.RequireAuth(), middleware.RequirePermission("sync_firewall"), api.SyncFirewallRules)
@@ -538,14 +561,18 @@ func SetupRoutes(router *gin.Engine) {
 	router.GET("/api/agents/:id/scheduled-tasks", middleware.RequireAuth(), api.GetAgentScheduledTasksList)
 	router.GET("/api/agents/:id/drivers", middleware.RequireAuth(), api.GetAgentDriversList)
 	router.GET("/api/agents/:id/policies", middleware.RequireAuth(), api.GetAgentPolicies)
+	router.PUT("/api/agents/:id/policies", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.SetAgentDesktopPolicy)
 	router.GET("/api/agents/:id/audit-history", middleware.RequireAuth(), api.GetAgentAuditHistory)
 
 	// ── Agent Groups ──────────────────────────────────────────────
 	router.GET("/api/agent-groups", middleware.RequireAuth(), api.ListAgentGroups)
 	router.POST("/api/agent-groups", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.CreateAgentGroup)
+	router.PUT("/api/agent-groups/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.UpdateAgentGroup)
 	router.DELETE("/api/agent-groups/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.DeleteAgentGroup)
 
 	router.GET("/api/agents/me", middleware.RequireAgentAuth(), api.GetCurrentAgent)
+	router.GET("/api/agents/self/desktop-policy", middleware.RequireAgentAuth(), api.GetSelfDesktopPolicy)
+	router.POST("/api/agents/self/desktop-observation", middleware.RequireAgentAuth(), api.SubmitSelfDesktopObservation)
 	router.GET("/api/agents/self/summary", middleware.RequireAgentAuth(), api.GetSelfSummary)
 	router.GET("/api/agents/self/alerts", middleware.RequireAgentAuth(), api.GetSelfAlerts)
 	router.GET("/api/agents/self/timeline", middleware.RequireAgentAuth(), api.GetSelfTimeline)
@@ -565,23 +592,27 @@ func SetupRoutes(router *gin.Engine) {
 	router.DELETE("/api/notifications/email/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.DeleteEmailRule)
 	router.GET("/api/settings/smtp", middleware.RequireAuth(), api.GetTenantSMTPConfig)
 	router.PUT("/api/settings/smtp", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.SaveTenantSMTPConfig)
-	router.POST("/api/auth/2fa/setup", middleware.RequireAuth(), api.Setup2FA)
-	router.POST("/api/auth/2fa/verify", middleware.RequireAuth(), api.Verify2FA)
-	router.DELETE("/api/auth/2fa", middleware.RequireAuth(), api.Disable2FA)
-	router.GET("/api/auth/2fa/status", middleware.RequireAuth(), api.Get2FAStatus)
-	router.POST("/api/auth/login/2fa", api.CompleteTOTPLogin)
-	router.POST("/api/auth/forgot-password", api.ForgotPassword)
+	router.POST("/api/auth/2fa/setup", middleware.RequireEnrollmentAuth(), api.Setup2FA)
+	router.POST("/api/auth/2fa/verify", middleware.RequireEnrollmentAuth(), middleware.RateLimitAuth(), api.Verify2FA)
+	router.DELETE("/api/auth/2fa", middleware.RequireAuth(), middleware.RateLimitAuth(), api.Disable2FA)
+	router.GET("/api/auth/2fa/status", middleware.RequireEnrollmentAuth(), api.Get2FAStatus)
+	router.POST("/api/auth/2fa/recovery-codes", middleware.RequireAuth(), middleware.RateLimitAuth(), api.RotateMFARecoveryCodes)
+	router.POST("/api/auth/login/2fa", middleware.RateLimitAuth(), api.CompleteTOTPLogin)
+	router.POST("/api/auth/login/2fa/recovery", middleware.RateLimitAuth(), api.BeginMFARecovery)
+	router.POST("/api/auth/login/2fa/recovery/setup", middleware.RateLimitAuth(), api.SetupMFAReplacement)
+	router.POST("/api/auth/login/2fa/recovery/verify", middleware.RateLimitAuth(), api.VerifyMFAReplacement)
+	router.POST("/api/auth/forgot-password", middleware.RateLimitAuth(), api.ForgotPassword)
 	router.POST("/api/auth/reset-password", api.ResetPassword)
 	router.POST("/api/auth/oidc/exchange", api.OIDCTokenExchange)
-	router.POST("/api/ws/ticket", middleware.RequireAuth(), api.IssueWSTicket)
 	router.POST("/api/auth/change-password", middleware.RequireAuth(), api.ChangePassword)
 	router.GET("/api/auth/profile", middleware.RequireAuth(), api.GetProfile)
 	router.PATCH("/api/auth/profile", middleware.RequireAuth(), api.UpdateProfile)
 
 	// ── Case Management / IR Lifecycle (legacy helpers) ──────────────────
-	router.PUT("/api/cases/:id", middleware.RequireAuth(), api.UpdateCase)
-	router.POST("/api/cases/:id/alerts", middleware.RequireAuth(), api.LinkAlertToCase)
-	router.DELETE("/api/cases/:id/alerts/:alert_id", middleware.RequireAuth(), api.UnlinkAlertFromCase)
+	router.PUT("/api/cases/:id", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.UpdateCase)
+	router.GET("/api/cases/:id/alerts", middleware.RequireAuth(), api.GetLinkedCaseAlerts)
+	router.POST("/api/cases/:id/alerts", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.LinkAlertToCase)
+	router.DELETE("/api/cases/:id/alerts/:alert_id", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.UnlinkAlertFromCase)
 
 	// ── Asset Management (CMDB) ───────────────────────────────────────────
 	router.GET("/api/assets", middleware.RequireAuth(), api.GetAssets)
@@ -596,6 +627,8 @@ func SetupRoutes(router *gin.Engine) {
 	router.GET("/api/scheduled-reports", middleware.RequireAuth(), api.GetScheduledReports)
 	router.POST("/api/scheduled-reports", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.CreateScheduledReport)
 	router.PUT("/api/scheduled-reports/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.UpdateScheduledReport)
+	router.PATCH("/api/scheduled-reports/:id/status", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.PatchScheduledReportStatus)
+	router.POST("/api/scheduled-reports/:id/skip-overdue", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.SkipOverdueExecutiveRun)
 	router.DELETE("/api/scheduled-reports/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.DeleteScheduledReport)
 
 	// ── UEBA (User/Entity Behavior Analytics) ────────────────────────────
@@ -738,7 +771,7 @@ func SetupRoutes(router *gin.Engine) {
 
 	// ── Playbook Recommender ──────────────────────────────────────────────────
 	router.GET("/api/alerts/:id/playbook-recommendations", middleware.RequireAuth(), api.GetPlaybookRecommendations)
-	router.POST("/api/alerts/:id/execute-recommendation", middleware.RequireAuth(), api.ExecuteRecommendedPlaybook)
+	router.POST("/api/alerts/:id/execute-recommendation", middleware.RequireAuth(), middleware.RequirePermission("manage_playbooks"), api.ExecuteRecommendedPlaybook)
 
 	// ── Network Behavior Analytics ────────────────────────────────────────────
 	router.GET("/api/nba/overview", middleware.RequireAuth(), api.GetNBAOverview)
@@ -788,16 +821,16 @@ func SetupRoutes(router *gin.Engine) {
 	router.GET("/api/clusters/analytics", middleware.RequireAuth(), api.GetClusterAnalytics)
 	router.GET("/api/clusters/campaigns", middleware.RequireAuth(), api.GetClusterCampaigns)
 	router.POST("/api/clusters/ai", middleware.RequireAuth(), api.PostClusterAI)
-	router.POST("/api/clusters/analyze", middleware.RequireAuth(), api.TriggerClustering)
+	router.POST("/api/clusters/analyze", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.TriggerClustering)
 	// Core cluster endpoints
 	router.GET("/api/clusters", middleware.RequireAuth(), api.ListAlertClusters)
 	router.GET("/api/clusters/:id/alerts", middleware.RequireAuth(), api.GetClusterAlerts)
 	router.GET("/api/clusters/:id/detail", middleware.RequireAuth(), api.GetClusterDetail)
 	router.GET("/api/clusters/:id/timeline", middleware.RequireAuth(), api.GetClusterTimeline)
 	router.GET("/api/clusters/:id/graph", middleware.RequireAuth(), api.GetClusterGraph)
-	router.POST("/api/clusters/:id/suppress", middleware.RequireAuth(), middleware.RequirePermission("manage_detection_rules"), api.SuppressCluster)
-	router.POST("/api/clusters/:id/bulk-action", middleware.RequireAuth(), api.PostClusterBulkAction)
-	router.POST("/api/clusters/:id/merge", middleware.RequireAuth(), api.PostClusterMerge)
+	router.POST("/api/clusters/:id/suppress", middleware.RequireAuth(), middleware.RequireWriteAccess(), middleware.RequirePermission("manage_detection_rules"), api.SuppressCluster)
+	router.POST("/api/clusters/:id/bulk-action", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostClusterBulkAction)
+	router.POST("/api/clusters/:id/merge", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostClusterMerge)
 
 	// ── Framework Compliance ──────────────────────────────────────────────────
 	router.GET("/api/framework-compliance", middleware.RequireAuth(), api.GetAllFrameworkAssessments)
@@ -862,6 +895,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.DELETE("/api/log-sources/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.DeleteLogSource)
 	// Static sub-routes must be registered before :id routes
 	router.GET("/api/log-sources/monitoring", middleware.RequireAuth(), api.GetLogSourceMonitoring)
+	router.GET("/api/log-sources/receiver", middleware.RequireAuth(), api.GetLogSourceReceiver)
 	router.GET("/api/log-sources/marketplace", middleware.RequireAuth(), api.GetLogSourceMarketplace)
 	router.POST("/api/log-sources/ai-insights", middleware.RequireAuth(), api.AILogSourceInsights)
 	router.POST("/api/log-sources/bulk", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.BulkUpdateLogSources)
@@ -874,22 +908,26 @@ func SetupRoutes(router *gin.Engine) {
 
 	// ── MDM — Mobile Device Management ───────────────────────────────────────
 	// Devices (admin/dashboard)
-	router.POST("/api/mdm/devices", middleware.RequireAuth(), api.EnrollMDMDevice)
+	router.POST("/api/mdm/devices", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.EnrollMDMDevice)
 	router.GET("/api/mdm/devices", middleware.RequireAuth(), api.ListMDMDevices)
 	router.GET("/api/mdm/devices/:id", middleware.RequireAuth(), api.GetMDMDevice)
+	router.GET("/api/mdm/devices/:id/apps", middleware.RequireAuth(), api.GetMDMDeviceApps)
 	router.DELETE("/api/mdm/devices/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.UnenrollMDMDevice)
 	router.POST("/api/mdm/devices/:id/block", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.BlockMDMDevice)
 	router.POST("/api/mdm/devices/:id/unblock", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.UnblockMDMDevice)
 	// Compliance
 	router.GET("/api/mdm/devices/:id/compliance", middleware.RequireAuth(), api.GetMDMDeviceCompliance)
 	router.GET("/api/mdm/compliance/summary", middleware.RequireAuth(), api.GetMDMComplianceSummary)
-	router.POST("/api/mdm/compliance/run", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.TriggerMDMCompliance)
+	router.POST("/api/mdm/compliance/run", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.GetMDMComplianceSummary)
 	// Policies
 	router.GET("/api/mdm/policies", middleware.RequireAuth(), api.ListMDMPolicies)
-	router.POST("/api/mdm/policies", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.CreateMDMPolicy)
+	router.POST("/api/mdm/policies", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.SaveMDMPolicy)
+	router.PUT("/api/mdm/policies/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.SaveMDMPolicy)
+	router.DELETE("/api/mdm/policies/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.DeleteMDMPolicy)
 	// Commands
 	router.POST("/api/mdm/devices/:id/commands", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.QueueMDMCommand)
 	router.GET("/api/mdm/devices/:id/commands", middleware.RequireAuth(), api.ListMDMCommands)
+	router.POST("/api/mdm/devices/:id/commands/:commandId/cancel", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.CancelMDMRefresh)
 	router.POST("/api/mdm/commands/:id/acknowledge", middleware.RequireAgentAuth(), api.AcknowledgeMDMCommand)
 	// Profiles
 	router.GET("/api/mdm/profiles", middleware.RequireAuth(), api.ListMDMProfiles)
@@ -899,11 +937,14 @@ func SetupRoutes(router *gin.Engine) {
 	// ── MDM Mobile — self-enrollment + agent-authenticated device ops ─────────
 	// Enrollment token management (admin — RequireAuth)
 	router.POST("/api/mdm/enrollment-tokens", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.CreateEnrollmentToken)
-	router.GET("/api/mdm/enrollment-tokens", middleware.RequireAuth(), api.ListEnrollmentTokens)
+	router.GET("/api/mdm/enrollment-tokens", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.ListEnrollmentTokens)
+	router.GET("/api/mdm/enrollment-tokens/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.GetEnrollmentTokenStatus)
 	router.DELETE("/api/mdm/enrollment-tokens/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.RevokeEnrollmentToken)
+	router.POST("/api/mdm/devices/:id/recovery-grant", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.CreateMDMRecoveryGrant)
 	// Self-enroll — called by the mobile agent on first run (no user auth, only enrollment token)
 	router.POST("/api/mdm/self-enroll", api.SelfEnrollDevice)
 	// Agent-authenticated device operations (mobile agent uses agent_token)
+	router.POST("/api/mdm/devices/:id/unenroll", middleware.RequireAgentAuthForUnenrollment(), api.SelfUnenrollMDMDevice)
 	router.PUT("/api/mdm/devices/:id/checkin", middleware.RequireAgentAuth(), api.MobileDeviceCheckIn)
 	router.GET("/api/mdm/devices/:id/commands/pending", middleware.RequireAgentAuth(), api.GetPendingMobileCommands)
 	router.POST("/api/mdm/devices/:id/apps", middleware.RequireAgentAuth(), api.SubmitAppInventory)
@@ -919,6 +960,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.GET("/api/detection/performance", middleware.RequireAuth(), api.GetDetectionPerformance)
 	router.POST("/api/detection/ai-assistant", middleware.RequireAuth(), api.PostDetectionAIAssistant)
 	router.POST("/api/detection/simulate", middleware.RequireAuth(), api.PostDetectionSimulate)
+	router.POST("/api/detection/replay", middleware.RequireAuth(), middleware.RateLimitAPI(), api.PostSigmaReplay)
 
 	// ── Deep Packet Inspection / Advanced Detection ─────────────────
 	router.GET("/api/dpi/overview", middleware.RequireAuth(), api.GetDPIOverview)
@@ -1085,23 +1127,24 @@ func SetupRoutes(router *gin.Engine) {
 	router.GET("/api/cases/dashboard", middleware.RequireAuth(), api.GetCasesDashboard)
 	router.GET("/api/cases/analytics", middleware.RequireAuth(), api.GetCasesAnalytics)
 	router.GET("/api/cases/templates", middleware.RequireAuth(), api.GetCasesTemplates)
+	router.GET("/api/cases/paginated", middleware.RequireAuth(), middleware.RateLimitAPI(), api.GetCasesPage)
 	router.GET("/api/cases", middleware.RequireAuth(), api.GetCasesEnt)
-	router.POST("/api/cases", middleware.RequireAuth(), api.PostCase)
+	router.POST("/api/cases", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostCase)
 	router.POST("/api/cases/ai", middleware.RequireAuth(), api.PostCasesAI)
 	router.POST("/api/cases/report", middleware.RequireAuth(), api.PostCasesReport)
 	router.GET("/api/cases/:id", middleware.RequireAuth(), api.GetCaseByIDEnt)
-	router.PATCH("/api/cases/:id", middleware.RequireAuth(), api.PatchCase)
-	router.DELETE("/api/cases/:id", middleware.RequireAuth(), api.DeleteCaseEnt)
+	router.PATCH("/api/cases/:id", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PatchCase)
+	router.DELETE("/api/cases/:id", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.DeleteCaseEnt)
 	router.GET("/api/cases/:id/tasks", middleware.RequireAuth(), api.GetCaseTasks)
-	router.POST("/api/cases/:id/tasks", middleware.RequireAuth(), api.PostCaseTask)
-	router.PATCH("/api/cases/:id/tasks/:tid", middleware.RequireAuth(), api.PatchCaseTask)
+	router.POST("/api/cases/:id/tasks", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostCaseTask)
+	router.PATCH("/api/cases/:id/tasks/:tid", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PatchCaseTask)
 	router.GET("/api/cases/:id/evidence", middleware.RequireAuth(), api.GetCaseEvidence)
-	router.POST("/api/cases/:id/evidence", middleware.RequireAuth(), api.PostCaseEvidence)
+	router.POST("/api/cases/:id/evidence", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostCaseEvidence)
 	router.GET("/api/cases/:id/notes", middleware.RequireAuth(), api.GetCaseNotes)
-	router.POST("/api/cases/:id/notes", middleware.RequireAuth(), api.PostCaseNote)
+	router.POST("/api/cases/:id/notes", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostCaseNote)
 	router.GET("/api/cases/:id/timeline", middleware.RequireAuth(), api.GetCaseTimeline)
 	router.GET("/api/cases/:id/comments", middleware.RequireAuth(), api.GetCaseComments)
-	router.POST("/api/cases/:id/comments", middleware.RequireAuth(), api.PostCaseComment)
+	router.POST("/api/cases/:id/comments", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostCaseComment)
 
 	// ── Defense Evasion Enterprise ───────────────────────────────────────────
 	router.GET("/api/de/dashboard", middleware.RequireAuth(), api.GetDEDashboard)
@@ -1312,22 +1355,27 @@ func SetupRoutes(router *gin.Engine) {
 
 	// ── Reports Enterprise ────────────────────────────────────────────────
 	router.GET("/api/rpe/dashboard", middleware.RequireAuth(), api.GetRPEDashboard)
+	router.GET("/api/rpe/builder-options", middleware.RequireAuth(), api.GetRPEBuilderOptions)
+	router.POST("/api/rpe/preview", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PostRPEPreview)
 	router.GET("/api/rpe/reports", middleware.RequireAuth(), api.GetRPEReports)
-	router.POST("/api/rpe/reports", middleware.RequireAuth(), api.PostRPEReport)
-	router.PATCH("/api/rpe/reports/:id", middleware.RequireAuth(), api.PatchRPEReport)
-	router.DELETE("/api/rpe/reports/:id", middleware.RequireAuth(), api.DeleteRPEReport)
-	router.POST("/api/rpe/generate/:id", middleware.RequireAuth(), api.PostRPEGenerate)
+	router.POST("/api/rpe/reports", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PostRPEReport)
+	router.PATCH("/api/rpe/reports/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PatchRPEReport)
+	router.DELETE("/api/rpe/reports/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.DeleteRPEReport)
+	router.POST("/api/rpe/generate/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PostRPEGenerate)
 	router.GET("/api/rpe/download/:execution_id", middleware.RequireAuth(), api.GetRPEDownload)
 	router.GET("/api/rpe/reports/:id/versions", middleware.RequireAuth(), api.GetRPEVersions)
 	router.POST("/api/rpe/reports/:id/share", middleware.RequireAuth(), api.PostRPEShare)
 	router.GET("/api/rpe/templates", middleware.RequireAuth(), api.GetRPETemplates)
-	router.POST("/api/rpe/templates", middleware.RequireAuth(), api.PostRPETemplate)
-	router.DELETE("/api/rpe/templates/:id", middleware.RequireAuth(), api.DeleteRPETemplate)
+	router.POST("/api/rpe/templates", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PostRPETemplate)
+	router.DELETE("/api/rpe/templates/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.DeleteRPETemplate)
 	router.GET("/api/rpe/schedules", middleware.RequireAuth(), api.GetRPESchedules)
-	router.POST("/api/rpe/schedules", middleware.RequireAuth(), api.PostRPESchedule)
-	router.PATCH("/api/rpe/schedules/:id", middleware.RequireAuth(), api.PatchRPESchedule)
-	router.DELETE("/api/rpe/schedules/:id", middleware.RequireAuth(), api.DeleteRPESchedule)
+	router.GET("/api/rpe/schedule-options", middleware.RequireAuth(), api.GetRPEScheduleOptions)
+	router.POST("/api/rpe/schedules", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.PostRPESchedule)
+	router.PATCH("/api/rpe/schedules/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.PatchRPESchedule)
+	router.POST("/api/rpe/schedules/:id/skip-overdue", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.SkipOverdueComplianceRun)
+	router.DELETE("/api/rpe/schedules/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.DeleteRPESchedule)
 	router.GET("/api/rpe/executions", middleware.RequireAuth(), api.GetRPEExecutions)
+	router.GET("/api/rpe/delivery-history", middleware.RequireAuth(), api.GetRPEDeliveryHistory)
 	router.GET("/api/rpe/exports", middleware.RequireAuth(), api.GetRPEExports)
 	router.GET("/api/rpe/shared", middleware.RequireAuth(), api.GetRPEShared)
 	router.GET("/api/rpe/notifications", middleware.RequireAuth(), api.GetRPENotifications)
@@ -1431,7 +1479,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.GET("/api/mdme/remote-actions", middleware.RequireAuth(), api.GetMDMERemoteActions)
 	router.POST("/api/mdme/remote-actions", middleware.RequireAuth(), api.PostMDMERemoteAction)
 	router.GET("/api/mdme/threats", middleware.RequireAuth(), api.GetMDMEThreats)
-	router.PATCH("/api/mdme/threats/:id", middleware.RequireAuth(), api.PatchMDMEThreat)
+	router.PATCH("/api/mdme/threats/:id", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PatchMDMEThreat)
 	router.GET("/api/mdme/analytics", middleware.RequireAuth(), api.GetMDMEAnalytics)
 	router.POST("/api/mdme/ai", middleware.RequireAuth(), api.PostMDMEAI)
 	router.GET("/api/mdme/reports", middleware.RequireAuth(), api.GetMDMEReports)

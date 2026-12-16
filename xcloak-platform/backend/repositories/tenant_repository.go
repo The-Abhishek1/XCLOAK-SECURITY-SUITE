@@ -1,6 +1,8 @@
 package repositories
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 
 	"xcloak-platform/database"
@@ -116,29 +118,49 @@ func GetTenantByID(id int) (*models.Tenant, error) {
 
 // ── Tenant SMTP config ───────────────────────────────────────────────────────
 
-func GetTenantSMTPConfig(tenantID int) (*models.TenantSMTPConfig, error) {
+// HasTenantSMTPRelay checks for a tenant relay without loading its credentials.
+func HasTenantSMTPRelay(ctx context.Context, tenantID int) (bool, error) {
+	var configured bool
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `
+			SELECT COALESCE(c.host <> '', false)
+			FROM tenants t LEFT JOIN tenant_smtp_configs c ON c.tenant_id=t.id
+			WHERE t.id=$1 AND t.is_active
+		`, tenantID).Scan(&configured)
+	})
+	return configured, err
+}
+
+func GetTenantSMTPConfig(ctx context.Context, tenantID int) (*models.TenantSMTPConfig, error) {
 	var c models.TenantSMTPConfig
-	err := database.DB.QueryRow(`
-		SELECT tenant_id, host, port, username, password, from_addr, tls
-		FROM tenant_smtp_configs WHERE tenant_id=$1
-	`, tenantID).Scan(&c.TenantID, &c.Host, &c.Port, &c.Username, &c.Password, &c.FromAddr, &c.TLS)
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `
+			SELECT t.id, COALESCE(c.host,''), COALESCE(c.port,'587'), COALESCE(c.username,''),
+			       COALESCE(c.password,''), COALESCE(c.from_addr,''), COALESCE(c.tls,true)
+			FROM tenants t LEFT JOIN tenant_smtp_configs c ON c.tenant_id=t.id
+			WHERE t.id=$1 AND t.is_active
+		`, tenantID).Scan(&c.TenantID, &c.Host, &c.Port, &c.Username, &c.Password, &c.FromAddr, &c.TLS)
+	})
 	if err != nil {
 		return nil, err
 	}
 	return &c, nil
 }
 
-func UpsertTenantSMTPConfig(c models.TenantSMTPConfig) error {
-	_, err := database.DB.Exec(`
-		INSERT INTO tenant_smtp_configs (tenant_id, host, port, username, password, from_addr, tls, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
-		ON CONFLICT (tenant_id) DO UPDATE SET
-			host=EXCLUDED.host, port=EXCLUDED.port,
-			username=EXCLUDED.username, password=EXCLUDED.password,
-			from_addr=EXCLUDED.from_addr, tls=EXCLUDED.tls,
-			updated_at=NOW()
-	`, c.TenantID, c.Host, c.Port, c.Username, c.Password, c.FromAddr, c.TLS)
-	return err
+func UpsertTenantSMTPConfig(ctx context.Context, c models.TenantSMTPConfig) error {
+	return database.WithTenantTx(ctx, c.TenantID, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO tenant_smtp_configs (tenant_id, host, port, username, password, from_addr, tls, updated_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+			ON CONFLICT (tenant_id) DO UPDATE SET
+				host=EXCLUDED.host, port=EXCLUDED.port,
+				username=EXCLUDED.username,
+				password=COALESCE(NULLIF(EXCLUDED.password,''),tenant_smtp_configs.password),
+				from_addr=EXCLUDED.from_addr, tls=EXCLUDED.tls,
+				updated_at=NOW()
+		`, c.TenantID, c.Host, c.Port, c.Username, c.Password, c.FromAddr, c.TLS)
+		return err
+	})
 }
 
 // ── Tenant domain management ─────────────────────────────────────────────────
@@ -151,38 +173,48 @@ type TenantDomain struct {
 }
 
 func GetTenantDomains(tenantID int) ([]TenantDomain, error) {
-	rows, err := database.DB.Query(
-		`SELECT id, tenant_id, domain, created_at FROM tenant_domains WHERE tenant_id=$1 ORDER BY domain`,
-		tenantID,
-	)
+	out := []TenantDomain{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(
+			`SELECT id, tenant_id, domain, created_at FROM tenant_domains WHERE tenant_id=$1 ORDER BY domain`,
+			tenantID,
+		)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var d TenantDomain
+			if rows.Scan(&d.ID, &d.TenantID, &d.Domain, &d.CreatedAt) == nil {
+				out = append(out, d)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	out := []TenantDomain{}
-	for rows.Next() {
-		var d TenantDomain
-		if rows.Scan(&d.ID, &d.TenantID, &d.Domain, &d.CreatedAt) == nil {
-			out = append(out, d)
-		}
 	}
 	return out, nil
 }
 
 func AddTenantDomain(tenantID int, domain string) error {
-	_, err := database.DB.Exec(
-		`INSERT INTO tenant_domains (tenant_id, domain) VALUES ($1, $2)`,
-		tenantID, domain,
-	)
-	return err
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			`INSERT INTO tenant_domains (tenant_id, domain) VALUES ($1, $2)`,
+			tenantID, domain,
+		)
+		return err
+	})
 }
 
 func DeleteTenantDomain(domainID, tenantID int) error {
-	_, err := database.DB.Exec(
-		`DELETE FROM tenant_domains WHERE id=$1 AND tenant_id=$2`,
-		domainID, tenantID,
-	)
-	return err
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			`DELETE FROM tenant_domains WHERE id=$1 AND tenant_id=$2`,
+			domainID, tenantID,
+		)
+		return err
+	})
 }
 
 // GetTenantByDomain resolves a tenant from an email domain — used by the

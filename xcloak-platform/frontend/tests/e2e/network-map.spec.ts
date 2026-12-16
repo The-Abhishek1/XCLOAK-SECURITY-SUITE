@@ -38,7 +38,7 @@ import { SHARED_STORAGE_STATE } from './global-setup';
 //    Threat: all 8 agent-node buttons and all 3 external-IP buttons just
 //    called a local toast function with canned text and made zero API
 //    calls. Rewired the real, working subset to actual backend dispatch
-//    (tasksAPI.create for isolate_host/vulnerability_scan/collect_processes/
+//    (tasksAPI.create for isolate_host/collect_packages/collect_processes/
 //    collect_auth_logs — all real agent_tasks the executor genuinely
 //    handles; dpiAPI.responseAction('create_incident'/'block_ip') and
 //    iocsAPI.create for Add to IOC — the same generic response-action

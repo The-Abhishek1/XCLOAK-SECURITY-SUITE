@@ -140,7 +140,7 @@ func SyncFirewallToAgents(
 			AgentID:  agent.ID,
 			TaskType: "apply_firewall_rules",
 			Payload:  payloadJSON,
-		})
+		}, tenantID)
 
 		if taskErr != nil {
 			res.Error = taskErr.Error()

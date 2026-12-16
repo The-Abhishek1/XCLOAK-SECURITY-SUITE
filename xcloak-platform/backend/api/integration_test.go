@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 
 	"xcloak-platform/database"
+	"xcloak-platform/middleware"
+	"xcloak-platform/models"
+	"xcloak-platform/services"
 	"xcloak-platform/testenv"
 )
 
@@ -20,9 +24,16 @@ import (
 func setupIntegration(t *testing.T) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	db := testenv.SetupDB(t)
-	database.DB = db
-	t.Cleanup(func() { db.Close(); database.DB = nil })
+	if database.DB == nil {
+		database.DB = testenv.SetupDB(t)
+		if _, err := database.DB.Exec(`INSERT INTO tenants (id, name, slug) VALUES (2, 'Beta LLC', 'beta') ON CONFLICT (id) DO NOTHING`); err != nil {
+			t.Fatal(err)
+		}
+		if os.Getenv("REDIS_ADDR") == "" {
+			t.Setenv("REDIS_ADDR", "127.0.0.1:6380")
+		}
+		services.InitRedis()
+	}
 }
 
 // injectClaims injects standard user claims into a gin context for handlers
@@ -34,6 +45,18 @@ func injectClaims(tenantID, userID int, role string) gin.HandlerFunc {
 		c.Set("role", role)
 		c.Set("username", "integration-test")
 		c.Set("is_platform_admin", false)
+		c.Next()
+	}
+}
+
+func injectAgent(agentID int) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		agent := models.Agent{ID: agentID, TenantID: 1}
+		_ = database.DB.QueryRow(`SELECT tenant_id, token_digest FROM agents WHERE id=$1`, agentID).
+			Scan(&agent.TenantID, &agent.CredentialDigest)
+		c.Set("agent_id", agent.ID)
+		c.Set("tenant_id", agent.TenantID)
+		c.Set(middleware.AgentKey, &agent)
 		c.Next()
 	}
 }
@@ -144,7 +167,7 @@ func TestGetAgents(t *testing.T) {
 func TestGetDashboard(t *testing.T) {
 	setupIntegration(t)
 	testenv.LoadFixtures(t, database.DB)
-	w := doGet(t, GetDashboard)
+	w := doGet(t, GetDashboardMetrics)
 	if w.Code != http.StatusOK {
 		t.Errorf("GetDashboard: status = %d; body: %s", w.Code, w.Body.String())
 	}
@@ -177,7 +200,11 @@ func TestGetAuditLogs(t *testing.T) {
 func TestGetVulnerabilities(t *testing.T) {
 	setupIntegration(t)
 	testenv.LoadFixtures(t, database.DB)
-	w := doGet(t, GetVulnerabilities)
+	r := gin.New()
+	r.Use(injectClaims(1, 1, "admin"))
+	r.GET("/api/agents/:id/vulnerabilities", GetAgentVulnerabilities)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/agents/1/vulnerabilities", nil))
 	if w.Code != http.StatusOK {
 		t.Errorf("GetVulnerabilities: status = %d; body: %s", w.Code, w.Body.String())
 	}
@@ -188,7 +215,7 @@ func TestGetVulnerabilities(t *testing.T) {
 func TestGetCustomRoles(t *testing.T) {
 	setupIntegration(t)
 	testenv.LoadFixtures(t, database.DB)
-	w := doGet(t, GetCustomRoles)
+	w := doGet(t, GetCustomRolesHandler)
 	if w.Code != http.StatusOK {
 		t.Errorf("GetCustomRoles: status = %d; body: %s", w.Code, w.Body.String())
 	}

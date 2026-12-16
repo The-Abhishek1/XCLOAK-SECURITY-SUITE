@@ -43,7 +43,19 @@ export default function SignupPage() {
 
   useEffect(() => {
     const loggedIn = document.cookie.split(';').some(c => c.trim().startsWith('logged_in='));
-    if (loggedIn) router.push('/dashboard');
+    if (loggedIn) {
+      router.push('/dashboard');
+      return;
+    }
+    const request = new AbortController();
+    fetch('/api/auth/setup', { cache: 'no-store', signal: request.signal })
+      .then(async response => {
+        if (!response.ok) return;
+        const status = await response.json();
+        if (status.enabled) router.replace(status.required ? '/setup' : '/login');
+      })
+      .catch(() => {});
+    return () => request.abort();
   }, [router]);
 
   useEffect(() => {

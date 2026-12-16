@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"fmt"
 	"strconv"
 
@@ -24,29 +25,34 @@ type pendingApprovalRow struct {
 // Lists destructive SOAR actions an enabled playbook tried to auto-dispatch,
 // held for human review before the agent can pick them up.
 func GetPendingApprovalTasks(c *gin.Context) {
-	rows, err := database.DB.Query(`
-		SELECT t.id, t.agent_id, COALESCE(a.hostname, ''), t.task_type,
-		       COALESCE(t.payload::text, '{}'), t.created_at
-		FROM agent_tasks t
-		LEFT JOIN agents a ON a.id = t.agent_id
-		WHERE t.status = 'pending_approval' AND t.tenant_id = $1
-		ORDER BY t.created_at DESC
-	`, tenantIDFromContext(c))
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
+	ctx := c.Request.Context()
+	tenantID := tenantIDFromContext(c)
 	out := []pendingApprovalRow{}
-	for rows.Next() {
-		var r pendingApprovalRow
-		if err := rows.Scan(&r.ID, &r.AgentID, &r.Hostname, &r.TaskType, &r.Payload, &r.CreatedAt); err == nil {
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT t.id, t.agent_id, COALESCE(a.hostname, ''), t.task_type,
+			       COALESCE(t.payload::text, '{}'), t.created_at
+			FROM agent_tasks t
+			LEFT JOIN agents a ON a.id = t.agent_id AND a.tenant_id = t.tenant_id
+			WHERE t.status = 'pending_approval' AND t.tenant_id = $1
+			ORDER BY t.created_at DESC, t.id DESC
+		`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r pendingApprovalRow
+			if err := rows.Scan(&r.ID, &r.AgentID, &r.Hostname, &r.TaskType, &r.Payload, &r.CreatedAt); err != nil {
+				return err
+			}
 			out = append(out, r)
 		}
-	}
-	if out == nil {
-		out = []pendingApprovalRow{}
+		return rows.Err()
+	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": "could not load pending approvals"})
+		return
 	}
 	c.JSON(200, out)
 }
@@ -59,13 +65,13 @@ func ApproveTask(c *gin.Context) {
 		return
 	}
 
-	n, err := repositories.ApproveTask(taskID, tenantIDFromContext(c))
+	n, err := repositories.ApproveTask(taskID, tenantIDFromContext(c), userIDFromContext(c))
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
 	if n == 0 {
-		c.JSON(409, gin.H{"error": "task is not awaiting approval (already approved, rejected, or expired)"})
+		c.JSON(409, gin.H{"error": "task is unavailable for this approver"})
 		return
 	}
 

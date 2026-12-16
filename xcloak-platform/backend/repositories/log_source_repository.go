@@ -1,295 +1,256 @@
 package repositories
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"sync"
 	"time"
+
+	"github.com/lib/pq"
 
 	"xcloak-platform/database"
 	"xcloak-platform/models"
 )
 
-// In-memory routing caches so the hot syslog/HTTP paths don't hit Postgres
-// on every packet. Invalidated on create/delete. TTL isn't needed — the
-// worst case is a stale entry after a delete; that source simply gets
-// dropped on the next packet if DB re-confirms it's gone.
-var (
-	sourceByIP  sync.Map // ip string → *models.LogSource
-	sourceByKey sync.Map // sha256(apiKey) → *models.LogSource
-)
+var ErrLogSourceUnavailable = errors.New("log source unavailable")
 
-// GetLogSourceByIP looks up a registered syslog source by device IP.
-// Falls back to the first enabled wildcard source (ip_address IS NULL).
-// Returns nil if no enabled source matches.
-func GetLogSourceByIP(ip string) *models.LogSource {
-	if v, ok := sourceByIP.Load(ip); ok {
-		return v.(*models.LogSource)
-	}
-	src := queryLogSource(`WHERE ip_address = $1::inet AND source_type='syslog' AND enabled = true LIMIT 1`, ip)
-	if src == nil {
-		// Wildcard: sources with no IP match any sender.
-		src = queryLogSource(`WHERE ip_address IS NULL AND source_type='syslog' AND enabled = true LIMIT 1`)
-	}
-	if src != nil {
-		sourceByIP.Store(ip, src)
-	}
-	return src
+const logSourceColumns = `id, tenant_id, name, source_type, COALESCE(host(ip_address), ''),
+	format, COALESCE(device_type, ''), agent_id, enabled, last_event, event_count,
+	COALESCE(api_key_hint, ''), created_at`
+
+type logSourceScanner interface {
+	Scan(...any) error
 }
 
-// GetLogSourceByAPIKey looks up an HTTP log source by the SHA-256 hash of
-// the submitted key. Returns nil if no enabled source matches.
-func GetLogSourceByAPIKey(keyHash string) *models.LogSource {
-	if v, ok := sourceByKey.Load(keyHash); ok {
-		return v.(*models.LogSource)
-	}
-	src := queryLogSource(`WHERE api_key = $1 AND enabled = true LIMIT 1`, keyHash)
-	if src != nil {
-		sourceByKey.Store(keyHash, src)
-	}
-	return src
-}
-
-func queryLogSource(where string, args ...interface{}) *models.LogSource {
+func scanLogSource(row logSourceScanner) (models.LogSource, error) {
 	var src models.LogSource
-	var agentID *int
-	var ipStr, deviceType, format, sourceType, apiKeyHint *string
-	var lastEvent *time.Time
-
-	q := `SELECT id, tenant_id, name, source_type, ip_address::text, format, device_type,
-	             agent_id, enabled, last_event, event_count, api_key_hint, created_at
-	      FROM log_sources ` + where
-	err := database.DB.QueryRow(q, args...).Scan(
-		&src.ID, &src.TenantID, &src.Name, &sourceType, &ipStr, &format, &deviceType,
-		&agentID, &src.Enabled, &lastEvent, &src.EventCount, &apiKeyHint, &src.CreatedAt,
-	)
-	if err != nil {
-		return nil
-	}
-	if ipStr != nil {
-		src.IPAddress = *ipStr
-	}
-	if format != nil {
-		src.Format = *format
-	}
-	if deviceType != nil {
-		src.DeviceType = *deviceType
-	}
-	if sourceType != nil {
-		src.SourceType = *sourceType
-	}
-	if apiKeyHint != nil {
-		src.APIKeyHint = *apiKeyHint
-	}
-	src.AgentID = agentID
-	src.LastEvent = lastEvent
-	return &src
+	err := row.Scan(&src.ID, &src.TenantID, &src.Name, &src.SourceType, &src.IPAddress, &src.Format,
+		&src.DeviceType, &src.AgentID, &src.Enabled, &src.LastEvent, &src.EventCount, &src.APIKeyHint, &src.CreatedAt)
+	return src, err
 }
 
-func InvalidateLogSourceCaches(ip, keyHash string) {
-	if ip != "" {
-		sourceByIP.Delete(ip)
-	}
-	if keyHash != "" {
-		sourceByKey.Delete(keyHash)
-	}
-}
-
-// GetLogSources returns all log sources for a tenant.
-func GetLogSources(tenantID int) ([]models.LogSource, error) {
-	rows, err := database.DB.Query(`
-		SELECT id, tenant_id, name, source_type, ip_address::text, format, device_type,
-		       agent_id, enabled, last_event, event_count, api_key_hint, created_at
-		FROM log_sources
-		WHERE tenant_id = $1
-		ORDER BY id DESC
-	`, tenantID)
+// Route before a tenant is known. Exact IPs take precedence over wildcard
+// sources, including when the matching explicit configuration is disabled.
+func GetLogSourceByIP(ctx context.Context, ip string) (*models.LogSource, error) {
+	rows, err := database.DB.QueryContext(ctx, `
+		SELECT `+logSourceColumns+` FROM log_sources
+		WHERE source_type = 'syslog' AND (ip_address = $1::inet OR ip_address IS NULL)
+		ORDER BY ip_address NULLS LAST LIMIT 2`, ip)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
-	out := []models.LogSource{}
-	for rows.Next() {
-		var src models.LogSource
-		var agentID *int
-		var ipStr, deviceType, format, sourceType, apiKeyHint *string
-		var lastEvent *time.Time
-		if err := rows.Scan(
-			&src.ID, &src.TenantID, &src.Name, &sourceType, &ipStr, &format, &deviceType,
-			&agentID, &src.Enabled, &lastEvent, &src.EventCount, &apiKeyHint, &src.CreatedAt,
-		); err != nil {
+	if !rows.Next() {
+		return nil, rows.Err()
+	}
+	src, err := scanLogSource(rows)
+	if err != nil || !src.Enabled || src.AgentID == nil {
+		return nil, err
+	}
+	if rows.Next() {
+		next, err := scanLogSource(rows)
+		if err != nil || next.IPAddress == src.IPAddress {
 			return nil, err
 		}
-		if ipStr != nil {
-			src.IPAddress = *ipStr
+	}
+	return &src, rows.Err()
+}
+
+func GetLogSourceByAPIKey(ctx context.Context, keyHash string) (*models.LogSource, error) {
+	src, err := scanLogSource(database.DB.QueryRowContext(ctx, `
+		SELECT `+logSourceColumns+` FROM log_sources
+		WHERE api_key = $1 AND source_type = 'http' AND enabled AND agent_id IS NOT NULL`, keyHash))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &src, err
+}
+
+func GetLogSources(tenantID int) ([]models.LogSource, error) {
+	rows, err := database.DB.Query(`
+		SELECT `+logSourceColumns+` FROM log_sources WHERE tenant_id = $1 ORDER BY id DESC`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.LogSource{}
+	for rows.Next() {
+		src, err := scanLogSource(rows)
+		if err != nil {
+			return nil, err
 		}
-		if format != nil {
-			src.Format = *format
-		}
-		if deviceType != nil {
-			src.DeviceType = *deviceType
-		}
-		if sourceType != nil {
-			src.SourceType = *sourceType
-		}
-		if apiKeyHint != nil {
-			src.APIKeyHint = *apiKeyHint
-		}
-		src.AgentID = agentID
-		src.LastEvent = lastEvent
 		out = append(out, src)
 	}
 	return out, rows.Err()
 }
 
-// CreateLogSource creates the log source and its backing virtual agent.
-// Returns the new row ID, the plaintext API key (for HTTP sources; empty for
-// syslog), and any error.
+func GetLogSource(ctx context.Context, id, tenantID int) (models.LogSource, error) {
+	return scanLogSource(database.DB.QueryRowContext(ctx, `
+		SELECT `+logSourceColumns+` FROM log_sources WHERE id = $1 AND tenant_id = $2`, id, tenantID))
+}
+
+// CreateLogSource creates a dedicated virtual agent and source as one transaction.
 func CreateLogSource(src *models.LogSource) (id int, plaintextKey string, err error) {
 	var keyHash, keyHint string
-
 	if src.SourceType == "http" {
 		plaintextKey, keyHash, err = generateAPIKey()
 		if err != nil {
-			return 0, "", fmt.Errorf("generating API key: %w", err)
+			return 0, "", err
 		}
-		if len(plaintextKey) >= 8 {
-			keyHint = plaintextKey[:4] + "..." + plaintextKey[len(plaintextKey)-4:]
-		}
+		keyHint = plaintextKey[:4] + "..." + plaintextKey[len(plaintextKey)-4:]
 	}
-
-	// Each log source gets a synthetic agent row so existing detection,
-	// correlation, and log-search queries can reference it via agent_id.
-	machineID := fmt.Sprintf("logsource-%s-%d", src.Name, src.TenantID)
-	osLabel := src.DeviceType
-	if osLabel == "" {
-		osLabel = "network"
-	}
-	ipVal := src.IPAddress
-	// agents.token has a UNIQUE index — every virtual agent used to hardcode
-	// token='', so the first CreateLogSource ever call claimed that value
-	// and every subsequent one violated idx_agent_token and 500'd. Virtual
-	// agents don't authenticate via this token, but it still has to be
-	// unique like a real one.
-	virtualToken, _, err := generateAPIKey()
-	if err != nil {
-		return 0, "", fmt.Errorf("generating virtual agent token: %w", err)
+	var identity [16]byte
+	if _, err = rand.Read(identity[:]); err != nil {
+		return 0, "", err
 	}
 	var agentID int
-	err = database.DB.QueryRow(`
-		INSERT INTO agents (machine_id, hostname, os, ip_address, status, token, tenant_id)
-		VALUES ($1, $2, $3, $4, 'online', $5, $6)
-		ON CONFLICT (machine_id) DO UPDATE
-		    SET hostname = EXCLUDED.hostname, status = 'online', ip_address = EXCLUDED.ip_address
-		RETURNING id
-	`, machineID, src.Name, osLabel, ipVal, virtualToken, src.TenantID).Scan(&agentID)
+	err = database.WithTenantTx(context.Background(), src.TenantID, func(tx *sql.Tx) error {
+		err := tx.QueryRow(`
+			INSERT INTO agents (machine_id, hostname, os, ip_address, status, tenant_id)
+			VALUES ($1, $2, COALESCE(NULLIF($3, ''), 'network'), $4, 'online', $5)
+			RETURNING id
+		`, "logsource-"+hex.EncodeToString(identity[:]), src.Name, src.DeviceType, src.IPAddress,
+			src.TenantID).Scan(&agentID)
+		if err != nil {
+			return fmt.Errorf("creating log source agent: %w", err)
+		}
+		return tx.QueryRow(`
+			INSERT INTO log_sources (tenant_id, name, source_type, ip_address, api_key, api_key_hint,
+			                         format, device_type, agent_id)
+			VALUES ($1, $2, $3, NULLIF($4, '')::inet, NULLIF($5, ''), $6, $7, $8, $9)
+			RETURNING id, created_at
+		`, src.TenantID, src.Name, src.SourceType, src.IPAddress, keyHash, keyHint, src.Format,
+			src.DeviceType, agentID).Scan(&id, &src.CreatedAt)
+	})
 	if err != nil {
-		return 0, "", fmt.Errorf("creating virtual agent: %w", err)
+		return 0, "", err
 	}
-
-	var ipArg interface{}
-	if src.IPAddress != "" {
-		ipArg = src.IPAddress
-	}
-
-	var keyArg interface{}
-	if keyHash != "" {
-		keyArg = keyHash
-	}
-
-	err = database.DB.QueryRow(`
-		INSERT INTO log_sources
-		    (tenant_id, name, source_type, ip_address, api_key, api_key_hint,
-		     format, device_type, agent_id)
-		VALUES ($1, $2, $3, $4::inet, $5, $6, $7, $8, $9)
-		RETURNING id
-	`, src.TenantID, src.Name, src.SourceType, ipArg, keyArg, keyHint,
-		src.Format, src.DeviceType, agentID).Scan(&id)
-	if err != nil {
-		return 0, "", fmt.Errorf("inserting log source: %w", err)
-	}
-
+	src.AgentID, src.APIKeyHint = &agentID, keyHint
 	return id, plaintextKey, nil
 }
 
-// UpdateLogSource toggles enabled/name/device_type.
-// Returns an error if no row matched (id+tenant_id mismatch).
-func UpdateLogSource(id, tenantID int, name, deviceType string, enabled bool) error {
-	res, err := database.DB.Exec(`
-		UPDATE log_sources
-		SET name = $3, device_type = $4, enabled = $5
-		WHERE id = $1 AND tenant_id = $2
-	`, id, tenantID, name, deviceType, enabled)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return fmt.Errorf("not found")
-	}
-	return nil
+func UpdateLogSource(ctx context.Context, id, tenantID int, name, deviceType, format *string, enabled bool) error {
+	return database.DB.QueryRowContext(ctx, `
+		UPDATE log_sources SET name = COALESCE($3, name), device_type = COALESCE($4, device_type),
+		                       format = COALESCE($5, format), enabled = $6
+		WHERE id = $1 AND tenant_id = $2 RETURNING id
+	`, id, tenantID, name, deviceType, format, enabled).Scan(&id)
 }
 
-// DeleteLogSource removes the log source and its virtual agent.
-// Invalidates the IP and API-key routing caches.
+// Removing the routing configuration leaves the virtual agent and its event history intact.
 func DeleteLogSource(id, tenantID int) error {
-	var agentID *int
-	var ipStr, apiKeyHash *string
-	_ = database.DB.QueryRow(
-		`SELECT agent_id, ip_address::text, api_key FROM log_sources WHERE id = $1 AND tenant_id = $2`,
-		id, tenantID,
-	).Scan(&agentID, &ipStr, &apiKeyHash)
-
-	if _, err := database.DB.Exec(
-		`DELETE FROM log_sources WHERE id = $1 AND tenant_id = $2`, id, tenantID,
-	); err != nil {
-		return err
+	count, err := BulkLogSources(context.Background(), tenantID, []int{id}, "delete")
+	if err == nil && count == 0 {
+		return sql.ErrNoRows
 	}
-
-	ip := ""
-	if ipStr != nil {
-		ip = *ipStr
-	}
-	keyHash := ""
-	if apiKeyHash != nil {
-		keyHash = *apiKeyHash
-	}
-	InvalidateLogSourceCaches(ip, keyHash)
-
-	if agentID != nil {
-		database.DB.Exec(
-			`DELETE FROM agents WHERE id = $1 AND machine_id LIKE 'logsource-%'`, *agentID,
-		)
-	}
-	return nil
+	return err
 }
 
-// BumpLogSourceEvent increments event_count and updates last_event for the
-// given log source ID. Fire-and-forget — call asynchronously.
-func BumpLogSourceEvent(id int) {
-	database.DB.Exec(`
-		UPDATE log_sources
-		SET event_count = event_count + 1, last_event = NOW()
-		WHERE id = $1
-	`, id)
+func BulkLogSources(ctx context.Context, tenantID int, ids []int, action string) (int64, error) {
+	query := `DELETE FROM log_sources WHERE tenant_id = $1 AND id = ANY($2)`
+	args := []any{tenantID, pq.Array(ids)}
+	if action != "delete" {
+		query = `UPDATE log_sources SET enabled = $3
+		         WHERE tenant_id = $1 AND id = ANY($2) AND enabled <> $3`
+		args = append(args, action == "enable")
+	}
+	result, err := database.DB.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
-// HashAPIKey computes the SHA-256 hex digest of a plaintext API key.
+type LogSourceWindows struct {
+	Minute int64
+	Day    int64
+}
+
+func GetLogSourceWindows(ctx context.Context, tenantID int, sourceID *int, asOf time.Time) (map[int]LogSourceWindows, error) {
+	windows := make(map[int]LogSourceWindows)
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			WITH source_agents AS (
+				SELECT a.id FROM log_sources s
+				JOIN agents a ON a.id = s.agent_id AND a.tenant_id = s.tenant_id
+				WHERE s.tenant_id = $1 AND a.machine_id LIKE 'logsource-%'
+				GROUP BY a.id HAVING COUNT(*) = 1 AND ($3::int IS NULL OR MIN(s.id) = $3)
+			)
+			SELECT a.id, COUNT(l.id) FILTER (WHERE l.collected_at >= ($2::timestamptz AT TIME ZONE 'UTC') - INTERVAL '1 minute'), COUNT(l.id)
+			FROM source_agents a
+			LEFT JOIN endpoint_logs l ON l.tenant_id = $1 AND l.agent_id = a.id
+				AND l.collected_at >= ($2::timestamptz AT TIME ZONE 'UTC') - INTERVAL '24 hours'
+				AND l.collected_at <= ($2::timestamptz AT TIME ZONE 'UTC')
+			GROUP BY a.id
+		`, tenantID, asOf, sourceID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int
+			var w LogSourceWindows
+			if err := rows.Scan(&id, &w.Minute, &w.Day); err != nil {
+				return err
+			}
+			windows[id] = w
+		}
+		return rows.Err()
+	})
+	return windows, err
+}
+
+type LogSourceEntry struct {
+	ID          int       `json:"id"`
+	LogSource   string    `json:"log_source"`
+	LogMessage  string    `json:"log_message"`
+	Format      string    `json:"format"`
+	Truncated   bool      `json:"truncated"`
+	CollectedAt time.Time `json:"collected_at"`
+}
+
+func GetRecentLogSourceEntries(ctx context.Context, src models.LogSource) ([]LogSourceEntry, error) {
+	logs := []LogSourceEntry{}
+	err := database.WithTenantTx(ctx, src.TenantID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT id, COALESCE(log_source, ''), LEFT(COALESCE(log_message, ''), 4096),
+			       COALESCE(parsed_fields->>'format', ''), COALESCE(length(log_message) > 4096, false),
+			       collected_at AT TIME ZONE 'UTC'
+			FROM endpoint_logs WHERE tenant_id = $1 AND agent_id = $2
+			  AND EXISTS (SELECT 1 FROM agents WHERE id = $2 AND tenant_id = $1 AND machine_id LIKE 'logsource-%')
+			  AND (SELECT COUNT(*) FROM log_sources WHERE agent_id = $2 AND tenant_id = $1) = 1
+			ORDER BY collected_at DESC, id DESC LIMIT 50
+		`, src.TenantID, src.AgentID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var entry LogSourceEntry
+			if err := rows.Scan(&entry.ID, &entry.LogSource, &entry.LogMessage, &entry.Format, &entry.Truncated, &entry.CollectedAt); err != nil {
+				return err
+			}
+			logs = append(logs, entry)
+		}
+		return rows.Err()
+	})
+	return logs, err
+}
+
 func HashAPIKey(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])
 }
 
 func generateAPIKey() (plaintext, hash string, err error) {
-	b := make([]byte, 32)
-	if _, err = rand.Read(b); err != nil {
+	var b [32]byte
+	if _, err = rand.Read(b[:]); err != nil {
 		return "", "", err
 	}
-	plaintext = hex.EncodeToString(b)
-	sum := sha256.Sum256([]byte(plaintext))
-	hash = hex.EncodeToString(sum[:])
-	return plaintext, hash, nil
+	plaintext = hex.EncodeToString(b[:])
+	return plaintext, HashAPIKey(plaintext), nil
 }

@@ -15,10 +15,14 @@ import (
 const wsTicketPrefix = "ws_ticket:"
 
 type WSTicketClaims struct {
-	UserID   int    `json:"user_id"`
-	Username string `json:"username"`
-	Role     string `json:"role"`
-	TenantID int    `json:"tenant_id"`
+	UserID         int       `json:"user_id"`
+	TenantID       int       `json:"tenant_id"`
+	SessionVersion int64     `json:"session_version"`
+	MFAVerified    bool      `json:"mfa_verified,omitempty"`
+	SessionKey     string    `json:"session_key,omitempty"`
+	LegacyHash     string    `json:"legacy_hash,omitempty"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	Demo           bool      `json:"demo,omitempty"`
 }
 
 func StoreWSTicket(ticket string, claims WSTicketClaims) error {

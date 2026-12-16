@@ -50,7 +50,7 @@ func DispatchMemoryDump(agentID, tenantID, pid int, label string) (int, error) {
 		Payload:  payload,
 		Status:   "pending",
 	}
-	if err := CreateTask(task); err != nil {
+	if err := CreateTask(task, tenantID); err != nil {
 		return 0, err
 	}
 
@@ -90,7 +90,7 @@ func DispatchProcessSnapshot(agentID, tenantID int, collectionID int) (int, erro
 		Payload:  payload,
 		Status:   "pending",
 	}
-	if err := CreateTask(task); err != nil {
+	if err := CreateTask(task, tenantID); err != nil {
 		return 0, err
 	}
 	var taskID int
@@ -123,7 +123,7 @@ func DispatchKillProcessTree(agentID, tenantID int, processName, reason string) 
 		TaskType: "kill_process_tree",
 		Payload:  payload,
 		Status:   "pending_approval",
-	})
+	}, tenantID)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -139,12 +139,19 @@ func DispatchDeleteRegistryKey(agentID int, keyPath, reason string) error {
 		"key_path": keyPath,
 		"reason":   reason,
 	})
+	// No tenant context is passed in by any caller of this function; resolve
+	// it from the target agent's own row (agents is the source of truth for
+	// which tenant a task's target agent belongs to).
+	var tenantID int
+	if err := database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id = $1`, agentID).Scan(&tenantID); err != nil {
+		return fmt.Errorf("resolve tenant for agent #%d: %w", agentID, err)
+	}
 	return repositories.CreateTaskPendingApproval(models.AgentTask{
 		AgentID:  agentID,
 		TaskType: "delete_registry_key",
 		Payload:  payload,
 		Status:   "pending_approval",
-	})
+	}, tenantID)
 }
 
 // DispatchDeleteScheduledTask queues removal of a Windows scheduled task or
@@ -155,12 +162,18 @@ func DispatchDeleteScheduledTask(agentID int, taskName, reason string) error {
 		"task_name": taskName,
 		"reason":    reason,
 	})
+	// No tenant context is passed in by any caller of this function; resolve
+	// it from the target agent's own row.
+	var tenantID int
+	if err := database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id = $1`, agentID).Scan(&tenantID); err != nil {
+		return fmt.Errorf("resolve tenant for agent #%d: %w", agentID, err)
+	}
 	return repositories.CreateTaskPendingApproval(models.AgentTask{
 		AgentID:  agentID,
 		TaskType: "delete_scheduled_task",
 		Payload:  payload,
 		Status:   "pending_approval",
-	})
+	}, tenantID)
 }
 
 // DispatchDeleteDroppedFile queues permanent deletion of a file. Unlike
@@ -172,12 +185,18 @@ func DispatchDeleteDroppedFile(agentID int, filePath, sha256, reason string) err
 		"sha256":    sha256, // agent verifies hash before deleting to prevent TOCTOU
 		"reason":    reason,
 	})
+	// No tenant context is passed in by any caller of this function; resolve
+	// it from the target agent's own row.
+	var tenantID int
+	if err := database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id = $1`, agentID).Scan(&tenantID); err != nil {
+		return fmt.Errorf("resolve tenant for agent #%d: %w", agentID, err)
+	}
 	return repositories.CreateTaskPendingApproval(models.AgentTask{
 		AgentID:  agentID,
 		TaskType: "delete_dropped_file",
 		Payload:  payload,
 		Status:   "pending_approval",
-	})
+	}, tenantID)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -482,9 +501,9 @@ func dispatchRemediationStep(agentID, tenantID int, s *models.RemediationStep) (
 
 	var err error
 	if IsDestructiveTask(s.ActionType) {
-		err = repositories.CreateTaskPendingApproval(task)
+		err = repositories.CreateTaskPendingApproval(task, tenantID)
 	} else {
-		err = repositories.CreateTask(task)
+		err = repositories.CreateTask(task, tenantID)
 	}
 	if err != nil {
 		return 0, err

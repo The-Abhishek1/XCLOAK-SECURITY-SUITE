@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -26,7 +28,7 @@ func StartScheduler() {
 				RunDueScriptSchedules()
 				RunDueSTETasks()
 				SyncAllRunningSTEExecutions()
-				RunDueRPESchedules()
+				runDueLogSearches()
 			})
 		}
 	}()
@@ -58,7 +60,16 @@ func StartScheduler() {
 // has passed as 'expired' — the status/count already exists on the
 // dashboard and analytics endpoints, but nothing was ever setting it.
 func ExpireStaleApprovals() {
-	database.DB.Exec(`UPDATE aq_requests SET status='expired', updated_at=NOW() WHERE status='pending' AND due_at IS NOT NULL AND due_at < NOW()`)
+	tenantIDs, err := repositories.GetActiveTenantIDs()
+	if err != nil {
+		return
+	}
+	for _, tid := range tenantIDs {
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			tx.Exec(`UPDATE aq_requests SET status='expired', updated_at=NOW() WHERE status='pending' AND due_at IS NOT NULL AND due_at < NOW()`)
+			return nil
+		})
+	}
 }
 
 // DispatchScriptExecution resolves target to a real agent by hostname and
@@ -71,46 +82,59 @@ func ExpireStaleApprovals() {
 // api without an import cycle — can dispatch scheduled scripts through the
 // exact same code path rather than a second, divergent copy of it.
 func DispatchScriptExecution(tid int, scriptID, target, runAs, params string) (status string, agentTaskID int, failReason string) {
-	var content, language string
-	err := database.DB.QueryRow(`SELECT content,language FROM sr_scripts WHERE script_id=$1 AND tenant_id=$2`, scriptID, tid).Scan(&content, &language)
-	if err != nil || content == "" {
-		return "failed", 0, "script not found in library or has no content"
-	}
+	txErr := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		var content, language string
+		err := tx.QueryRow(`SELECT content,language FROM sr_scripts WHERE script_id=$1 AND tenant_id=$2`, scriptID, tid).Scan(&content, &language)
+		if err != nil || content == "" {
+			status, agentTaskID, failReason = "failed", 0, "script not found in library or has no content"
+			return nil
+		}
 
-	var agentID int
-	err = database.DB.QueryRow(
-		`SELECT id FROM agents WHERE tenant_id=$1 AND (hostname=$2 OR ip_address=$2)`, tid, target,
-	).Scan(&agentID)
-	if err != nil {
-		return "failed", 0, fmt.Sprintf("no registered agent matches target %q", target)
-	}
+		var agentID int
+		err = tx.QueryRow(
+			`SELECT id FROM agents WHERE tenant_id=$1 AND (hostname=$2 OR ip_address=$2)`, tid, target,
+		).Scan(&agentID)
+		if err != nil {
+			status, agentTaskID, failReason = "failed", 0, fmt.Sprintf("no registered agent matches target %q", target)
+			return nil
+		}
 
-	shell := "bash"
-	switch language {
-	case "python", "python3":
-		shell = "python3"
-	case "powershell", "pwsh":
-		shell = "pwsh"
-	case "sh":
-		shell = "sh"
-	}
-	payload, _ := json.Marshal(map[string]string{"script": content, "shell": shell, "label": scriptID, "run_as": runAs, "parameters": params})
+		shell := "bash"
+		switch language {
+		case "python", "python3":
+			shell = "python3"
+		case "powershell", "pwsh":
+			shell = "pwsh"
+		case "sh":
+			shell = "sh"
+		}
+		payload, _ := json.Marshal(map[string]string{"script": content, "shell": shell, "label": scriptID, "run_as": runAs, "parameters": params})
 
-	task := models.AgentTask{AgentID: agentID, TaskType: "execute_script", Payload: payload}
-	if err := repositories.CreateTask(task); err != nil {
-		return "failed", 0, "failed to dispatch task: " + err.Error()
+		task := models.AgentTask{AgentID: agentID, TaskType: "execute_script", Payload: payload}
+		if err := repositories.CreateTask(task, tid); err != nil {
+			status, agentTaskID, failReason = "failed", 0, "failed to dispatch task: "+err.Error()
+			return nil
+		}
+		tx.QueryRow(
+			`SELECT id FROM agent_tasks WHERE agent_id=$1 AND task_type='execute_script' ORDER BY id DESC LIMIT 1`, agentID,
+		).Scan(&agentTaskID)
+		status, failReason = "running", ""
+		return nil
+	})
+	if txErr != nil {
+		return "failed", 0, txErr.Error()
 	}
-	database.DB.QueryRow(
-		`SELECT id FROM agent_tasks WHERE agent_id=$1 AND task_type='execute_script' ORDER BY id DESC LIMIT 1`, agentID,
-	).Scan(&agentTaskID)
-	return "running", agentTaskID, ""
+	return status, agentTaskID, failReason
 }
 
 func srScheduleAudit(tid int, scriptID, scriptName, action, actor, details string) {
-	database.DB.Exec(
-		`INSERT INTO sr_audit (tenant_id,action,script_id,script_name,actor,details) VALUES ($1,$2,$3,$4,$5,$6)`,
-		tid, action, scriptID, scriptName, actor, details,
-	)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		tx.Exec(
+			`INSERT INTO sr_audit (tenant_id,action,script_id,script_name,actor,details) VALUES ($1,$2,$3,$4,$5,$6)`,
+			tid, action, scriptID, scriptName, actor, details,
+		)
+		return nil
+	})
 }
 
 // RunDueScriptSchedules dispatches sr_schedules whose next_run has passed,
@@ -125,26 +149,36 @@ func srScheduleAudit(tid int, scriptID, scriptName, action, actor, details strin
 // leaves their next_run NULL since they have no time basis, and this
 // query's own WHERE clause skips NULL next_run rows.
 func RunDueScriptSchedules() {
-	rows, err := database.DB.Query(`
-		SELECT id, tenant_id, script_id, script_name, schedule_type, cron_expr, target, run_as, COALESCE(parameters,'{}')
-		FROM sr_schedules
-		WHERE enabled=1 AND next_run IS NOT NULL AND next_run <= NOW()`)
-	if err != nil {
-		return
-	}
 	type dueSchedule struct {
 		id, tenantID                                           int
 		scriptID, scriptName, schedType, target, runAs, params string
 		cronExpr                                               *string
 	}
 	due := []dueSchedule{}
-	for rows.Next() {
-		var d dueSchedule
-		if rows.Scan(&d.id, &d.tenantID, &d.scriptID, &d.scriptName, &d.schedType, &d.cronExpr, &d.target, &d.runAs, &d.params) == nil {
-			due = append(due, d)
-		}
+
+	tenantIDs, err := repositories.GetActiveTenantIDs()
+	if err != nil {
+		return
 	}
-	rows.Close()
+	for _, tid := range tenantIDs {
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			rows, err := tx.Query(`
+				SELECT id, tenant_id, script_id, script_name, schedule_type, cron_expr, target, run_as, COALESCE(parameters,'{}')
+				FROM sr_schedules
+				WHERE enabled=1 AND next_run IS NOT NULL AND next_run <= NOW()`)
+			if err != nil {
+				return nil
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var d dueSchedule
+				if rows.Scan(&d.id, &d.tenantID, &d.scriptID, &d.scriptName, &d.schedType, &d.cronExpr, &d.target, &d.runAs, &d.params) == nil {
+					due = append(due, d)
+				}
+			}
+			return nil
+		})
+	}
 
 	for _, d := range due {
 		status, agentTaskID, failReason := DispatchScriptExecution(d.tenantID, d.scriptID, d.target, d.runAs, d.params)
@@ -153,14 +187,20 @@ func RunDueScriptSchedules() {
 		if agentTaskID != 0 {
 			agentTaskArg = agentTaskID
 		}
-		database.DB.Exec(
-			`INSERT INTO sr_executions (tenant_id,execution_id,script_id,script_name,target,target_count,status,agent_task_id,stderr,trigger_source,run_as,parameters,executed_by) VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8,'scheduled',$9,$10,'scheduler')`,
-			d.tenantID, execID, d.scriptID, d.scriptName, d.target, status, agentTaskArg, failReason, d.runAs, d.params,
-		)
+		database.WithTenantTx(context.Background(), d.tenantID, func(tx *sql.Tx) error {
+			tx.Exec(
+				`INSERT INTO sr_executions (tenant_id,execution_id,script_id,script_name,target,target_count,status,agent_task_id,stderr,trigger_source,run_as,parameters,executed_by) VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8,'scheduled',$9,$10,'scheduler')`,
+				d.tenantID, execID, d.scriptID, d.scriptName, d.target, status, agentTaskArg, failReason, d.runAs, d.params,
+			)
+			return nil
+		})
 		srScheduleAudit(d.tenantID, d.scriptID, d.scriptName, "executed", "scheduler", fmt.Sprintf("Scheduled execution %s dispatched: target=%s status=%s", execID, d.target, status))
 
 		if d.schedType == "once" {
-			database.DB.Exec(`UPDATE sr_schedules SET last_run=NOW(), next_run=NULL, enabled=0 WHERE id=$1`, d.id)
+			database.WithTenantTx(context.Background(), d.tenantID, func(tx *sql.Tx) error {
+				tx.Exec(`UPDATE sr_schedules SET last_run=NOW(), next_run=NULL, enabled=0 WHERE id=$1`, d.id)
+				return nil
+			})
 			continue
 		}
 		var next time.Time
@@ -182,7 +222,10 @@ func RunDueScriptSchedules() {
 		default:
 			next = time.Now().UTC().Add(time.Hour)
 		}
-		database.DB.Exec(`UPDATE sr_schedules SET last_run=NOW(), next_run=$1 WHERE id=$2`, next, d.id)
+		database.WithTenantTx(context.Background(), d.tenantID, func(tx *sql.Tx) error {
+			tx.Exec(`UPDATE sr_schedules SET last_run=NOW(), next_run=$1 WHERE id=$2`, next, d.id)
+			return nil
+		})
 	}
 }
 
@@ -201,31 +244,40 @@ func scanAgentIDs(raw string) []int {
 }
 
 func runDueScheduledTasks() {
-	rows, err := database.DB.Query(`
-		SELECT id, name, task_type,
-		       COALESCE(array_to_json(agent_ids)::text, '[]'),
-		       cron_expr, COALESCE(payload::text, '{}'), tenant_id
-		FROM scheduled_tasks
-		WHERE enabled = TRUE
-		AND (next_run_at IS NULL OR next_run_at <= now())
-	`)
+	due := []models.ScheduledTask{}
+
+	tenantIDs, err := repositories.GetActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
+	for _, tid := range tenantIDs {
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			rows, err := tx.Query(`
+				SELECT id, name, task_type,
+				       COALESCE(array_to_json(agent_ids)::text, '[]'),
+				       cron_expr, COALESCE(payload::text, '{}'), tenant_id
+				FROM scheduled_tasks
+				WHERE enabled = TRUE
+				AND (next_run_at IS NULL OR next_run_at <= now())
+			`)
+			if err != nil {
+				return nil
+			}
+			defer rows.Close()
 
-	due := []models.ScheduledTask{}
-	for rows.Next() {
-		var st models.ScheduledTask
-		var agentIDsRaw, payloadRaw string
-		if err := rows.Scan(&st.ID, &st.Name, &st.TaskType, &agentIDsRaw,
-			&st.CronExpr, &payloadRaw, &st.TenantID); err == nil {
-			st.AgentIDs = scanAgentIDs(agentIDsRaw)
-			st.Payload = json.RawMessage(payloadRaw)
-			due = append(due, st)
-		}
+			for rows.Next() {
+				var st models.ScheduledTask
+				var agentIDsRaw, payloadRaw string
+				if err := rows.Scan(&st.ID, &st.Name, &st.TaskType, &agentIDsRaw,
+					&st.CronExpr, &payloadRaw, &st.TenantID); err == nil {
+					st.AgentIDs = scanAgentIDs(agentIDsRaw)
+					st.Payload = json.RawMessage(payloadRaw)
+					due = append(due, st)
+				}
+			}
+			return nil
+		})
 	}
-	rows.Close()
 	for _, st := range due {
 		dispatchScheduledTask(st)
 	}
@@ -255,14 +307,17 @@ func dispatchScheduledTask(st models.ScheduledTask) {
 			AgentID:  agentID,
 			TaskType: st.TaskType,
 			Payload:  st.Payload,
-		})
+		}, st.TenantID)
 	}
 	next := NextRunTime(st.CronExpr)
-	database.DB.Exec(`
-		UPDATE scheduled_tasks
-		SET last_run_at = now(), next_run_at = $1, run_count = run_count + 1
-		WHERE id = $2
-	`, next, st.ID)
+	database.WithTenantTx(context.Background(), st.TenantID, func(tx *sql.Tx) error {
+		tx.Exec(`
+			UPDATE scheduled_tasks
+			SET last_run_at = now(), next_run_at = $1, run_count = run_count + 1
+			WHERE id = $2
+		`, next, st.ID)
+		return nil
+	})
 	slog.Info("scheduler: dispatched task", "task", st.Name, "agents", len(targets), "next", next.Format("15:04:05"))
 }
 
@@ -272,20 +327,23 @@ func filterAgentIDsByTenant(ids []int, tenantID int) []int {
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := database.DB.Query(
-		`SELECT id FROM agents WHERE id = ANY($1) AND tenant_id = $2`, ids, tenantID,
-	)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
 	valid := []int{}
-	for rows.Next() {
-		var id int
-		if rows.Scan(&id) == nil {
-			valid = append(valid, id)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(
+			`SELECT id FROM agents WHERE id = ANY($1) AND tenant_id = $2`, ids, tenantID,
+		)
+		if err != nil {
+			return nil
 		}
-	}
+		defer rows.Close()
+		for rows.Next() {
+			var id int
+			if rows.Scan(&id) == nil {
+				valid = append(valid, id)
+			}
+		}
+		return nil
+	})
 	return valid
 }
 
@@ -334,14 +392,16 @@ func CreateScheduledTask(st models.ScheduledTask, tenantID int) (*models.Schedul
 		pgArray = "{" + strings.Join(parts, ",") + "}"
 	}
 	next := NextRunTime(st.CronExpr)
-	err := database.DB.QueryRow(`
-		INSERT INTO scheduled_tasks
-		(name, task_type, agent_ids, cron_expr, payload, enabled, next_run_at, created_by, tenant_id)
-		VALUES ($1,$2,$3::integer[],$4,$5,TRUE,$6,$7,$8)
-		RETURNING id, created_at
-	`, st.Name, st.TaskType, pgArray, st.CronExpr,
-		st.Payload, next, st.CreatedBy, tenantID).
-		Scan(&st.ID, &st.CreatedAt)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO scheduled_tasks
+			(name, task_type, agent_ids, cron_expr, payload, enabled, next_run_at, created_by, tenant_id)
+			VALUES ($1,$2,$3::integer[],$4,$5,TRUE,$6,$7,$8)
+			RETURNING id, created_at
+		`, st.Name, st.TaskType, pgArray, st.CronExpr,
+			st.Payload, next, st.CreatedBy, tenantID).
+			Scan(&st.ID, &st.CreatedAt)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -350,52 +410,74 @@ func CreateScheduledTask(st models.ScheduledTask, tenantID int) (*models.Schedul
 }
 
 func GetScheduledTasks(tenantID int) ([]models.ScheduledTask, error) {
-	rows, err := database.DB.Query(`
-		SELECT id, name, task_type,
-		       COALESCE(array_to_json(agent_ids)::text, '[]'),
-		       cron_expr, COALESCE(payload::text, '{}'),
-		       enabled, last_run_at, next_run_at, run_count, created_by, created_at
-		FROM scheduled_tasks WHERE tenant_id=$1 ORDER BY created_at DESC
-	`, tenantID)
+	tasks := []models.ScheduledTask{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, name, task_type,
+			       COALESCE(array_to_json(agent_ids)::text, '[]'),
+			       cron_expr, COALESCE(payload::text, '{}'),
+			       enabled, last_run_at, next_run_at, run_count, created_by, created_at
+			FROM scheduled_tasks WHERE tenant_id=$1 ORDER BY created_at DESC
+		`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var st models.ScheduledTask
+			var agentIDsRaw, payloadRaw string
+			if err := rows.Scan(&st.ID, &st.Name, &st.TaskType, &agentIDsRaw,
+				&st.CronExpr, &payloadRaw, &st.Enabled,
+				&st.LastRunAt, &st.NextRunAt, &st.RunCount,
+				&st.CreatedBy, &st.CreatedAt); err == nil {
+				st.AgentIDs = scanAgentIDs(agentIDsRaw)
+				st.Payload = json.RawMessage(payloadRaw)
+				tasks = append(tasks, st)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-
-	tasks := []models.ScheduledTask{}
-	for rows.Next() {
-		var st models.ScheduledTask
-		var agentIDsRaw, payloadRaw string
-		if err := rows.Scan(&st.ID, &st.Name, &st.TaskType, &agentIDsRaw,
-			&st.CronExpr, &payloadRaw, &st.Enabled,
-			&st.LastRunAt, &st.NextRunAt, &st.RunCount,
-			&st.CreatedBy, &st.CreatedAt); err == nil {
-			st.AgentIDs = scanAgentIDs(agentIDsRaw)
-			st.Payload = json.RawMessage(payloadRaw)
-			tasks = append(tasks, st)
-		}
 	}
 	return tasks, nil
 }
 
 func ToggleScheduledTask(id string, enabled bool, tenantID int) error {
-	tag, err := database.DB.Exec(
-		`UPDATE scheduled_tasks SET enabled=$1 WHERE id=$2 AND tenant_id=$3`, enabled, id, tenantID)
+	var affected int64
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tag, err := tx.Exec(
+			`UPDATE scheduled_tasks SET enabled=$1 WHERE id=$2 AND tenant_id=$3`, enabled, id, tenantID)
+		if err != nil {
+			return err
+		}
+		affected, _ = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	if affected == 0 {
 		return fmt.Errorf("scheduled task not found")
 	}
 	return nil
 }
 
 func DeleteScheduledTask(id string, tenantID int) error {
-	tag, err := database.DB.Exec(`DELETE FROM scheduled_tasks WHERE id=$1 AND tenant_id=$2`, id, tenantID)
+	var affected int64
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tag, err := tx.Exec(`DELETE FROM scheduled_tasks WHERE id=$1 AND tenant_id=$2`, id, tenantID)
+		if err != nil {
+			return err
+		}
+		affected, _ = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	if affected == 0 {
 		return fmt.Errorf("scheduled task not found")
 	}
 	return nil
@@ -405,12 +487,14 @@ func RunScheduledTaskNow(id string, tenantID int) error {
 	var st models.ScheduledTask
 	var agentIDsRaw, payloadRaw string
 
-	err := database.DB.QueryRow(`
-		SELECT id, name, task_type,
-		       COALESCE(array_to_json(agent_ids)::text, '[]'),
-		       cron_expr, COALESCE(payload::text, '{}')
-		FROM scheduled_tasks WHERE id=$1 AND tenant_id=$2
-	`, id, tenantID).Scan(&st.ID, &st.Name, &st.TaskType, &agentIDsRaw, &st.CronExpr, &payloadRaw)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT id, name, task_type,
+			       COALESCE(array_to_json(agent_ids)::text, '[]'),
+			       cron_expr, COALESCE(payload::text, '{}')
+			FROM scheduled_tasks WHERE id=$1 AND tenant_id=$2
+		`, id, tenantID).Scan(&st.ID, &st.Name, &st.TaskType, &agentIDsRaw, &st.CronExpr, &payloadRaw)
+	})
 	if err != nil {
 		return err
 	}

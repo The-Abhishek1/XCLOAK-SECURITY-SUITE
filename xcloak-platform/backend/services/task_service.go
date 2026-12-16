@@ -1,14 +1,13 @@
 package services
 
 import (
-	"xcloak-platform/database"
 	"xcloak-platform/models"
 	"xcloak-platform/repositories"
 )
 
-func CreateTask(task models.AgentTask) error {
+func CreateTask(task models.AgentTask, tenantID int) error {
 
-	err := repositories.CreateTask(task)
+	err := repositories.CreateTask(task, tenantID)
 
 	if err != nil {
 		return err
@@ -59,13 +58,11 @@ func CompleteTask(
 	agentID int,
 ) error {
 
-	var taskType string
-	database.DB.QueryRow(`SELECT task_type FROM agent_tasks WHERE id=$1`, taskID).Scan(&taskType)
-
-	if err := repositories.CompleteTask(taskID, result, agentID); err != nil {
+	tenantID, taskType, err := repositories.CompleteTask(taskID, result, agentID)
+	if err != nil {
 		return err
 	}
 
-	go PublishTaskCompleted(taskID, agentID, taskType, result)
+	go PublishTaskCompleted(tenantID, taskID, agentID, taskType, result)
 	return nil
 }

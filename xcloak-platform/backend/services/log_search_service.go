@@ -16,252 +16,35 @@ import (
 	"xcloak-platform/models"
 )
 
-// ─────────────────────────────────────────────────────────────────────────────
-// KQL-lite query parser
-//
-// Grammar:
-//   query  = group (OR group)*
-//   group  = term (AND? term)*         — AND is implicit between terms
-//   term   = [-|NOT] field:value
-//          | [-|NOT] "quoted phrase"
-//          | [-|NOT] bare word
-//
-// Operators:
-//   field:value      — parsed_fields->>'field' ILIKE '%value%'
-//   -field:value     — NOT parsed_fields->>'field' ILIKE '%value%'
-//   NOT field:value  — same as above
-//   "quoted phrase"  — log_message ILIKE '%quoted phrase%'
-//   bare word        — log_message ILIKE '%word%'
-//   OR               — separates term groups; groups are ORed, terms within a
-//                      group are ANDed
-//   AND              — explicit AND between terms (same as implicit whitespace)
-//
-// The field names map directly to ParsedFields JSON keys.
-// ─────────────────────────────────────────────────────────────────────────────
-
-// kqlOR is an internal sentinel emitted by the tokenizer for the OR keyword.
-// Using a NUL-byte prefix guarantees it can never appear in real user input.
-const kqlOR = "\x00OR"
-
-// parseKQL converts a KQL-lite query string into SQL conditions and parameter
-// values. startIdx is the next positional parameter index ($N) to use.
-//
-// When the query contains OR, groups of terms are wrapped individually and
-// joined with SQL OR: (termA AND termB) OR (termC AND termD).
-// Without OR, conditions are returned as a flat AND list (original behaviour).
-func parseKQL(query string, startIdx int) (conditions []string, args []interface{}) {
-	tokens := tokenizeKQL(query)
-
-	// Split the token stream on OR sentinels into term groups.
-	groups := [][]string{}
-	cur := []string{}
-	for _, tok := range tokens {
-		if tok == kqlOR {
-			if len(cur) > 0 {
-				groups = append(groups, cur)
-				cur = nil
-			}
-		} else {
-			cur = append(cur, tok)
-		}
-	}
-	if len(cur) > 0 {
-		groups = append(groups, cur)
-	}
-	if len(groups) == 0 {
-		return
-	}
-
-	idx := startIdx
-
-	if len(groups) == 1 {
-		// Fast path (no OR): emit flat AND conditions — preserves exact prior behaviour.
-		return buildKQLConditions(groups[0], idx)
-	}
-
-	// Multiple OR groups: build (groupA) OR (groupB) OR ...
-	orParts := []string{}
-	for _, group := range groups {
-		conds, gArgs := buildKQLConditions(group, idx)
-		idx += len(gArgs)
-		args = append(args, gArgs...)
-		switch len(conds) {
-		case 0:
-		case 1:
-			orParts = append(orParts, conds[0])
-		default:
-			orParts = append(orParts, "("+strings.Join(conds, " AND ")+")")
-		}
-	}
-	switch len(orParts) {
-	case 0:
-	case 1:
-		conditions = orParts
-	default:
-		conditions = []string{"(" + strings.Join(orParts, " OR ") + ")"}
-	}
-	return
-}
-
-// buildKQLConditions converts a flat list of terms (within a single OR group)
-// into SQL conditions. Extracted from the original parseKQL so it can be called
-// once per OR group when OR support is active.
-func buildKQLConditions(tokens []string, startIdx int) (conditions []string, args []interface{}) {
-	idx := startIdx
-	for _, tok := range tokens {
-		neg := strings.HasPrefix(tok, "-")
-		if neg {
-			tok = tok[1:]
-		}
-		colonIdx := strings.Index(tok, ":")
-		if colonIdx > 0 {
-			field := tok[:colonIdx]
-			value := tok[colonIdx+1:]
-			if value == "" || !isSafeFieldName(field) {
-				continue
-			}
-			cond := fmt.Sprintf("(parsed_fields->>'%s' ILIKE $%d)", field, idx)
-			if neg {
-				cond = "NOT " + cond
-			}
-			conditions = append(conditions, cond)
-			args = append(args, "%"+value+"%")
-			idx++
-		} else {
-			value := strings.Trim(tok, `"`)
-			if value == "" {
-				continue
-			}
-			cond := fmt.Sprintf("(log_message ILIKE $%d)", idx)
-			if neg {
-				cond = "NOT " + cond
-			}
-			conditions = append(conditions, cond)
-			args = append(args, "%"+value+"%")
-			idx++
-		}
-	}
-	return
-}
-
-// tokenizeKQL splits a KQL-lite query string into tokens.
-//
-//   - OR emits the kqlOR sentinel so parseKQL can split term groups.
-//   - AND is implicit and silently consumed.
-//   - NOT sets pending negation on the next term (equivalent to a `-` prefix).
-//   - `-token` and `NOT token` are both supported and combinable.
-//   - Double-quoted phrases are kept intact (including interior spaces).
-func tokenizeKQL(q string) []string {
-	tokens := []string{}
-	q = strings.TrimSpace(q)
-	pendingNot := false
-
-	for len(q) > 0 {
-		q = strings.TrimLeft(q, " \t")
-		if len(q) == 0 {
-			break
-		}
-
-		neg := q[0] == '-'
-		if neg {
-			q = q[1:]
-		}
-		// Apply any NOT from the previous iteration after consuming `-`.
-		if pendingNot {
-			neg = !neg // NOT followed by - is double-negation → positive
-			pendingNot = false
-		}
-
-		var tok string
-		if len(q) > 0 && q[0] == '"' {
-			// Quoted phrase — scan to closing "
-			end := strings.Index(q[1:], `"`)
-			if end < 0 {
-				tok = q[1:]
-				q = ""
-			} else {
-				tok = q[1 : end+1]
-				q = q[end+2:]
-			}
-			tok = `"` + tok + `"`
-		} else {
-			end := strings.IndexAny(q, " \t")
-			if end < 0 {
-				tok = q
-				q = ""
-			} else {
-				tok = q[:end]
-				q = q[end:]
-			}
-		}
-
-		switch tok {
-		case "OR":
-			tokens = append(tokens, kqlOR)
-		case "AND":
-			// implicit — consume and continue
-		case "NOT":
-			pendingNot = !neg // `-NOT` flips the pending state
-		default:
-			if neg {
-				tok = "-" + tok
-			}
-			tokens = append(tokens, tok)
-		}
-	}
-	return tokens
-}
-
-// isSafeFieldName is the security gate for field-name interpolation in
-// parseKQL. Field values always go through parameterized query args ($N),
-// but field *names* are embedded literally in SQL
-// (parsed_fields->>'<field>' ILIKE $N) because PostgreSQL does not support
-// a parameterized JSONB key on the ->> operator.
-// This function therefore must be conservative: only ASCII alphanumeric +
-// underscore, 1–60 chars. No quotes, no whitespace, no SQL metacharacters.
-// Reviewed 2026-07-04: no SQL injection path through field names.
-func isSafeFieldName(s string) bool {
-	for _, c := range s {
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') || c == '_') {
-			return false
-		}
-	}
-	return len(s) > 0 && len(s) <= 60
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Log search
-// ─────────────────────────────────────────────────────────────────────────────
-
 type LogSearchParams struct {
-	Query     string    // KQL-lite free-text + field filters
-	AgentID   int       // 0 = all agents
-	From      time.Time // zero = unset
-	To        time.Time // zero = unset
-	Severity  string    // filter on parsed_fields->>'severity'
-	LogSource string    // filter on log_source
-	Limit     int       // default 200, max 1000
-	Page      int       // 0-based
-	TenantID  int
+	Query      string    // KQL-lite free-text + field filters
+	AgentID    int       // 0 = all agents
+	From       time.Time // zero = unset
+	To         time.Time // zero = unset
+	Severity   string    // filter on parsed_fields->>'severity'
+	LogSource  string    // filter on log_source
+	Limit      int       // default 200, max 1000
+	Page       int       // 0-based
+	SnapshotID *int64    // optional upper receipt ID from the first page
+	TenantID   int
+	CountOnly  bool
+	Viewer     bool
+	Context    context.Context
 }
 
 type LogSearchResult struct {
-	Logs    []models.Log `json:"logs"`
-	Total   int          `json:"total"`
-	Page    int          `json:"page"`
-	HasMore bool         `json:"has_more"`
+	Logs         []models.Log `json:"logs"`
+	Total        int          `json:"total"`
+	Page         int          `json:"page"`
+	HasMore      bool         `json:"has_more"`
+	From         time.Time    `json:"from"`
+	To           time.Time    `json:"to"`
+	SnapshotID   int64        `json:"snapshot_id,string"`
+	MetadataOnly bool         `json:"metadata_only"`
 }
 
-// SearchLogs executes a parameterised log search and returns paginated results.
-// Routes to Elasticsearch when available; falls back to Postgres.
+// SearchLogs executes the operator query against the authoritative receipt store.
 func SearchLogs(p LogSearchParams) (*LogSearchResult, error) {
-	if ElasticsearchEnabled() {
-		if result, err := SearchLogsES(p); err == nil {
-			return result, nil
-		}
-		slog.Warn("elasticsearch search failed, falling back to postgres")
-	}
 	if p.Limit <= 0 {
 		p.Limit = 200
 	}
@@ -276,10 +59,17 @@ func SearchLogs(p LogSearchParams) (*LogSearchResult, error) {
 	whereParts := []string{}
 	var args []interface{}
 
-	// Tenant isolation via agents join — ensures cross-tenant isolation.
 	args = append(args, p.TenantID)
-	tenantParam := fmt.Sprintf("$%d", len(args))
-	whereParts = append(whereParts, fmt.Sprintf("a.tenant_id = %s", tenantParam))
+	whereParts = append(whereParts, "l.tenant_id = $1")
+	// Legacy rows can carry a tenant default that disagrees with their
+	// enrolled agent. Require both identities to agree for assigned rows.
+	whereParts = append(whereParts, `(l.agent_id IS NULL OR EXISTS (
+		SELECT 1 FROM agents a WHERE a.id = l.agent_id AND a.tenant_id = l.tenant_id))`)
+
+	if p.SnapshotID != nil {
+		args = append(args, *p.SnapshotID)
+		whereParts = append(whereParts, fmt.Sprintf("l.id <= $%d", len(args)))
+	}
 
 	if p.AgentID > 0 {
 		args = append(args, p.AgentID)
@@ -288,58 +78,71 @@ func SearchLogs(p LogSearchParams) (*LogSearchResult, error) {
 
 	if !p.From.IsZero() {
 		args = append(args, p.From)
-		whereParts = append(whereParts, fmt.Sprintf("l.collected_at >= $%d", len(args)))
+		whereParts = append(whereParts, fmt.Sprintf("l.collected_at >= ($%d::timestamptz AT TIME ZONE 'UTC')", len(args)))
 	}
 	if !p.To.IsZero() {
 		args = append(args, p.To)
-		whereParts = append(whereParts, fmt.Sprintf("l.collected_at <= $%d", len(args)))
+		whereParts = append(whereParts, fmt.Sprintf("l.collected_at < ($%d::timestamptz AT TIME ZONE 'UTC')", len(args)))
 	}
 
 	if p.Severity != "" {
 		args = append(args, p.Severity)
-		whereParts = append(whereParts, fmt.Sprintf("(l.parsed_fields->>'severity' ILIKE $%d)", len(args)))
+		expr := "(l.parsed_fields->>'severity')"
+		if p.Viewer {
+			expr = viewerFieldExpression("'severity'")
+		}
+		whereParts = append(whereParts, fmt.Sprintf("lower(%s) = lower($%d)", expr, len(args)))
 	}
 	if p.LogSource != "" {
-		args = append(args, "%"+p.LogSource+"%")
-		whereParts = append(whereParts, fmt.Sprintf("l.log_source ILIKE $%d", len(args)))
+		args = append(args, literalLogSearchPattern(p.LogSource))
+		whereParts = append(whereParts, fmt.Sprintf("l.log_source ILIKE $%d ESCAPE chr(92)", len(args)))
 	}
 
-	if p.Query != "" {
-		conds, kqlArgs := parseKQL(p.Query, len(args)+1)
-		for _, c := range conds {
-			whereParts = append(whereParts, c)
-		}
-		args = append(args, kqlArgs...)
+	predicate, args, err := compileLogQueryForRole(p.Query, args, p.Viewer)
+	if err != nil {
+		return nil, err
 	}
-
-	where := "WHERE " + strings.Join(whereParts, " AND ")
-
-	baseQuery := fmt.Sprintf(`
-		FROM endpoint_logs l
-		JOIN agents a ON a.id = l.agent_id
-		%s
-	`, where)
+	if predicate != "" {
+		whereParts = append(whereParts, predicate)
+	}
+	baseQuery := "FROM endpoint_logs l WHERE " + strings.Join(whereParts, " AND ")
 
 	// Count (for pagination).
 	var total int
-	countSQL := "SELECT COUNT(*) " + baseQuery
+	var snapshotID int64
+	countSQL := "SELECT COUNT(*), COALESCE(MAX(l.id), 0) " + baseQuery
+	if p.CountOnly {
+		countSQL = "SELECT COUNT(*), 0 " + baseQuery
+	}
 
 	// Results.
-	offset := p.Page * p.Limit
+	offset := int64(p.Page) * int64(p.Limit)
 	args = append(args, p.Limit, offset)
 	dataSQL := fmt.Sprintf(`
-		SELECT l.id, l.agent_id, l.log_source, l.log_message,
-		       COALESCE(l.parsed_fields::text, '{}'), l.collected_at
+		SELECT l.id, COALESCE(l.agent_id, 0), COALESCE(l.log_source, ''), COALESCE(l.log_message, ''),
+		       COALESCE(l.parsed_fields::text, '{}'), l.collected_at AT TIME ZONE 'UTC'
 		%s
-		ORDER BY l.collected_at DESC
+		ORDER BY l.collected_at DESC, l.id DESC
 		LIMIT $%d OFFSET $%d
 	`, baseQuery, len(args)-1, len(args))
 
 	logs := []models.Log{}
-	err := database.WithTenantTx(context.Background(), p.TenantID, func(tx *sql.Tx) error {
-		tx.QueryRow(countSQL, args[:len(args)-2]...).Scan(&total)
+	ctx := p.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	err = database.WithTenantTx(ctx, p.TenantID, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, countSQL, args[:len(args)-2]...).Scan(&total, &snapshotID); err != nil {
+			return err
+		}
 
-		rows, err := tx.Query(dataSQL, args...)
+		if p.CountOnly {
+			return nil
+		}
+		rows, err := tx.QueryContext(ctx, dataSQL, args...)
 		if err != nil {
 			return err
 		}
@@ -348,24 +151,30 @@ func SearchLogs(p LogSearchParams) (*LogSearchResult, error) {
 		for rows.Next() {
 			var l models.Log
 			if err := rows.Scan(&l.ID, &l.AgentID, &l.LogSource, &l.LogMessage,
-				&l.ParsedFields, &l.CollectedAt); err == nil {
-				logs = append(logs, l)
+				&l.ParsedFields, &l.CollectedAt); err != nil {
+				return err
 			}
+			if p.Viewer {
+				l.LogMessage = RestrictedLogMessage
+				l.ParsedFields = ViewerLogFields(l.ParsedFields)
+			}
+			logs = append(logs, l)
 		}
-		return nil
+		return rows.Err()
 	})
 	if err != nil {
 		return nil, err
 	}
-	if logs == nil {
-		logs = []models.Log{}
+	if p.SnapshotID != nil {
+		snapshotID = *p.SnapshotID
 	}
 
 	return &LogSearchResult{
 		Logs:    logs,
 		Total:   total,
 		Page:    p.Page,
-		HasMore: offset+len(logs) < total,
+		HasMore: offset+int64(len(logs)) < int64(total),
+		From:    p.From, To: p.To, SnapshotID: snapshotID, MetadataOnly: p.Viewer,
 	}, nil
 }
 
@@ -373,60 +182,58 @@ func SearchLogs(p LogSearchParams) (*LogSearchResult, error) {
 // Export
 // ─────────────────────────────────────────────────────────────────────────────
 
-// ExportLogsCSV runs the same search and returns a CSV-formatted byte slice.
-func ExportLogsCSV(p LogSearchParams) ([]byte, error) {
-	p.Limit = 10000
-	p.Page = 0
-	res, err := SearchLogs(p)
-	if err != nil {
-		return nil, err
-	}
-
-	var buf bytes.Buffer
-	w := csv.NewWriter(&buf)
-	w.Write([]string{"id", "agent_id", "log_source", "timestamp", "log_message", "user", "src_ip", "dst_ip", "event_id", "severity"})
-
-	for _, l := range res.Logs {
-		var pf map[string]interface{}
-		json.Unmarshal([]byte(l.ParsedFields), &pf)
-
-		getStr := func(k string) string {
-			if v, ok := pf[k]; ok {
-				if s, ok := v.(string); ok {
-					return s
-				}
+func EncodeLogExport(format string, result *LogSearchResult, query string) ([]byte, error) {
+	switch format {
+	case "json":
+		return json.MarshalIndent(result.Logs, "", "  ")
+	case "snapshot":
+		return json.MarshalIndent(struct {
+			Query      string    `json:"query"`
+			ExportedAt time.Time `json:"exported_at"`
+			*LogSearchResult
+		}{query, time.Now().UTC(), result}, "", "  ")
+	case "ndjson":
+		var output bytes.Buffer
+		encoder := json.NewEncoder(&output)
+		for _, log := range result.Logs {
+			if err := encoder.Encode(log); err != nil {
+				return nil, err
 			}
-			return ""
 		}
-
-		ts := l.CollectedAt.Format(time.RFC3339)
-
-		w.Write([]string{
-			fmt.Sprintf("%d", l.ID),
-			fmt.Sprintf("%d", l.AgentID),
-			l.LogSource,
-			ts,
-			l.LogMessage,
-			getStr("user"),
-			getStr("src_ip"),
-			getStr("dst_ip"),
-			getStr("event_id"),
-			getStr("severity"),
-		})
+		return output.Bytes(), nil
+	case "csv":
+		return encodeLogCSV(result.Logs)
 	}
-	w.Flush()
-	return buf.Bytes(), nil
+	return nil, ErrInvalidLogQuery
 }
 
-// ExportLogsJSON returns the logs as a JSON array.
-func ExportLogsJSON(p LogSearchParams) ([]byte, error) {
-	p.Limit = 10000
-	p.Page = 0
-	res, err := SearchLogs(p)
-	if err != nil {
+func encodeLogCSV(logs []models.Log) ([]byte, error) {
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	if err := w.Write([]string{"id", "agent_id", "log_source", "timestamp", "log_message", "user", "src_ip", "dst_ip", "event_id", "severity"}); err != nil {
 		return nil, err
 	}
-	return json.MarshalIndent(res.Logs, "", "  ")
+	for _, l := range logs {
+		var fields map[string]any
+		_ = json.Unmarshal([]byte(l.ParsedFields), &fields)
+		row := []string{fmt.Sprint(l.ID), fmt.Sprint(l.AgentID), l.LogSource, l.CollectedAt.Format(time.RFC3339Nano), l.LogMessage}
+		for _, key := range []string{"user", "src_ip", "dst_ip", "event_id", "severity"} {
+			value, _ := fields[key].(string)
+			row = append(row, value)
+		}
+		for i, value := range row {
+			trimmed := strings.TrimLeft(value, " \t\r\n")
+			if strings.HasPrefix(value, "\t") || strings.HasPrefix(value, "\r") ||
+				(len(trimmed) > 0 && strings.ContainsRune("=+-@", rune(trimmed[0]))) {
+				row[i] = "'" + value
+			}
+		}
+		if err := w.Write(row); err != nil {
+			return nil, err
+		}
+	}
+	w.Flush()
+	return buf.Bytes(), w.Error()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -434,11 +241,11 @@ func ExportLogsJSON(p LogSearchParams) ([]byte, error) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 type LogStats struct {
-	TotalLogs      int                      `json:"total_logs"`
-	ByAgent        []map[string]interface{} `json:"by_agent"`
-	BySource       []map[string]interface{} `json:"by_source"`
-	HourlyVolume   []map[string]interface{} `json:"hourly_volume"`
-	RetentionDays  int                      `json:"retention_days"`
+	TotalLogs     int                      `json:"total_logs"`
+	ByAgent       []map[string]interface{} `json:"by_agent"`
+	BySource      []map[string]interface{} `json:"by_source"`
+	HourlyVolume  []map[string]interface{} `json:"hourly_volume"`
+	RetentionDays int                      `json:"retention_days"`
 }
 
 func GetLogStats(tenantID int) (*LogStats, error) {
@@ -535,16 +342,17 @@ func GetLogStats(tenantID int) (*LogStats, error) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 type SavedLogSearch struct {
-	ID         int             `json:"id"`
-	Name       string          `json:"name"`
-	Query      string          `json:"query"`
-	Filters    json.RawMessage `json:"filters"`
-	TimeRange  string          `json:"time_range"`
-	CreatedBy  string          `json:"created_by"`
-	TenantID   int             `json:"tenant_id"`
-	RunCount   int             `json:"run_count"`
-	LastRunAt  *time.Time      `json:"last_run_at"`
-	CreatedAt  time.Time       `json:"created_at"`
+	ID                int             `json:"id"`
+	Name              string          `json:"name"`
+	Query             string          `json:"query"`
+	Filters           json.RawMessage `json:"filters"`
+	TimeRange         string          `json:"time_range"`
+	CreatedBy         string          `json:"created_by,omitempty"`
+	SharedWithViewers bool            `json:"shared_with_viewers"`
+	TenantID          int             `json:"tenant_id"`
+	RunCount          int             `json:"run_count"`
+	LastRunAt         *time.Time      `json:"last_run_at"`
+	CreatedAt         time.Time       `json:"created_at"`
 }
 
 func SaveLogSearch(s SavedLogSearch, tenantID int) (*SavedLogSearch, error) {
@@ -554,9 +362,9 @@ func SaveLogSearch(s SavedLogSearch, tenantID int) (*SavedLogSearch, error) {
 	}
 	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 		return tx.QueryRow(`
-			INSERT INTO saved_log_searches (name, query, filters, time_range, created_by, tenant_id)
-			VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, created_at
-		`, s.Name, s.Query, filters, s.TimeRange, s.CreatedBy, tenantID).
+			INSERT INTO saved_log_searches (name, query, filters, time_range, created_by, tenant_id, shared_with_viewers)
+			VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, created_at
+		`, s.Name, s.Query, filters, s.TimeRange, s.CreatedBy, tenantID, s.SharedWithViewers).
 			Scan(&s.ID, &s.CreatedAt)
 	})
 	if err != nil {
@@ -566,32 +374,65 @@ func SaveLogSearch(s SavedLogSearch, tenantID int) (*SavedLogSearch, error) {
 	return &s, nil
 }
 
-func GetSavedLogSearches(tenantID int) ([]SavedLogSearch, error) {
+const savedLogSearchColumns = `id, name, query, filters, time_range, created_by,
+	run_count, last_run_at, created_at, shared_with_viewers`
+
+func scanSavedLogSearch(row interface{ Scan(...any) error }, tenantID int) (SavedLogSearch, error) {
+	s := SavedLogSearch{TenantID: tenantID}
+	err := row.Scan(&s.ID, &s.Name, &s.Query, &s.Filters, &s.TimeRange, &s.CreatedBy,
+		&s.RunCount, &s.LastRunAt, &s.CreatedAt, &s.SharedWithViewers)
+	return s, err
+}
+
+func GetSavedLogSearches(tenantID int, viewer bool) ([]SavedLogSearch, error) {
 	searches := []SavedLogSearch{}
 	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 		rows, err := tx.Query(`
-			SELECT id, name, query, filters, time_range, created_by,
-			       run_count, last_run_at, created_at
-			FROM saved_log_searches WHERE tenant_id=$1 ORDER BY created_at DESC
-		`, tenantID)
+			SELECT `+savedLogSearchColumns+`
+			FROM saved_log_searches WHERE tenant_id=$1 AND (NOT $2 OR shared_with_viewers)
+			ORDER BY created_at DESC, id DESC
+		`, tenantID, viewer)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
-
 		for rows.Next() {
-			var s SavedLogSearch
-			if err := rows.Scan(&s.ID, &s.Name, &s.Query, &s.Filters, &s.TimeRange,
-				&s.CreatedBy, &s.RunCount, &s.LastRunAt, &s.CreatedAt); err == nil {
-				searches = append(searches, s)
+			s, err := scanSavedLogSearch(rows, tenantID)
+			if err != nil {
+				return err
+			}
+			if viewer {
+				if ValidateSharedLogQuery(s.Query) != nil {
+					continue
+				}
+				s.CreatedBy = ""
+			}
+			searches = append(searches, s)
+		}
+		return rows.Err()
+	})
+	return searches, err
+}
+
+func SetSavedLogSearchVisibility(ctx context.Context, tenantID, id int, share bool) (SavedLogSearch, error) {
+	var result SavedLogSearch
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		if share {
+			var query string
+			if err := tx.QueryRowContext(ctx, `SELECT query FROM saved_log_searches WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, tenantID, id).Scan(&query); err != nil {
+				return err
+			}
+			if err := ValidateSharedLogQuery(query); err != nil {
+				return err
 			}
 		}
-		return nil
+		var err error
+		result, err = scanSavedLogSearch(tx.QueryRowContext(ctx, `
+			UPDATE saved_log_searches SET shared_with_viewers=$3 WHERE tenant_id=$1 AND id=$2
+			RETURNING `+savedLogSearchColumns, tenantID, id, share), tenantID)
+		return err
 	})
-	if err != nil {
-		return nil, err
-	}
-	return searches, nil
+	return result, err
 }
 
 func DeleteSavedLogSearch(id string, tenantID int) error {
@@ -615,34 +456,30 @@ func DeleteSavedLogSearch(id string, tenantID int) error {
 	return nil
 }
 
-func IncrementSearchRunCount(id, tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		tx.Exec(`
-			UPDATE saved_log_searches SET run_count = run_count+1, last_run_at=NOW() WHERE id=$1
-		`, id)
-		return nil
+func IncrementSearchRunCount(id, tenantID int) error {
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			UPDATE saved_log_searches SET run_count = run_count+1, last_run_at=NOW() WHERE id=$1 AND tenant_id=$2
+		`, id, tenantID)
+		return err
 	})
 }
 
 // GetSavedLogSearchByID fetches a single saved search by ID, scoped to tenantID.
 // Replaces the O(N) linear scan in RunSavedLogSearch.
 func GetSavedLogSearchByID(id string, tenantID int) (*SavedLogSearch, error) {
-	var s SavedLogSearch
+	var saved SavedLogSearch
 	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		return tx.QueryRow(`
-			SELECT id, name, query, filters, time_range, created_by,
-			       run_count, last_run_at, created_at
-			FROM saved_log_searches WHERE id=$1 AND tenant_id=$2
-		`, id, tenantID).Scan(
-			&s.ID, &s.Name, &s.Query, &s.Filters, &s.TimeRange,
-			&s.CreatedBy, &s.RunCount, &s.LastRunAt, &s.CreatedAt,
-		)
+		var err error
+		saved, err = scanSavedLogSearch(tx.QueryRow(`
+			SELECT `+savedLogSearchColumns+` FROM saved_log_searches WHERE id=$1 AND tenant_id=$2
+		`, id, tenantID), tenantID)
+		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("not found")
+		return nil, err
 	}
-	s.TenantID = tenantID
-	return &s, nil
+	return &saved, nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -676,52 +513,10 @@ func SetRetentionDays(tenantID, days int) error {
 	})
 }
 
-// EnsureNextMonthPartition creates the endpoint_logs partition for next month
-// if it doesn't already exist. Called monthly from StartScheduler so inserts
-// never fall through to the default/legacy partition.
-//
-// This function is intentionally self-contained: it checks whether
-// endpoint_logs is a partitioned table (relkind='p') before acting, so it
-// is a no-op when migration 52 hasn't been applied yet. It does not rely on
-// the create_endpoint_logs_partition PL/pgSQL function to avoid a failure
-// dependency on that function existing.
+// EnsureNextMonthPartition runs the shared partition maintenance from the
+// scheduler. The manager also keeps the next three months ahead of ingestion.
 func EnsureNextMonthPartition() {
-	// No-op when endpoint_logs hasn't been converted to a partitioned table.
-	var relkind string
-	if err := database.DB.QueryRow(
-		`SELECT relkind FROM pg_class
-		 WHERE relname='endpoint_logs' AND relnamespace='public'::regnamespace`,
-	).Scan(&relkind); err != nil || relkind != "p" {
-		return
-	}
-
-	next := time.Now().AddDate(0, 1, 0)
-	start := time.Date(next.Year(), next.Month(), 1, 0, 0, 0, 0, time.UTC)
-	end := start.AddDate(0, 1, 0)
-	partName := fmt.Sprintf("endpoint_logs_%s", start.Format("2006_01"))
-
-	// Check whether this month's partition already exists.
-	var exists bool
-	database.DB.QueryRow(
-		`SELECT EXISTS(
-			SELECT 1 FROM pg_class
-			WHERE relname=$1 AND relnamespace='public'::regnamespace
-		)`, partName,
-	).Scan(&exists)
-	if exists {
-		return
-	}
-
-	_, err := database.DB.Exec(fmt.Sprintf(
-		`CREATE TABLE %s PARTITION OF endpoint_logs
-		 FOR VALUES FROM ('%s') TO ('%s')`,
-		partName, start.Format("2006-01-02"), end.Format("2006-01-02"),
-	))
-	if err != nil {
-		slog.Warn("partition maintenance failed", "partition", partName, "err", err)
-	} else {
-		slog.Info("created endpoint_logs partition", "partition", partName)
-	}
+	EnsureEndpointLogPartitions()
 }
 
 // ApplyRetentionPolicies deletes time-series rows older than each tenant's
@@ -757,6 +552,7 @@ func applyRetentionForTenant(tenantID, days int) {
 		timeCol string
 	}
 	tables := []directTable{
+		{"agent_log_receipts", "created_at"},
 		{"network_connections", "created_at"},
 		{"network_anomalies", "detected_at"},
 		{"audit_events", "created_at"},
@@ -892,10 +688,11 @@ func pruneEmptyEndpointLogsPartitions() {
 		SELECT c.relname
 		FROM pg_inherits i
 		JOIN pg_class c ON c.oid = i.inhrelid
-		WHERE i.inhparent = 'endpoint_logs'::regclass
+		WHERE i.inhparent = 'public.endpoint_logs'::regclass
 		  AND c.relname ~ '^endpoint_logs_\d{4}_\d{2}$'
+		  AND c.relname < $1
 		ORDER BY c.relname
-	`)
+	`, "endpoint_logs_"+time.Now().UTC().Format("2006_01"))
 	if err != nil {
 		return
 	}
@@ -911,22 +708,31 @@ func pruneEmptyEndpointLogsPartitions() {
 			continue
 		}
 
-		// Verify emptiness immediately before DROP to eliminate any TOCTOU window.
-		// Must check across ALL tenants' rows, not just the caller's session
-		// scope, so this goes through a SECURITY DEFINER function rather than
-		// a direct SELECT — a plain query here would be RLS-scoped to nothing
-		// (no app.tenant_id set) and always read back as empty, causing this
-		// maintenance job to drop partitions that still hold real tenant data.
-		var hasRows bool
-		database.DB.QueryRow(`SELECT partition_has_rows($1)`, partName).Scan(&hasRows)
-		if hasRows {
-			continue
-		}
-
-		if _, err := database.DB.Exec(`DROP TABLE ` + partName); err != nil {
+		if err := dropEmptyEndpointLogsPartition(partName); err != nil {
 			slog.Warn("failed to drop empty partition", "partition", partName, "err", err)
-		} else {
-			slog.Info("dropped empty endpoint_logs partition", "partition", partName)
 		}
 	}
+}
+
+// dropEmptyEndpointLogsPartition receives a validated partition name from the
+// catalog. Lock the parent through the emptiness check and drop so that a
+// concurrent writer cannot land in a partition between those operations.
+func dropEmptyEndpointLogsPartition(partName string) error {
+	tx, err := database.MigrationDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '1s'; SET LOCAL row_security = off; LOCK TABLE ONLY public.endpoint_logs IN ACCESS EXCLUSIVE MODE`); err != nil {
+		return err
+	}
+
+	var hasRows bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM public.` + partName + `)`).Scan(&hasRows); err != nil || hasRows {
+		return err
+	}
+	if _, err := tx.Exec(`DROP TABLE public.` + partName); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

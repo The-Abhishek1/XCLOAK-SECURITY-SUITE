@@ -155,7 +155,7 @@ func CreateAlert(alert models.Alert) error {
 	// with IOC context from the iocs table. Also escalates severity on TI match.
 	enrichAlertWithThreatIntel(&alert)
 
-	newID, err := repositories.CreateAlert(alert)
+	newID, err := repositories.CreateAlert(&alert)
 	if err != nil {
 		return err
 	}
@@ -174,7 +174,7 @@ func CreateAlert(alert models.Alert) error {
 	}()
 
 	// Real-time browser notification.
-	if broadcastFn != nil {
+	if newID > 0 && broadcastFn != nil {
 		go broadcastFn(alert)
 	}
 
@@ -216,7 +216,7 @@ func CreateAlert(alert models.Alert) error {
 
 		go func() {
 			defer logRecover("SendAlertEmail")
-			recipients := GetEmailRecipients(alert.Severity, alert.AgentID)
+			recipients := GetEmailRecipients(alert.Severity, alert.TenantID, alert.AgentID)
 			if len(recipients) > 0 {
 				if err := SendAlertEmail(alert, recipients); err != nil {
 					slog.Error("alert email failed", "rule", alert.RuleName, "err", err)

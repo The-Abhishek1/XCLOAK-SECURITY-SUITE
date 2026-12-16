@@ -1,6 +1,25 @@
 package models
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
+
+type InventorySnapshotPage struct {
+	ReceivedAt    *time.Time      `json:"received_at"`
+	Status        string          `json:"status"`
+	Total         int             `json:"total"`
+	Matched       int             `json:"matched"`
+	Page          int             `json:"page"`
+	Limit         int             `json:"limit"`
+	Snapshot      string          `json:"snapshot"`
+	SourceDetails json.RawMessage `json:"-"`
+}
+
+type ConnectionSnapshot struct {
+	InventorySnapshotPage
+	Connections []Connection `json:"connections"`
+}
 
 type Connection struct {
 	ID            int       `json:"id"`

@@ -1,15 +1,18 @@
 package repositories
 
 import (
+	"context"
+	"database/sql"
+
 	"xcloak-platform/database"
 	"xcloak-platform/models"
 )
 
-// GetProcessesByAgent returns the most recent 200 processes for an agent,
+// GetProcessesByAgent returns the most recent 500 processes for an agent,
 // including cmdline, exe_path, username, cpu and mem percentages.
 func GetProcessesByAgent(agentID string) ([]models.Process, error) {
 
-	rows, err := database.DB.Query(`
+	return queryAgentSnapshot(agentID, `
 		SELECT id, agent_id, pid,
 		       COALESCE(ppid, 0),
 		       process_name,
@@ -20,59 +23,44 @@ func GetProcessesByAgent(agentID string) ([]models.Process, error) {
 		       COALESCE(exe_path, ''),
 		       collected_at
 		FROM endpoint_processes
-		WHERE agent_id = $1
+		WHERE agent_id = $1 AND tenant_id = $2
 		ORDER BY id DESC
 		LIMIT 500
-	`, agentID)
-
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := []models.Process{}
-	for rows.Next() {
+	`, func(rows *sql.Rows) (models.Process, error) {
 		var p models.Process
-		if err := rows.Scan(
+		err := rows.Scan(
 			&p.ID, &p.AgentID, &p.PID, &p.PPID, &p.ProcessName,
 			&p.Cmdline, &p.Username, &p.CPUPercent, &p.MemPercent,
 			&p.ExePath, &p.CollectedAt,
-		); err == nil {
-			out = append(out, p)
-		}
-	}
-	return out, nil
+		)
+		return p, err
+	})
 }
+
+const agentConnectionColumns = `id, agent_id, protocol, local_address, remote_address, state,
+		       collected_at AT TIME ZONE 'UTC' AS collected_at,
+		       pid, COALESCE(process_name,'') AS process_name, COALESCE(process_path,'') AS process_path,
+		       COALESCE(country,'') AS country, COALESCE(country_code,'') AS country_code,
+		       COALESCE(is_proxy,false) AS is_proxy`
 
 // GetConnectionsByAgent returns the most recent 200 connections for an agent,
 // including the process that owns each socket when available.
 func GetConnectionsByAgent(agentID string) ([]models.Connection, error) {
-	rows, err := database.DB.Query(`
-		SELECT id, agent_id, protocol, local_address, remote_address, state, collected_at,
-		       pid, COALESCE(process_name,''), COALESCE(process_path,''),
-		       COALESCE(country,''), COALESCE(country_code,''), COALESCE(is_proxy,false)
+	return queryAgentSnapshot(agentID, `
+		SELECT `+agentConnectionColumns+`
 		FROM endpoint_connections
-		WHERE agent_id = $1
+		WHERE agent_id = $1 AND tenant_id = $2
 		ORDER BY id DESC
 		LIMIT 200
-	`, agentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := []models.Connection{}
-	for rows.Next() {
+	`, func(rows *sql.Rows) (models.Connection, error) {
 		var c models.Connection
-		if err := rows.Scan(
+		err := rows.Scan(
 			&c.ID, &c.AgentID, &c.Protocol, &c.LocalAddress, &c.RemoteAddress, &c.State, &c.CollectedAt,
 			&c.PID, &c.ProcessName, &c.ProcessPath,
 			&c.Country, &c.CountryCode, &c.IsProxy,
-		); err == nil {
-			out = append(out, c)
-		}
-	}
-	return out, nil
+		)
+		return c, err
+	})
 }
 
 // GetConnectionsByTenant returns the most recent connections across every
@@ -108,78 +96,78 @@ func GetConnectionsByTenant(tenantID int) ([]models.Connection, error) {
 	return out, nil
 }
 
-// GetServicesByAgent returns all services for an agent.
-func GetServicesByAgent(agentID string) ([]models.Service, error) {
-
-	rows, err := database.DB.Query(`
-		SELECT id, agent_id, service_name, service_state, collected_at
-		FROM endpoint_services
-		WHERE agent_id = $1
-		ORDER BY service_name ASC
-	`, agentID)
-
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := []models.Service{}
-	for rows.Next() {
-		var s models.Service
-		if err := rows.Scan(&s.ID, &s.AgentID, &s.ServiceName, &s.ServiceState, &s.CollectedAt); err == nil {
-			out = append(out, s)
-		}
-	}
-	return out, nil
-}
-
 // GetUsersByAgent returns all OS users for an agent.
 func GetUsersByAgent(agentID string) ([]models.Users, error) {
 
-	rows, err := database.DB.Query(`
+	return queryAgentSnapshot(agentID, `
 		SELECT id, agent_id, username, uid, shell, collected_at
 		FROM endpoint_users
-		WHERE agent_id = $1
+		WHERE agent_id = $1 AND tenant_id = $2
 		ORDER BY uid ASC
-	`, agentID)
-
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := []models.Users{}
-	for rows.Next() {
+	`, func(rows *sql.Rows) (models.Users, error) {
 		var u models.Users
-		if err := rows.Scan(&u.ID, &u.AgentID, &u.Username, &u.UID, &u.Shell, &u.CollectedAt); err == nil {
-			out = append(out, u)
-		}
-	}
-	return out, nil
+		err := rows.Scan(&u.ID, &u.AgentID, &u.Username, &u.UID, &u.Shell, &u.CollectedAt)
+		return u, err
+	})
 }
 
 // GetAgentPackagesList returns all packages for an agent (paginated to 500).
 func GetAgentPackagesList(agentID string) ([]models.Package, error) {
 
-	rows, err := database.DB.Query(`
-		SELECT id, agent_id, package_name, version, collected_at
+	return queryAgentSnapshot(agentID, `
+		SELECT id, agent_id, package_name, version, source, architecture, collected_at AT TIME ZONE 'UTC'
 		FROM endpoint_packages
-		WHERE agent_id = $1
+		WHERE agent_id = $1 AND tenant_id = $2
 		ORDER BY package_name ASC
 		LIMIT 500
-	`, agentID)
-
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := []models.Package{}
-	for rows.Next() {
+	`, func(rows *sql.Rows) (models.Package, error) {
 		var p models.Package
-		if err := rows.Scan(&p.ID, &p.AgentID, &p.PackageName, &p.Version, &p.CollectedAt); err == nil {
-			out = append(out, p)
+		err := rows.Scan(&p.ID, &p.AgentID, &p.PackageName, &p.Version, &p.Source, &p.Architecture, &p.CollectedAt)
+		return p, err
+	})
+}
+
+// replaceAgentSnapshot serializes a periodic and operator-requested collection
+// for the same endpoint so readers only see one complete snapshot.
+func replaceAgentSnapshot(ctx context.Context, table string, agentID, tenantID int, insert func(*sql.Tx) error) error {
+	return database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		var endpoint int
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM agents WHERE id=$1 AND tenant_id=$2 FOR UPDATE", agentID, tenantID).Scan(&endpoint); err != nil {
+			return err
 		}
+		// The table name is a repository constant, never a request parameter.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE agent_id=$1 AND tenant_id=$2", agentID, tenantID); err != nil {
+			return err
+		}
+		return insert(tx)
+	})
+}
+
+func queryAgentSnapshot[T any](agentID, query string, scan func(*sql.Rows) (T, error)) ([]T, error) {
+	ctx := context.Background()
+	result := []T{}
+	err := withAgentInventoryTx(ctx, agentID, func(tx *sql.Tx, tenantID int) error {
+		rows, err := tx.QueryContext(ctx, query, agentID, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			row, err := scan(rows)
+			if err != nil {
+				return err
+			}
+			result = append(result, row)
+		}
+		return rows.Err()
+	})
+	return result, err
+}
+
+func withAgentInventoryTx(ctx context.Context, agentID any, run func(*sql.Tx, int) error) error {
+	var tenantID int
+	if err := database.DB.QueryRowContext(ctx, "SELECT resolve_agent_tenant($1)", agentID).Scan(&tenantID); err != nil {
+		return err
 	}
-	return out, nil
+	return database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error { return run(tx, tenantID) })
 }

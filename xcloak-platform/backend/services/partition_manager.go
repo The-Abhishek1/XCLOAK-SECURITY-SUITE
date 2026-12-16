@@ -51,7 +51,19 @@ func EnsureEndpointLogPartitions() {
 			monthEnd.Format("2006-01-02"),
 		)
 
-		if _, err := database.DB.Exec(sql); err != nil {
+		tx, err := database.MigrationDB.Begin()
+		if err == nil {
+			_, err = tx.Exec(sql)
+			if err == nil {
+				_, err = tx.Exec("REVOKE SELECT, INSERT, UPDATE, DELETE ON " + partName + " FROM xcloak_app")
+			}
+			if err == nil {
+				err = tx.Commit()
+			} else {
+				_ = tx.Rollback()
+			}
+		}
+		if err != nil {
 			slog.Error("partition-manager: failed to ensure partition", "partition", partName, "err", err)
 			failed++
 		} else {

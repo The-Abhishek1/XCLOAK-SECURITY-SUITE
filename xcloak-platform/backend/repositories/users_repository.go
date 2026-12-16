@@ -1,54 +1,36 @@
 package repositories
 
 import (
-	"xcloak-platform/database"
+	"context"
+	"database/sql"
+
 	"xcloak-platform/models"
 )
 
-func SaveUsers(
-	users []models.Users,
-) error {
-
+func SaveUsers(ctx context.Context, agentID, tenantID int, users []models.Users) error {
 	if len(users) == 0 {
 		return nil
 	}
+	return replaceAgentSnapshot(ctx, "endpoint_users", agentID, tenantID, func(tx *sql.Tx) error {
+		for _, user := range users {
 
-	tx, err := database.DB.Begin()
-
-	if err != nil {
-		return err
-	}
-
-	defer tx.Rollback()
-
-	agentID := users[0].AgentID
-
-	_, err = tx.Exec(`
-		DELETE FROM endpoint_users
-		WHERE agent_id = $1
-	`, agentID)
-
-	if err != nil {
-		return err
-	}
-
-	for _, user := range users {
-
-		_, err := tx.Exec(`
+			_, err := tx.ExecContext(ctx, `
 			INSERT INTO endpoint_users
-			(agent_id, username, uid, shell)
-			VALUES ($1,$2,$3,$4)
+			(agent_id, username, uid, shell, tenant_id)
+			VALUES ($1,$2,$3,$4,$5)
 		`,
-			user.AgentID,
-			user.Username,
-			user.UID,
-			user.Shell,
-		)
+				user.AgentID,
+				user.Username,
+				user.UID,
+				user.Shell,
+				tenantID,
+			)
 
-		if err != nil {
-			return err
+			if err != nil {
+				return err
+			}
 		}
-	}
 
-	return tx.Commit()
+		return nil
+	})
 }

@@ -9,23 +9,26 @@ import (
 
 func ReceiveUsers(c *gin.Context) {
 
-	users := []models.Users{}
-
-	if err := c.ShouldBindJSON(&users); err != nil {
-
-		c.JSON(400, gin.H{
-			"error": err.Error(),
-		})
-
+	type reportedUser struct {
+		models.Users
+		UID *int `json:"uid"`
+	}
+	reports, ok := readInventoryUpload[reportedUser](c, "user")
+	if !ok {
 		return
 	}
-
 	authAgentID := agentIDFromContext(c)
-	for i := range users {
-		users[i].AgentID = authAgentID
+	users := make([]models.Users, 0, len(reports))
+	for _, report := range reports {
+		user := report.Users
+		user.AgentID, user.UID = authAgentID, -1
+		if report.UID != nil && *report.UID >= 0 && int64(*report.UID) <= 1<<31-1 {
+			user.UID = *report.UID
+		}
+		users = append(users, user)
 	}
 
-	err := services.SaveUsers(users)
+	err := services.SaveUsers(c.Request.Context(), authAgentID, tenantIDFromContext(c), users)
 
 	if err != nil {
 

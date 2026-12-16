@@ -1,13 +1,16 @@
 'use client';
 
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { Alert } from '@/types';
 import { alertsAPI, aiAPI, investigateAPI, alertDetailAPI } from '@/lib/api';
 import { sevClass, timeAgo, formatDate } from '@/lib/utils';
+import { AlertEvidencePanel } from './AlertEvidencePanel';
+import { alertCsvCell, alertStatus, downloadAlertFile } from './alertPresentation';
+import { AlertCaseLink } from '@/components/cases/AlertCaseLink';
 import {
   X, Shield, Bot, Loader2, Check, Clock, VolumeX, BellOff, Zap, Search,
   ChevronRight, ChevronDown, Download,
-  Monitor, HardDrive, Terminal,
+  Monitor, HardDrive,
   Brain, ShieldAlert, ShieldCheck, WifiOff, Ban,
   Target, Crosshair,
   Cpu, ScrollText, Pencil, Workflow, Swords,
@@ -47,25 +50,20 @@ function getMitreInfo(technique?: string) {
 }
 
 // ── History derivation ─────────────────────────────────────────────────────────
-// Derived from the alert's own real lifecycle fields (status/note/timestamps) —
-// not fabricated, unlike the timeline/entity/intel data this file used to generate.
-
 function genHistory(a: Alert): HistoryEntry[] {
-  const base = new Date(a.created_at).getTime();
   const entries: HistoryEntry[] = [
     { ts: a.created_at, actor: 'System', action: 'Alert Created', detail: `Rule "${a.rule_name}" triggered on ${a.hostname ?? `agent-${a.agent_id}`}` },
-    { ts: new Date(base + 120000).toISOString(), actor: 'System', action: 'AI Triage', detail: a.ai_summary ? 'AI analysis completed' : 'AI triage queued' },
   ];
-  if (a.status === 'acknowledged' || a.status === 'resolved') {
-    entries.push({ ts: new Date(base + 600000).toISOString(), actor: a.acknowledged_by || 'analyst@corp.io', action: 'Acknowledged', detail: 'Alert reviewed and acknowledged' });
+  if (a.ai_triaged_at) {
+    entries.push({ ts: a.ai_triaged_at, actor: 'System', action: 'AI triage completed', detail: 'Analysis was saved to the alert' });
   }
-  if (a.status === 'resolved') {
-    entries.push({ ts: new Date(base + 3600000).toISOString(), actor: a.acknowledged_by || 'analyst@corp.io', action: 'Resolved', detail: 'Investigation complete — threat contained' });
+  if (a.acknowledged_at) {
+    entries.push({ ts: a.acknowledged_at, actor: a.acknowledged_by || 'Analyst', action: 'Acknowledged', detail: 'Alert acknowledgment was recorded' });
   }
-  if (a.note) {
-    entries.push({ ts: new Date(base + 900000).toISOString(), actor: 'analyst@corp.io', action: 'Note Added', detail: a.note.slice(0,60) + (a.note.length > 60 ? '…' : '') });
+  if (a.resolved_at) {
+    entries.push({ ts: a.resolved_at, actor: a.resolved_by || 'Analyst', action: 'Resolved', detail: 'Alert resolution was recorded' });
   }
-  return entries.sort((a,b) => a.ts.localeCompare(b.ts));
+  return entries.sort((first, second) => Date.parse(first.ts) - Date.parse(second.ts));
 }
 
 // ── Section wrapper ───────────────────────────────────────────────────────────
@@ -77,7 +75,7 @@ function Section({ title, icon, children, defaultOpen = true }: {
   return (
     <div className="rounded-xl overflow-hidden" style={{ border:'1px solid var(--border)' }}>
       <button className="w-full flex items-center gap-2 px-4 py-3 hover:bg-[var(--glass-hover)] transition-colors"
-        onClick={() => setOpen(v=>!v)}
+        aria-expanded={open} onClick={() => setOpen(v=>!v)}
         style={{ background:'var(--glass-bg)', borderBottom: open?'1px solid var(--border)':'none' }}>
         {icon && <span style={{ color:'var(--accent)' }}>{icon}</span>}
         <span className="text-xs font-semibold flex-1 text-left" style={{ color:'var(--text-1)' }}>{title}</span>
@@ -103,12 +101,12 @@ function MetaRow({ label, val, mono = false, color }: { label: string; val: Reac
 
 // ── Response action button ────────────────────────────────────────────────────
 
-function ActionBtn({ label, icon, color = 'var(--text-2)', danger = false, onClick }: {
-  label: string; icon: React.ReactNode; color?: string; danger?: boolean; onClick?: () => void;
+function ActionBtn({ label, icon, color = 'var(--text-2)', danger = false, onClick, disabled }: {
+  label: string; icon: React.ReactNode; color?: string; danger?: boolean; onClick?: () => void; disabled?: boolean;
 }) {
   return (
-    <button onClick={onClick}
-      className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs w-full text-left hover:opacity-80 transition-opacity"
+    <button type="button" onClick={onClick} disabled={disabled}
+      className="disabled:opacity-50 flex items-center gap-2 px-3 py-2 rounded-lg text-xs w-full text-left hover:opacity-80 transition-opacity"
       style={{ background:danger?'rgba(248,81,73,0.08)':'var(--glass-bg)', color:danger?'var(--red)':color, border:`1px solid ${danger?'rgba(248,81,73,0.25)':'var(--border)'}` }}>
       <span className="shrink-0">{icon}</span>
       {label}
@@ -132,7 +130,8 @@ const KC_SHORT: Record<string,string> = {
 
 // ── Main component ────────────────────────────────────────────────────────────
 
-export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Props) {
+export function AlertDetailDrawer({ alert, onClose, onToast, onReload }: Props) {
+  const [a, setAlert] = useState(alert);
   const [tab, setTab]               = useState<Tab>('overview');
 
   // Existing API state
@@ -140,7 +139,9 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
   const [triaging, setTriaging]     = useState(false);
   const [investigating, setInvestigating] = useState(false);
   const [investigation, setInvestigation] = useState<any>(null);
-  const [pbRecs, setPbRecs]         = useState<any[]>([]);
+  const [pbRecs, setPbRecs]         = useState<any[] | null>(null);
+  const [recommendationError, setRecommendationError] = useState(false);
+  const [investigationError, setInvestigationError] = useState(false);
   const [loadingRecs, setLoadingRecs] = useState(false);
   const [executingRec, setExecutingRec] = useState<number|null>(null);
   const [responding, setResponding] = useState(false);
@@ -155,7 +156,17 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
   const [responsePID, setResponsePID] = useState('');
   const [responseFile, setResponseFile] = useState('');
 
-  // Derived / generated data
+  const status = alertStatus(a);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const validPID = /^\d+$/.test(responsePID) && Number.isSafeInteger(Number(responsePID)) && Number(responsePID) > 0;
+
+  useEffect(() => {
+    const previous = document.activeElement;
+    closeButton.current?.focus();
+    return () => { if (previous instanceof HTMLElement) previous.focus(); };
+  }, []);
+
+  // Alert timeline and technique labels
   const history  = useMemo(() => genHistory(a), [a]);
   // "T0000" / "Unknown" are the backend's internal placeholder for alerts it
   // couldn't classify — not real MITRE identifiers, so treat them as absent
@@ -167,14 +178,8 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
 
   const kcIdx = mitreTactic ? KILL_CHAIN.findIndex(k => k.toLowerCase() === mitreTactic.toLowerCase()) : -1;
 
-  // Overrides the stale `a.ai_summary`/`a.ai_action` props with the fresh
-  // result from a triage run in *this* session — onReload() only refreshes
-  // the parent list, it doesn't hand a new `alert` prop back into this
-  // still-open drawer, so without this the UI would claim "triage complete"
-  // while still showing the old (possibly empty) summary underneath.
-  const [triageOverride, setTriageOverride] = useState<{ summary: string; action: string } | null>(null);
-  const aiSummary = triageOverride?.summary || a.ai_summary;
-  const aiAction  = triageOverride?.action  || a.ai_action;
+  const aiSummary = a.ai_summary;
+  const aiAction = a.ai_action;
 
   // ── Actions ───────────────────────────────────────────────────────────────
 
@@ -190,7 +195,12 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
 
   const saveNote = async () => {
     setSavingNote(true);
-    try { await alertDetailAPI.updateNote(a.id, noteText); onToast('Note saved'); }
+    try {
+      await alertDetailAPI.updateNote(a.id, noteText);
+      setAlert(previous => ({ ...previous, note: noteText }));
+      onReload();
+      onToast('Note saved');
+    }
     catch { onToast('Failed to save note'); } finally { setSavingNote(false); }
   };
 
@@ -198,28 +208,29 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
     setTriaging(true);
     try {
       const { data } = await aiAPI.triageAlert(a.id);
-      setTriageOverride({ summary: data.ai_summary || '', action: data.ai_action || '' });
+      setAlert(previous => ({ ...previous, ai_summary: data.ai_summary, ai_action: data.ai_action, ai_triaged_at: data.ai_triaged_at }));
       onToast('AI triage complete');
       onReload();
     }
-    catch { onToast('AI triage failed'); } finally { setTriaging(false); }
+    catch { onToast('AI triage could not produce a saved result'); } finally { setTriaging(false); }
   }, [a.id, onToast, onReload]);
 
   const runInvestigation = useCallback(async () => {
     setInvestigating(true);
+    setInvestigationError(false);
     try { const r = await investigateAPI.getContext(a.id); setInvestigation(r.data); }
-    catch {} finally { setInvestigating(false); }
+    catch { setInvestigationError(true); } finally { setInvestigating(false); }
   }, [a.id]);
 
   const loadPlaybookRecs = useCallback(async () => {
-    setLoadingRecs(true); setPbRecs([]);
+    setLoadingRecs(true); setPbRecs(null); setRecommendationError(false);
     try { const r = await alertDetailAPI.getPlaybookRecs(a.id); setPbRecs(r.data ?? []); }
-    catch {} finally { setLoadingRecs(false); }
+    catch { setRecommendationError(true); } finally { setLoadingRecs(false); }
   }, [a.id]);
 
   const executeRec = async (id: number) => {
     setExecutingRec(id);
-    try { await alertDetailAPI.executeRec(a.id, id); onToast('Playbook dispatched'); setPbRecs(p => p.map(r => r.id===id?{...r,executed:true}:r)); }
+    try { await alertDetailAPI.executeRec(a.id, id); onToast('Playbook dispatched'); setPbRecs(p => p?.map(r => r.id===id?{...r,executed:true}:r) ?? null); }
     catch { onToast('Playbook execution failed'); } finally { setExecutingRec(null); }
   };
 
@@ -233,7 +244,12 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
 
   const snoozeAlert = async () => {
     setSnoozing(true);
-    try { await alertsAPI.snooze(a.id, parseInt(snoozeMin)); onToast('Alert snoozed'); onReload(); onClose(); }
+    try {
+      if (status === 'snoozed') await alertsAPI.resume(a.id);
+      else await alertsAPI.snooze(a.id, Number(snoozeMin));
+      onToast(status === 'snoozed' ? 'Alert returned to the open queue' : 'Alert snoozed');
+      onReload(); onClose();
+    }
     catch { onToast('Snooze failed'); } finally { setSnoozing(false); }
   };
 
@@ -251,14 +267,10 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
 
   const exportAlert = (fmt: 'json'|'csv') => {
     if (fmt === 'json') {
-      const blob = new Blob([JSON.stringify(a, null, 2)], { type:'application/json' });
-      const el = document.createElement('a'); el.href = URL.createObjectURL(blob);
-      el.download = `alert-${a.id}.json`; el.click(); URL.revokeObjectURL(el.href);
+      downloadAlertFile(JSON.stringify(a, null, 2), 'application/json', `alert-${a.id}.json`);
     } else {
-      const rows = Object.entries(a).map(([k,v]) => `"${k}","${String(v).replace(/"/g,'""')}"`).join('\n');
-      const blob = new Blob([rows], { type:'text/csv' });
-      const el = document.createElement('a'); el.href = URL.createObjectURL(blob);
-      el.download = `alert-${a.id}.csv`; el.click(); URL.revokeObjectURL(el.href);
+      const rows = Object.entries(a).map(entry => entry.map(alertCsvCell).join(',')).join('\n');
+      downloadAlertFile(rows, 'text/csv', `alert-${a.id}.csv`);
     }
   };
 
@@ -276,7 +288,9 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
     <div className="fixed inset-0 z-50 flex">
       <div className="flex-1" onClick={onClose} />
 
-      <div className="w-[85vw] max-w-5xl h-full flex flex-col shadow-2xl"
+      <div role="dialog" aria-label={`Alert ${a.id} details`}
+        onKeyDown={event => { if (event.key === 'Escape') onClose(); }}
+        className="w-full sm:w-[85vw] max-w-5xl h-full flex flex-col shadow-2xl"
         style={{ background:'var(--bg-1)', borderLeft:'1px solid var(--border)' }}>
 
         {/* ── Fixed header ─────────────────────────────────────────────── */}
@@ -288,14 +302,14 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
               style={{ background:'var(--glass-bg)', color:'var(--text-3)', border:'1px solid var(--border)' }}>
               #{a.id}
             </span>
-            {a.status && a.status !== 'open' && (
+            {status !== 'open' && (
               <span className="text-[10px] px-2 py-0.5 rounded font-semibold capitalize"
                 style={{ background:a.status==='resolved'?'rgba(52,211,153,0.1)':'var(--glass-bg)', color:a.status==='resolved'?'var(--green)':'var(--text-3)', border:`1px solid ${a.status==='resolved'?'rgba(52,211,153,0.3)':'var(--border)'}` }}>
-                {a.status}
+                {status}
               </span>
             )}
             <p className="flex-1 text-sm font-semibold truncate" style={{ color:'var(--text-1)' }}>{a.rule_name}</p>
-            <button onClick={onClose} className="shrink-0 hover:opacity-70" style={{ color:'var(--text-3)' }}>
+            <button ref={closeButton} aria-label="Close alert details" onClick={onClose} className="shrink-0 hover:opacity-70" style={{ color:'var(--text-3)' }}>
               <X className="h-5 w-5" />
             </button>
           </div>
@@ -314,15 +328,15 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
           </div>
 
           {/* Quick actions */}
-          <div className="flex items-center gap-2 px-5 pb-3">
-            {a.status !== 'acknowledged' && a.status !== 'resolved' && (
+          <div className="flex flex-wrap items-center gap-2 px-5 pb-3">
+            {['open', 'snoozed'].includes(status) && (
               <button onClick={() => ackAlert('acknowledge')} disabled={acking}
                 className="g-btn text-xs px-3 py-1"
                 style={{ background:'var(--accent-glow)', color:'var(--accent)', border:'1px solid var(--accent-border)' }}>
                 {acking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <><Check className="h-3.5 w-3.5" /> Acknowledge</>}
               </button>
             )}
-            {a.status !== 'resolved' && (
+            {['open', 'snoozed', 'acknowledged'].includes(status) && (
               <button onClick={() => ackAlert('resolve')} disabled={acking}
                 className="g-btn text-xs px-3 py-1"
                 style={{ background:'rgba(52,211,153,0.1)', color:'var(--green)', border:'1px solid rgba(52,211,153,0.3)' }}>
@@ -347,7 +361,7 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
           {/* Tab strip */}
           <div className="flex overflow-x-auto" style={{ borderTop:'1px solid var(--border)' }}>
             {TABS.map(t => (
-              <button key={t.id} onClick={() => setTab(t.id)}
+              <button key={t.id} aria-pressed={tab === t.id} onClick={() => setTab(t.id)}
                 className="flex items-center gap-1.5 px-4 py-2.5 text-[11px] font-medium shrink-0 border-b-2 transition-colors"
                 style={{ borderColor:tab===t.id?'var(--accent)':'transparent', color:tab===t.id?'var(--accent)':'var(--text-3)', background:'transparent' }}>
                 {t.icon}
@@ -369,14 +383,24 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
                   <div className="space-y-0">
                     <MetaRow label="Alert ID"      val={`#${a.id}`} mono />
                     <MetaRow label="Rule"          val={a.rule_name} />
-                    <MetaRow label="Status"        val={<span className="capitalize">{a.status || 'open'}</span>} />
+                    <MetaRow label="Status"        val={<span className="capitalize">{status}</span>} />
+                    {status === 'snoozed' && a.suppressed_until && <MetaRow label="Snoozed through" val={formatDate(a.suppressed_until)} />}
                     <MetaRow label="Severity"      val={<span className={sevClass(a.severity)}>{a.severity}</span>} />
                     <MetaRow label="Agent"         val={a.hostname || `#${a.agent_id}`} mono />
-                    <MetaRow label="First Seen"    val={formatDate(a.created_at)} />
-                    <MetaRow label="Last Seen"     val={timeAgo(a.created_at)} />
+                    <MetaRow label="Created"      val={formatDate(a.created_at)} />
                     <MetaRow label="Fingerprint"   val={a.fingerprint ? a.fingerprint.slice(0,32)+'…' : '—'} mono />
                   </div>
                 </Section>
+
+                <Section title="Case" icon={<Shield className="h-3.5 w-3.5" />}>
+                  <AlertCaseLink key={a.id} alertId={a.id} />
+                </Section>
+
+                {a.agent_id > 0 && (
+                  <Section title="Nearby logs" icon={<ScrollText className="h-3.5 w-3.5" />}>
+                    <AlertEvidencePanel key={a.id} alertId={a.id} />
+                  </Section>
+                )}
 
                 {/* MITRE full mapping */}
                 {(mitreTechnique || mitreTactic) && (
@@ -493,13 +517,14 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
 
                 {/* Playbook recommendations */}
                 <Section title="Recommended Playbooks" icon={<Workflow className="h-3.5 w-3.5" />} defaultOpen={false}>
+                  {recommendationError && <p role="alert" className="mb-2 text-xs">Playbook recommendations could not be loaded.</p>}
                   {loadingRecs ? (
                     <div className="py-4 text-center"><Loader2 className="h-4 w-4 animate-spin mx-auto" style={{ color:'var(--text-3)' }} /></div>
-                  ) : pbRecs.length === 0 ? (
+                  ) : pbRecs === null ? (
                     <button onClick={loadPlaybookRecs} className="g-btn g-btn-ghost text-xs w-full justify-center">
                       <PlayCircle className="h-3.5 w-3.5" /> Load Playbook Recommendations
                     </button>
-                  ) : pbRecs.map(rec => (
+                  ) : pbRecs.length === 0 ? <p className="text-xs">No playbook recommendations were found.</p> : pbRecs.map(rec => (
                     <div key={rec.id} className="flex items-center gap-2 rounded-lg px-3 py-2 mb-1.5"
                       style={{ background:'var(--glass-bg)', border:'1px solid var(--border)', opacity:rec.executed?0.6:1 }}>
                       <div className="flex-1 min-w-0">
@@ -521,6 +546,7 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
 
                 {/* Investigation context */}
                 <Section title="Investigation Context" icon={<Search className="h-3.5 w-3.5" />} defaultOpen={false}>
+                  {investigationError && <p role="alert" className="mb-2 text-xs">Investigation context could not be loaded.</p>}
                   {investigating ? (
                     <div className="py-4 text-center"><Loader2 className="h-4 w-4 animate-spin mx-auto" style={{ color:'var(--accent)' }} /></div>
                   ) : !investigation ? (
@@ -529,6 +555,9 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
                     </button>
                   ) : (
                     <div className="space-y-3">
+                      {!investigation.ioc_hits?.length && !investigation.correlated_rules?.length && !investigation.similar_alerts?.length && !investigation.suggested_cases?.length && (
+                        <p className="text-xs">No matching investigation context was found.</p>
+                      )}
                       {investigation.ioc_hits?.length > 0 && (
                         <div>
                           <p className="text-[10px] font-bold uppercase tracking-wider mb-1.5" style={{ color:'var(--red)' }}>
@@ -556,6 +585,26 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
                           </div>
                         </div>
                       )}
+                      {investigation.similar_alerts?.length > 0 && (
+                        <div>
+                          <p className="text-xs font-medium">Recent alerts with the same rule</p>
+                          <ul className="space-y-1 text-xs">
+                            {investigation.similar_alerts.map((item: { id: number; hostname: string; severity: string; status: string }) => (
+                              <li key={item.id}>#{item.id} · {item.hostname || 'No endpoint'} · {item.severity} · {item.status}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {investigation.suggested_cases?.length > 0 && (
+                        <div>
+                          <p className="text-xs font-medium">Suggested cases</p>
+                          <ul className="space-y-1 text-xs">
+                            {investigation.suggested_cases.map((item: { id: number; title: string; status: string }) => (
+                              <li key={item.id}>{item.title} · {item.status}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                     </div>
                   )}
                 </Section>
@@ -568,7 +617,7 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
                 {/* Notes */}
                 <Section title="Notes" icon={<Pencil className="h-3.5 w-3.5" />}>
                   <div className="space-y-2">
-                    <textarea value={noteText} onChange={e => setNoteText(e.target.value)}
+                    <textarea aria-label="Investigation note" disabled={savingNote} value={noteText} onChange={e => setNoteText(e.target.value)}
                       placeholder="Add investigation notes, timeline, or remediation steps…"
                       rows={4} className="g-input w-full text-xs resize-none" style={{ fontFamily:'var(--font-mono)' }} />
                     <button onClick={saveNote} disabled={savingNote} className="g-btn g-btn-ghost text-xs">
@@ -582,23 +631,26 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
                   <div className="space-y-3">
                     <div className="flex items-end gap-2">
                       <div className="flex-1">
-                        <label className="text-[10px] mb-1 block" style={{ color:'var(--text-3)' }}>Mute rule for</label>
-                        <select value={suppressHours} onChange={e => setSuppressHours(e.target.value)} className="g-select w-full text-xs">
+                        <label htmlFor="alert-mute-hours" className="text-[10px] mb-1 block" style={{ color:'var(--text-3)' }}>Mute rule for</label>
+                        <select id="alert-mute-hours" value={suppressHours} onChange={e => setSuppressHours(e.target.value)} className="g-select w-full text-xs">
                           <option value="1">1 hour</option><option value="4">4 hours</option>
                           <option value="24">24 hours</option><option value="72">72 hours</option>
                         </select>
                       </div>
-                      <button onClick={suppressRule} disabled={suppressing}
+                      <button onClick={suppressRule} disabled={suppressing || a.agent_id < 1 || !a.rule_name.trim()}
                         className="g-btn text-xs shrink-0"
                         style={{ background:'rgba(251,146,60,0.1)', color:'var(--orange)', border:'1px solid rgba(251,146,60,0.3)' }}>
                         {suppressing ? <Loader2 className="h-3 w-3 animate-spin" /> : <><VolumeX className="h-3 w-3" /> Suppress</>}
                       </button>
                     </div>
-                    {a.status === 'open' && (
+                    {status === 'snoozed' && (
+                      <button onClick={snoozeAlert} disabled={snoozing} className="g-btn g-btn-ghost text-xs">Resume alert</button>
+                    )}
+                    {status === 'open' && (
                       <div className="flex items-end gap-2">
                         <div className="flex-1">
-                          <label className="text-[10px] mb-1 block" style={{ color:'var(--text-3)' }}>Snooze alert for</label>
-                          <select value={snoozeMin} onChange={e => setSnoozeMin(e.target.value)} className="g-select w-full text-xs">
+                          <label htmlFor="alert-snooze-minutes" className="text-[10px] mb-1 block" style={{ color:'var(--text-3)' }}>Snooze alert for</label>
+                          <select id="alert-snooze-minutes" value={snoozeMin} onChange={e => setSnoozeMin(e.target.value)} className="g-select w-full text-xs">
                             <option value="60">1 hour</option><option value="240">4 hours</option>
                             <option value="1440">24 hours</option><option value="10080">7 days</option>
                           </select>
@@ -618,44 +670,42 @@ export function AlertDetailDrawer({ alert: a, onClose, onToast, onReload }: Prop
                     the dispatch 400s. */}
                 <Section title="Endpoint Actions" icon={<Monitor className="h-3.5 w-3.5" />}>
                   <div className="grid grid-cols-2 gap-2">
-                    <ActionBtn label="Isolate Host"   icon={<WifiOff className="h-3.5 w-3.5" />} danger color="var(--red)"
+                    <ActionBtn disabled={responding || a.agent_id < 1} label="Isolate Host"   icon={<WifiOff className="h-3.5 w-3.5" />} danger color="var(--red)"
                       onClick={() => dispatchResponse('isolate_host')} />
-                    <ActionBtn label="Collect Memory" icon={<HardDrive className="h-3.5 w-3.5" />}
+                    <ActionBtn disabled={responding || a.agent_id < 1} label="Collect Memory" icon={<HardDrive className="h-3.5 w-3.5" />}
                       onClick={() => dispatchResponse('memory_dump')} />
-                    <ActionBtn label="Live Terminal"  icon={<Terminal className="h-3.5 w-3.5" />} color="var(--accent)"
-                      onClick={() => onToast('Live terminal — coming soon')} />
                   </div>
                 </Section>
 
                 <Section title="Process Actions" icon={<Cpu className="h-3.5 w-3.5" />} defaultOpen={false}>
                   <div className="space-y-2">
                     <div className="flex gap-2">
-                      <input value={responsePID} onChange={e => setResponsePID(e.target.value)}
+                      <input aria-label="Process ID" inputMode="numeric" value={responsePID} onChange={e => setResponsePID(e.target.value)}
                         placeholder="PID (e.g. 4512)" className="g-input flex-1 text-xs" />
                     </div>
                     <div className="grid grid-cols-2 gap-2">
-                      <ActionBtn label="Kill Process"    icon={<Ban className="h-3.5 w-3.5" />} danger
-                        onClick={() => dispatchResponse('kill_process', responsePID ? { pid: parseInt(responsePID) } : undefined)} />
+                      <ActionBtn disabled={responding || a.agent_id < 1 || !validPID} label="Kill Process"    icon={<Ban className="h-3.5 w-3.5" />} danger
+                        onClick={() => dispatchResponse('kill_process', { pid: Number(responsePID) })} />
                     </div>
                   </div>
                 </Section>
 
                 <Section title="File Actions" icon={<HardDrive className="h-3.5 w-3.5" />} defaultOpen={false}>
                   <div className="space-y-2">
-                    <input value={responseFile} onChange={e => setResponseFile(e.target.value)}
+                    <input aria-label="File path" value={responseFile} onChange={e => setResponseFile(e.target.value)}
                       placeholder="File path, e.g. C:\Users\jdoe\malware.exe" className="g-input w-full text-xs" />
                     <div className="grid grid-cols-2 gap-2">
-                      <ActionBtn label="Delete File"     icon={<Trash2 className="h-3.5 w-3.5" />} danger
-                        onClick={() => dispatchResponse('delete_dropped_file', responseFile ? { file_path: responseFile } : undefined)} />
-                      <ActionBtn label="Quarantine File" icon={<ShieldAlert className="h-3.5 w-3.5" />} color="var(--orange)"
-                        onClick={() => dispatchResponse('quarantine_file', responseFile ? { file_path: responseFile } : undefined)} />
+                      <ActionBtn disabled={responding || a.agent_id < 1 || !responseFile.trim()} label="Delete File"     icon={<Trash2 className="h-3.5 w-3.5" />} danger
+                        onClick={() => dispatchResponse('delete_dropped_file', { file_path: responseFile.trim() })} />
+                      <ActionBtn disabled={responding || a.agent_id < 1 || !responseFile.trim()} label="Quarantine File" icon={<ShieldAlert className="h-3.5 w-3.5" />} color="var(--orange)"
+                        onClick={() => dispatchResponse('quarantine_file', { file_path: responseFile.trim() })} />
                     </div>
                   </div>
                 </Section>
 
                 <Section title="Automation" icon={<Workflow className="h-3.5 w-3.5" />} defaultOpen={false}>
                   <div className="grid grid-cols-2 gap-2">
-                    <ActionBtn label="Run Playbook"     icon={<PlayCircle className="h-3.5 w-3.5" />} color="var(--accent)"
+                    <ActionBtn label="Review playbook recommendations"     icon={<PlayCircle className="h-3.5 w-3.5" />} color="var(--accent)"
                       onClick={() => { loadPlaybookRecs(); setTab('ai'); }} />
                   </div>
                 </Section>

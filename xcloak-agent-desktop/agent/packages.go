@@ -3,163 +3,151 @@
 package agent
 
 import (
-	"bufio"
 	"encoding/json"
-	"log/slog"
+	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 
 	"xcloak-agent-desktop/models"
 )
 
-// CollectPackages builds a package inventory using a distro-aware fallback chain:
-// dpkg → rpm → pacman → snap → flatpak → pip3
-// All available sources are queried; results are merged with a Source tag.
-func CollectPackages(agentID int) {
+func CollectPackages(agentID int) error {
+	return runPackageSurvey(agentID, []packageProbe{
+		{"dpkg", collectDpkg},
+		{"rpm", collectRPM},
+		{"pacman", collectPacman},
+		{"snap", collectSnap},
+		{"flatpak", collectFlatpak},
+		{"pip", collectPip},
+	})
+}
+
+func collectDpkg() ([]models.Package, error) {
+	out, err := runPackageCommand("dpkg-query", "-W", "-f=${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\n")
+	if err != nil {
+		return nil, err
+	}
+	return parsePackageRows(string(out), "dpkg")
+}
+
+func collectRPM() ([]models.Package, error) {
+	out, err := runPackageCommand("rpm", "-qa", "--queryformat", "%{NAME}\t%{EPOCHNUM}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n")
+	if err != nil {
+		return nil, err
+	}
+	return parsePackageRows(string(out), "rpm")
+}
+
+func collectPacman() ([]models.Package, error) {
+	out, err := runPackageCommand("pacman", "-Q")
+	if err != nil {
+		return nil, err
+	}
+	return parsePackageRows(string(out), "pacman")
+}
+
+func collectSnap() ([]models.Package, error) {
+	out, err := runPackageCommand("snap", "list")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "No snaps are installed") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return parsePackageRows(string(out), "snap")
+}
+
+func collectFlatpak() ([]models.Package, error) {
+	out, err := runPackageCommand("flatpak", "list", "--columns=application,version,arch")
+	if err != nil {
+		return nil, err
+	}
+	return parsePackageRows(string(out), "flatpak")
+}
+
+func collectPip() ([]models.Package, error) {
+	args := []string{"--disable-pip-version-check", "list", "--format=json"}
+	out, err := runPackageCommand("pip3", args...)
+	if errors.Is(err, exec.ErrNotFound) {
+		out, err = runPackageCommand("pip", args...)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var entries []struct{ Name, Version string }
+	if json.Unmarshal(out, &entries) != nil || entries == nil {
+		return nil, errors.New("invalid pip package inventory")
+	}
+	packages := make([]models.Package, 0, len(entries))
+	for _, item := range entries {
+		if item.Name == "" || item.Version == "" {
+			return nil, errors.New("incomplete pip package record")
+		}
+		packages = append(packages, models.Package{PackageName: item.Name, Version: item.Version})
+	}
+	return packages, nil
+}
+
+func parsePackageRows(output, source string) ([]models.Package, error) {
 	var packages []models.Package
-
-	packages = append(packages, collectDpkg(agentID)...)
-	packages = append(packages, collectRpm(agentID)...)
-	packages = append(packages, collectPacman(agentID)...)
-	packages = append(packages, collectSnap(agentID)...)
-	packages = append(packages, collectFlatpak(agentID)...)
-	packages = append(packages, collectPip(agentID)...)
-
-	if len(packages) == 0 {
-		slog.Warn("package collection returned 0 packages across all sources")
-		return
-	}
-
-	body, _ := json.Marshal(packages)
-	resp, err := authPost("/api/agents/packages", body)
-	if err != nil {
-		slog.Error("failed sending packages", "err", err)
-		return
-	}
-	defer resp.Body.Close()
-	slog.Info("packages sent", "count", len(packages))
-}
-
-func collectDpkg(agentID int) []models.Package {
-	out, err := exec.Command("dpkg-query", "-W", "-f=${Package}\t${Version}\n").Output()
-	if err != nil {
-		return nil
-	}
-	return parseTabSeparated(agentID, string(out), "dpkg")
-}
-
-func collectRpm(agentID int) []models.Package {
-	out, err := exec.Command("rpm", "-qa", "--queryformat", "%{NAME}\t%{VERSION}-%{RELEASE}\n").Output()
-	if err != nil {
-		return nil
-	}
-	return parseTabSeparated(agentID, string(out), "rpm")
-}
-
-func collectPacman(agentID int) []models.Package {
-	out, err := exec.Command("pacman", "-Q").Output()
-	if err != nil {
-		return nil
-	}
-	var pkgs []models.Package
-	sc := bufio.NewScanner(strings.NewReader(string(out)))
-	for sc.Scan() {
-		fields := strings.Fields(sc.Text())
-		if len(fields) < 2 {
+	hasSnapHeader := false
+	for index, line := range strings.Split(output, "\n") {
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		pkgs = append(pkgs, models.Package{
-			AgentID:     agentID,
-			PackageName: fields[0],
-			Version:     fields[1],
-			Source:      "pacman",
-		})
-	}
-	return pkgs
-}
-
-func collectSnap(agentID int) []models.Package {
-	out, err := exec.Command("snap", "list").Output()
-	if err != nil {
-		return nil
-	}
-	var pkgs []models.Package
-	sc := bufio.NewScanner(strings.NewReader(string(out)))
-	first := true
-	for sc.Scan() {
-		if first {
-			first = false
-			continue
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
+		var pkg models.Package
+		switch source {
+		case "dpkg":
+			if len(fields) != 6 {
+				return nil, fmt.Errorf("invalid dpkg package row %d", index+1)
+			}
+			if fields[0] != "installed" {
+				continue
+			}
+			pkg.PackageName, pkg.Version, pkg.Architecture = fields[1], fields[2], fields[3]
+			pkg.SourcePackage, pkg.SourceVersion = fields[4], fields[5]
+		case "rpm":
+			if len(fields) != 4 {
+				return nil, fmt.Errorf("invalid rpm package row %d", index+1)
+			}
+			pkg.PackageName, pkg.Version, pkg.Architecture = fields[0], fields[2], fields[3]
+			if fields[1] != "" && fields[1] != "0" && fields[1] != "(none)" {
+				pkg.Version = fields[1] + ":" + pkg.Version
+			}
+		case "pacman":
+			fields = strings.Fields(line)
+			if len(fields) != 2 {
+				return nil, fmt.Errorf("invalid pacman package row %d", index+1)
+			}
+			pkg.PackageName, pkg.Version = fields[0], fields[1]
+		case "snap":
+			fields = strings.Fields(line)
+			if !hasSnapHeader {
+				if len(fields) < 2 || fields[0] != "Name" || fields[1] != "Version" {
+					return nil, errors.New("invalid snap package header")
+				}
+				hasSnapHeader = true
+				continue
+			}
+			if len(fields) < 2 {
+				return nil, fmt.Errorf("invalid snap package row %d", index+1)
+			}
+			pkg.PackageName, pkg.Version = fields[0], fields[1]
+		case "flatpak":
+			if len(fields) != 3 {
+				return nil, fmt.Errorf("invalid flatpak package row %d", index+1)
+			}
+			pkg.PackageName, pkg.Version, pkg.Architecture = fields[0], fields[1], fields[2]
 		}
-		fields := strings.Fields(sc.Text())
-		if len(fields) < 2 {
-			continue
+		pkg.PackageName, pkg.Version, pkg.Architecture =
+			strings.TrimSpace(pkg.PackageName), strings.TrimSpace(pkg.Version), strings.TrimSpace(pkg.Architecture)
+		if pkg.PackageName == "" || (pkg.Version == "" && source != "flatpak") {
+			return nil, fmt.Errorf("incomplete %s package row %d", source, index+1)
 		}
-		pkgs = append(pkgs, models.Package{
-			AgentID:     agentID,
-			PackageName: fields[0],
-			Version:     fields[1],
-			Source:      "snap",
-		})
+		packages = append(packages, pkg)
 	}
-	return pkgs
-}
-
-func collectFlatpak(agentID int) []models.Package {
-	out, err := exec.Command("flatpak", "list", "--columns=application,version").Output()
-	if err != nil {
-		return nil
-	}
-	return parseTabSeparated(agentID, string(out), "flatpak")
-}
-
-func collectPip(agentID int) []models.Package {
-	// Try pip3 first, then pip
-	out, err := exec.Command("pip3", "list", "--format=freeze").Output()
-	if err != nil {
-		out, err = exec.Command("pip", "list", "--format=freeze").Output()
-		if err != nil {
-			return nil
-		}
-	}
-	var pkgs []models.Package
-	sc := bufio.NewScanner(strings.NewReader(string(out)))
-	for sc.Scan() {
-		// format: package==version
-		line := sc.Text()
-		parts := strings.SplitN(line, "==", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		pkgs = append(pkgs, models.Package{
-			AgentID:     agentID,
-			PackageName: parts[0],
-			Version:     parts[1],
-			Source:      "pip",
-		})
-	}
-	return pkgs
-}
-
-func parseTabSeparated(agentID int, output, source string) []models.Package {
-	var pkgs []models.Package
-	sc := bufio.NewScanner(strings.NewReader(output))
-	for sc.Scan() {
-		fields := strings.SplitN(sc.Text(), "\t", 2)
-		if len(fields) < 2 {
-			continue
-		}
-		name := strings.TrimSpace(fields[0])
-		ver := strings.TrimSpace(fields[1])
-		if name == "" {
-			continue
-		}
-		pkgs = append(pkgs, models.Package{
-			AgentID:     agentID,
-			PackageName: name,
-			Version:     ver,
-			Source:      source,
-		})
-	}
-	return pkgs
+	return packages, nil
 }

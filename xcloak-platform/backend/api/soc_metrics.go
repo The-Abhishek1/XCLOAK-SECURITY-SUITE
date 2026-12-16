@@ -1,11 +1,14 @@
 package api
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 
+	"xcloak-platform/repositories"
 	"xcloak-platform/services"
 )
 
@@ -78,8 +81,31 @@ func GetAlertInvestigation(c *gin.Context) {
 	}
 	ctx, err := services.BuildInvestigationContext(id, tenantID)
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		writeInvestigationError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, ctx)
+}
+
+// GetAlertEvidence returns the stored events surrounding an alert.
+func GetAlertEvidence(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid alert ID"})
+		return
+	}
+	result, err := repositories.GetAlertEvidence(c.Request.Context(), tenantIDFromContext(c), id)
+	if err != nil {
+		writeInvestigationError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+func writeInvestigationError(c *gin.Context, err error) {
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "alert not found"})
+		return
+	}
+	c.JSON(http.StatusInternalServerError, gin.H{"error": "alert context is unavailable"})
 }

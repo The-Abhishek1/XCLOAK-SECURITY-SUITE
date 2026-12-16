@@ -195,6 +195,7 @@ class _MDMState extends State<MDMScreen> with SingleTickerProviderStateMixin {
         itemBuilder: (_, i) {
           final d  = _devices[i] as Map<String,dynamic>;
           final id = d['id'] as int? ?? 0;
+          final status = d['status'];
           return Card(
             margin: const EdgeInsets.only(bottom: 6),
             child: ListTile(
@@ -220,17 +221,45 @@ class _MDMState extends State<MDMScreen> with SingleTickerProviderStateMixin {
                       xSnack(context, 'Wipe command sent');
                     }
                   }
-                  if (cmd == 'unblock') { await widget.api.mdmUnblock(id); xSnack(context, 'Device unblocked'); _load(); }
+                  if (cmd == 'recovery') {
+                    await _generateToken(deviceId: id);
+                    return;
+                  }
+                  if (cmd == 'block' || cmd == 'unblock' || cmd == 'unenroll') {
+                    final (title, prompt) = switch (cmd) {
+                      'block' => ('Block access', 'Pause XCloak access and cancel pending and sent commands?'),
+                      'unblock' => ('Unblock access', 'Restore access with the existing device credential?'),
+                      _ => ('Unenroll device', 'Revoke this device’s credential and cancel pending and sent commands?'),
+                    };
+                    if (!await xConfirm(context, title, prompt) || !context.mounted) return;
+                    final succeeded = await switch (cmd) {
+                      'block' => widget.api.mdmBlock(id),
+                      'unblock' => widget.api.mdmUnblock(id),
+                      _ => widget.api.mdmUnenroll(id),
+                    };
+                    if (!context.mounted) return;
+                    xSnack(context, succeeded ? 'Enrollment updated' : 'Unable to change enrollment. Refresh the device list and check your access.');
+                    await _load();
+                  }
                   if (cmd == 'detail')  { _showDeviceDetail(d); }
                 },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'detail',  child: Text('View Details')),
-                  PopupMenuDivider(),
-                  PopupMenuItem(value: 'apps',    child: Text('Collect App Inventory')),
-                  PopupMenuItem(value: 'logs',    child: Text('Collect Logs')),
-                  PopupMenuItem(value: 'lock',    child: Text('Lock Device')),
-                  PopupMenuItem(value: 'unblock', child: Text('Unblock')),
-                  PopupMenuItem(value: 'wipe',    child: Text('Remote Wipe', style: TextStyle(color: Colors.red))),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 'detail', child: Text('View Details')),
+                  const PopupMenuDivider(),
+                  if (status == 'enrolled') ...const [
+                    PopupMenuItem(value: 'apps', child: Text('Collect App Inventory')),
+                    PopupMenuItem(value: 'logs', child: Text('Collect Logs')),
+                    PopupMenuItem(value: 'lock', child: Text('Lock Device')),
+                    PopupMenuItem(value: 'wipe', child: Text('Remote Wipe', style: TextStyle(color: Colors.red))),
+                  ],
+                  if (status == 'enrolled' || status == 'pending')
+                    const PopupMenuItem(value: 'block', child: Text('Block access')),
+                  if (status == 'blocked')
+                    const PopupMenuItem(value: 'unblock', child: Text('Unblock access')),
+                  if (status != 'unenrolled')
+                    const PopupMenuItem(value: 'unenroll', child: Text('Unenroll')),
+                  if (status == 'unenrolled' && d['platform'] == 'android' && d['agent_id'] != null)
+                    const PopupMenuItem(value: 'recovery', child: Text('Issue recovery grant')),
                 ],
               ),
             ),
@@ -272,18 +301,22 @@ class _MDMState extends State<MDMScreen> with SingleTickerProviderStateMixin {
           final id = e['id'] as int? ?? 0;
           final usedCount = (e['used_count'] as num?)?.toInt() ?? 0;
           final maxUses = (e['max_uses'] as num?)?.toInt();
-          final exhausted = maxUses != null && usedCount >= maxUses;
+          final grantStatus = str(e['status'], 'active');
           final usageLabel = maxUses != null ? 'Used $usedCount/$maxUses' : 'Used $usedCount×';
           return Card(
             margin: const EdgeInsets.only(bottom: 4),
             child: ListTile(
-              leading: Icon(Icons.qr_code, color: exhausted ? Colors.grey : Colors.blue),
-              title: Text(str(e['token']), style: const TextStyle(fontFamily: 'monospace', fontSize: 11)),
-              subtitle: Text('$usageLabel  ·  ${str(e['platform'], '')}  ·  ${timeAgo(e['created_at'])}'),
+              leading: Icon(Icons.qr_code, color: grantStatus == 'active' ? Colors.blue : Colors.grey),
+              title: Text(str(e['label'], 'Mobile enrollment')),
+              subtitle: Text('$grantStatus · $usageLabel · ${str(e['platform'], '')}'),
               trailing: IconButton(
                 icon: const Icon(Icons.delete_outline, color: Colors.red),
                 onPressed: () async {
-                  if (await xConfirm(context, 'Revoke Token', 'Revoke this enrollment token?')) { await widget.api.revokeEnrollment(id); _load(); }
+                  if (!await xConfirm(context, 'Revoke grant', 'Revoke this enrollment grant?') || !context.mounted) return;
+                  final revoked = await widget.api.revokeEnrollment(id);
+                  if (!context.mounted) return;
+                  xSnack(context, revoked ? 'Grant revoked' : 'Unable to revoke the grant');
+                  await _load();
                 },
               ),
             ),
@@ -294,16 +327,28 @@ class _MDMState extends State<MDMScreen> with SingleTickerProviderStateMixin {
     floatingActionButton: FloatingActionButton(onPressed: _generateToken, child: const Icon(Icons.add)),
   );
 
-  void _generateToken() async {
-    final token = await widget.api.createEnrollmentToken();
-    if (!mounted) return;
-    if (token != null) {
-      showDetailSheet(context, 'Enrollment Token', [
-        ('Token', str(token['token'])),
-        ('Platform', str(token['platform'], 'android')),
-        ('Expires', token['expires_at'] == null ? 'Never' : timeAgo(token['expires_at'])),
+  Future<void> _generateToken({int? deviceId}) async {
+    try {
+      final grant = deviceId == null
+          ? await widget.api.createEnrollmentToken()
+          : await widget.api.createMDMRecoveryGrant(deviceId);
+      if (!mounted) return;
+      if (grant == null || grant['token'] is! String) {
+        xSnack(context, 'Unable to issue the grant. Check your permissions.');
+        return;
+      }
+      final secret = grant['token'] as String;
+      showDetailSheet(context, deviceId == null ? 'Enrollment grant' : 'Recovery grant', [
+        ('Grant', secret),
+        ('Expires', str(grant['expires_at'])),
+        ('Uses', str(grant['max_uses'])),
+      ], actions: [
+        IconButton(tooltip: 'Copy grant', icon: const Icon(Icons.copy),
+          onPressed: () => copyToClipboard(context, secret)),
       ]);
+      await _load();
+    } catch (_) {
+      if (mounted) xSnack(context, 'Unable to issue the grant. Refresh the device list and check your permissions.');
     }
-    _load();
   }
 }

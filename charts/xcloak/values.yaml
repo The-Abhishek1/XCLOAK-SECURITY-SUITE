@@ -80,6 +80,8 @@ backend:
     SMTP_FROM: ""
     SMTP_USER: ""
     SMTP_TLS: "true"
+    # Keep scheduled reports on hold while reviewing a restored database.
+    RPE_REPORT_DELIVERY_ENABLED: "true"
     DB_SSLMODE: "disable"
     # Pre-enable SaaS billing enforcement at startup without a DB write.
     # Set to "true" to turn on SaaS mode from the first boot; otherwise

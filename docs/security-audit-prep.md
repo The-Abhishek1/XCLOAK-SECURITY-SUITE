@@ -27,8 +27,10 @@ scope, and test evidence to collect before the engagement.
 | Tenant isolation via PostgreSQL RLS | `migrations/000050_rls_tenant_isolation.up.sql` | `SET LOCAL app.tenant_id` per transaction |
 | Role-based access (admin/analyst/viewer) | `backend/middleware/auth.go` | Checked via `RequireRole()` |
 | Platform-admin gate (cross-tenant ops) | `middleware/auth.go` | `is_platform_admin` JWT claim |
-| Agent auth separate from user auth | `backend/middleware/auth.go` | `RequireAgentAuth()` — agent tokens only |
+| Agent auth separate from user auth | `backend/middleware/agent_auth.go` | `RequireAgentAuth()` — agent tokens only |
 | API key scoped by role | `backend/api/api_keys.go` | Role set at creation, not elevatable |
+
+The packaged self-hosted deployment currently uses `DB_USER` for the application pool. A deployment with a separate `APP_DB_USER` needs an active database login and matching configuration for that pool. Record the actual application role and its `rolsuper` and `rolbypassrls` flags during the pilot. PostgreSQL superusers and roles with `BYPASSRLS` bypass row policies. Targeted policies and restricted-role tests cover specific workflows. Verify the deployed role across the console before approving shared customer hosting. [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)
 
 ### Transport & Infrastructure
 | Control | Location | Notes |
@@ -82,7 +84,7 @@ All routes are defined in `backend/routes/routes.go`.
 - [x] **CSP + HSTS headers** — `SecurityHeaders()` Gin middleware in `backend/middleware/security_headers.go`, registered globally in `main.go`. Sets `Content-Security-Policy: default-src 'none'`, HSTS (TLS-conditional, 1 year), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`.
 - [x] **Request size limit on log ingest** — `http.MaxBytesReader(10 MiB)` on `ReceiveLogs` in `api/log.go` (POST /api/agents/logs). Matches existing cap on POST /api/logs/ingest.
 - [x] **Webhook SSRF** — `services.CheckURL()` in `backend/services/ssrf.go` denies loopback (127.0.0.0/8, ::1), RFC1918, link-local/metadata (169.254.0.0/16, fe80::/10), shared CGN (100.64.0.0/10), and known metadata hostnames. Wired into `webhook_service.go:deliver()`, `playbook_engine.go:handleWebhook()`, and `playbook_engine.go:handleSlackMessage()`.
-- [x] **RLS bypass (superuser app pool)** — `APP_DB_USER=xcloak_app` added to `.env.example` and compose/Helm defaults. `database/db.go:Connect()` opens the app pool as APP_DB_USER (DML-only, subject to RLS) and a separate `MigrationDB` pool as DB_USER (DDL rights). `WithTenantTx` wired into `CreateAlert`, `CreateSigmaRule`, `UpdateSigmaRule`, `CreateIOC` so the RLS WITH CHECK policy validates every write at the DB layer.
+- [x] **Separate application and migration database pools** — `database/db.go:Connect()` supports separate credentials through `APP_DB_USER` and `DB_USER`. Tenant-scoped transactions set `app.tenant_id` before accessing protected tables. Pilot verification of the effective application role remains open.
 
 ### Gaps — Phase 2 (all closed)
 
@@ -99,7 +101,7 @@ All routes are defined in `backend/routes/routes.go`.
 
 ### Gaps — Phase 4 (all closed)
 
-- [x] **RLS not operationally active** — Migration `000057_xcloak_app_full_grants.up.sql` grants `xcloak_app` SELECT/INSERT/UPDATE/DELETE on ALL tables in the public schema (not just the 6 RLS-protected tables from migration 000050) and sets `ALTER DEFAULT PRIVILEGES` so future migrations inherit the same grants. With `APP_DB_USER=xcloak_app` in `.env`, the app pool now connects as the limited-privilege role end-to-end and RLS is load-bearing for every query.
+- [x] **Application-role grants** — Migration `000057_xcloak_app_full_grants.up.sql` grants DML on the public schema and sets default privileges for future tables. Row policies apply on tables where RLS is enabled. Verify coverage and the configured role together in deployment testing.
 - [x] **Default xcloak_app password warning** — `database/db.go:Connect()` emits `slog.Warn` when `APP_DB_PASSWORD` is the known default `change_me_in_production`. Visible in startup logs before any traffic is served.
 - [x] **Unprotected high-cost endpoints** — Added `middleware.RateLimitAPI()` (120 req/min sliding window) to `GET /api/logs/search`, `GET /api/logs/export`, `GET /api/dashboard/overview`, `GET /api/dashboard/metrics`, `POST /api/alerts/bulk-acknowledge`, `POST /api/iocs/bulk`. These endpoints perform full-table scans or aggregations; without rate limiting they were a DoS vector for authenticated users.
 - [x] **Audit logging gaps for DELETE/config operations** — Added `services.LogEvent()` calls to `DeleteIOC` (`IOC_DELETE`), `DeleteSigmaRule` (`SIGMA_RULE_DELETE`), and `DeleteThreatFeed` (`THREAT_FEED_DELETE`). Audit trail now covers all destructive detection-rule operations.
@@ -112,7 +114,8 @@ All routes are defined in `backend/routes/routes.go`.
 
 - [x] **Refresh token never issued** — `GenerateRefreshToken` was defined but never called. Now issued on every login as a 7-day `refresh_token` httpOnly cookie, path-scoped to `/api/auth/refresh` (inaccessible to JS on other paths). Old refresh token is revoked on each use (rotation). `POST /api/auth/refresh` validates type claim, checks revocation list, verifies user/tenant are still active, and issues a new pair. Mobile clients (Dart/OkHttp UA) additionally receive the token in the response body.
 
-- [x] **No agent token revocation path** — `POST /api/agents/:id/rotate-token` generates a new token and atomically replaces the old one. Old token is immediately invalid. Requires `manage_agents` permission. Every rotation is audit-logged as `AGENT_TOKEN_ROTATED`.
+- [x] **Endpoint bearer storage** — PostgreSQL stores a SHA-256 digest, and the server performs agent authentication and credential comparisons using that digest. Existing device credentials survive the upgrade. [Upgrade and restore procedure](self-hosted.md#back-up-upgrade-and-recover)
+- [x] **Agent token replacement** — `POST /api/agents/:id/rotate-token` requires `manage_agents` and replaces the token in the same tenant transaction as the `AGENT_TOKEN_ROTATED` audit event. The prior token stops authenticating. Agent Details reports **Awaiting reconnect** until a fresh heartbeat arrives. [Endpoint credential replacement](agent-deployment.md#replace-a-desktop-agent-credential)
 
 - [x] **Kafka consumers — dead publish paths** — Five publish functions (`PublishIncident`, `PublishTaskDispatched`, `PublishTaskCompleted`, `PublishAuditEvent`, `PublishFIMAlert`, `PublishYARAMatch`) were defined but never called, so no events were flowing through the bus. All five are now wired into their respective service functions. Six new consumer files implement the downstream actions — see below.
 
@@ -124,7 +127,7 @@ All routes are defined in `backend/routes/routes.go`.
 
 - [x] **YARA matches had no automated response** — `yara_consumer.go` auto-creates a `quarantine_file` task in `pending_approval` for each YARA-matched file path. Same approval-queue gate as FIM.
 
-- [x] **High-risk audit actions not forwarded to SIEM in real time** — `audit_consumer.go` streams 13 high-risk actions (ROLE_CHANGE, DELETE_USER, AGENT_TOKEN_ROTATED, SIGMA_RULE_DELETE, PERMISSION_CHANGE, etc.) to all configured Splunk HEC endpoints immediately. Previously, audit events only reached Splunk via the nightly MinIO export.
+- [x] **Tenant-scoped high-risk audit delivery** — Kafka events carry the affected tenant. The audit consumer rejects messages without a tenant and looks up only that tenant's enabled Splunk HEC destination. [Operator verification](user-guide.md#splunk-audit-forwarding)
 
 - [x] **`APP_BASE_URL` hardcoded in emails** — Password-reset and invite email links used a hardcoded `http://localhost:3000` prefix. Replaced with `appBaseURL()` helper reading `APP_BASE_URL` env var, falling back to localhost for dev.
 
@@ -142,7 +145,7 @@ All routes are defined in `backend/routes/routes.go`.
 
 - [x] **Audit log gaps — LOG_RETENTION_CHANGE and SECURITY_POLICY_UPDATE** — `api/log_search.go:SetRetentionPolicy` and `api/sessions.go:UpdateSecurityPolicy` were modifying tenant-scoped security configuration without emitting audit log entries. Both now call `services.LogEvent()` immediately after a successful write. `LOG_RETENTION_CHANGE` and `SECURITY_POLICY_UPDATE` are now audited alongside the 13 existing high-risk action codes.
 
-- [x] **Splunk HEC streaming — DB query per event** — `audit_consumer.go:streamAuditToSplunk` queried `integrations WHERE name='splunk' AND enabled=true` on every high-risk audit event — a synchronous DB round-trip inside a Kafka consumer loop. Replaced with `loadSplunkConfigs()`: a `sync.Mutex`-protected in-process cache with a 2-minute TTL. Stale enough to be invisible under normal load; short enough that a newly added Splunk integration is visible within one cache window.
+- [x] **Current Splunk destination validation** — alert, audit, and test deliveries share HTTPS, redirect, and address checks. The server reloads the tenant's enabled destination for new deliveries and checks it again before audit retries. A delivery is accepted when HEC returns an HTTP success and code zero.
 
 - [x] **Unstructured logs throughout backend** — `fmt.Printf`/`fmt.Println` calls remained in 17+ files after the initial slog migration (partition manager, scheduler, MinIO client, syslog receiver, anomaly detection, vulnerability scanner, AI triage, IOC autoblock, KEV refresh, scheduled reports, audit export, correlation engine, api/live_logs, api/log_ingest, api/risk_score_breakdown, api/notifications_ws). All replaced with structured `slog.Info/Warn/Error/Debug` calls with typed key-value fields. The backend now emits zero unstructured log lines in production paths.
 

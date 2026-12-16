@@ -12,7 +12,7 @@ import 'threat_detector.dart';
 // silently dropped so operators can detect misconfigured policies.
 class CommandService {
   static Future<void> pollAndExecute() async {
-    final client   = await ApiClient.fromStorage();
+    var client = await ApiClient.fromStorage();
     final deviceId = await SecureStore.deviceId();
     if (deviceId == null) return;
 
@@ -35,6 +35,9 @@ class CommandService {
         // debugging only — AcknowledgeMDMCommand has no result/message
         // column to send it to (see comment below).
         await _execute(type, cmd, client, deviceId);
+        if (type == 'rotate_token') {
+          client = await ApiClient.fromStorage();
+        }
       } catch (e) {
         error = e.toString();
       }
@@ -61,19 +64,14 @@ class CommandService {
       // ── Read-only collection ─────────────────────────────────────────────
 
       case 'collect_apps':
-        await ThreatDetector.runInventoryScan();
-        return 'app inventory completed';
+      case 'scan_threats':
+        final count = await ThreatDetector.runInventoryScan();
+        return 'app inventory uploaded — $count packages';
 
       case 'collect_posture':
         final posture = await PostureCollector.collect();
-        await client.put('/api/mdm/devices/$deviceId/checkin', posture.toJson());
+        await client.put('/api/mdm/devices/$deviceId/checkin', await PostureCollector.checkInBody(posture));
         return 'posture refreshed';
-
-      case 'scan_threats':
-        final summary = await ThreatDetector.threatSummary();
-        await client.post('/api/mdm/devices/$deviceId/threat-scan', summary);
-        return 'threat scan completed — ${summary['total_apps']} apps, '
-               '${summary['sideloaded_count']} sideloaded';
 
       case 'collect_logs':
         await LogForwarder.forwardBatch();
@@ -106,7 +104,7 @@ class CommandService {
           await SecureStore.storeAgentToken(newToken);
           return 'agent token rotated';
         }
-        return 'rotate_token: no new token in response';
+        throw StateError('Token rotation response did not contain a replacement');
 
       case 'update_agent':
         // Notify the user of an available update rather than auto-installing,

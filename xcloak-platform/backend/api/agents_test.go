@@ -23,8 +23,8 @@ func insertTestAgent(t *testing.T) int {
 	unique := fmt.Sprintf("hb-test-%d", time.Now().UnixNano())
 	var id int
 	err := database.DB.QueryRow(`
-		INSERT INTO agents (hostname, os, status, machine_id, token, tenant_id)
-		VALUES ($1, 'linux', 'online', $2, $3, 1)
+		INSERT INTO agents (hostname, os, status, machine_id, token_digest, tenant_id)
+		VALUES ($1, 'linux', 'online', $2, sha256(convert_to($3, 'UTF8')), 1)
 		RETURNING id
 	`, unique, unique, unique).Scan(&id)
 	if err != nil {
@@ -57,7 +57,7 @@ func TestHeartbeat_ValidPayload(t *testing.T) {
 	body, _ := json.Marshal(payload)
 
 	r := gin.New()
-	r.Use(injectClaims(1, 1, "admin"))
+	r.Use(injectAgent(agentID))
 	r.POST("/api/agents/heartbeat", Heartbeat)
 
 	w := httptest.NewRecorder()
@@ -124,7 +124,7 @@ func TestHeartbeat_MobilePayload(t *testing.T) {
 	body, _ := json.Marshal(payload)
 
 	r := gin.New()
-	r.Use(injectClaims(1, 1, "admin"))
+	r.Use(injectAgent(agentID))
 	r.POST("/api/agents/heartbeat", Heartbeat)
 
 	w := httptest.NewRecorder()
@@ -273,8 +273,8 @@ func TestGetAgents_TenantIsolation(t *testing.T) {
 	unique := fmt.Sprintf("iso-agent-%d", time.Now().UnixNano())
 	var tenant2AgentID int
 	err := database.DB.QueryRow(`
-		INSERT INTO agents (hostname, os, status, machine_id, token, tenant_id)
-		VALUES ($1, 'windows', 'online', $2, $3, 2)
+		INSERT INTO agents (hostname, os, status, machine_id, token_digest, tenant_id)
+		VALUES ($1, 'windows', 'online', $2, sha256(convert_to($3, 'UTF8')), 2)
 		RETURNING id
 	`, unique, unique, unique).Scan(&tenant2AgentID)
 	if err != nil {

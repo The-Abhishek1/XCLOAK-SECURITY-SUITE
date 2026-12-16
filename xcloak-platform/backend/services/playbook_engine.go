@@ -457,6 +457,16 @@ func dispatchActionAdvanced(action models.PlaybookAction, alert models.Alert) (s
 	}
 }
 
+var playbookDesktopTasks = map[string]bool{
+	"collect_processes": true, "collect_connections": true, "collect_services": true,
+	"collect_packages": true, "collect_users": true, "collect_auth_logs": true,
+	"kill_process": true, "collect_file": true, "isolate_host": true, "quarantine_file": true,
+	"execute_script": true, "collect_file_hashes": true, "scan_yara": true, "fim_scan": true,
+	"vulnerability_scan": true, "apply_firewall_rules": true, "restore_file": true,
+	"collect_cron_jobs": true, "collect_scheduled_tasks": true, "collect_kernel_modules": true,
+	"collect_startup": true, "collect_drivers": true, "collect_suid_binaries": true, "collect_disk_usage": true,
+}
+
 // dispatchAgentTask queues an agent task (or holds it for approval if destructive).
 func dispatchAgentTask(action models.PlaybookAction, alert models.Alert) (string, error) {
 	// Playbooks trigger on alert severity/rule name, not on which agent
@@ -465,9 +475,8 @@ func dispatchAgentTask(action models.PlaybookAction, alert models.Alert) (string
 	// generic "alert_high" playbook would otherwise dispatch desktop-only
 	// forensic tasks (collect_processes, collect_auth_logs, etc.) to a
 	// mobile MDM agent that has no executor for any of them, permanently
-	// pending/expired garbage identical in kind to the same bug already
-	// fixed in DispatchSTETask/ResolveSTETargetAgents.
-	if steRealAgentTaskTypes[action.ActionType] && !isDesktopCapableAgent(alert.AgentID) {
+	// pending or expired without an executor.
+	if playbookDesktopTasks[action.ActionType] && !isDesktopCapableAgent(alert.AgentID) {
 		return "", fmt.Errorf(
 			"action %q has no execution backend on this agent's platform", action.ActionType)
 	}
@@ -478,7 +487,7 @@ func dispatchAgentTask(action models.PlaybookAction, alert models.Alert) (string
 		Payload:  payload,
 	}
 	if IsDestructiveTask(action.ActionType) {
-		if err := repositories.CreateTaskPendingApproval(task); err != nil {
+		if err := repositories.CreateTaskPendingApproval(task, alert.TenantID); err != nil {
 			return "", err
 		}
 		LogEvent(
@@ -489,7 +498,7 @@ func dispatchAgentTask(action models.PlaybookAction, alert models.Alert) (string
 		)
 		return "pending_approval", nil
 	}
-	if err := CreateTask(task); err != nil {
+	if err := CreateTask(task, alert.TenantID); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("task queued for agent #%d", alert.AgentID), nil

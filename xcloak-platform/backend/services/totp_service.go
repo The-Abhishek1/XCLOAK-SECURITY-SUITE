@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"net/url"
 	"strings"
 	"time"
 
@@ -56,13 +57,15 @@ func GenerateTOTPQRURL(username, secret string) string {
 	secret = strings.TrimRight(secret, "=")
 	return fmt.Sprintf(
 		"otpauth://totp/%s:%s?secret=%s&issuer=%s&algorithm=SHA1&digits=6&period=30",
-		issuer, username, secret, issuer,
+		issuer, url.PathEscape(username), url.QueryEscape(secret), issuer,
 	)
 }
 
-// ValidateTOTP checks if the 6-digit code is valid for the given secret.
-// Allows a 1-window drift (±30s) to account for clock skew.
-func ValidateTOTP(secret, code string) bool {
+// MatchTOTPStep returns the accepted time step so the caller can consume it atomically.
+func MatchTOTPStep(secret, code string) (int64, bool) {
+	if len(code) != 6 {
+		return 0, false
+	}
 	// Normalise secret — remove spaces, uppercase
 	secret = strings.ToUpper(strings.ReplaceAll(secret, " ", ""))
 	// Pad to multiple of 8
@@ -71,19 +74,20 @@ func ValidateTOTP(secret, code string) bool {
 	}
 
 	key, err := base32.StdEncoding.DecodeString(secret)
-	if err != nil {
-		return false
+	if err != nil || len(key) == 0 {
+		return 0, false
 	}
 
 	now := time.Now().Unix() / 30
 
 	// Check current window and ±1 for clock skew
-	for delta := int64(-1); delta <= 1; delta++ {
-		if generateTOTP(key, now+delta) == code {
-			return true
+	// Prefer the newest matching step if adjacent windows produce the same code.
+	for delta := int64(1); delta >= -1; delta-- {
+		if hmac.Equal([]byte(generateTOTP(key, now+delta)), []byte(code)) {
+			return now + delta, true
 		}
 	}
-	return false
+	return 0, false
 }
 
 func generateTOTP(key []byte, counter int64) string {

@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -64,12 +66,14 @@ func GetChatHistory(username string, tenantID int) ([]models.ChatMessage, error)
 
 	messagesJSON := []byte{}
 
-	err := database.DB.QueryRow(`
-		SELECT messages FROM ai_chat_sessions
-		WHERE username = $1 AND tenant_id = $2
-		ORDER BY updated_at DESC
-		LIMIT 1
-	`, username, tenantID).Scan(&messagesJSON)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT messages FROM ai_chat_sessions
+			WHERE username = $1 AND tenant_id = $2
+			ORDER BY updated_at DESC
+			LIMIT 1
+		`, username, tenantID).Scan(&messagesJSON)
+	})
 
 	if err != nil {
 		return []models.ChatMessage{}, nil // No history yet.
@@ -83,25 +87,31 @@ func GetChatHistory(username string, tenantID int) ([]models.ChatMessage, error)
 
 // ClearChatHistory wipes the session for a user, scoped to tenantID.
 func ClearChatHistory(username string, tenantID int) error {
-	_, err := database.DB.Exec(`DELETE FROM ai_chat_sessions WHERE username = $1 AND tenant_id = $2`, username, tenantID)
-	return err
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM ai_chat_sessions WHERE username = $1 AND tenant_id = $2`, username, tenantID)
+		return err
+	})
 }
 
 func persistChatHistory(username string, tenantID int, messages []models.ChatMessage) {
 
 	data, _ := json.Marshal(messages)
 
-	database.DB.Exec(`
-		INSERT INTO ai_chat_sessions (username, tenant_id, messages)
-		VALUES ($1, $2, $3)
-		ON CONFLICT DO NOTHING
-	`, username, tenantID, data)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.Exec(`
+			INSERT INTO ai_chat_sessions (username, tenant_id, messages)
+			VALUES ($1, $2, $3)
+			ON CONFLICT DO NOTHING
+		`, username, tenantID, data)
 
-	database.DB.Exec(`
-		UPDATE ai_chat_sessions
-		SET messages = $1, updated_at = now()
-		WHERE username = $2 AND tenant_id = $3
-	`, data, username, tenantID)
+		tx.Exec(`
+			UPDATE ai_chat_sessions
+			SET messages = $1, updated_at = now()
+			WHERE username = $2 AND tenant_id = $3
+		`, data, username, tenantID)
+
+		return nil
+	})
 }
 
 // buildPlatformContext creates a concise snapshot of tenantID's platform
@@ -171,49 +181,46 @@ func buildPlatformContext(tenantID int) string {
 	iocs, _ := repositories.GetIOCs(tenantID)
 	lines = append(lines, fmt.Sprintf("IOCs in database: %d", len(iocs)))
 
-	// FIM violations
-	var fimViolations int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM fim_alerts WHERE created_at > now() - INTERVAL '24 hours' AND tenant_id=$1`, tenantID).Scan(&fimViolations)
+	// FIM violations, YARA matches, playbook executions, suppression stats,
+	// quarantined files, and agent health all share tenantID — batched into
+	// a single tenant-scoped transaction.
+	var fimViolations, yaraMatches, playbookFired, playbookFailed, suppressedCount, quarantineCount, unhealthyAgents int
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM fim_alerts WHERE created_at > now() - INTERVAL '24 hours' AND tenant_id=$1`, tenantID).Scan(&fimViolations)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE created_at > now() - INTERVAL '24 hours' AND tenant_id=$1`, tenantID).Scan(&yaraMatches)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM playbook_executions WHERE status='success' AND created_at > now() - INTERVAL '24 hours' AND tenant_id=$1`, tenantID).Scan(&playbookFired)
+		tx.QueryRow(`SELECT COUNT(*) FROM playbook_executions WHERE status='failed' AND created_at > now() - INTERVAL '24 hours' AND tenant_id=$1`, tenantID).Scan(&playbookFailed)
+
+		tx.QueryRow(`SELECT COALESCE(SUM(match_count),0) FROM suppression_rules WHERE enabled=TRUE AND tenant_id=$1`, tenantID).Scan(&suppressedCount)
+
+		tx.QueryRow(`SELECT COUNT(*) FROM quarantined_files WHERE tenant_id=$1`, tenantID).Scan(&quarantineCount)
+
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM agent_health ah
+			JOIN agents a ON a.id = ah.agent_id
+			WHERE ah.health_status != 'healthy' AND a.tenant_id=$1
+		`, tenantID).Scan(&unhealthyAgents)
+
+		return nil
+	})
+
 	if fimViolations > 0 {
 		lines = append(lines, fmt.Sprintf("FIM violations (last 24h): %d", fimViolations))
 	}
-
-	// YARA matches
-	var yaraMatches int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE created_at > now() - INTERVAL '24 hours' AND tenant_id=$1`, tenantID).Scan(&yaraMatches)
 	if yaraMatches > 0 {
 		lines = append(lines, fmt.Sprintf("YARA matches (last 24h): %d", yaraMatches))
 	}
-
-	// Playbook executions
-	var playbookFired, playbookFailed int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM playbook_executions WHERE status='success' AND created_at > now() - INTERVAL '24 hours' AND tenant_id=$1`, tenantID).Scan(&playbookFired)
-	database.DB.QueryRow(`SELECT COUNT(*) FROM playbook_executions WHERE status='failed' AND created_at > now() - INTERVAL '24 hours' AND tenant_id=$1`, tenantID).Scan(&playbookFailed)
 	if playbookFired+playbookFailed > 0 {
 		lines = append(lines, fmt.Sprintf("SOAR actions (last 24h): %d succeeded, %d failed", playbookFired, playbookFailed))
 	}
-
-	// Suppression stats
-	var suppressedCount int
-	database.DB.QueryRow(`SELECT COALESCE(SUM(match_count),0) FROM suppression_rules WHERE enabled=TRUE AND tenant_id=$1`, tenantID).Scan(&suppressedCount)
 	if suppressedCount > 0 {
 		lines = append(lines, fmt.Sprintf("Alerts suppressed by rules: %d", suppressedCount))
 	}
-
-	// Quarantined files
-	var quarantineCount int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM quarantined_files WHERE tenant_id=$1`, tenantID).Scan(&quarantineCount)
 	if quarantineCount > 0 {
 		lines = append(lines, fmt.Sprintf("Files in quarantine: %d", quarantineCount))
 	}
-
-	// Agent health
-	var unhealthyAgents int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM agent_health ah
-		JOIN agents a ON a.id = ah.agent_id
-		WHERE ah.health_status != 'healthy' AND a.tenant_id=$1
-	`, tenantID).Scan(&unhealthyAgents)
 	if unhealthyAgents > 0 {
 		lines = append(lines, fmt.Sprintf("Unhealthy agents: %d", unhealthyAgents))
 	}

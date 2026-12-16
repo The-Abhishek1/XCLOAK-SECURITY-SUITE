@@ -16,13 +16,21 @@ func GetAgentTaskHistory(c *gin.Context) {
 	if !agentOwnedBy404(c, agentID) {
 		return
 	}
-	tasks, err := repositories.GetAgentTaskHistory(agentID)
+	tasks, err := repositories.GetAgentTaskHistory(c.Request.Context(), agentID, tenantIDFromContext(c))
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
 	if tasks == nil {
 		tasks = []models.AgentTask{}
+	}
+	if !services.HasPermission(c.GetString("role"), tenantIDFromContext(c), "manage_agents") {
+		for i := range tasks {
+			tasks[i].Payload = nil
+			if !models.IsInventoryTask(tasks[i].TaskType) {
+				tasks[i].Result = nil
+			}
+		}
 	}
 	c.JSON(200, tasks)
 }

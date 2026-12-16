@@ -1,0 +1,22 @@
+-- Preserve existing reports, schedules, artifacts, and delivery evidence.
+DROP POLICY IF EXISTS rpe_tenant_scope ON rpe_reports;
+ALTER TABLE rpe_reports DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rpe_tenant_scope ON rpe_templates;
+ALTER TABLE rpe_templates DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rpe_tenant_scope ON rpe_schedules;
+ALTER TABLE rpe_schedules DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rpe_tenant_scope ON rpe_executions;
+ALTER TABLE rpe_executions DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rpe_tenant_scope ON rpe_exports;
+ALTER TABLE rpe_exports DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rpe_tenant_scope ON rpe_versions;
+ALTER TABLE rpe_versions DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rpe_tenant_scope ON rpe_shared;
+ALTER TABLE rpe_shared DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rpe_tenant_scope ON rpe_notifications;
+ALTER TABLE rpe_notifications DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rpe_tenant_scope ON rpe_audit;
+ALTER TABLE rpe_audit DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rpe_tenant_scope ON rpe_deliveries;
+ALTER TABLE rpe_deliveries DISABLE ROW LEVEL SECURITY;
+DROP INDEX IF EXISTS rpe_schedule_due, rpe_deliveries_running, rpe_exports_execution;

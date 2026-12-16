@@ -3,7 +3,7 @@ import type { NextRequest } from 'next/server';
 
 // Exact paths that do NOT require authentication.
 // Everything else is protected by default — new pages need no changes here.
-const PUBLIC_PATHS = new Set(['/login', '/signup', '/reset-password', '/demo']);
+const PUBLIC_PATHS = new Set(['/login', '/signup', '/setup', '/reset-password', '/demo']);
 // Path prefixes that are always public.
 // /api/ routes are proxied by app/api/[...path]/route.ts and carry their own auth.
 const PUBLIC_PREFIXES = ['/auth/oidc/', '/api/'];
@@ -15,18 +15,21 @@ function isPublic(pathname: string): boolean {
 
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  const token = request.cookies.get('token')?.value;
+  const signedIn = request.cookies.get('logged_in')?.value === '1';
 
   if (isPublic(pathname)) {
     // Bounce already-authenticated users away from login/signup pages.
     const authPages = new Set(['/login', '/signup', '/demo']);
-    if (authPages.has(pathname) && request.cookies.get('token')?.value) {
+    if (authPages.has(pathname) && token && signedIn) {
       return NextResponse.redirect(new URL('/dashboard', request.url));
     }
     return NextResponse.next();
   }
 
-  const token = request.cookies.get('token')?.value;
-  if (!token) {
+  // An expired access cookie can be renewed by the client. The backend
+  // authenticates each API request independently of this navigation hint.
+  if (!token && !signedIn) {
     const loginUrl = new URL('/login', request.url);
     // Preserve the intended destination so the login page can redirect back.
     loginUrl.searchParams.set('next', pathname);

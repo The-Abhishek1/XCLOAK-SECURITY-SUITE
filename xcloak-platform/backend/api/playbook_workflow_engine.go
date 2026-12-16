@@ -140,7 +140,7 @@ func dispatchPBAction(tid int, label, target string, dryRun bool) (status, messa
 			return "ok", fmt.Sprintf("would queue isolate_host for agent %d", agentID)
 		}
 		payload, _ := json.Marshal(map[string]any{"reason": "playbook execution", "source": "pb_playbooks"})
-		if err := repositories.CreateTaskPendingApproval(models.AgentTask{AgentID: agentID, TaskType: "isolate_host", Payload: payload}); err != nil {
+		if err := repositories.CreateTaskPendingApproval(models.AgentTask{AgentID: agentID, TaskType: "isolate_host", Payload: payload}, tid); err != nil {
 			return "failed", err.Error()
 		}
 		return "ok", fmt.Sprintf("isolate_host queued for agent %d, pending approval", agentID)

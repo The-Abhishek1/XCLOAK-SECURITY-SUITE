@@ -3,21 +3,23 @@
 -- Every table truncates with CASCADE before inserting so tests can call
 -- LoadFixtures multiple times without unique-constraint errors.
 
+-- Case workspace rows keep their own audit history without cascading FKs.
+TRUNCATE case_tasks, case_notes, case_timeline;
 TRUNCATE tenants, agents, alerts, incidents, iocs, correlation_rules, endpoint_logs CASCADE;
 
 -- ── Tenants ──────────────────────────────────────────────────────────────────
-INSERT INTO tenants (id, name, is_active, log_retention_days)
+INSERT INTO tenants (id, name, slug, is_active)
 VALUES
-    (1, 'Acme Corp',    true, 90),
-    (2, 'Beta LLC',     true, 30),
-    (3, 'Inactive Co',  false, 30);
+    (1, 'Acme Corp',    'acme', true),
+    (2, 'Beta LLC',     'beta', true),
+    (3, 'Inactive Co',  'inactive', false);
 
 -- ── Agents ───────────────────────────────────────────────────────────────────
-INSERT INTO agents (id, tenant_id, hostname, ip_address, os_type, status, last_seen, machine_id, agent_token)
+INSERT INTO agents (id, tenant_id, hostname, ip_address, os, status, last_seen, machine_id, token_digest)
 VALUES
-    (1, 1, 'web-01',    '10.0.1.1',  'linux',   'online',  NOW(), 'machine-aaa', 'tok-aaa'),
-    (2, 1, 'db-01',     '10.0.1.2',  'windows', 'online',  NOW(), 'machine-bbb', 'tok-bbb'),
-    (3, 2, 'tenant2-01','10.0.2.1',  'linux',   'offline', NOW() - INTERVAL '2 hours', 'machine-ccc', 'tok-ccc');
+    (1, 1, 'web-01',    '10.0.1.1',  'linux',   'online',  NOW(), 'machine-aaa', sha256(convert_to('tok-aaa', 'UTF8'))),
+    (2, 1, 'db-01',     '10.0.1.2',  'windows', 'online',  NOW(), 'machine-bbb', sha256(convert_to('tok-bbb', 'UTF8'))),
+    (3, 2, 'tenant2-01','10.0.2.1',  'linux',   'offline', NOW() - INTERVAL '2 hours', 'machine-ccc', sha256(convert_to('tok-ccc', 'UTF8')));
 
 -- ── IOCs ─────────────────────────────────────────────────────────────────────
 INSERT INTO iocs (id, tenant_id, type, indicator, severity, description, enabled)
@@ -38,9 +40,9 @@ VALUES
 -- ── Alerts ───────────────────────────────────────────────────────────────────
 INSERT INTO alerts (id, agent_id, tenant_id, severity, rule_name, log_message, mitre_tactic, mitre_technique, fingerprint, created_at)
 VALUES
-    (1, 1, 1, 'high',     'IOC Match',          'IOC IP match: 1.2.3.4 → 1.2.3.4', 'Command and Control', 'T1071', 'ioc-ip-test-1', NOW()),
-    (2, 1, 1, 'critical', 'Ransomware Detected', 'Mass file modification detected', 'Impact', 'T1486', 'ransom-test-1',   NOW()),
-    (3, 2, 1, 'medium',   'Failed password',     'SSH brute force attempt',          'Credential Access', 'T1110', 'brute-test-1',  NOW());
+    (1, 1, 1, 'high',     'IOC Match',          'IOC IP match: 1.2.3.4 → 1.2.3.4', 'Command and Control', 'T1071', 'ioc-ip-test-1', (NOW() AT TIME ZONE 'UTC')),
+    (2, 1, 1, 'critical', 'Ransomware Detected', 'Mass file modification detected', 'Impact', 'T1486', 'ransom-test-1',   (NOW() AT TIME ZONE 'UTC')),
+    (3, 2, 1, 'medium',   'Failed password',     'SSH brute force attempt',          'Credential Access', 'T1110', 'brute-test-1',  (NOW() AT TIME ZONE 'UTC'));
 
 -- ── Incidents ────────────────────────────────────────────────────────────────
 INSERT INTO incidents (id, agent_id, tenant_id, title, severity, status, fingerprint)

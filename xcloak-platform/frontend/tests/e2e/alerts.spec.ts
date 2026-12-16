@@ -118,6 +118,8 @@ test.describe('Alerts — response actions dispatch the clicked action, not a st
 
     // "Process Actions" is a collapsed-by-default accordion section.
     await page.getByRole('button', { name: 'Process Actions' }).click();
+    await expect(page.getByRole('button', { name: 'Kill Process' })).toBeDisabled();
+    await page.getByRole('textbox', { name: 'Process ID' }).fill('4512');
     await page.getByRole('button', { name: 'Kill Process' }).click();
     await expect.poll(() => dispatched.length).toBe(2);
 

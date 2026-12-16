@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -38,12 +40,12 @@ type SuggestedCase struct {
 }
 
 type InvestigationContext struct {
-	IOCHits        []IOCHit       `json:"ioc_hits"`
-	SimilarAlerts  []SimilarAlert `json:"similar_alerts"`
-	MITREContext   MITREContext   `json:"mitre_context"`
-	SuggestedCases []SuggestedCase `json:"suggested_cases"`
-	CorrelatedRules []string      `json:"correlated_rules"`
-	ThreatScore    int            `json:"threat_score"`
+	IOCHits         []IOCHit        `json:"ioc_hits"`
+	SimilarAlerts   []SimilarAlert  `json:"similar_alerts"`
+	MITREContext    MITREContext    `json:"mitre_context"`
+	SuggestedCases  []SuggestedCase `json:"suggested_cases"`
+	CorrelatedRules []string        `json:"correlated_rules"`
+	ThreatScore     int             `json:"threat_score"`
 }
 
 var (
@@ -62,128 +64,138 @@ func BuildInvestigationContext(alertID, tenantID int) (InvestigationContext, err
 		CorrelatedRules: []string{},
 	}
 
-	// Load alert basics
-	var logMsg, ruleName, severity, mitreTactic, mitreTechnique, mitreName string
-	var agentID int
-	err := database.DB.QueryRow(`
-		SELECT log_message, rule_name, severity, COALESCE(mitre_tactic,''),
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		// Load alert basics
+		var logMsg, ruleName, severity, mitreTactic, mitreTechnique, mitreName string
+		var agentID int
+		err := tx.QueryRow(`
+		SELECT COALESCE(log_message,''), COALESCE(rule_name,''), COALESCE(severity,''), COALESCE(mitre_tactic,''),
 		       COALESCE(mitre_technique,''), COALESCE(mitre_name,''), COALESCE(agent_id,0)
 		FROM alerts WHERE id=$1 AND tenant_id=$2`, alertID, tenantID).
-		Scan(&logMsg, &ruleName, &severity, &mitreTactic, &mitreTechnique, &mitreName, &agentID)
-	if err != nil {
-		return ctx, err
-	}
-
-	ctx.MITREContext = MITREContext{
-		Tactic:    mitreTactic,
-		Technique: mitreTechnique,
-		Name:      mitreName,
-	}
-
-	// ── Extract indicators from log_message ────────────────────────────────
-	var candidates []struct{ indicator, iocType string }
-	for _, ip := range reIP.FindAllString(logMsg, 10) {
-		candidates = append(candidates, struct{ indicator, iocType string }{ip, "ip"})
-	}
-	for _, u := range reURL.FindAllString(logMsg, 5) {
-		candidates = append(candidates, struct{ indicator, iocType string }{u, "url"})
-	}
-	for _, h := range reHash.FindAllString(logMsg, 5) {
-		iocType := "hash"
-		if len(h) == 64 {
-			iocType = "sha256"
-		} else if len(h) == 32 {
-			iocType = "md5"
+			Scan(&logMsg, &ruleName, &severity, &mitreTactic, &mitreTechnique, &mitreName, &agentID)
+		if err != nil {
+			return err
 		}
-		candidates = append(candidates, struct{ indicator, iocType string }{h, iocType})
-	}
 
-	// Check each extracted indicator against IOC table
-	for _, c := range candidates {
-		var sev string
-		err := database.DB.QueryRow(`
-			SELECT severity FROM iocs WHERE indicator=$1 AND type=$2 AND enabled=true
-			LIMIT 1`, c.indicator, c.iocType).Scan(&sev)
-		if err == nil {
-			ctx.IOCHits = append(ctx.IOCHits, IOCHit{
-				Indicator: c.indicator, Type: c.iocType, Severity: sev,
-			})
+		ctx.MITREContext = MITREContext{
+			Tactic:    mitreTactic,
+			Technique: mitreTechnique,
+			Name:      mitreName,
 		}
-	}
 
-	// ── Similar alerts (same rule, last 7 days) ────────────────────────────
-	simRows, err := database.DB.Query(`
+		// ── Extract indicators from log_message ────────────────────────────────
+		var candidates []struct{ indicator, iocType string }
+		for _, ip := range reIP.FindAllString(logMsg, 10) {
+			candidates = append(candidates, struct{ indicator, iocType string }{ip, "ip"})
+		}
+		for _, u := range reURL.FindAllString(logMsg, 5) {
+			candidates = append(candidates, struct{ indicator, iocType string }{u, "url"})
+		}
+		for _, h := range reHash.FindAllString(logMsg, 5) {
+			iocType := "hash"
+			if len(h) == 64 {
+				iocType = "sha256"
+			} else if len(h) == 32 {
+				iocType = "md5"
+			}
+			candidates = append(candidates, struct{ indicator, iocType string }{h, iocType})
+		}
+
+		// Check each extracted indicator against IOC table
+		for _, c := range candidates {
+			var sev string
+			err := tx.QueryRow(`
+			SELECT severity FROM iocs WHERE indicator=$1 AND type=$2 AND enabled=true AND tenant_id=$3
+			LIMIT 1`, c.indicator, c.iocType, tenantID).Scan(&sev)
+			if err == nil {
+				ctx.IOCHits = append(ctx.IOCHits, IOCHit{
+					Indicator: c.indicator, Type: c.iocType, Severity: sev,
+				})
+			}
+		}
+
+		// ── Similar alerts (same rule, last 7 days) ────────────────────────────
+		simRows, err := tx.Query(`
 		SELECT a.id, a.rule_name, a.severity, COALESCE(a.agent_id,0), COALESCE(ag.hostname,''), a.created_at, a.status
 		FROM alerts a LEFT JOIN agents ag ON ag.id = a.agent_id
 		WHERE a.tenant_id=$1 AND a.rule_name=$2 AND a.id != $3
 		  AND a.created_at > NOW() - INTERVAL '7 days'
 		ORDER BY a.created_at DESC LIMIT 5`, tenantID, ruleName, alertID)
-	if err == nil {
-		defer simRows.Close()
-		for simRows.Next() {
-			var s SimilarAlert
-			var ts interface{}
-			simRows.Scan(&s.ID, &s.RuleName, &s.Severity, &s.AgentID, &s.Hostname, &ts, &s.Status)
-			if t, ok := ts.(interface{ String() string }); ok {
-				s.CreatedAt = t.String()
+		if err == nil {
+			for simRows.Next() {
+				var s SimilarAlert
+				var ts interface{}
+				if simRows.Scan(&s.ID, &s.RuleName, &s.Severity, &s.AgentID, &s.Hostname, &ts, &s.Status) != nil {
+					continue
+				}
+				if t, ok := ts.(interface{ String() string }); ok {
+					s.CreatedAt = t.String()
+				}
+				ctx.SimilarAlerts = append(ctx.SimilarAlerts, s)
 			}
-			ctx.SimilarAlerts = append(ctx.SimilarAlerts, s)
+			simRows.Close()
 		}
-	}
 
-	// ── Suggested cases (same severity + open status + same agent) ─────────
-	caseRows, err := database.DB.Query(`
+		// ── Suggested cases (same severity + open status + same agent) ─────────
+		caseRows, err := tx.Query(`
 		SELECT c.id, c.title, c.severity, c.status
 		FROM cases c
 		WHERE c.tenant_id=$1
 		  AND c.status NOT IN ('closed')
 		  AND (c.severity=$2 OR (SELECT COUNT(*) FROM case_alerts ca WHERE ca.case_id=c.id AND ca.alert_id=$3)>0)
 		ORDER BY c.created_at DESC LIMIT 5`, tenantID, severity, alertID)
-	if err == nil {
-		defer caseRows.Close()
-		for caseRows.Next() {
-			var s SuggestedCase
-			caseRows.Scan(&s.ID, &s.Title, &s.Severity, &s.Status)
-			ctx.SuggestedCases = append(ctx.SuggestedCases, s)
+		if err == nil {
+			for caseRows.Next() {
+				var s SuggestedCase
+				if caseRows.Scan(&s.ID, &s.Title, &s.Severity, &s.Status) == nil {
+					ctx.SuggestedCases = append(ctx.SuggestedCases, s)
+				}
+			}
+			caseRows.Close()
 		}
-	}
 
-	// ── Correlated rules that match this agent recently ─────────────────────
-	corrRows, err := database.DB.Query(`
+		// ── Correlated rules that match this agent recently ─────────────────────
+		corrRows, err := tx.Query(`
 		SELECT DISTINCT cr.name FROM correlation_matches cm
-		JOIN correlation_rules cr ON cr.id = cm.rule_id
+	JOIN correlation_rules cr ON cr.id = cm.rule_id AND cr.tenant_id = cm.tenant_id
 		WHERE cm.tenant_id=$1 AND cm.agent_id=$2
 		  AND cm.matched_at > NOW() - INTERVAL '24 hours'
 		LIMIT 5`, tenantID, agentID)
-	if err == nil {
-		defer corrRows.Close()
-		for corrRows.Next() {
-			var name string
-			corrRows.Scan(&name)
-			ctx.CorrelatedRules = append(ctx.CorrelatedRules, name)
+		if err == nil {
+			defer corrRows.Close()
+			for corrRows.Next() {
+				var name string
+				if corrRows.Scan(&name) == nil {
+					ctx.CorrelatedRules = append(ctx.CorrelatedRules, name)
+				}
+			}
 		}
-	}
 
-	// ── Threat score ───────────────────────────────────────────────────────
-	score := 0
-	switch severity {
-	case "critical":
-		score += 40
-	case "high":
-		score += 30
-	case "medium":
-		score += 15
+		// ── Threat score ───────────────────────────────────────────────────────
+		score := 0
+		switch severity {
+		case "critical":
+			score += 40
+		case "high":
+			score += 30
+		case "medium":
+			score += 15
+		}
+		score += len(ctx.IOCHits) * 20
+		score += len(ctx.SimilarAlerts) * 5
+		score += len(ctx.CorrelatedRules) * 10
+		if strings.Contains(strings.ToLower(logMsg), "ransomware") {
+			score += 30
+		}
+		if score > 100 {
+			score = 100
+		}
+		ctx.ThreatScore = score
+		return nil
+	})
+	if err != nil {
+		return ctx, err
 	}
-	score += len(ctx.IOCHits) * 20
-	score += len(ctx.SimilarAlerts) * 5
-	score += len(ctx.CorrelatedRules) * 10
-	if strings.Contains(strings.ToLower(logMsg), "ransomware") {
-		score += 30
-	}
-	if score > 100 {
-		score = 100
-	}
-	ctx.ThreatScore = score
 
 	// ── Persist to cache ────────────────────────────────────────────────────
 	go func() {

@@ -24,7 +24,7 @@ var errIncidentAlreadyExists = errors.New("incident already exists for fingerpri
 // nonexistent incident #0 on every repeat. Resolving the real ID here means
 // callers can't get this wrong even if they assume err!=nil means "exists".
 func CreateIncident(
-	incident models.Incident,
+	incident *models.Incident,
 ) (int, error) {
 
 	var tenantID int
@@ -71,6 +71,7 @@ func CreateIncident(
 		return 0, err
 	}
 
+	incident.TenantID = tenantID
 	return incidentID, nil
 }
 
@@ -78,7 +79,8 @@ func CreateIncident(
 // user-facing API paths that have a real tenant context from the request.
 func GetIncidents(tenantID int) ([]models.Incident, error) {
 	return queryIncidents(tenantID, `
-		SELECT id, agent_id, title, severity, status, description, created_at, tenant_id
+		SELECT id, COALESCE(agent_id,0), COALESCE(title,''), COALESCE(severity,''), COALESCE(status,'open'),
+		       COALESCE(description,''), created_at AT TIME ZONE 'UTC', tenant_id
 		FROM incidents
 		WHERE tenant_id = $1
 		ORDER BY created_at DESC

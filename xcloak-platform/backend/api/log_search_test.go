@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +28,53 @@ func logSearchRouter(tenantID int) *gin.Engine {
 	r.DELETE("/api/logs/searches/:id", DeleteSavedLogSearch)
 	r.POST("/api/logs/searches/:id/run", RunSavedLogSearch)
 	return r
+}
+
+func TestLogSearchViewerProjection(t *testing.T) {
+	setupIntegration(t)
+	agentID := insertTestAgent(t)
+	source := fmt.Sprintf("viewer-audit-%d", time.Now().UnixNano())
+	var logID int
+	if err := database.DB.QueryRow(`
+		INSERT INTO endpoint_logs (agent_id, tenant_id, log_source, log_message, parsed_fields)
+		VALUES ($1, 1, $2, 'raw-fixture-marker',
+		        '{"hostname":"visible-host","extra":{"password":"private-fixture-marker"}}')
+		RETURNING id`, agentID, source).Scan(&logID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.DB.Exec("DELETE FROM endpoint_logs WHERE id=$1 AND agent_id=$2", logID, agentID) })
+
+	router := gin.New()
+	router.Use(injectClaims(1, 1, "viewer"))
+	router.GET("/search", SearchLogsHandler)
+	router.GET("/export", ExportLogs)
+	router.GET("/fields", GetLogFields)
+
+	request := func(path string, status int) string {
+		t.Helper()
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != status {
+			t.Fatalf("%s returned %d, want %d: %s", path, response.Code, status, response.Body.String())
+		}
+		return response.Body.String()
+	}
+
+	query := url.QueryEscape("log_source:" + source + " AND hostname:visible-host")
+	for _, path := range []string{"/search?q=" + query, "/export?format=ndjson&q=" + query} {
+		body := request(path, http.StatusOK)
+		if !strings.Contains(body, services.RestrictedLogMessage) || !strings.Contains(body, "visible-host") ||
+			strings.Contains(body, "raw-fixture-marker") || strings.Contains(body, "private-fixture-marker") {
+			t.Fatalf("unexpected viewer response: %s", body)
+		}
+	}
+	request("/search?q="+url.QueryEscape("(log_source:"+source+" AND extra:private-fixture-marker)"), http.StatusBadRequest)
+	if body := request("/search?q="+url.QueryEscape("raw-fixture-marker"), http.StatusOK); !strings.Contains(body, `"total":0`) {
+		t.Fatalf("bare text matched hidden message: %s", body)
+	}
+	if fields := request("/fields", http.StatusOK); strings.Contains(fields, "private-fixture-marker") || strings.Contains(fields, `"name":"extra"`) {
+		t.Fatalf("field explorer exposed hidden metadata: %s", fields)
+	}
 }
 
 // TestSearchLogs_Returns200 verifies the search endpoint is reachable with
@@ -62,8 +111,8 @@ func TestSearchLogs_TenantIsolation(t *testing.T) {
 	unique := fmt.Sprintf("iso-log-%d", time.Now().UnixNano())
 	var agent2ID int
 	err := database.DB.QueryRow(`
-		INSERT INTO agents (hostname, os, status, machine_id, token, tenant_id)
-		VALUES ($1, 'linux', 'online', $2, $3, 2) RETURNING id
+		INSERT INTO agents (hostname, os, status, machine_id, token_digest, tenant_id)
+		VALUES ($1, 'linux', 'online', $2, sha256(convert_to($3, 'UTF8')), 2) RETURNING id
 	`, unique, unique, unique).Scan(&agent2ID)
 	if err != nil {
 		t.Fatalf("insert tenant-2 agent: %v", err)

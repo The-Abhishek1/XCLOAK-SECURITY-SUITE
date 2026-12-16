@@ -2,6 +2,12 @@ package models
 
 import "time"
 
+type ProcessInventorySnapshot struct {
+	InventorySnapshotPage
+	MetadataOnly bool      `json:"metadata_only"`
+	Processes    []Process `json:"processes"`
+}
+
 type Process struct {
 	ID          int       `json:"id"`
 	AgentID     int       `json:"agent_id"`

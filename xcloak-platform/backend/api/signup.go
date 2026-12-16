@@ -31,6 +31,9 @@ func Signup(c *gin.Context) {
 		return
 	}
 
-	setAuthCookie(c, token)
+	if err := beginExchangedSession(c, token); err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "failed to start session"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }

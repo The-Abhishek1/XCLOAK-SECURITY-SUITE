@@ -4,7 +4,9 @@ import {
   useEffect, useRef, useState, useCallback, useMemo, ReactNode,
 } from 'react';
 import { RootLayout }    from '@/components/layout/RootLayout';
-import { agentsAPI, liveLogAPI, iocsAPI } from '@/lib/api';
+import { isAxiosError } from 'axios';
+import { agentsAPI, liveLogAPI, iocsAPI, liveStreamAPI } from '@/lib/api';
+import { csvCell } from '@/lib/csv';
 import { Agent }         from '@/types';
 import { formatDate }    from '@/lib/utils';
 import { Activity, AlertTriangle, ArrowRight, BarChart2, Bookmark, BookmarkCheck, Check, ChevronDown, ChevronRight, Clock, Code, Columns, Copy, Cpu, Database, Download, Eye, EyeOff, FileJson, Filter, Globe, Hash, Key, Monitor, Network, Pause, Play, Plus, RotateCcw, Save, Search, Server, Shield, SlidersHorizontal, Sparkles, Table2, Terminal, Trash2, X, Zap } from '@/lib/icon-stubs';
@@ -31,7 +33,7 @@ interface LogEntry {
 
 interface FieldFilter { field: string; value: string; negate?: boolean; }
 interface SavedView {
-  id: string; name: string; search: string; fieldFilters: FieldFilter[];
+  id: string; name: string; search: string; searchMode?: SearchMode; fieldFilters: FieldFilter[];
   viewMode: ViewMode; hiddenCols: string[];
 }
 interface Correlation {
@@ -147,16 +149,13 @@ const DEMO_TEMPLATES: Omit<LogEntry, 'id' | 'ts'>[] = [
 // Search parsing
 // ─────────────────────────────────────────────────────────────────────────────
 
-function matchesSearch(log: LogEntry, query: string, mode: SearchMode): boolean {
+function matchesSearch(log: LogEntry, query: string, mode: SearchMode, regex: RegExp | null): boolean {
   if (!query) return true;
   const msg = log.message.toLowerCase();
   const src = log.source.toLowerCase();
 
   if (mode === 'regex') {
-    try {
-      const re = new RegExp(query, 'i');
-      return re.test(log.message) || re.test(log.source);
-    } catch { return false; }
+    return regex !== null && (regex.test(log.message) || regex.test(log.source));
   }
 
   if (mode === 'field') {
@@ -203,7 +202,7 @@ function detectCorrelations(logs: LogEntry[]): Correlation[] {
   const result: Correlation[] = [];
 
   // Failed logins from same IP
-  const failsByIP: Record<string, number> = {};
+  const failsByIP: Record<string, number> = Object.create(null);
   for (const l of recent) {
     if (l.fields.auth_result === 'failure' && l.fields.src_ip) {
       failsByIP[l.fields.src_ip] = (failsByIP[l.fields.src_ip] ?? 0) + 1;
@@ -233,9 +232,9 @@ function detectCorrelations(logs: LogEntry[]): Correlation[] {
   if (c2) result.push({ type: 'c2', label: 'C2 Activity', color: 'var(--red)', count: 1, detail: 'C2 beaconing indicators detected' });
 
   // Lateral movement: same user, multiple hosts
-  const userHosts: Record<string, Set<string>> = {};
+  const userHosts: Record<string, Set<string>> = Object.create(null);
   for (const l of recent) {
-    const u = l.fields.user ?? l.fields.target_user;
+    const u = l.fields.user ?? l.fields.target_user ?? l.fields.subject_user;
     const h = l.fields.hostname;
     if (u && h) {
       if (!userHosts[u]) userHosts[u] = new Set();
@@ -250,7 +249,7 @@ function detectCorrelations(logs: LogEntry[]): Correlation[] {
   }
 
   // Port scan
-  const portsByIP: Record<string, Set<string>> = {};
+  const portsByIP: Record<string, Set<string>> = Object.create(null);
   for (const l of recent) {
     if (l.fields.src_ip && l.fields.dst_port) {
       if (!portsByIP[l.fields.src_ip]) portsByIP[l.fields.src_ip] = new Set();
@@ -469,36 +468,43 @@ function ParsedView({ logs, selected, onSelect, onContextMenu }: {
 // Context / right panel
 // ─────────────────────────────────────────────────────────────────────────────
 
-function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiResult, aiLoading, onExplain, onSummarize, dbStats, notesByLogId, onNoteChange }: {
+function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiResult, aiLoading, onExplain, onSummarize, dbStats, statsUnavailable, summaryCount, notesByLogId, onNoteChange }: {
   log: LogEntry | null; logs: LogEntry[]; tab: RightTab; onTabChange: (t: RightTab) => void;
   bookmarked: Set<number>; onBookmark: (id: number) => void;
   aiResult: string; aiLoading: boolean; onExplain: () => void; onSummarize: () => void;
-  dbStats: any;
+  dbStats: { total_logs: number; last_hour_logs: number } | null;
+  statsUnavailable: boolean; summaryCount: number;
   notesByLogId: Record<number, string>; onNoteChange: (id: number, note: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
 
-  const copyLog = () => {
+  const [copyError, setCopyError] = useState(false);
+  const copyLog = async () => {
     if (!log) return;
-    navigator.clipboard.writeText(JSON.stringify(log, null, 2));
-    setCopied(true); setTimeout(() => setCopied(false), 1500);
+    setCopyError(false);
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(log, null, 2));
+      setCopied(true); setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopyError(true);
+    }
   };
 
   // Stats from local buffer
   const topSources = useMemo(() => {
-    const m: Record<string, number> = {};
+    const m: Record<string, number> = Object.create(null);
     logs.forEach(l => { m[l.source] = (m[l.source] ?? 0) + 1; });
     return Object.entries(m).sort((a,b) => b[1]-a[1]).slice(0, 8);
   }, [logs]);
   const topHosts = useMemo(() => {
-    const m: Record<string, number> = {};
+    const m: Record<string, number> = Object.create(null);
     logs.forEach(l => { if (l.fields.hostname) m[l.fields.hostname] = (m[l.fields.hostname] ?? 0) + 1; });
     return Object.entries(m).sort((a,b) => b[1]-a[1]).slice(0, 8);
   }, [logs]);
   const topUsers = useMemo(() => {
-    const m: Record<string, number> = {};
+    const m: Record<string, number> = Object.create(null);
     logs.forEach(l => {
-      const u = l.fields.user ?? l.fields.target_user;
+      const u = l.fields.user ?? l.fields.target_user ?? l.fields.subject_user;
       if (u) m[u] = (m[u] ?? 0) + 1;
     });
     return Object.entries(m).sort((a,b) => b[1]-a[1]).slice(0, 8);
@@ -545,12 +551,14 @@ function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiR
               </button>
               <button onClick={copyLog} className="g-btn g-btn-ghost text-[10px] h-7 flex items-center gap-1">
                 {copied ? <Check className="h-3 w-3" style={{ color: 'var(--green)' }} /> : <Copy className="h-3 w-3" />}
-                Copy JSON
+                {copied ? 'Copied' : 'Copy JSON'}
               </button>
-              <button onClick={onExplain} className="g-btn g-btn-ghost text-[10px] h-7 flex items-center gap-1" style={{ color: 'var(--accent)' }}>
+              <button onClick={onExplain} disabled={aiLoading} className="g-btn g-btn-ghost text-[10px] h-7 flex items-center gap-1" style={{ color: 'var(--accent)' }}>
                 <Sparkles className="h-3 w-3" /> Explain
               </button>
             </div>
+
+            {copyError && <p role="status">Clipboard unavailable.</p>}
 
             {/* Raw message */}
             <div>
@@ -589,17 +597,15 @@ function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiR
                 className="w-full rounded-lg p-2 text-[11px] font-mono resize-none g-input" />
             </div>
 
-            {/* Quick analyst actions — real navigation to the relevant page
-                for each (none of these can be deep-linked to this specific
-                log; that page would need to be built first). */}
+
             <div>
-              <p className="text-[9px] uppercase font-semibold mb-1" style={{ color: 'var(--text-3)' }}>Analyst Actions</p>
+              <p className="text-[9px] uppercase font-semibold mb-1" style={{ color: 'var(--text-3)' }}>Related Pages</p>
               <div className="grid grid-cols-2 gap-1">
                 {[
-                  { label: 'Create Sigma Rule', icon: Code,   href: '/sigma-rules' },
-                  { label: 'Hunt Similar',      icon: Search, href: '/hunt-workbench' },
-                  { label: 'Add to Case',        icon: Plus,  href: '/cases' },
-                  { label: 'Open Investigation', icon: Eye,   href: '/dfir' },
+                  { label: 'Sigma Rules', icon: Code,   href: '/sigma-rules' },
+                  { label: 'Hunt Workbench',      icon: Search, href: '/hunt-workbench' },
+                  { label: 'Cases',        icon: Plus,  href: '/cases' },
+                  { label: 'DFIR', icon: Eye,   href: '/dfir' },
                 ].map(({ label, icon: Icon, href }) => (
                   <a key={label} href={href} target="_blank" rel="noreferrer"
                     className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[10px] text-left transition-colors"
@@ -645,9 +651,10 @@ function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiR
             <StatList title="Top Hosts"   items={topHosts}   max={topHosts[0]?.[1]   ?? 1} />
             <StatList title="Top Users"   items={topUsers}   max={topUsers[0]?.[1]   ?? 1} />
 
+            {statsUnavailable && <p role="status">Stored log statistics are temporarily unavailable.</p>}
             {dbStats && (
               <div className="rounded-lg p-2.5" style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
-                <p className="text-[9px] uppercase font-semibold mb-2" style={{ color: 'var(--text-3)' }}>Database (all time)</p>
+                <p className="text-[9px] uppercase font-semibold mb-2" style={{ color: 'var(--text-3)' }}>Stored Logs for This Endpoint</p>
                 <div className="flex justify-between text-[10px]">
                   <span style={{ color: 'var(--text-2)' }}>Total logs</span>
                   <span className="font-mono font-bold" style={{ color: 'var(--text-1)' }}>{(dbStats.total_logs ?? 0).toLocaleString()}</span>
@@ -665,15 +672,16 @@ function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiR
         {tab === 'ai' && (
           <>
             <div className="space-y-2">
+              <p className="text-xs">Analysis sends log content to the configured AI provider.</p>
               <button onClick={onExplain} disabled={!log || aiLoading}
                 className="w-full g-btn g-btn-primary text-xs flex items-center justify-center gap-2 disabled:opacity-40">
                 <Sparkles className="h-3.5 w-3.5" />
                 {aiLoading ? 'Thinking…' : 'Explain Selected Log'}
               </button>
-              <button onClick={onSummarize} disabled={logs.length === 0 || aiLoading}
+              <button onClick={onSummarize} disabled={summaryCount === 0 || aiLoading}
                 className="w-full g-btn g-btn-ghost text-xs flex items-center justify-center gap-2 disabled:opacity-40">
                 <BarChart2 className="h-3.5 w-3.5" />
-                {aiLoading ? 'Thinking…' : `Summarize ${Math.min(logs.length, 100)} Logs`}
+                {aiLoading ? 'Thinking…' : `Summarize ${summaryCount} Filtered Logs`}
               </button>
             </div>
 
@@ -700,7 +708,7 @@ function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiR
                 onMouseLeave={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--border)'}>
                 <ArrowRight className="h-3 w-3 shrink-0" style={{ color: 'var(--text-3)' }} /> Why is this log suspicious?
               </button>
-              <button onClick={onSummarize} disabled={logs.length === 0 || aiLoading}
+              <button onClick={onSummarize} disabled={summaryCount === 0 || aiLoading}
                 className="w-full text-left px-3 py-2 rounded-lg text-[10px] transition-colors flex items-center gap-2 disabled:opacity-40"
                 style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', color: 'var(--text-2)' }}
                 onMouseEnter={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--accent)'}
@@ -712,7 +720,7 @@ function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiR
                 style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', color: 'var(--text-2)' }}
                 onMouseEnter={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--accent)'}
                 onMouseLeave={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--border)'}>
-                <ArrowRight className="h-3 w-3 shrink-0" style={{ color: 'var(--text-3)' }} /> Convert to Sigma rule
+                <ArrowRight className="h-3 w-3 shrink-0" style={{ color: 'var(--text-3)' }} /> Open Sigma Rules
               </a>
             </div>
           </>
@@ -756,33 +764,37 @@ function CtxMenu({ x, y, log, onClose, onBookmark, bookmarked, onAddFilter, onCr
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const h = () => onClose();
-    setTimeout(() => document.addEventListener('click', h), 0);
+    document.addEventListener('click', h);
     return () => document.removeEventListener('click', h);
   }, [onClose]);
 
   const src_ip  = log.fields.src_ip;
   const host    = log.fields.hostname;
-  const user    = log.fields.user ?? log.fields.target_user;
-  const process = log.fields.process;
+  const userField = log.fields.user ? 'user' : log.fields.target_user ? 'target_user' : 'subject_user';
+  const user = log.fields[userField];
   const domain  = log.fields.domain;
+  const copy = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      notify('Clipboard unavailable.');
+    }
+  };
 
   const items = [
     { label: bookmarked ? 'Remove Bookmark' : 'Bookmark', icon: Bookmark, action: onBookmark },
-    { label: 'Copy Raw Message', icon: Copy, action: () => navigator.clipboard.writeText(log.message) },
-    { label: 'Copy as JSON',     icon: FileJson, action: () => navigator.clipboard.writeText(JSON.stringify(log, null, 2)) },
+    { label: 'Copy Raw Message', icon: Copy, action: () => copy(log.message) },
+    { label: 'Copy as JSON',     icon: FileJson, action: () => copy(JSON.stringify(log, null, 2)) },
     { label: '─', icon: null, action: () => {} },
     ...(src_ip ? [{ label: `Filter: src=${src_ip}`, icon: Filter, action: () => onAddFilter('src_ip', src_ip) }] : []),
     ...(host   ? [{ label: `Filter: host=${host}`,  icon: Filter, action: () => onAddFilter('hostname', host) }] : []),
-    ...(user   ? [{ label: `Filter: user=${user}`,  icon: Filter, action: () => onAddFilter('user', user) }] : []),
+    ...(user   ? [{ label: `Filter: user=${user}`,  icon: Filter, action: () => onAddFilter(userField, user) }] : []),
     { label: '─', icon: null, action: () => {} },
-    ...(src_ip ? [{ label: `Investigate IP: ${src_ip}`, icon: Network, action: () => window.open(`/network-map?highlight=${src_ip}`, '_blank') }] : []),
-    ...(host   ? [{ label: `Investigate Host: ${host}`, icon: Monitor, action: () => window.open(`/network-map?host=${host}`, '_blank') }] : []),
-    ...(user   ? [{ label: `Investigate User: ${user}`, icon: Eye, action: () => window.open(`/risk-posture?user=${user}`, '_blank') }] : []),
-    { label: 'Open Timeline', icon: Clock, action: () => window.open('/timeline', '_blank') },
+    { label: 'Open Network Map', icon: Network, action: () => window.open('/network-map', '_blank', 'noopener') },
+    { label: 'Open Timeline', icon: Clock, action: () => window.open('/timeline', '_blank', 'noopener') },
     { label: '─', icon: null, action: () => {} },
     ...(src_ip ? [{ label: `Create IOC: ${src_ip}`, icon: Plus, action: () => onCreateIOC(src_ip, 'ip') }] : []),
     ...(domain ? [{ label: `Create IOC: ${domain}`, icon: Plus, action: () => onCreateIOC(domain, 'domain') }] : []),
-    { label: 'Create Alert Rule', icon: AlertTriangle, action: () => notify('Create Alert Rule — coming soon') },
   ];
 
   return (
@@ -816,7 +828,14 @@ function CtxMenu({ x, y, log, onClose, onBookmark, bookmarked, onAddFilter, onCr
 // Saved views helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-function loadSavedViews(): SavedView[]  { try { return JSON.parse(localStorage.getItem(LS_VIEWS) ?? '[]'); } catch { return []; } }
+function loadSavedViews(): SavedView[] {
+  try {
+    const views = JSON.parse(localStorage.getItem(LS_VIEWS) ?? '[]');
+    return Array.isArray(views) ? views : [];
+  } catch {
+    return [];
+  }
+}
 function storeSavedViews(vs: SavedView[]) { localStorage.setItem(LS_VIEWS, JSON.stringify(vs)); }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -861,8 +880,9 @@ export default function LiveLogsPage() {
 
   // Stats
   const [epsRate, setEpsRate]           = useState(0);
-  const [dbStats, setDbStats]           = useState<any>(null);
-  const [correlations, setCorrelations] = useState<Correlation[]>([]);
+  const [dbStats, setDbStats]           = useState<{ total_logs: number; last_hour_logs: number } | null>(null);
+  const correlations = useMemo(() => detectCorrelations(logs), [logs]);
+  const [statsUnavailable, setStatsUnavailable] = useState(false);
 
   // AI
   const [aiResult, setAiResult]         = useState('');
@@ -876,7 +896,9 @@ export default function LiveLogsPage() {
   // Export
   const [showExport, setShowExport]     = useState(false);
 
-  const wsRef          = useRef<WebSocket | null>(null);
+  const disconnectRef  = useRef<(() => void) | null>(null);
+  const pendingLogs    = useRef<LogEntry[]>([]);
+  const aiRequest      = useRef<AbortController | null>(null);
   const epsCountRef    = useRef(0);
   const bottomRef      = useRef<HTMLDivElement>(null);
   const pausedRef      = useRef(false);
@@ -890,27 +912,74 @@ export default function LiveLogsPage() {
     return () => clearInterval(iv);
   }, []);
 
-  // Correlation detection
-  useEffect(() => {
-    if (logs.length % 20 === 0) setCorrelations(detectCorrelations(logs));
-  }, [logs.length]);
-
-  // DB stats on load
   useEffect(() => {
     setSavedViews(loadSavedViews());
-    liveLogAPI.stats().then(r => setDbStats(r.data));
+    let active = true;
     agentsAPI.getAll().then(r => {
-      const list: Agent[] = r.data ?? [];
+      if (!active) return;
+      const list: Agent[] = Array.isArray(r.data) ? r.data : [];
       setAgents(list);
-      if (list.length > 0) setAgentId(list[0].id);
+      setAgentId(list[0]?.id ?? null);
+    }).catch(() => {
+      if (active) setStatusMsg('Unable to load endpoints.');
     });
+    return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!agentId || !rightPanel || rightTab !== 'stats') return;
+    const controller = new AbortController();
+    setDbStats(null);
+    setStatsUnavailable(false);
+    liveLogAPI.stats(agentId, controller.signal)
+      .then(r => { if (!controller.signal.aborted) setDbStats(r.data); })
+      .catch(() => { if (!controller.signal.aborted) setStatsUnavailable(true); });
+    return () => controller.abort();
+  }, [agentId, rightPanel, rightTab]);
+
+  const togglePause = useCallback(() => {
+    pausedRef.current = !pausedRef.current;
+    setPaused(pausedRef.current);
+    if (!pausedRef.current && pendingLogs.current.length) {
+      const pending = pendingLogs.current;
+      pendingLogs.current = [];
+      setLogs(previous => [...previous, ...pending].slice(-MAX_LOGS));
+    }
+  }, []);
+
+  const clearBuffer = useCallback(() => {
+    pendingLogs.current = [];
+    aiRequest.current?.abort();
+    setLogs([]);
+    setSelectedLog(null);
+    setContextMenu(null);
+    setAiResult('');
+    setAiLoading(false);
+  }, []);
+
+  const selectAgent = (id: number) => {
+    if (id === agentId) return;
+    disconnectRef.current?.();
+    clearBuffer();
+    setConnected(false);
+    setStatusMsg('');
+    setDbStats(null);
+    setStatsUnavailable(false);
+    setReplaying(false);
+    setIsDemo(false);
+    setShowBookmarks(false);
+    pausedRef.current = false;
+    setPaused(false);
+    setEpsRate(0);
+    epsCountRef.current = 0;
+    setAgentId(id);
+  };
 
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key === ' ') { e.preventDefault(); setPaused(p => !p); }
+      if (e.key === ' ' && !(e.target instanceof HTMLButtonElement || e.target instanceof HTMLSelectElement)) { e.preventDefault(); togglePause(); }
       if (e.key === '/') { e.preventDefault(); searchRef.current?.focus(); }
       if (e.key === 'Escape') { setSelectedLog(null); setContextMenu(null); }
       if (e.key === 'b' && selectedLog) toggleBookmark(selectedLog.id);
@@ -919,7 +988,7 @@ export default function LiveLogsPage() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [selectedLog]);
+  }, [selectedLog, togglePause]);
 
   // Demo stream
   const startDemoStream = useCallback(() => {
@@ -938,51 +1007,105 @@ export default function LiveLogsPage() {
     if (demoTimerRef.current) { clearInterval(demoTimerRef.current); demoTimerRef.current = null; }
   }, []);
 
-  const connect = useCallback(async (id: number) => {
-    if (wsRef.current) wsRef.current.close();
-    stopDemoStream();
-    let ticket = '';
-    try {
-      const r = await fetch('/api/ws/ticket', { method: 'POST', credentials: 'include' });
-      if (!r.ok) { setConnected(false); return; }
-      ticket = (await r.json()).ticket;
-    } catch { setConnected(false); return; }
+  useEffect(() => {
+    if (!agentId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let currentSocket: WebSocket | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let lastID = 0;
 
-    if (ticket === 'demo-ws-ticket-noop') {
-      setIsDemo(true); setConnected(true);
-      setStatusMsg('Demo mode — simulated live stream (~3 EPS)');
-      startDemoStream(); return;
+    const reconnect = () => {
+      if (signal.aborted) return;
+      setConnected(false);
+      setStatusMsg('Stream disconnected. Reconnecting…');
+      retry = setTimeout(connect, 2000);
+    };
+
+    async function connect() {
+      try {
+        const { data: { ticket, same_origin: sameOrigin } } = await liveStreamAPI.issueTicket(signal);
+        if (signal.aborted) return;
+        if (ticket === 'demo-ws-ticket-noop') {
+          setIsDemo(true);
+          setConnected(true);
+          setStatusMsg('Demo mode · simulated live stream');
+          startDemoStream();
+          return;
+        }
+
+        const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+        const host = sameOrigin ? window.location.host : `${window.location.hostname}:8080`;
+        const query = new URLSearchParams({ ticket });
+        if (lastID > 0) query.set('after_id', String(lastID));
+        const socket = new WebSocket(`${protocol}://${host}/api/agents/${agentId}/logs/stream?${query}`);
+        currentSocket = socket;
+        socket.onopen = () => {
+          if (!signal.aborted) {
+            setConnected(true);
+            setStatusMsg('');
+          }
+        };
+        socket.onclose = event => {
+          reconnect();
+          if (event.code === 1008 && !signal.aborted) {
+            setStatusMsg('Stream authorization ended. Checking your session…');
+          }
+        };
+        socket.onmessage = event => {
+          if (signal.aborted) return;
+          try {
+            const data = JSON.parse(event.data);
+            if (data.type === 'info' || data.type === 'error') {
+              setStatusMsg(data.message);
+              return;
+            }
+            if (data.type === 'connected' || !Number.isSafeInteger(data.id) || data.id <= lastID) return;
+            if (typeof data.message !== 'string' || typeof data.source !== 'string' || !Number.isFinite(Date.parse(data.ts))) {
+              setStatusMsg('The server sent an invalid log entry.');
+              return;
+            }
+            const rawFields = data.parsed_fields ?? data.fields;
+            const fields = typeof rawFields === 'string' ? JSON.parse(rawFields) : rawFields;
+            const entry: LogEntry = {
+              id: data.id, source: data.source, message: data.message, ts: data.ts,
+              fields: fields && typeof fields === 'object' && !Array.isArray(fields) ? fields : {},
+            };
+            lastID = entry.id;
+            setStatusMsg('');
+            epsCountRef.current += 1;
+            if (pausedRef.current) {
+              pendingLogs.current.push(entry);
+              if (pendingLogs.current.length > MAX_LOGS) pendingLogs.current.shift();
+              return;
+            }
+            setLogs(previous => [...previous, entry].slice(-MAX_LOGS));
+          } catch {
+            setStatusMsg('The server sent an invalid log entry.');
+          }
+        };
+      } catch (error) {
+        if (signal.aborted) return;
+        const status = isAxiosError(error) ? error.response?.status : undefined;
+        if (!status || status >= 500 || status === 429) reconnect();
+        else setStatusMsg('Unable to authorize the live stream.');
+      }
     }
 
-    setIsDemo(false);
-    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${proto}://${window.location.hostname}:8080/api/agents/${id}/logs/stream?ticket=${encodeURIComponent(ticket)}`);
-    wsRef.current = ws;
-    ws.onopen  = () => { setConnected(true);  setStatusMsg(''); };
-    ws.onclose = () => setConnected(false);
-    ws.onerror = () => setConnected(false);
-    ws.onmessage = (evt) => {
-      try {
-        const data = JSON.parse(evt.data);
-        if (data.type === 'connected') { setConnected(true); return; }
-        if (data.type === 'info') { setStatusMsg(data.message); return; }
-        if (pausedRef.current) return;
-        const rawFields = data.parsed_fields ?? data.fields;
-        const fields: ParsedFields = rawFields
-          ? (typeof rawFields === 'string' ? JSON.parse(rawFields) : rawFields) : {};
-        epsCountRef.current += 1;
-        const e: LogEntry = { id: data.id ?? Date.now(), source: data.source ?? 'agent', message: data.message ?? '', ts: data.ts ?? new Date().toISOString(), fields };
-        setLogs(prev => { const n = [...prev, e]; return n.length > MAX_LOGS ? n.slice(-MAX_LOGS) : n; });
-      } catch {}
+    const disconnect = () => {
+      controller.abort();
+      clearTimeout(retry);
+      currentSocket?.close();
+      stopDemoStream();
+      clearInterval(replayTimerRef.current ?? undefined);
+      aiRequest.current?.abort();
     };
-  }, [startDemoStream, stopDemoStream]);
 
-  useEffect(() => {
-    if (agentId) connect(agentId);
-    return () => { wsRef.current?.close(); stopDemoStream(); };
-  }, [agentId, connect, stopDemoStream]);
-
-  useEffect(() => { pausedRef.current = paused; }, [paused]);
+    disconnectRef.current = disconnect;
+    setStatusMsg('Connecting…');
+    connect();
+    return disconnect;
+  }, [agentId, startDemoStream, stopDemoStream]);
 
   useEffect(() => {
     if (!paused && autoScroll) bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -991,12 +1114,14 @@ export default function LiveLogsPage() {
   // Replay
   const startReplay = () => {
     if (replayTimerRef.current) clearInterval(replayTimerRef.current);
-    stopDemoStream(); setReplaying(true); setLogs([]); setReplayIdx(0);
+    stopDemoStream(); clearBuffer(); setReplaying(true); setReplayIdx(0);
     let i = 0;
     const delay = Math.max(40, Math.floor(1000 / replaySpeed));
     replayTimerRef.current = setInterval(() => {
       if (i >= DEMO_TEMPLATES.length) {
-        clearInterval(replayTimerRef.current!); setReplaying(false);
+        if (replayTimerRef.current) clearInterval(replayTimerRef.current);
+        replayTimerRef.current = null;
+        setReplaying(false);
         if (isDemo) startDemoStream(); return;
       }
       const t = DEMO_TEMPLATES[i];
@@ -1009,20 +1134,27 @@ export default function LiveLogsPage() {
 
   const stopReplay = () => {
     if (replayTimerRef.current) { clearInterval(replayTimerRef.current); replayTimerRef.current = null; }
+    replayTimerRef.current = null;
     setReplaying(false); if (isDemo) startDemoStream();
   };
+
+  const regex = useMemo(() => {
+    if (searchMode !== 'regex' || !search) return null;
+    try { return new RegExp(search, 'i'); } catch { return null; }
+  }, [search, searchMode]);
+  const invalidRegex = searchMode === 'regex' && search.length > 0 && regex === null;
 
   // Filtering
   const filtered = useMemo(() => logs.filter(l => {
     if (showBookmarks && !bookmarked.has(l.id)) return false;
-    if (!matchesSearch(l, search, searchMode)) return false;
+    if (!matchesSearch(l, search, searchMode, regex)) return false;
     for (const ff of fieldFilters) {
       const val = (l.fields as Record<string, unknown>)[ff.field];
-      const match = val ? String(val).toLowerCase().includes(ff.value.toLowerCase()) : false;
+      const match = val != null && String(val).toLowerCase().includes(ff.value.toLowerCase());
       if (ff.negate ? match : !match) return false;
     }
     return true;
-  }), [logs, search, searchMode, fieldFilters, showBookmarks, bookmarked]);
+  }), [logs, search, searchMode, regex, fieldFilters, showBookmarks, bookmarked]);
 
   const toggleBookmark = (id: number) =>
     setBookmarked(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
@@ -1049,25 +1181,27 @@ export default function LiveLogsPage() {
     setAddValue('');
   };
 
-  // AI handlers
-  const handleExplain = async () => {
-    if (!selectedLog) return;
-    setAiLoading(true); setRightPanel('ai'); setRightTab('ai');
+  const analyzeLogs = async (mode: 'explain' | 'summarize') => {
+    const messages = filtered.slice(-100).map(log => log.message);
+    if ((mode === 'explain' && !selectedLog) || (mode === 'summarize' && !messages.length)) return;
+    aiRequest.current?.abort();
+    const controller = new AbortController();
+    const { signal } = controller;
+    aiRequest.current = controller;
+    setAiLoading(true); setAiResult(''); setRightPanel('ai'); setRightTab('ai');
     try {
-      const r = await liveLogAPI.explainLog(selectedLog.message, selectedLog.source, selectedLog.fields);
-      setAiResult((r as any).data?.explanation ?? 'No explanation available.');
-    } catch { setAiResult(isDemo ? '• This log shows a brute-force SSH attempt from an external IP.\n• It is suspicious because root login attempts from unknown IPs are a high-risk indicator.\n• Recommendation: Block the source IP and review all auth logs for this host.' : 'AI service unavailable.'); }
-    finally { setAiLoading(false); }
-  };
-
-  const handleSummarize = async () => {
-    setAiLoading(true); setRightPanel('ai'); setRightTab('ai');
-    const messages = filtered.slice(-100).map(l => l.message);
-    try {
-      const r = await liveLogAPI.summarizeLogs(messages);
-      setAiResult((r as any).data?.summary ?? 'No summary available.');
-    } catch { setAiResult(isDemo ? '• High volume of failed SSH logins from 185.220.101.35 targeting multiple hosts.\n• Cobalt Strike beaconing detected from 10.10.1.50 to external C2.\n• vssadmin used to delete volume shadow copies — likely ransomware precursor.\n• Recommended: Isolate db-server-02 and win-workstation-05 immediately.' : 'AI service unavailable.'); }
-    finally { setAiLoading(false); }
+      if (mode === 'explain' && selectedLog) {
+        const result = await liveLogAPI.explainLog(selectedLog.message, selectedLog.source, selectedLog.fields, signal);
+        if (!signal.aborted) setAiResult(result.data.explanation || 'No explanation returned.');
+      } else {
+        const result = await liveLogAPI.summarizeLogs(messages, signal);
+        if (!signal.aborted) setAiResult(result.data.summary || 'No summary returned.');
+      }
+    } catch {
+      if (!signal.aborted) setAiResult('AI service unavailable.');
+    } finally {
+      if (!signal.aborted) setAiLoading(false);
+    }
   };
 
   // Export
@@ -1086,8 +1220,8 @@ export default function LiveLogsPage() {
         l.ts, l.source, l.fields.severity ?? l.fields.auth_result ?? '',
         l.fields.hostname ?? '', l.fields.user ?? l.fields.target_user ?? '',
         l.fields.process ?? '', l.fields.src_ip ?? '',
-        l.message.replace(/,/g, ';').replace(/\n/g, ' '),
-      ].map(v => `"${v}"`).join(','));
+        l.message,
+      ].map(csvCell).join(','));
       content = [hdr, ...rows].join('\n');
       filename += '.csv';
     } else if (format === 'evidence') {
@@ -1106,12 +1240,12 @@ export default function LiveLogsPage() {
   // Save view
   const saveView = () => {
     if (!saveName.trim()) return;
-    const v: SavedView = { id: String(Date.now()), name: saveName.trim(), search, fieldFilters, viewMode, hiddenCols };
+    const v: SavedView = { id: String(Date.now()), name: saveName.trim(), search, searchMode, fieldFilters, viewMode, hiddenCols };
     const next = [...savedViews, v];
     setSavedViews(next); storeSavedViews(next); setSaveName('');
   };
   const loadView = (v: SavedView) => {
-    setSearch(v.search); setFieldFilters(v.fieldFilters); setViewMode(v.viewMode); setHiddenCols(v.hiddenCols);
+    setSearch(v.search); setSearchMode(v.searchMode ?? 'text'); setFieldFilters(v.fieldFilters); setViewMode(v.viewMode); setHiddenCols(v.hiddenCols);
     setShowViewsPanel(false);
   };
   const deleteView = (id: string) => {
@@ -1121,8 +1255,6 @@ export default function LiveLogsPage() {
 
   const FILTERABLE_FIELDS = ['src_ip', 'hostname', 'user', 'process', 'event_id', 'auth_result', 'severity', 'domain', 'dst_ip', 'pid'];
 
-  const selectedAgent = agents.find(a => a.id === agentId);
-  const agentOnline = selectedAgent?.status === 'online';
 
   // ── Render ──────────────────────────────────────────────────────────────────
 
@@ -1148,19 +1280,17 @@ export default function LiveLogsPage() {
 
           {/* Connection pill */}
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg ml-auto"
-            title={connected && !agentOnline && !isDemo ? 'Connected to server, but this agent is offline — no new logs will arrive' : undefined}
             style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)' }}>
             <span className="h-2 w-2 rounded-full shrink-0 transition-all"
               style={{
-                background: !connected ? 'var(--red)' : (!isDemo && !agentOnline) ? 'var(--yellow)' : 'var(--green)',
-                boxShadow: connected && !paused && (isDemo || agentOnline) ? '0 0 5px var(--green)' : 'none',
+                background: !connected ? 'var(--text-3)' : paused ? 'var(--yellow)' : 'var(--green)',
+                boxShadow: connected && !paused ? '0 0 5px var(--green)' : 'none',
               }} />
             <span className="text-[10px]" style={{ color: 'var(--text-2)' }}>
-              {!connected ? 'Offline'
+              {!connected ? 'Disconnected'
                 : paused ? 'Paused'
                 : replaying ? 'Replay'
-                : (!isDemo && !agentOnline) ? 'Agent Offline'
-                : 'Live'}
+                : 'Streaming'}
             </span>
             {isDemo && <span className="text-[9px] px-1 rounded" style={{ background: 'var(--accent-glow)', color: 'var(--accent)' }}>DEMO</span>}
           </div>
@@ -1181,21 +1311,21 @@ export default function LiveLogsPage() {
 
         {/* ── Stream controls ── */}
         <div className="flex items-center gap-2 flex-wrap shrink-0">
-          <select value={agentId ?? ''} onChange={e => setAgentId(Number(e.target.value))}
+          <select aria-label="Endpoint" value={agentId ?? ''} onChange={e => selectAgent(Number(e.target.value))}
             className="g-select" style={{ minWidth: 160 }}>
             {agents.map(a => <option key={a.id} value={a.id}>{a.hostname} (#{a.id})</option>)}
           </select>
 
-          <button onClick={() => setPaused(p => !p)} className={`g-btn text-xs ${paused ? 'g-btn-primary' : 'g-btn-ghost'} flex items-center gap-1.5`}>
+          <button onClick={togglePause} aria-pressed={paused} className={`g-btn text-xs ${paused ? 'g-btn-primary' : 'g-btn-ghost'} flex items-center gap-1.5`}>
             {paused ? <><Play className="h-3.5 w-3.5" />Resume</> : <><Pause className="h-3.5 w-3.5" />Pause</>}
           </button>
 
-          <button onClick={() => setAutoScroll(s => !s)}
+          <button onClick={() => setAutoScroll(s => !s)} aria-pressed={autoScroll}
             className={`g-btn text-xs ${autoScroll ? 'g-btn-primary' : 'g-btn-ghost'} flex items-center gap-1.5`}>
             <ArrowRight className="h-3.5 w-3.5" /> AutoScroll
           </button>
 
-          <button onClick={() => { setLogs([]); setBookmarked(new Set()); setSelectedLog(null); setAiResult(''); }}
+          <button onClick={() => { clearBuffer(); setBookmarked(new Set()); setShowBookmarks(false); }}
             className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
             <Trash2 className="h-3.5 w-3.5" /> Clear
           </button>
@@ -1247,8 +1377,9 @@ export default function LiveLogsPage() {
               placeholder={searchMode === 'regex' ? 'Regex pattern…' : searchMode === 'field' ? 'host:server01 AND user:admin…' : 'Search logs… (-exclude, "phrase")'}
               className="g-input pl-9 pr-8" />
             {search && (
-              <button onClick={() => setSearch('')} className="absolute right-3 top-1/2 -translate-y-1/2">
-                <X className="h-3 w-3" style={{ color: 'var(--text-3)' }} />
+              <button onClick={() => setSearch('')} aria-label="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 px-1.5 text-sm"
+                style={{ color: 'var(--text-3)' }}>
+                ×
               </button>
             )}
           </div>
@@ -1275,9 +1406,9 @@ export default function LiveLogsPage() {
             {fieldFilters.length > 0 && <span className="text-[9px] px-1 rounded" style={{ background: 'var(--accent)', color: '#fff' }}>{fieldFilters.length}</span>}
           </button>
 
-          <button onClick={() => setShowBookmarks(b => !b)}
+          <button onClick={() => setShowBookmarks(b => !b)} aria-label="Bookmarks" aria-pressed={showBookmarks}
             className={`g-btn text-xs ${showBookmarks ? 'g-btn-primary' : 'g-btn-ghost'} flex items-center gap-1.5`}>
-            <Bookmark className="h-3.5 w-3.5" />
+            Bookmarks
             {bookmarked.size > 0 && <span className="text-[9px] px-1 rounded" style={{ background: 'var(--yellow)', color: 'var(--bg-0)' }}>{bookmarked.size}</span>}
           </button>
 
@@ -1344,8 +1475,10 @@ export default function LiveLogsPage() {
                 style={{ background: 'var(--bg-2)', border: '1px solid var(--accent-border)' }}>
                 <span style={{ color: 'var(--text-3)' }}>{ff.field}:</span>
                 <span style={{ color: 'var(--accent)' }}>{ff.value}</span>
-                <button onClick={() => setFieldFilters(f => f.filter((_,j) => j !== i))} className="ml-1">
-                  <X className="h-3 w-3" style={{ color: 'var(--text-3)' }} />
+                <button onClick={() => setFieldFilters(f => f.filter((_,j) => j !== i))}
+                  aria-label={`Remove filter ${ff.field} ${ff.value}`} className="px-1"
+                  style={{ color: 'var(--text-3)' }}>
+                  ×
                 </button>
               </div>
             ))}
@@ -1380,7 +1513,7 @@ export default function LiveLogsPage() {
                     style={{ background: 'var(--bg-2)', border: '1px solid var(--border)' }}>
                     <button onClick={() => loadView(v)} className="text-xs font-medium" style={{ color: 'var(--accent)' }}>{v.name}</button>
                     <span className="text-[9px]" style={{ color: 'var(--text-3)' }}>{v.viewMode} · {v.fieldFilters.length} filters</span>
-                    <button onClick={() => deleteView(v.id)}><X className="h-3 w-3" style={{ color: 'var(--text-3)' }} /></button>
+                    <button onClick={() => deleteView(v.id)} aria-label={`Delete view ${v.name}`} className="px-1" style={{ color: 'var(--text-3)' }}>×</button>
                   </div>
                 ))}
               </div>
@@ -1388,8 +1521,10 @@ export default function LiveLogsPage() {
           </div>
         )}
 
+        {invalidRegex && <p role="alert" className="text-xs">Invalid regular expression.</p>}
+
         {statusMsg && (
-          <div className="rounded-xl px-4 py-2 text-xs shrink-0"
+          <div role="status" className="rounded-xl px-4 py-2 text-xs shrink-0"
             style={{ background: 'var(--accent-glow)', border: '1px solid var(--accent-border)', color: 'var(--accent)' }}>
             {statusMsg}
           </div>
@@ -1405,7 +1540,7 @@ export default function LiveLogsPage() {
               <div className="flex flex-col items-center justify-center h-40 gap-2">
                 <Activity className="h-7 w-7 animate-pulse" style={{ color: 'var(--text-3)' }} />
                 <p style={{ color: 'var(--text-3)', fontSize: 12 }}>
-                  {connected ? (logs.length === 0 ? 'Waiting for logs…' : 'No matching events') : 'Select an agent to connect'}
+                  {connected ? (logs.length === 0 ? 'No events in the buffer' : 'No matching events') : (agentId ? 'Waiting for the stream…' : 'No endpoint selected')}
                 </p>
               </div>
             ) : viewMode === 'table' ? (
@@ -1447,10 +1582,10 @@ export default function LiveLogsPage() {
                       onContextMenu={e => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, log }); }}>
                       <div className="flex gap-2 items-baseline flex-wrap">
                         <button onClick={e => { e.stopPropagation(); toggleBookmark(log.id); }}
-                          className={`transition-opacity shrink-0 ${isBookmarked ? '' : 'opacity-0 group-hover:opacity-100'}`}>
-                          {isBookmarked
-                            ? <BookmarkCheck className="h-3 w-3" style={{ color: 'var(--yellow)' }} />
-                            : <Bookmark className="h-3 w-3" style={{ color: 'var(--text-3)' }} />}
+                          aria-label={isBookmarked ? 'Remove log bookmark' : 'Bookmark log'}
+                          className="px-1 shrink-0"
+                          style={{ color: isBookmarked ? 'var(--yellow)' : 'var(--text-3)' }}>
+                          {isBookmarked ? '★' : '☆'}
                         </button>
                         <span className="shrink-0 select-none" style={{ color: 'var(--text-3)', width: 64 }}>
                           {new Date(log.ts).toLocaleTimeString('en', { hour12: false })}
@@ -1485,8 +1620,8 @@ export default function LiveLogsPage() {
                 log={selectedLog} logs={logs} tab={rightTab} onTabChange={t => { setRightTab(t); setRightPanel(t); }}
                 bookmarked={bookmarked} onBookmark={toggleBookmark}
                 aiResult={aiResult} aiLoading={aiLoading}
-                onExplain={handleExplain} onSummarize={handleSummarize}
-                dbStats={dbStats}
+                onExplain={() => analyzeLogs('explain')} onSummarize={() => analyzeLogs('summarize')}
+                dbStats={dbStats} statsUnavailable={statsUnavailable} summaryCount={Math.min(filtered.length, 100)}
                 notesByLogId={notesByLogId} onNoteChange={onNoteChange}
               />
             </div>

@@ -1,6 +1,14 @@
 package api
 
 import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/gin-gonic/gin"
 	"xcloak-platform/database"
 	"xcloak-platform/models"
@@ -8,137 +16,157 @@ import (
 	"xcloak-platform/services"
 )
 
-// GetTenantSMTPConfig — GET /api/settings/smtp
 func GetTenantSMTPConfig(c *gin.Context) {
-	cfg, err := repositories.GetTenantSMTPConfig(tenantIDFromContext(c))
+	cfg, err := repositories.GetTenantSMTPConfig(c.Request.Context(), tenantIDFromContext(c))
 	if err != nil {
-		// No row yet — return empty defaults so the form renders cleanly.
-		c.JSON(200, models.TenantSMTPConfig{TenantID: tenantIDFromContext(c), Port: "587", TLS: true})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load SMTP configuration"})
 		return
 	}
-	// Never return the password to the client.
 	cfg.Password = ""
-	c.JSON(200, cfg)
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(http.StatusOK, cfg)
 }
 
-// SaveTenantSMTPConfig — PUT /api/settings/smtp
 func SaveTenantSMTPConfig(c *gin.Context) {
 	var body models.TenantSMTPConfig
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid SMTP configuration"})
 		return
 	}
 	body.TenantID = tenantIDFromContext(c)
-	// If password is blank, preserve the existing one.
-	if body.Password == "" {
-		if existing, err := repositories.GetTenantSMTPConfig(body.TenantID); err == nil {
-			body.Password = existing.Password
-		}
-	}
-	if err := repositories.UpsertTenantSMTPConfig(body); err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	if err := repositories.UpsertTenantSMTPConfig(c.Request.Context(), body); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not save SMTP configuration"})
 		return
 	}
-	c.JSON(200, gin.H{"message": "SMTP configuration saved"})
+	c.JSON(http.StatusOK, gin.H{"message": "SMTP configuration saved"})
 }
 
-// GetEmailRules — GET /api/notifications/email
 func GetEmailRules(c *gin.Context) {
-	rows, err := database.DB.Query(`
-		SELECT id, name, severity, recipient, enabled, created_at
-		FROM email_alert_rules WHERE tenant_id=$1 ORDER BY created_at DESC
-	`, tenantIDFromContext(c))
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
+	type rule struct {
+		ID        int        `json:"id"`
+		Name      string     `json:"name"`
+		Severity  string     `json:"severity"`
+		Recipient string     `json:"recipient"`
+		Enabled   bool       `json:"enabled"`
+		CreatedAt *time.Time `json:"created_at"`
 	}
-	defer rows.Close()
-	type Rule struct {
-		ID        int    `json:"id"`
-		Name      string `json:"name"`
-		Severity  string `json:"severity"`
-		Recipient string `json:"recipient"`
-		Enabled   bool   `json:"enabled"`
-		CreatedAt string `json:"created_at"`
-	}
-	rules := []Rule{}
-	for rows.Next() {
-		var r Rule
-		if rows.Scan(&r.ID, &r.Name, &r.Severity, &r.Recipient, &r.Enabled, &r.CreatedAt) == nil {
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	rules := []rule{}
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id,name,severity,recipient,COALESCE(enabled,false),created_at
+			FROM email_alert_rules WHERE tenant_id=$1 ORDER BY created_at DESC,id DESC`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r rule
+			if err := rows.Scan(&r.ID, &r.Name, &r.Severity, &r.Recipient, &r.Enabled, &r.CreatedAt); err != nil {
+				return err
+			}
 			rules = append(rules, r)
 		}
+		return rows.Err()
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load email rules"})
+		return
 	}
-	if rules == nil { rules = []Rule{} }
-	c.JSON(200, rules)
+	c.JSON(http.StatusOK, rules)
 }
 
-// CreateEmailRule — POST /api/notifications/email
 func CreateEmailRule(c *gin.Context) {
 	var body struct {
 		Name      string `json:"name"`
 		Severity  string `json:"severity"`
 		Recipient string `json:"recipient"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Recipient == "" {
-		c.JSON(400, gin.H{"error": "name, severity and recipient are required"})
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Name) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide an email rule name and recipient"})
 		return
 	}
-	if body.Severity == "" { body.Severity = "critical" }
-
+	body.Severity = strings.ToLower(strings.TrimSpace(body.Severity))
+	switch body.Severity {
+	case "":
+		body.Severity = "critical"
+	case "critical", "high", "medium", "low", "info", "any":
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported severity"})
+		return
+	}
+	raw, err := json.Marshal([]string{body.Recipient})
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid recipient"})
+		return
+	}
+	recipients, err := services.ReportRecipients(string(raw))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
 	var id int
-	err := database.DB.QueryRow(`
-		INSERT INTO email_alert_rules (name, severity, recipient, tenant_id)
-		VALUES ($1,$2,$3,$4) RETURNING id
-	`, body.Name, body.Severity, body.Recipient, tenantIDFromContext(c)).Scan(&id)
+	err = database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `INSERT INTO email_alert_rules (name,severity,recipient,tenant_id)
+			VALUES ($1,$2,$3,$4) RETURNING id`, strings.TrimSpace(body.Name), body.Severity, recipients[0], tid).Scan(&id)
+	})
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not create the email rule"})
 		return
 	}
-	c.JSON(200, gin.H{"id": id, "message": "email rule created"})
+	c.JSON(http.StatusOK, gin.H{"id": id, "message": "email rule created"})
 }
 
-// ToggleEmailRule — PATCH /api/notifications/email/:id/toggle
 func ToggleEmailRule(c *gin.Context) {
-	id := c.Param("id")
-	var body struct{ Enabled bool `json:"enabled"` }
-	c.ShouldBindJSON(&body)
-	res, err := database.DB.Exec(`UPDATE email_alert_rules SET enabled=$1 WHERE id=$2 AND tenant_id=$3`, body.Enabled, id, tenantIDFromContext(c))
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	id, parseErr := strconv.Atoi(c.Param("id"))
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if parseErr != nil || id < 1 || c.ShouldBindJSON(&body) != nil || body.Enabled == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide the email rule ID and an enabled value"})
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		c.JSON(404, gin.H{"error": "email rule not found"})
-		return
-	}
-	c.JSON(200, gin.H{"message": "updated"})
+	changeEmailRule(c, `UPDATE email_alert_rules SET enabled=$3 WHERE id=$1 AND tenant_id=$2 RETURNING id`,
+		id, *body.Enabled)
 }
 
-// DeleteEmailRule — DELETE /api/notifications/email/:id
 func DeleteEmailRule(c *gin.Context) {
-	res, err := database.DB.Exec(`DELETE FROM email_alert_rules WHERE id=$1 AND tenant_id=$2`, c.Param("id"), tenantIDFromContext(c))
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid email rule ID"})
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		c.JSON(404, gin.H{"error": "email rule not found"})
-		return
-	}
-	c.JSON(200, gin.H{"message": "deleted"})
+	changeEmailRule(c, `DELETE FROM email_alert_rules WHERE id=$1 AND tenant_id=$2 RETURNING id`, id)
 }
 
-// TestEmailRule — POST /api/notifications/email/test
+func changeEmailRule(c *gin.Context, query string, id int, values ...any) {
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	args := append([]any{id, tid}, values...)
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		var changed int
+		return tx.QueryRowContext(ctx, query, args...).Scan(&changed)
+	})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		c.JSON(http.StatusNotFound, gin.H{"error": "email rule not found"})
+	case err != nil:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not change the email rule"})
+	default:
+		c.JSON(http.StatusOK, gin.H{"message": "email rule updated"})
+	}
+}
+
 func TestEmailRule(c *gin.Context) {
-	var body struct{ Recipient string `json:"recipient"` }
-	c.ShouldBindJSON(&body)
-	if body.Recipient == "" {
-		c.JSON(400, gin.H{"error": "recipient required"})
+	var body struct {
+		Recipient string `json:"recipient"`
+	}
+	if c.ShouldBindJSON(&body) != nil || body.Recipient == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "recipient required"})
 		return
 	}
 	if err := services.SendTestEmail(body.Recipient, tenantIDFromContext(c)); err != nil {
-		c.JSON(502, gin.H{"error": "failed to send test email: " + err.Error()})
+		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to send test email: " + err.Error()})
 		return
 	}
-	c.JSON(200, gin.H{"message": "test email sent to " + body.Recipient})
+	c.JSON(http.StatusOK, gin.H{"message": "test email sent to " + body.Recipient})
 }

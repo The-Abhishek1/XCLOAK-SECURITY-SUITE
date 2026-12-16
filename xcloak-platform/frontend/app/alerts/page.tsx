@@ -8,17 +8,21 @@ import { Alert, Agent } from '@/types';
 import { sevClass, timeAgo } from '@/lib/utils';
 import Link from 'next/link';
 import { AlertDetailDrawer } from '@/components/alerts/AlertDetailDrawer';
+import { alertCsvCell, alertStatus, downloadAlertFile } from '@/components/alerts/alertPresentation';
 import { Check } from '@/lib/icon-stubs';
 
-const SEVERITIES = ['all', 'critical', 'high', 'medium', 'low'];
+const SEVERITIES = ['all', 'critical', 'high', 'medium', 'low', 'other'];
+const STATUSES = ['open', 'snoozed', 'acknowledged', 'resolved', 'all'];
+const EMPTY_DATES = { from: '', to: '' };
 const PER_PAGE = 50;
+const ALERT_COLUMNS = '20px 90px minmax(160px, 1fr) 85px 90px 80px 96px 92px 16px';
 
 // SLA thresholds (hours until critical/high should be acknowledged)
 const SLA_HOURS: Record<string, number> = { critical: 1, high: 4, medium: 24, low: 72 };
 
 
 function isSlaBreach(a: Alert): boolean {
-  if (a.status !== 'open') return false;
+  if (alertStatus(a) !== 'open') return false;
   const slaH = SLA_HOURS[a.severity];
   if (!slaH) return false;
   const ageH = (Date.now() - new Date(a.created_at).getTime()) / 3_600_000;
@@ -28,20 +32,10 @@ function isSlaBreach(a: Alert): boolean {
 function exportCSV(alerts: Alert[]) {
   const header = ['id','agent','rule','severity','tactic','technique','status','created_at'].join(',');
   const rows = alerts.map(a => [
-    a.id,
-    `"${(a.hostname || String(a.agent_id)).replace(/"/g, '""')}"`,
-    `"${a.rule_name.replace(/"/g, '""')}"`,
-    a.severity,
-    a.mitre_tactic || '',
-    a.mitre_technique || '',
-    a.status || 'open',
-    a.created_at,
-  ].join(','));
-  const blob = new Blob([header + '\n' + rows.join('\n')], { type: 'text/csv' });
-  const url  = URL.createObjectURL(blob);
-  const a    = document.createElement('a');
-  a.href = url; a.download = `xcloak-alerts-${Date.now()}.csv`;
-  a.click(); URL.revokeObjectURL(url);
+    a.id, a.hostname || a.agent_id || '', a.rule_name, a.severity,
+    a.mitre_tactic || '', a.mitre_technique || '', alertStatus(a), a.created_at,
+  ].map(alertCsvCell).join(','));
+  downloadAlertFile([header, ...rows].join('\n'), 'text/csv', `xcloak-alerts-${Date.now()}.csv`);
 }
 
 interface PagedResult {
@@ -61,11 +55,16 @@ export default function AlertsPage() {
   const [agentId, setAgentId]     = useState('');
   const [agents, setAgents]       = useState<Agent[]>([]);
   const [search, setSearch]       = useState('');
+  const [query, setQuery]         = useState('');
+  const [dates, setDates]         = useState(EMPTY_DATES);
+  const invalidDates = Boolean(dates.from && dates.to && dates.to < dates.from);
+  const [loadError, setLoadError] = useState(false);
   const [loading, setLoading]     = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [bulking, setBulking]     = useState(false);
+  const [reload, setReload]       = useState(0);
 
   // Detail drawer
   const [selected, setSelected] = useState<Alert | null>(null);
@@ -78,22 +77,42 @@ export default function AlertsPage() {
   // the initial load finishes lets the two requests resolve out of order.
   const requestSeq = useRef(0);
 
-  const load = useCallback(async (p = page, sev = severity, aid = agentId, st = statusFilter, spin = false) => {
+  const load = useCallback(async (spin = false) => {
     if (spin) setRefreshing(true);
     setLoading(true);
+    setLoadError(false);
     const seq = ++requestSeq.current;
+    if (invalidDates) {
+      setResult(null);
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     try {
-      // NOTE: unlike severity, the backend treats status='' as "default to
-      // open" and status='all' as "no filter" — they are NOT interchangeable,
-      // so 'all' must be passed through literally here, not collapsed to ''.
-      const res = await alertsAPI.getPaginated(p, PER_PAGE, sev === 'all' ? '' : sev, aid, st);
+      const res = await alertsAPI.getPaginated(page, PER_PAGE, severity, agentId, statusFilter, query, dates);
       if (seq === requestSeq.current) setResult(res.data);
+    } catch {
+      if (seq === requestSeq.current) {
+        setResult(null);
+        setLoadError(true);
+      }
     } finally {
       if (seq === requestSeq.current) { setLoading(false); setRefreshing(false); }
     }
-  }, [page, severity, agentId, statusFilter]);
+  }, [page, severity, agentId, statusFilter, query, dates, invalidDates]);
 
-  useEffect(() => { load(page, severity, agentId, statusFilter); }, [page, severity, agentId, statusFilter]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setQuery(search.trim());
+      setPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+    void load();
+  }, [load, reload]);
 
   useEffect(() => {
     agentsAPI.getAll().then(r => setAgents(r.data || [])).catch(() => {});
@@ -103,6 +122,7 @@ export default function AlertsPage() {
   const changeAgent  = (id: string) => { setAgentId(id); setPage(1); };
   const changeStatus = (s: string) => { setStatusFilter(s); setPage(1); };
   const changePage   = (p: number) => { setPage(p); window.scrollTo(0, 0); };
+  const changeDate   = (bound: keyof typeof EMPTY_DATES, value: string) => { setDates(previous => ({ ...previous, [bound]: value })); setPage(1); };
 
   const openAlert = (a: Alert) => setSelected(a);
 
@@ -123,44 +143,43 @@ export default function AlertsPage() {
     }
   };
 
+  const filtered = result?.alerts || [];
+  const listPending = loading || search.trim() !== query;
+  const selectedAlerts = filtered.filter(alert => selectedIds.has(alert.id));
+  const acknowledgeable = selectedAlerts.some(alert => ['open', 'snoozed'].includes(alertStatus(alert)));
+  const resolvable = selectedAlerts.some(alert => ['open', 'snoozed', 'acknowledged'].includes(alertStatus(alert)));
+
   const bulkAck = async (action: 'acknowledge' | 'resolve') => {
-    const ids = [...selectedIds];
+    const ids = filtered.filter(alert => selectedIds.has(alert.id)).map(alert => alert.id);
     if (ids.length === 0) return;
     setBulking(true);
     try {
-      if (action === 'acknowledge') await alertsAPI.bulkAcknowledge(ids);
-      else await Promise.all(ids.map(id => alertsAPI.resolve(id)));
+      const { data } = action === 'acknowledge'
+        ? await alertsAPI.bulkAcknowledge(ids)
+        : await alertsAPI.bulkResolve(ids);
+      const count = action === 'acknowledge' ? data.acknowledged : data.resolved;
       setSelectedIds(new Set());
-      load(page, severity, agentId, statusFilter);
-      notify(`${ids.length} alert${ids.length !== 1 ? 's' : ''} ${action === 'acknowledge' ? 'acknowledged' : 'resolved'}`);
+      setReload(n => n + 1);
+      notify(`${count} of ${ids.length} alerts ${action === 'acknowledge' ? 'acknowledged' : 'resolved'}`);
     } catch { notify('Bulk action failed'); }
     finally { setBulking(false); }
   };
 
-  const alerts   = result?.alerts || [];
-  const filtered = search
-    ? alerts.filter(a =>
-        a.rule_name?.toLowerCase().includes(search.toLowerCase()) ||
-        a.log_message?.toLowerCase().includes(search.toLowerCase()) ||
-        a.mitre_technique?.toLowerCase().includes(search.toLowerCase())
-      )
-    : alerts;
-
   return (
     <RootLayout title="Alerts" subtitle={result ? `${result.total} total alerts` : ''}
-      onRefresh={() => load(page, severity, agentId, statusFilter, true)} refreshing={refreshing}>
+      onRefresh={() => load(true)} refreshing={refreshing}>
 
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 g-panel px-4 py-3 text-sm" style={{ color: 'var(--text-1)' }}>
+        <div role="status" className="fixed bottom-5 right-5 z-50 g-panel px-4 py-3 text-sm" style={{ color: 'var(--text-1)' }}>
           {toast}
         </div>
       )}
 
       <div className="space-y-4">
         {/* Status tabs */}
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {['open', 'acknowledged', 'resolved', 'all'].map(s => (
-            <button key={s} onClick={() => changeStatus(s)}
+        <div role="group" aria-label="Alert status" className="flex items-center gap-1.5 flex-wrap">
+          {STATUSES.map(s => (
+            <button key={s} aria-pressed={statusFilter === s} onClick={() => changeStatus(s)}
               className="px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition-all"
               style={{
                 background: statusFilter === s ? 'var(--accent-glow)' : 'var(--glass-bg)',
@@ -176,13 +195,14 @@ export default function AlertsPage() {
         <div className="flex items-center gap-3 flex-wrap">
           <div className="relative flex-1 min-w-[180px] max-w-xs">
             <input value={search} onChange={e => setSearch(e.target.value)}
+              aria-label="Search alerts" maxLength={160}
               placeholder="Search rule, message, MITRE…" className="g-input" />
           </div>
 
           {/* Agent picker */}
           {agents.length > 0 && (
             <div className="relative">
-              <select value={agentId} onChange={e => changeAgent(e.target.value)}
+              <select aria-label="Alert agent" value={agentId} onChange={e => changeAgent(e.target.value)}
                 className="g-select text-xs" style={{ minWidth: 160 }}>
                 <option value="">All Agents</option>
                 {agents.map(a => (
@@ -192,9 +212,10 @@ export default function AlertsPage() {
             </div>
           )}
 
-          <div className="flex items-center gap-1">
+          <div role="group" aria-label="Alert severity" className="flex flex-wrap items-center gap-1">
             {SEVERITIES.map(s => (
               <button key={s} onClick={() => changeSev(s === 'all' ? '' : s)}
+                aria-pressed={severity === s || (s === 'all' && !severity)}
                 className="px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition-all"
                 style={{
                   background: (severity === s || (s === 'all' && !severity))
@@ -210,8 +231,8 @@ export default function AlertsPage() {
           </div>
 
           {/* Active filter chips */}
-          {(agentId || severity) && (
-            <button onClick={() => { setAgentId(''); setSeverity(''); setPage(1); }}
+          {(agentId || severity || search || dates.from || dates.to) && (
+            <button onClick={() => { setAgentId(''); setSeverity(''); setSearch(''); setQuery(''); setDates(EMPTY_DATES); setPage(1); }}
               className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg"
               style={{ background: 'var(--red-bg)', color: 'var(--red)', border: '1px solid var(--red-border)' }}>
               × Clear filters
@@ -219,11 +240,23 @@ export default function AlertsPage() {
           )}
 
           {/* Export */}
-          <button onClick={() => exportCSV(filtered)}
+          <button onClick={() => exportCSV(filtered)} disabled={listPending || filtered.length === 0 || invalidDates}
             className="ml-auto flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg transition-all"
             style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
-            Export CSV
+            Export page
           </button>
+        </div>
+
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-col gap-1 text-xs">
+            <label htmlFor="alerts-from">From (UTC)</label>
+            <input id="alerts-from" className="g-input" type="date" value={dates.from} onChange={e => changeDate('from', e.target.value)} />
+          </div>
+          <div className="flex flex-col gap-1 text-xs">
+            <label htmlFor="alerts-to">Through (UTC)</label>
+            <input id="alerts-to" className="g-input" type="date" value={dates.to} onChange={e => changeDate('to', e.target.value)} />
+          </div>
+          {invalidDates && <p role="alert" className="text-xs" style={{ color: 'var(--red)' }}>The end date must be on or after the start date.</p>}
         </div>
 
         {/* Bulk action bar */}
@@ -233,16 +266,16 @@ export default function AlertsPage() {
             <span className="text-xs font-medium" style={{ color: 'var(--accent)' }}>
               {selectedIds.size} selected
             </span>
-            <button onClick={() => bulkAck('acknowledge')} disabled={bulking}
+            <button onClick={() => bulkAck('acknowledge')} disabled={bulking || listPending || !acknowledgeable}
               className="g-btn g-btn-ghost text-xs">
-              {bulking ? 'Working…' : 'Acknowledge All'}
+              {bulking ? 'Working…' : 'Acknowledge selected'}
             </button>
-            <button onClick={() => bulkAck('resolve')} disabled={bulking}
+            <button onClick={() => bulkAck('resolve')} disabled={bulking || listPending || !resolvable}
               className="g-btn text-xs"
               style={{ background: 'rgba(52,211,153,0.1)', color: 'var(--green)', border: '1px solid rgba(52,211,153,0.3)' }}>
-              Resolve All
+              Resolve selected
             </button>
-            <button onClick={() => setSelectedIds(new Set())}
+            <button aria-label="Clear selection" onClick={() => setSelectedIds(new Set())}
               className="ml-auto" style={{ color: 'var(--text-3)' }}>
               ×
             </button>
@@ -250,10 +283,11 @@ export default function AlertsPage() {
         )}
 
         {/* Table */}
-        <div className="g-table">
-          <div className="g-thead grid gap-3 px-4 items-center"
-            style={{ gridTemplateColumns: '20px 70px 1fr 100px 90px 100px 80px 24px' }}>
-            <button onClick={toggleAll}
+        <div className="overflow-x-auto">
+        <div className="g-table min-w-[865px]" aria-busy={listPending}>
+          <div className="g-thead grid gap-3 px-4 items-center" style={{ gridTemplateColumns: ALERT_COLUMNS }}>
+            <button onClick={toggleAll} disabled={listPending || filtered.length === 0}
+              aria-label="Select alerts on this page" aria-pressed={selectedIds.size > 0 && selectedIds.size === filtered.length}
               className="flex h-4 w-4 items-center justify-center rounded"
               style={{
                 background: selectedIds.size > 0 && selectedIds.size === filtered.length ? 'var(--accent-glow)' : 'transparent',
@@ -265,26 +299,27 @@ export default function AlertsPage() {
             </button>
             <span>Agent</span><span>Rule / Message</span>
             <span>MITRE</span><span>Tactic</span>
-            <span>Severity</span><span>Time</span><span></span>
+            <span>Severity</span><span>Status</span><span>Time</span><span></span>
           </div>
 
-          {loading ? (
+          {listPending ? (
             <div className="py-16 text-center text-sm animate-pulse" style={{ color: 'var(--text-3)' }}>Loading…</div>
           ) : filtered.length === 0 ? (
             <div className="py-16 text-center">
               <p className="text-sm" style={{ color: 'var(--text-2)' }}>
-                {search ? 'No alerts match your search.' : 'No alerts yet.'}
+                {loadError ? 'Alerts could not be loaded. Use Refresh to retry.' : invalidDates ? 'Enter a valid date range to load alerts.' : 'No alerts match the current filters.'}
               </p>
             </div>
           ) : filtered.map(a => (
             <div key={a.id}
               className="g-tr grid gap-3 items-center px-4 cursor-pointer"
               style={{
-                gridTemplateColumns: '20px 70px 1fr 100px 90px 90px 100px 24px',
+                gridTemplateColumns: ALERT_COLUMNS,
                 opacity: a.status === 'acknowledged' ? 0.6 : 1,
               }}
               onClick={() => openAlert(a)}>
               <button onClick={e => toggleSelect(a.id, e)}
+                aria-label={`Select alert ${a.id}`} aria-pressed={selectedIds.has(a.id)}
                 className="flex h-4 w-4 items-center justify-center rounded shrink-0"
                 style={{
                   background: selectedIds.has(a.id) ? 'var(--accent-glow)' : 'transparent',
@@ -292,17 +327,18 @@ export default function AlertsPage() {
                 }}>
                 {selectedIds.has(a.id) && <Check className="h-2.5 w-2.5" style={{ color: 'var(--accent)' }} />}
               </button>
-              <Link href={`/agents/${a.agent_id}`}
+              {a.agent_id > 0 ? <Link href={`/agents/${a.agent_id}`}
                 onClick={e => e.stopPropagation()}
                 className="mono text-xs truncate hover:underline"
                 style={{ color: 'var(--accent)' }}>
                 {a.hostname || `#${a.agent_id}`}
-              </Link>
+              </Link> : <span className="text-xs">—</span>}
               <div className="min-w-0">
-                <p className="text-xs font-medium truncate" style={{
+                <button type="button" onClick={event => { event.stopPropagation(); openAlert(a); }}
+                  className="block max-w-full text-left text-xs font-medium truncate" style={{
                   color: 'var(--text-1)',
                   textDecoration: a.status === 'resolved' ? 'line-through' : undefined,
-                }}>{a.rule_name}</p>
+                }}>{a.rule_name || `Alert ${a.id}`}</button>
                 <p className="text-[10px] truncate" style={{ color: 'var(--text-3)' }}>{a.log_message}</p>
               </div>
               <span className="mono text-[10px] rounded px-1.5 py-0.5 w-fit"
@@ -313,16 +349,18 @@ export default function AlertsPage() {
                 {a.mitre_tactic && a.mitre_tactic !== 'Unknown' ? a.mitre_tactic : '—'}
               </span>
               <span className={sevClass(a.severity)}>{a.severity}</span>
+              <span className="text-xs capitalize" title={alertStatus(a) === 'snoozed' ? `Snoozed through ${a.suppressed_until}` : undefined}>{alertStatus(a)}</span>
               <span className="flex items-center gap-1 text-[11px]" style={{ color: isSlaBreach(a) ? 'var(--red)' : 'var(--text-3)' }}>
-                {isSlaBreach(a) && <span title={`SLA breach — ${SLA_HOURS[a.severity]}h unacknowledged`} style={{ color: '#dc2626', fontWeight: 700 }}>!</span>}
-                {timeAgo(a.created_at)}
+                {isSlaBreach(a) && <span title={`Open for more than ${SLA_HOURS[a.severity]} hours`} style={{ color: '#dc2626', fontWeight: 700 }}>!</span>}
+                <time dateTime={a.created_at} title={a.created_at}>{timeAgo(a.created_at)}</time>
               </span>
               <span style={{ color: 'var(--text-3)', fontSize: 12 }}>›</span>
             </div>
           ))}
         </div>
+        </div>
 
-        {result && !search && (
+        {result && !listPending && (
           <Pagination
             page={result.page} totalPages={result.pages}
             total={result.total} perPage={result.per_page}
@@ -334,10 +372,11 @@ export default function AlertsPage() {
       {/* ── Alert detail drawer ──────────────────────────────── */}
       {selected && (
         <AlertDetailDrawer
+          key={selected.id}
           alert={selected}
           onClose={() => setSelected(null)}
           onToast={notify}
-          onReload={() => load(page, severity, agentId, statusFilter)}
+          onReload={() => setReload(n => n + 1)}
         />
       )}
     </RootLayout>

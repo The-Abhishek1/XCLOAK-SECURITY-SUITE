@@ -39,7 +39,7 @@ export function Pagination({ page, totalPages, total, perPage, onPage }: Paginat
         Showing {from}–{to} of {total}
       </p>
       <div className="flex items-center gap-1">
-        <button onClick={() => onPage(page - 1)} disabled={page <= 1}
+        <button aria-label="Previous page" onClick={() => onPage(page - 1)} disabled={page <= 1}
           className="p-1.5 rounded-lg transition-colors disabled:opacity-30"
           style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)' }}>
           <ChevronLeft className="h-3.5 w-3.5" style={{ color: 'var(--text-2)' }} />
@@ -49,7 +49,7 @@ export function Pagination({ page, totalPages, total, perPage, onPage }: Paginat
           p === '…' ? (
             <span key={`e-${i}`} className="px-2 text-xs" style={{ color: 'var(--text-3)' }}>…</span>
           ) : (
-            <button key={p} onClick={() => onPage(p as number)}
+            <button key={p} aria-current={p === page ? 'page' : undefined} onClick={() => onPage(p as number)}
               className="h-7 w-7 rounded-lg text-xs font-medium transition-colors"
               style={{
                 background: p === page ? 'var(--accent)' : 'var(--glass-bg)',
@@ -61,7 +61,7 @@ export function Pagination({ page, totalPages, total, perPage, onPage }: Paginat
           )
         )}
 
-        <button onClick={() => onPage(page + 1)} disabled={page >= totalPages}
+        <button aria-label="Next page" onClick={() => onPage(page + 1)} disabled={page >= totalPages}
           className="p-1.5 rounded-lg transition-colors disabled:opacity-30"
           style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)' }}>
           <ChevronRight className="h-3.5 w-3.5" style={{ color: 'var(--text-2)' }} />

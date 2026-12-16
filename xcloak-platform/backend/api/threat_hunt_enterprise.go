@@ -1105,7 +1105,7 @@ func PostThreatHuntResponse(c *gin.Context) {
 		}
 		payload, _ := json.Marshal(map[string]any{"reason": body.Reason, "source": "threat_hunt", "hunt_id": body.HuntID, "finding_id": body.FindingID})
 		task := models.AgentTask{AgentID: agentID, TaskType: "isolate_host", Payload: payload}
-		if err := repositories.CreateTaskPendingApproval(task); err != nil {
+		if err := repositories.CreateTaskPendingApproval(task, tid); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to dispatch: " + err.Error()})
 			return
 		}

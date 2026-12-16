@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -12,19 +13,14 @@ import (
 	"xcloak-platform/repositories"
 )
 
-// CreateTenant provisions a new tenant and invites its first admin using the
-// existing InviteUser flow (placeholder password hash + password-reset-token
-// email, same as inviting a user into an existing tenant). If the invite
-// fails — SMTP down, duplicate username/email — the just-created tenant is
-// deleted rather than left behind with zero users and no way to manage it,
-// mirroring InviteUser's own rollback-on-email-failure rule.
 // CreateTenantResult holds the new tenant and an optional invite link (set
-// when SMTP is not configured so the caller can share the link manually).
+// when email delivery is unavailable so the caller can share it manually).
 type CreateTenantResult struct {
 	Tenant     *models.Tenant
 	InviteLink string // non-empty when email could not be sent
 }
 
+// CreateTenant provisions a tenant and invites its first administrator.
 func CreateTenant(name, slug, adminUsername, adminEmail string) (*CreateTenantResult, error) {
 
 	tenant, err := repositories.CreateTenant(name, slug)
@@ -32,23 +28,13 @@ func CreateTenant(name, slug, adminUsername, adminEmail string) (*CreateTenantRe
 		return nil, err
 	}
 
-	if err := InviteUser(adminUsername, adminEmail, "admin", tenant.ID); err != nil {
-		if !strings.Contains(err.Error(), "SMTP not configured") {
-			repositories.DeleteTenant(tenant.ID)
-			return nil, fmt.Errorf("tenant created but failed to invite first admin: %w", err)
-		}
-		// SMTP missing — create the admin account and return a link instead.
-		link, linkErr := InviteUserGetLink(adminUsername, adminEmail, "admin", tenant.ID)
-		if linkErr != nil {
-			repositories.DeleteTenant(tenant.ID)
-			return nil, fmt.Errorf("tenant created but could not provision first admin: %w", linkErr)
-		}
-		LogEvent("CREATE_TENANT", fmt.Sprintf("%s (%s), first admin: %s (link generated, no SMTP)", name, slug, adminUsername), "platform_admin")
-		return &CreateTenantResult{Tenant: tenant, InviteLink: link}, nil
+	invite, err := InviteUser(context.Background(), adminUsername, adminEmail, "admin", tenant.ID)
+	if err != nil {
+		repositories.DeleteTenant(tenant.ID)
+		return nil, fmt.Errorf("tenant created but failed to invite first admin: %w", err)
 	}
-
 	LogEvent("CREATE_TENANT", fmt.Sprintf("%s (%s), first admin: %s", name, slug, adminUsername), "platform_admin")
-	return &CreateTenantResult{Tenant: tenant}, nil
+	return &CreateTenantResult{Tenant: tenant, InviteLink: invite.Link}, nil
 }
 
 // SelfServeSignup provisions a brand-new tenant and its first admin user
@@ -122,7 +108,7 @@ func SelfServeSignup(orgName, slug, username, email, password string) (string, e
 		WHERE tenant_id = 1
 	`, tenant.ID)
 
-	token, err := auth.GenerateJWT(userID, username, "admin", tenant.ID, false)
+	token, err := auth.GenerateJWT(userID, username, "admin", tenant.ID, false, 0)
 	if err != nil {
 		return "", err
 	}

@@ -38,6 +38,29 @@ import { SHARED_STORAGE_STATE } from './global-setup';
 // page's updated section in memory.
 test.use({ storageState: SHARED_STORAGE_STATE });
 
+test('field-sorted results stay with the originating editor tab', async ({ page }) => {
+  await page.route('**/api/elastic/query', async route => {
+    await route.fulfill({ json: {
+      took: 3,
+      timed_out: false,
+      total: 1,
+      _shards: { total: 1, successful: 1, skipped: 0, failed: 0 },
+      hits: { total: { value: 1, relation: 'eq' }, hits: [{
+        _index: 'xcloak-logs-1', _id: 'qa-hit', _score: null, _source: { log_message: 'Synthetic sorted hit' },
+      }] },
+    } });
+  });
+
+  await page.goto('/elastic-query');
+  await page.getByRole('button', { name: /^Run/ }).click();
+  await expect(page.getByText('Synthetic sorted hit')).toBeVisible();
+  await expect(page.getByText('1 (1 shown)')).toBeVisible();
+  await page.getByRole('button', { name: 'New query tab' }).click();
+  await expect(page.getByText('Synthetic sorted hit')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close tab' }).last().click();
+  await expect(page.getByText('Synthetic sorted hit')).toBeVisible();
+});
+
 test.describe('ES Query — route health', () => {
   test('every /api/** call the page makes succeeds or honestly 503s (ES not configured), and no console errors fire', async ({ page }) => {
     const badRequests: string[] = [];

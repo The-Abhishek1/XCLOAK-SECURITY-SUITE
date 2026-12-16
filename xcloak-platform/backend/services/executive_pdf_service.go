@@ -15,24 +15,28 @@ func GenerateExecutivePDF(w io.Writer, m models.ExecutiveMetrics, reportName str
 	tr := pdf.UnicodeTranslatorFromDescriptor("")
 	pdf.SetMargins(20, 20, 20)
 	pdf.AddPage()
+	generated := time.Now().UTC()
 
 	accent := [3]int{16, 185, 129} // emerald
 
 	// ── Header bar ──────────────────────────────────────────────────────────
+	pdf.SetFont("Helvetica", "", 10)
+	title := tr(reportName)
+	headerHeight := 23 + 5*float64(len(pdf.SplitLines([]byte(title), 170)))
+	shift := headerHeight - 28
 	pdf.SetFillColor(10, 10, 20)
-	pdf.Rect(0, 0, 210, 28, "F")
+	pdf.Rect(0, 0, 210, headerHeight, "F")
 	pdf.SetTextColor(255, 255, 255)
 	pdf.SetFont("Helvetica", "B", 18)
 	pdf.SetXY(20, 8)
 	pdf.Cell(120, 10, "XCLOAK")
-	pdf.SetFont("Helvetica", "", 10)
-	pdf.SetXY(20, 18)
-	pdf.Cell(120, 6, tr(reportName+" — Executive Security Report"))
 	pdf.SetFont("Helvetica", "", 9)
-	pdf.SetXY(140, 18)
-	pdf.CellFormat(50, 6, time.Now().Format("2006-01-02 15:04 UTC"), "", 0, "R", false, 0, "")
+	pdf.SetXY(140, 9)
+	pdf.CellFormat(50, 6, generated.Format("2006-01-02 15:04 UTC"), "", 0, "R", false, 0, "")
+	pdf.SetFont("Helvetica", "", 10)
+	pdf.SetXY(20, 19)
+	pdf.MultiCell(170, 5, title, "", "L", false)
 	pdf.SetTextColor(0, 0, 0)
-	pdf.SetXY(20, 34)
 
 	// ── KPI tiles ───────────────────────────────────────────────────────────
 	type kpi struct {
@@ -40,12 +44,22 @@ func GenerateExecutivePDF(w io.Writer, m models.ExecutiveMetrics, reportName str
 		value string
 		warn  bool
 	}
+	duration := func(hours float64, count int) string {
+		if count == 0 {
+			return "Unavailable"
+		}
+		return fmt.Sprintf("%.1fh", hours)
+	}
+	sla := "Unavailable"
+	if m.SLASamples > 0 {
+		sla = fmt.Sprintf("%.0f%%", m.SLAComplianceRate)
+	}
 	kpis := []kpi{
 		{"Open Cases", fmt.Sprintf("%d", m.OpenCases), m.OpenCases > 0},
 		{"Critical Cases", fmt.Sprintf("%d", m.CriticalCases), m.CriticalCases > 0},
-		{"MTTR", fmt.Sprintf("%.1fh", m.MTTRHours), m.MTTRHours > 24},
-		{"MTTD", fmt.Sprintf("%.1fh", m.MTTDHours), false},
-		{"SLA Compliance", fmt.Sprintf("%.0f%%", m.SLAComplianceRate), m.SLAComplianceRate < 90},
+		{"Mean Case Closure", duration(m.MTTRHours, m.ResolutionSamples), m.MTTRHours > 24},
+		{"Mean Alert to Case", duration(m.MTTDHours, m.TriageSamples), false},
+		{"Closed Cases Within SLA", sla, m.SLASamples > 0 && m.SLAComplianceRate < 90},
 		{"Assets", fmt.Sprintf("%d", m.TotalAssets), false},
 		{"Online Agents", fmt.Sprintf("%d", m.OnlineAgents), false},
 		{"30d Alerts", fmt.Sprintf("%d", m.TotalAlerts), m.TotalAlerts > 1000},
@@ -54,7 +68,7 @@ func GenerateExecutivePDF(w io.Writer, m models.ExecutiveMetrics, reportName str
 	tileH := 20.0
 	for i, k := range kpis {
 		x := 20.0 + float64(i%4)*tileW
-		y := 36.0 + float64(i/4)*25
+		y := 36.0 + shift + float64(i/4)*25
 		if k.warn {
 			pdf.SetFillColor(127, 29, 29)
 			pdf.SetTextColor(255, 200, 200)
@@ -73,7 +87,7 @@ func GenerateExecutivePDF(w io.Writer, m models.ExecutiveMetrics, reportName str
 	pdf.SetTextColor(0, 0, 0)
 
 	// ── Alert Volume Sparkline ───────────────────────────────────────────────
-	sectionY := 92.0
+	sectionY := 92.0 + shift
 	drawSectionHeader(pdf, tr, "Alert Volume — Last 30 Days", accent, sectionY)
 	if len(m.AlertVolume) > 0 {
 		drawBarChart(pdf, m.AlertVolume, 20, sectionY+8, 170, 30)
@@ -84,7 +98,7 @@ func GenerateExecutivePDF(w io.Writer, m models.ExecutiveMetrics, reportName str
 	}
 
 	// ── Cases by Severity ────────────────────────────────────────────────────
-	sectionY = 140.0
+	sectionY = 140.0 + shift
 	drawSectionHeader(pdf, tr, "Cases by Severity", accent, sectionY)
 	drawHorizBars(pdf, m.CasesBySeverity, 20, sectionY+8, 80, severityColor)
 
@@ -93,7 +107,7 @@ func GenerateExecutivePDF(w io.Writer, m models.ExecutiveMetrics, reportName str
 	drawHorizBars(pdf, m.CasesByPhase, 110, sectionY+8, 80, phaseColor)
 
 	// ── Top MITRE Tactics ────────────────────────────────────────────────────
-	sectionY = 200.0
+	sectionY = 200.0 + shift
 	drawSectionHeader(pdf, tr, "Top MITRE ATT&CK Tactics", accent, sectionY)
 	drawHorizBars(pdf, m.TopMITRETactics, 20, sectionY+8, 170, func(string) [3]int { return accent })
 
@@ -103,7 +117,7 @@ func GenerateExecutivePDF(w io.Writer, m models.ExecutiveMetrics, reportName str
 	pdf.SetTextColor(120, 130, 150)
 	pdf.SetFont("Helvetica", "", 7)
 	pdf.SetXY(20, 285)
-	pdf.Cell(170, 5, tr("XCLOAK Security Suite — Confidential — Generated "+time.Now().Format(time.RFC1123)))
+	pdf.Cell(170, 5, tr("XCLOAK Security Suite — Confidential — Generated "+generated.Format(time.RFC1123)))
 
 	return pdf.Output(w)
 }

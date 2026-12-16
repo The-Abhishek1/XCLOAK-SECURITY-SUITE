@@ -7,6 +7,7 @@ import (
 
 	"github.com/segmentio/kafka-go"
 
+	"xcloak-platform/database"
 	"xcloak-platform/models"
 	"xcloak-platform/repositories"
 )
@@ -83,12 +84,23 @@ func queueYARAQuarantine(agentID int, ruleName, filePath string) {
 	slog.Info("YARA match — queuing quarantine task",
 		"agent_id", agentID, "rule", ruleName, "file", filePath)
 
+	// The caller (Kafka envelope or direct call) carries no tenant context,
+	// only agent_id — resolve the owning tenant from the agents table
+	// (agents is the source of truth for which tenant a task's target agent
+	// belongs to).
+	var tenantID int
+	if err := database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id = $1`, agentID).Scan(&tenantID); err != nil {
+		slog.Error("YARA: could not resolve tenant for agent",
+			"agent_id", agentID, "err", err)
+		return
+	}
+
 	taskPayload, _ := json.Marshal(map[string]any{"path": filePath})
 	if err := repositories.CreateTaskPendingApproval(models.AgentTask{
 		AgentID:  agentID,
 		TaskType: "quarantine_file",
 		Payload:  taskPayload,
-	}); err != nil {
+	}, tenantID); err != nil {
 		slog.Error("YARA: failed to create quarantine task",
 			"agent_id", agentID, "file", filePath, "err", err)
 	}

@@ -40,6 +40,20 @@ func RequireRole(
 	}
 }
 
+// RequireWriteAccess allows analysts and custom operator roles to edit
+// investigations while keeping the viewer role read-only.
+func RequireWriteAccess() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		value, _ := c.Get("role")
+		role, _ := value.(string)
+		if role == "" || role == "viewer" {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "write access required"})
+			return
+		}
+		c.Next()
+	}
+}
+
 // RequirePermission gates an action by permission rather than by exact role
 // match — admin always passes (unchanged superuser behavior); a custom role
 // passes only if it was explicitly granted perm. analyst/viewer never match

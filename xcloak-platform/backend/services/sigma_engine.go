@@ -35,10 +35,7 @@ func EvaluateRules(log models.Log) {
 
 	messageLower := strings.ToLower(log.LogMessage)
 
-	var pf ParsedFields
-	if log.ParsedFields != "" && log.ParsedFields != "{}" {
-		json.Unmarshal([]byte(log.ParsedFields), &pf)
-	}
+	pf := sigmaEventFields(log)
 
 	// Pre-filter rules by logsource product using the cache's bucket index.
 	// This skips rules whose product is incompatible with this log's format
@@ -47,10 +44,7 @@ func EvaluateRules(log models.Log) {
 	candidates := getRulesForFormat(entry, pf.Format)
 
 	for _, rule := range candidates {
-		if !ruleMatchesLogSourceOrigin(rule, log.LogSource) {
-			continue
-		}
-		if !ruleMatchesLogsourceService(rule, pf) {
+		if !sigmaCandidateEligible(rule, log.LogSource, pf) {
 			continue
 		}
 		if !matchSigmaRuleWithFields(rule, messageLower, pf) {
@@ -75,6 +69,19 @@ func EvaluateRules(log models.Log) {
 		// Record the hit asynchronously — must not block the ingestion pipeline.
 		go repositories.RecordSigmaHit(rule.ID, log.AgentID, tenantID)
 	}
+}
+
+func sigmaEventFields(log models.Log) ParsedFields {
+	var fields ParsedFields
+	if log.ParsedFields != "" && log.ParsedFields != "{}" {
+		_ = json.Unmarshal([]byte(log.ParsedFields), &fields)
+	}
+	return fields
+}
+
+// The caller has already applied getRulesForFormat's product filter.
+func sigmaCandidateEligible(rule models.SigmaRule, source string, fields ParsedFields) bool {
+	return ruleMatchesLogSourceOrigin(rule, source) && ruleMatchesLogsourceService(rule, fields)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

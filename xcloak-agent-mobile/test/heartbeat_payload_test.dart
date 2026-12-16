@@ -1,11 +1,41 @@
 // Unit tests for the mobile heartbeat payload construction.
 // These run without a device via `flutter test`.
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:xcloak_agent/models/device_posture.dart';
+import 'package:xcloak_agent/services/posture_collector.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('check-in sends the native Android identity and preserves legacy check-ins without it', () async {
+    const channel = MethodChannel('xcloak.agent/posture');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final identity = 'android-v1:${List.filled(64, 'a').join()}';
+    final posture = DevicePosture(
+      osVersion: 'Android 16',
+      buildVersion: 'same-firmware',
+      isRooted: false,
+      developerModeOn: null,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'deviceIdentity');
+      return identity;
+    });
+    final identified = await PostureCollector.checkInBody(posture);
+    expect(identified['device_identity'], identity);
+    expect(identified['build_version'], 'same-firmware');
+    expect(identified, isNot(contains('udid')));
+
+    messenger.setMockMethodCallHandler(channel, (_) async => null);
+    final legacy = await PostureCollector.checkInBody(posture);
+    expect(legacy, isNot(contains('device_identity')));
+    expect(legacy['os_version'], 'Android 16');
+  });
+
   group('DevicePosture.toJson — heartbeat fields', () {
     test('includes all required heartbeat keys', () {
       final posture = DevicePosture(
@@ -102,7 +132,7 @@ void main() {
       expect(json['developer_mode_on'], isTrue);
     });
 
-    test('storage values omitted when zero', () {
+    test('unknown storage capacity suppresses both storage fields', () {
       final posture = DevicePosture(
         osVersion: 'Android 13',
         buildVersion: '',
@@ -118,6 +148,49 @@ void main() {
       final json = posture.toJson();
       expect(json.containsKey('storage_total_gb'), isFalse);
       expect(json.containsKey('storage_free_gb'), isFalse);
+    });
+
+    test('missing native posture remains unknown and observed false is sent', () {
+      final unknown = DevicePosture(
+        osVersion: 'Android 16',
+        buildVersion: 'QA',
+        isRooted: false,
+        developerModeOn: null,
+      ).toJson();
+      expect(unknown, isNot(contains('is_encrypted')));
+      expect(unknown, isNot(contains('has_passcode')));
+      expect(unknown, isNot(contains('developer_mode_on')));
+      expect(unknown, isNot(contains('developer_mode_observed')));
+
+      final observed = DevicePosture(
+        osVersion: 'Android 16',
+        buildVersion: 'QA',
+        isRooted: false,
+        isEncrypted: true,
+        hasPasscode: false,
+        developerModeOn: false,
+      ).toJson();
+      expect(observed['is_encrypted'], isTrue);
+      expect(observed['has_passcode'], isFalse);
+      expect(observed['developer_mode_on'], isFalse);
+      expect(observed['developer_mode_observed'], isTrue);
+    });
+
+    test('empty battery and full storage report zero', () {
+      final posture = DevicePosture(
+        osVersion: 'Android 13',
+        buildVersion: '',
+        isRooted: false,
+        developerModeOn: false,
+        batteryLevel: 0,
+        storageTotalGb: 32,
+        storageFreeGb: 0,
+      );
+
+      final json = posture.toJson();
+      expect(json['battery_level'], 0);
+      expect(json['storage_total_gb'], 32);
+      expect(json['storage_free_gb'], 0);
     });
   });
 

@@ -3,230 +3,114 @@ package api
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"math/rand"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"xcloak-platform/database"
 	"xcloak-platform/services"
 )
 
-func InitSTETables() { createSTETables() }
-
-func createSTETables() {
-	database.DB.Exec(`CREATE TABLE IF NOT EXISTS ste_tasks (
-		id                  SERIAL PRIMARY KEY,
-		tenant_id           TEXT NOT NULL,
-		task_id             TEXT NOT NULL,
-		name                TEXT NOT NULL,
-		description         TEXT,
-		category            TEXT NOT NULL DEFAULT 'security_operations',
-		task_type           TEXT NOT NULL DEFAULT 'script_execution',
-		script_language     TEXT,
-		status              TEXT NOT NULL DEFAULT 'active',
-		owner               TEXT,
-		priority            TEXT NOT NULL DEFAULT 'medium',
-		schedule_type       TEXT NOT NULL DEFAULT 'cron',
-		cron_expr           TEXT,
-		schedule_config     TEXT DEFAULT '{}',
-		target_type         TEXT NOT NULL DEFAULT 'all',
-		target_ids          TEXT DEFAULT '[]',
-		trigger_conditions  TEXT DEFAULT '[]',
-		max_runtime         INTEGER DEFAULT 3600,
-		retry_attempts      INTEGER DEFAULT 3,
-		retry_delay         INTEGER DEFAULT 60,
-		timeout             INTEGER DEFAULT 300,
-		parallel            BOOLEAN DEFAULT FALSE,
-		concurrency_limit   INTEGER DEFAULT 5,
-		dependencies        TEXT DEFAULT '[]',
-		requires_approval   BOOLEAN DEFAULT FALSE,
-		approval_policy     TEXT,
-		tags                TEXT DEFAULT '[]',
-		enabled             BOOLEAN DEFAULT TRUE,
-		last_run_at         TIMESTAMP,
-		next_run_at         TIMESTAMP,
-		run_count           INTEGER DEFAULT 0,
-		success_count       INTEGER DEFAULT 0,
-		failure_count       INTEGER DEFAULT 0,
-		avg_duration        INTEGER DEFAULT 0,
-		created_by          TEXT NOT NULL DEFAULT 'system',
-		created_at          TIMESTAMP DEFAULT NOW(),
-		updated_at          TIMESTAMP DEFAULT NOW()
-	)`)
-	database.DB.Exec(`CREATE TABLE IF NOT EXISTS ste_executions (
-		id              SERIAL PRIMARY KEY,
-		tenant_id       TEXT NOT NULL,
-		execution_id    TEXT NOT NULL,
-		task_id         TEXT NOT NULL,
-		task_name       TEXT NOT NULL,
-		start_time      TIMESTAMP DEFAULT NOW(),
-		end_time        TIMESTAMP,
-		duration        INTEGER,
-		status          TEXT NOT NULL DEFAULT 'running',
-		trigger         TEXT NOT NULL DEFAULT 'scheduled',
-		executed_by     TEXT NOT NULL DEFAULT 'system',
-		target_count    INTEGER DEFAULT 0,
-		success_count   INTEGER DEFAULT 0,
-		failure_count   INTEGER DEFAULT 0,
-		output_logs     TEXT,
-		error_message   TEXT,
-		exit_code       INTEGER,
-		created_at      TIMESTAMP DEFAULT NOW()
-	)`)
-	database.DB.Exec(`CREATE TABLE IF NOT EXISTS ste_approvals (
-		id              SERIAL PRIMARY KEY,
-		tenant_id       TEXT NOT NULL,
-		task_id         TEXT NOT NULL,
-		task_name       TEXT NOT NULL,
-		execution_id    TEXT,
-		requester       TEXT NOT NULL,
-		approver        TEXT,
-		status          TEXT NOT NULL DEFAULT 'pending',
-		reason          TEXT,
-		decision_note   TEXT,
-		policy          TEXT NOT NULL DEFAULT 'manual',
-		decided_at      TIMESTAMP,
-		expires_at      TIMESTAMP,
-		created_at      TIMESTAMP DEFAULT NOW()
-	)`)
-	database.DB.Exec(`CREATE TABLE IF NOT EXISTS ste_notifications (
-		id           SERIAL PRIMARY KEY,
-		tenant_id    TEXT NOT NULL,
-		task_id      TEXT,
-		task_name    TEXT,
-		event_type   TEXT NOT NULL,
-		message      TEXT NOT NULL,
-		severity     TEXT NOT NULL DEFAULT 'info',
-		read         BOOLEAN DEFAULT FALSE,
-		created_at   TIMESTAMP DEFAULT NOW()
-	)`)
-	database.DB.Exec(`CREATE TABLE IF NOT EXISTS ste_audit (
-		id          SERIAL PRIMARY KEY,
-		tenant_id   TEXT NOT NULL,
-		task_id     TEXT,
-		task_name   TEXT,
-		action      TEXT NOT NULL,
-		actor       TEXT NOT NULL,
-		details     TEXT,
-		created_at  TIMESTAMP DEFAULT NOW()
-	)`)
-	// agent_task_ids carries the real agent_tasks.id rows a dispatched
-	// execution is waiting on — used by syncSTEExecution to reflect genuine
-	// agent-reported completion instead of a timer-based fake result.
-	database.DB.Exec(`ALTER TABLE ste_executions ADD COLUMN IF NOT EXISTS agent_task_ids TEXT DEFAULT '[]'`)
+func writeSTEReadError(c *gin.Context, section string, err error) {
+	slog.Error("could not read scheduler data", "section", section, "tenant_id", tenantIDFromContext(c), "error", err)
+	c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load scheduler " + section})
 }
 
-func steAudit(tid int, taskID, taskName, action, actor, details string) {
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.Exec(`INSERT INTO ste_audit (tenant_id,task_id,task_name,action,actor,details)
-			VALUES ($1,$2,$3,$4,$5,$6)`, tid, taskID, taskName, action, actor, details)
-		return nil
-	})
-}
-
-func steNotify(tid int, taskID, taskName, eventType, message, severity string) {
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.Exec(`INSERT INTO ste_notifications (tenant_id,task_id,task_name,event_type,message,severity)
-			VALUES ($1,$2,$3,$4,$5,$6)`, tid, taskID, taskName, eventType, message, severity)
-		return nil
-	})
+func readSTERows[T any](ctx context.Context, tx *sql.Tx, query string, tenantID int, scan func(*sql.Rows, *T) error) ([]T, error) {
+	rows, err := tx.QueryContext(ctx, query, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []T{}
+	for rows.Next() {
+		var item T
+		if err := scan(rows, &item); err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
 }
 
 // GET /api/ste/dashboard
 func GetSTEDashboard(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	var totalTasks, activeTasks, pausedTasks, failedTasksCount int
-	var runningExec, completedExec, failedExec, totalExec int
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	var total, active, paused, failedTasks, running, completed, failed, executions, pending, unread int
 	var avgDuration float64
-	var pendingApprovals, unreadNotifications int
-
 	type upcoming struct {
-		TaskID    string `json:"task_id"`
-		Name      string `json:"name"`
-		NextRunAt string `json:"next_run_at"`
+		TaskID    string    `json:"task_id"`
+		Name      string    `json:"name"`
+		NextRunAt time.Time `json:"next_run_at"`
 	}
-	upcomingList := []upcoming{}
-
-	type recentFail struct {
-		TaskName  string `json:"task_name"`
-		Status    string `json:"status"`
-		StartTime string `json:"start_time"`
+	type recentFailure struct {
+		TaskName  string    `json:"task_name"`
+		Status    string    `json:"status"`
+		StartTime time.Time `json:"start_time"`
 	}
-	recentFails := []recentFail{}
-
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		count := func(where string, args ...any) int {
-			var n int
-			tx.QueryRow(`SELECT COUNT(*) FROM ste_tasks WHERE tenant_id=$1`+where, append([]any{tid}, args...)...).Scan(&n)
-			return n
+	var next []upcoming
+	var recent []recentFailure
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*),
+			count(*) FILTER (WHERE enabled IS TRUE),
+			count(*) FILTER (WHERE enabled IS NOT TRUE), count(*) FILTER (WHERE failure_count>0)
+			FROM ste_tasks WHERE tenant_id=$1`, tid).Scan(&total, &active, &paused, &failedTasks); err != nil {
+			return err
 		}
-		countExec := func(where string, args ...any) int {
-			var n int
-			tx.QueryRow(`SELECT COUNT(*) FROM ste_executions WHERE tenant_id=$1`+where, append([]any{tid}, args...)...).Scan(&n)
-			return n
+		if err := tx.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE status='running'),
+			count(*) FILTER (WHERE status='completed'), count(*) FILTER (WHERE status='failed'),
+			COALESCE(avg(duration) FILTER (WHERE status='completed'),0)
+			FROM ste_executions WHERE tenant_id=$1`, tid).Scan(&executions, &running, &completed, &failed, &avgDuration); err != nil {
+			return err
 		}
-		totalTasks = count(``)
-		activeTasks = count(` AND status='active' AND enabled=TRUE`)
-		pausedTasks = count(` AND enabled=FALSE`)
-		failedTasksCount = count(` AND failure_count>0`)
-		runningExec = countExec(` AND status='running'`)
-		completedExec = countExec(` AND status='completed'`)
-		failedExec = countExec(` AND status='failed'`)
-		totalExec = countExec(``)
-
-		tx.QueryRow(`SELECT COALESCE(AVG(duration),0) FROM ste_executions WHERE tenant_id=$1 AND status='completed'`, tid).Scan(&avgDuration)
-		tx.QueryRow(`SELECT COUNT(*) FROM ste_approvals WHERE tenant_id=$1 AND status='pending'`, tid).Scan(&pendingApprovals)
-		tx.QueryRow(`SELECT COUNT(*) FROM ste_notifications WHERE tenant_id=$1 AND read=FALSE`, tid).Scan(&unreadNotifications)
-
-		// Upcoming executions (next 5)
-		rows, _ := tx.Query(`SELECT task_id,name,next_run_at FROM ste_tasks WHERE tenant_id=$1 AND enabled=TRUE AND next_run_at IS NOT NULL ORDER BY next_run_at ASC LIMIT 5`, tid)
-		if rows != nil {
-			for rows.Next() {
-				var u upcoming
-				var t time.Time
-				rows.Scan(&u.TaskID, &u.Name, &t)
-				u.NextRunAt = t.Format(time.RFC3339)
-				upcomingList = append(upcomingList, u)
-			}
-			rows.Close()
+		if err := tx.QueryRowContext(ctx, `SELECT
+			(SELECT count(*) FROM ste_approvals WHERE tenant_id=$1 AND status='pending'
+			 AND (expires_at IS NULL OR expires_at > now() AT TIME ZONE 'UTC')),
+			(SELECT count(*) FROM ste_notifications WHERE tenant_id=$1 AND read IS NOT TRUE)`, tid).
+			Scan(&pending, &unread); err != nil {
+			return err
 		}
-
-		// Recent failures
-		failRows, _ := tx.Query(`SELECT task_name,status,start_time FROM ste_executions WHERE tenant_id=$1 AND status='failed' ORDER BY start_time DESC LIMIT 5`, tid)
-		if failRows != nil {
-			for failRows.Next() {
-				var f recentFail
-				var t time.Time
-				failRows.Scan(&f.TaskName, &f.Status, &t)
-				f.StartTime = t.Format(time.RFC3339)
-				recentFails = append(recentFails, f)
-			}
-			failRows.Close()
+		var err error
+		next, err = readSTERows(ctx, tx, `SELECT task_id,name,next_run_at AT TIME ZONE 'UTC'
+			FROM ste_tasks WHERE tenant_id=$1 AND enabled IS TRUE AND next_run_at IS NOT NULL
+			ORDER BY next_run_at,id LIMIT 5`, tid, func(rows *sql.Rows, u *upcoming) error {
+			return rows.Scan(&u.TaskID, &u.Name, &u.NextRunAt)
+		})
+		if err != nil {
+			return err
 		}
-		return nil
+		recent, err = readSTERows(ctx, tx, `SELECT task_name,status,start_time AT TIME ZONE 'UTC'
+			FROM ste_executions WHERE tenant_id=$1 AND status='failed'
+			ORDER BY start_time DESC,id DESC LIMIT 5`, tid, func(rows *sql.Rows, f *recentFailure) error {
+			return rows.Scan(&f.TaskName, &f.Status, &f.StartTime)
+		})
+		return err
 	})
-
+	if err != nil {
+		writeSTEReadError(c, "dashboard", err)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"total_tasks":          totalTasks,
-		"active_tasks":         activeTasks,
-		"paused_tasks":         pausedTasks,
-		"running_tasks":        runningExec,
-		"failed_tasks":         failedTasksCount,
-		"completed_executions": completedExec,
-		"failed_executions":    failedExec,
-		"total_executions":     totalExec,
-		"avg_execution_time":   avgDuration,
-		"pending_approvals":    pendingApprovals,
-		"unread_notifications": unreadNotifications,
-		"upcoming_executions":  upcomingList,
-		"recent_failures":      recentFails,
+		"total_tasks": total, "active_tasks": active, "paused_tasks": paused, "failed_tasks": failedTasks,
+		"running_tasks": running, "completed_executions": completed, "failed_executions": failed, "total_executions": executions,
+		"avg_execution_time": avgDuration, "pending_approvals": pending, "unread_notifications": unread,
+		"upcoming_executions": next, "recent_failures": recent,
 	})
 }
+
+const steTaskViewColumns = `id,task_id,name,COALESCE(description,''),category,task_type,COALESCE(script_language,''),status,
+	COALESCE(owner,''),priority,schedule_type,COALESCE(cron_expr,''),COALESCE(schedule_config,'{}'),
+	target_type,COALESCE(target_ids,'[]'),COALESCE(trigger_conditions,'[]'),COALESCE(max_runtime,3600),
+	COALESCE(retry_attempts,0),COALESCE(retry_delay,0),COALESCE(timeout,300),COALESCE(parallel,FALSE),COALESCE(concurrency_limit,1),
+	COALESCE(dependencies,'[]'),COALESCE(requires_approval,FALSE),COALESCE(approval_policy,''),COALESCE(tags,'[]'),COALESCE(enabled,FALSE),
+	last_run_at,next_run_at,COALESCE(run_count,0),COALESCE(success_count,0),COALESCE(failure_count,0),COALESCE(avg_duration,0),
+	created_by,COALESCE(created_at,now() AT TIME ZONE 'UTC')`
 
 // GET /api/ste/tasks
 func GetSTETasks(c *gin.Context) {
@@ -240,12 +124,7 @@ func GetSTETasks(c *gin.Context) {
 	tag := c.Query("tag")
 	limit := parseLimit(c, 200)
 
-	q := `SELECT id,task_id,name,description,category,task_type,script_language,status,owner,priority,
-		schedule_type,cron_expr,schedule_config,target_type,target_ids,trigger_conditions,
-		max_runtime,retry_attempts,retry_delay,timeout,parallel,concurrency_limit,
-		dependencies,requires_approval,approval_policy,tags,enabled,
-		last_run_at,next_run_at,run_count,success_count,failure_count,avg_duration,
-		created_by,created_at,updated_at
+	q := `SELECT ` + steTaskViewColumns + `,COALESCE(updated_at,created_at,now() AT TIME ZONE 'UTC')
 		FROM ste_tasks WHERE tenant_id=$1`
 	args := []any{tid}
 	i := 2
@@ -289,8 +168,8 @@ func GetSTETasks(c *gin.Context) {
 	args = append(args, limit)
 
 	tasks := []map[string]any{}
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, err := tx.Query(q, args...)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(c.Request.Context(), q, args...)
 		if err != nil {
 			return err
 		}
@@ -307,14 +186,16 @@ func GetSTETasks(c *gin.Context) {
 				lastRunAt, nextRunAt                                                 *time.Time
 				createdAt, updatedAt                                                 time.Time
 			)
-			rows.Scan(
+			if err := rows.Scan(
 				&id, &taskID, &name, &description, &category2, &taskType2, &scriptLang, &status2, &owner2, &priority,
 				&schedType, &cronExpr, &schedCfg, &targetType, &targetIDs, &triggerConds,
 				&maxRuntime, &retryAttempts, &retryDelay, &timeout, &parallel, &concurrencyLimit,
 				&deps, &requiresApproval, &approvalPolicy, &tags, &enabled,
 				&lastRunAt, &nextRunAt, &runCount, &successCount, &failureCount, &avgDuration,
 				&createdBy, &createdAt, &updatedAt,
-			)
+			); err != nil {
+				return err
+			}
 			t := map[string]any{
 				"id": id, "task_id": taskID, "name": name, "description": description,
 				"category": category2, "task_type": taskType2, "script_language": scriptLang,
@@ -337,10 +218,10 @@ func GetSTETasks(c *gin.Context) {
 			}
 			tasks = append(tasks, t)
 		}
-		return nil
+		return rows.Err()
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeSTEReadError(c, "tasks", err)
 		return
 	}
 	c.JSON(http.StatusOK, tasks)
@@ -361,12 +242,7 @@ func GetSTETask(c *gin.Context) {
 		ca                                                                     time.Time
 	)
 	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT id,task_id,name,description,category,task_type,script_language,status,owner,priority,
-			schedule_type,cron_expr,schedule_config,target_type,target_ids,trigger_conditions,
-			max_runtime,retry_attempts,retry_delay,timeout,parallel,concurrency_limit,
-			dependencies,requires_approval,approval_policy,tags,enabled,
-			last_run_at,next_run_at,run_count,success_count,failure_count,avg_duration,created_by,created_at
-			FROM ste_tasks WHERE tenant_id=$1 AND id=$2`, tid, id).Scan(&dbID, &taskID, &name, &desc, &cat, &tt, &sl, &st, &own, &pri,
+		return tx.QueryRow(`SELECT `+steTaskViewColumns+` FROM ste_tasks WHERE tenant_id=$1 AND id=$2`, tid, id).Scan(&dbID, &taskID, &name, &desc, &cat, &tt, &sl, &st, &own, &pri,
 			&sched, &cron, &scfg, &tgt, &tids, &trig,
 			&maxRuntime, &retryAttempts, &retryDelay, &timeout, &parallel, &concurrencyLimit,
 			&deps, &requiresApproval, &apol, &tags, &enabled,
@@ -398,224 +274,221 @@ func GetSTETask(c *gin.Context) {
 	c.JSON(http.StatusOK, row)
 }
 
-// POST /api/ste/tasks
+func GetSTEOptions(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{
+		"collectors":       services.STESupportedCollectors(),
+		"can_manage":       services.HasPermission(c.GetString("role"), tenantIDFromContext(c), "manage_scheduler"),
+		"can_export_audit": services.HasPermission(c.GetString("role"), tenantIDFromContext(c), "export_audit_logs"),
+	})
+}
+
 func PostSTETask(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
+	tid, actor := tenantIDFromContext(c), usernameFromContext(c)
 	var b struct {
-		Name              string `json:"name"`
-		Description       string `json:"description"`
-		Category          string `json:"category"`
-		TaskType          string `json:"task_type"`
-		ScriptLanguage    string `json:"script_language"`
-		Owner             string `json:"owner"`
-		Priority          string `json:"priority"`
-		ScheduleType      string `json:"schedule_type"`
-		CronExpr          string `json:"cron_expr"`
-		ScheduleConfig    string `json:"schedule_config"`
-		TargetType        string `json:"target_type"`
-		TargetIDs         string `json:"target_ids"`
-		TriggerConditions string `json:"trigger_conditions"`
-		MaxRuntime        int    `json:"max_runtime"`
-		RetryAttempts     int    `json:"retry_attempts"`
-		RetryDelay        int    `json:"retry_delay"`
-		Timeout           int    `json:"timeout"`
-		Parallel          bool   `json:"parallel"`
-		ConcurrencyLimit  int    `json:"concurrency_limit"`
-		Dependencies      string `json:"dependencies"`
-		RequiresApproval  bool   `json:"requires_approval"`
-		ApprovalPolicy    string `json:"approval_policy"`
-		Tags              string `json:"tags"`
-		Enabled           bool   `json:"enabled"`
+		Name             string     `json:"name"`
+		Description      string     `json:"description"`
+		TaskType         string     `json:"task_type"`
+		Category         string     `json:"category"`
+		Owner            string     `json:"owner"`
+		Priority         string     `json:"priority"`
+		ScheduleType     string     `json:"schedule_type"`
+		CronExpr         string     `json:"cron_expr"`
+		RunAt            *time.Time `json:"run_at"`
+		TargetType       string     `json:"target_type"`
+		TargetIDs        string     `json:"target_ids"`
+		Tags             string     `json:"tags"`
+		RequiresApproval bool       `json:"requires_approval"`
+		Enabled          *bool      `json:"enabled"`
 	}
 	if err := c.ShouldBindJSON(&b); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid schedule"})
 		return
 	}
-	if b.Name == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "name required"})
+	b.Name = strings.TrimSpace(b.Name)
+	if b.Name == "" || len(b.Name) > 255 || !services.ValidSTECollector(b.TaskType) {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "enter a schedule name and select a supported inventory collector"})
 		return
 	}
-	setDefault := func(s, d string) string {
-		if s == "" {
-			return d
+	if b.TargetType == "" {
+		b.TargetType = "all"
+	}
+	if b.TargetIDs == "" {
+		b.TargetIDs = "[]"
+	}
+	if b.Category == "" {
+		b.Category = "security_operations"
+	}
+	if b.Priority == "" {
+		b.Priority = "medium"
+	}
+	if b.Tags == "" {
+		b.Tags = "[]"
+	}
+	if err := services.ValidateSTETargets(b.TargetType, b.TargetIDs); err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		return
+	}
+	now := time.Now().UTC()
+	next, err := services.NextSTERunTime(b.ScheduleType, b.CronExpr, now)
+	if b.RunAt != nil && b.ScheduleType == "one_time" {
+		next = b.RunAt.UTC()
+		if !next.After(now) {
+			err = errors.New("choose a future time for this one-time schedule")
 		}
-		return s
 	}
-	b.Category = setDefault(b.Category, "security_operations")
-	b.TaskType = setDefault(b.TaskType, "script_execution")
-	b.Priority = setDefault(b.Priority, "medium")
-	b.ScheduleType = setDefault(b.ScheduleType, "cron")
-	b.TargetType = setDefault(b.TargetType, "all")
-	b.ScheduleConfig = setDefault(b.ScheduleConfig, "{}")
-	b.TargetIDs = setDefault(b.TargetIDs, "[]")
-	b.TriggerConditions = setDefault(b.TriggerConditions, "[]")
-	b.Dependencies = setDefault(b.Dependencies, "[]")
-	b.Tags = setDefault(b.Tags, "[]")
-	if b.MaxRuntime == 0 {
-		b.MaxRuntime = 3600
-	}
-	if b.RetryAttempts == 0 {
-		b.RetryAttempts = 3
-	}
-	if b.RetryDelay == 0 {
-		b.RetryDelay = 60
-	}
-	if b.Timeout == 0 {
-		b.Timeout = 300
-	}
-	if b.ConcurrencyLimit == 0 {
-		b.ConcurrencyLimit = 5
-	}
-
-	taskID := fmt.Sprintf("ST-%06d", rand.Intn(999999))
-	// This used to only compute next_run_at when cron_expr was non-empty —
-	// meaning every non-cron schedule_type (one_time/hourly/daily/weekly/
-	// monthly/yearly, the vast majority of the SCHEDULE_TYPES the create
-	// form offers) got next_run_at=NULL at creation, so those tasks never
-	// appeared in "Upcoming Executions" and (now that a real scheduler
-	// exists) would never be picked up for dispatch either.
-	nextRun := services.NextSTERunTime(b.ScheduleType, b.CronExpr)
-
-	var id int
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		return tx.QueryRow(`INSERT INTO ste_tasks
-			(tenant_id,task_id,name,description,category,task_type,script_language,status,owner,priority,
-			schedule_type,cron_expr,schedule_config,target_type,target_ids,trigger_conditions,
-			max_runtime,retry_attempts,retry_delay,timeout,parallel,concurrency_limit,
-			dependencies,requires_approval,approval_policy,tags,enabled,next_run_at,created_by)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,'active',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
-			RETURNING id`,
-			tid, taskID, b.Name, b.Description, b.Category, b.TaskType, b.ScriptLanguage, b.Owner, b.Priority,
-			b.ScheduleType, b.CronExpr, b.ScheduleConfig, b.TargetType, b.TargetIDs, b.TriggerConditions,
-			b.MaxRuntime, b.RetryAttempts, b.RetryDelay, b.Timeout, b.Parallel, b.ConcurrencyLimit,
-			b.Dependencies, b.RequiresApproval, b.ApprovalPolicy, b.Tags, b.Enabled, nextRun, actor,
-		).Scan(&id)
-	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
 		return
 	}
-	steAudit(tid, taskID, b.Name, "created", actor, "Task created")
+	enabled := b.Enabled == nil || *b.Enabled
+	taskID := "ST-" + uuid.NewString()
+	var id int
+	var targetIssue string
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		var err error
+		targetIssue, err = services.CheckSTETargets(tx, tid, b.TargetType, b.TargetIDs)
+		if err != nil {
+			return err
+		}
+		if targetIssue != "" {
+			return errors.New(targetIssue)
+		}
+		if err := tx.QueryRow(`INSERT INTO ste_tasks (tenant_id,task_id,name,description,task_type,category,owner,priority,
+			schedule_type,cron_expr,target_type,target_ids,tags,requires_approval,enabled,next_run_at,created_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+			tid, taskID, b.Name, b.Description, b.TaskType, b.Category, b.Owner, b.Priority, b.ScheduleType, b.CronExpr,
+			b.TargetType, b.TargetIDs, b.Tags, b.RequiresApproval, enabled, next, actor).Scan(&id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO ste_audit (tenant_id,task_id,task_name,action,actor,details)
+			VALUES ($1,$2,$3,'created',$4,'Task created')`, tid, taskID, b.Name, actor)
+		return err
+	})
+	if targetIssue != "" {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": targetIssue})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to save schedule"})
+		return
+	}
 	c.JSON(http.StatusCreated, gin.H{"id": id, "task_id": taskID})
 }
 
-// PATCH /api/ste/tasks/:id
 func PatchSTETask(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
-	id := c.Param("id")
-	var b map[string]any
-	if err := c.ShouldBindJSON(&b); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	tid, actor := tenantIDFromContext(c), usernameFromContext(c)
+	var b struct {
+		Enabled          *bool   `json:"enabled"`
+		Name             *string `json:"name"`
+		Description      *string `json:"description"`
+		Owner            *string `json:"owner"`
+		Priority         *string `json:"priority"`
+		CronExpr         *string `json:"cron_expr"`
+		ScheduleType     *string `json:"schedule_type"`
+		RequiresApproval *bool   `json:"requires_approval"`
+		Tags             *string `json:"tags"`
+	}
+	if err := c.ShouldBindJSON(&b); err != nil || (b.Name != nil && strings.TrimSpace(*b.Name) == "") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid schedule change"})
 		return
 	}
-
-	// Toggle enabled
-	if enabled, ok := b["enabled"]; ok {
-		var taskID, name string
-		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			if _, err := tx.Exec(`UPDATE ste_tasks SET enabled=$1, updated_at=NOW() WHERE tenant_id=$2 AND id=$3`, enabled, tid, id); err != nil {
-				return err
-			}
-			tx.QueryRow(`SELECT task_id, name FROM ste_tasks WHERE id=$1`, id).Scan(&taskID, &name)
-			return nil
-		})
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		action := "enabled"
-		if enabled == false {
-			action = "disabled"
-		}
-		steAudit(tid, taskID, name, action, actor, "")
-		c.JSON(http.StatusOK, gin.H{"ok": true})
-		return
-	}
-
-	// General update
-	var taskID, name string
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`UPDATE ste_tasks SET
-			name=COALESCE(NULLIF($3,''),name),
-			description=COALESCE(NULLIF($4,''),description),
-			owner=COALESCE(NULLIF($5,''),owner),
-			priority=COALESCE(NULLIF($6,''),priority),
-			cron_expr=COALESCE(NULLIF($7,''),cron_expr),
-			schedule_type=COALESCE(NULLIF($8,''),schedule_type),
-			requires_approval=$9,
-			tags=COALESCE(NULLIF($10,''),tags),
-			updated_at=NOW()
-			WHERE tenant_id=$1 AND id=$2`,
-			tid, id,
-			b["name"], b["description"], b["owner"], b["priority"],
-			b["cron_expr"], b["schedule_type"], b["requires_approval"], b["tags"],
-		); err != nil {
+	var invalid error
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		var taskID, name, cadence, expr, taskType string
+		var next *time.Time
+		if err := tx.QueryRow(`SELECT task_id,name,schedule_type,COALESCE(cron_expr,''),task_type,next_run_at FROM ste_tasks
+			WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, tid, c.Param("id")).Scan(&taskID, &name, &cadence, &expr, &taskType, &next); err != nil {
 			return err
 		}
-		tx.QueryRow(`SELECT task_id, name FROM ste_tasks WHERE id=$1`, id).Scan(&taskID, &name)
-		return nil
+		if b.ScheduleType != nil {
+			cadence = *b.ScheduleType
+		}
+		if b.CronExpr != nil {
+			expr = *b.CronExpr
+		}
+		if b.ScheduleType != nil || b.CronExpr != nil || (b.Enabled != nil && *b.Enabled) {
+			if !services.ValidSTECollector(taskType) {
+				invalid = errors.New("schedule uses an unavailable inventory collector")
+				return invalid
+			}
+			if b.ScheduleType != nil || b.CronExpr != nil || next == nil || next.Before(time.Now()) {
+				n, err := services.NextSTERunTime(cadence, expr, time.Now())
+				if err != nil {
+					invalid = err
+					return err
+				}
+				next = &n
+			}
+		}
+		if err := tx.QueryRow(`UPDATE ste_tasks SET name=COALESCE($3,name),description=COALESCE($4,description),
+			owner=COALESCE($5,owner),priority=COALESCE($6,priority),cron_expr=$7,schedule_type=$8,
+			requires_approval=COALESCE($9,requires_approval),tags=COALESCE($10,tags),enabled=COALESCE($11,enabled),
+			next_run_at=$12,updated_at=now() AT TIME ZONE 'UTC' WHERE tenant_id=$1 AND id=$2 RETURNING name`,
+			tid, c.Param("id"), b.Name, b.Description, b.Owner, b.Priority, expr, cadence, b.RequiresApproval, b.Tags, b.Enabled, next).Scan(&name); err != nil {
+			return err
+		}
+		action := "modified"
+		if b.Enabled != nil {
+			if *b.Enabled {
+				action = "enabled"
+			} else {
+				action = "disabled"
+			}
+		}
+		_, err := tx.Exec(`INSERT INTO ste_audit (tenant_id,task_id,task_name,action,actor) VALUES ($1,$2,$3,$4,$5)`, tid, taskID, name, action, actor)
+		return err
 	})
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	if invalid != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": invalid.Error()})
 		return
 	}
-	steAudit(tid, taskID, name, "modified", actor, "Task updated")
+	if respondSTEError(c, err) {
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-// DELETE /api/ste/tasks/:id
 func DeleteSTETask(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
-	id := c.Param("id")
-	var taskID, name string
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT task_id, name FROM ste_tasks WHERE id=$1`, id).Scan(&taskID, &name)
-		tx.Exec(`DELETE FROM ste_tasks WHERE tenant_id=$1 AND id=$2`, tid, id)
-		return nil
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		var taskID, name string
+		if err := tx.QueryRow(`DELETE FROM ste_tasks WHERE tenant_id=$1 AND id=$2 RETURNING task_id,name`, tid, c.Param("id")).Scan(&taskID, &name); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO ste_audit (tenant_id,task_id,task_name,action,actor) VALUES ($1,$2,$3,'deleted',$4)`,
+			tid, taskID, name, usernameFromContext(c))
+		return err
 	})
-	steAudit(tid, taskID, name, "deleted", actor, "Task deleted")
+	if respondSTEError(c, err) {
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-// POST /api/ste/tasks/:id/run
+func respondSTEError(c *gin.Context, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, sql.ErrNoRows):
+		c.JSON(http.StatusNotFound, gin.H{"error": "schedule or approval not found"})
+	case errors.Is(err, services.ErrSTEApprovalConflict):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "schedule operation could not be saved"})
+	}
+	return true
+}
+
 func PostSTERunTask(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
-	id := c.Param("id")
-
-	var taskID, name string
-	var requiresApproval bool
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT task_id, name, requires_approval FROM ste_tasks WHERE tenant_id=$1 AND id=$2`, tid, id).Scan(&taskID, &name, &requiresApproval)
-	})
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "task not found"})
+	result, err := services.RunSTESchedule(c.Request.Context(), tenantIDFromContext(c), c.Param("id"), usernameFromContext(c))
+	if respondSTEError(c, err) {
 		return
 	}
-
-	if requiresApproval {
-		var approvalID int
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			return tx.QueryRow(`INSERT INTO ste_approvals
-				(tenant_id,task_id,task_name,requester,status,policy,expires_at)
-				VALUES ($1,$2,$3,$4,'pending','manual',NOW()+INTERVAL '24 hours')
-				RETURNING id`, tid, taskID, name, actor).Scan(&approvalID)
-		})
-		steNotify(tid, taskID, name, "approval_required", fmt.Sprintf("Task '%s' requires approval before execution", name), "warning")
-		steAudit(tid, taskID, name, "approval_requested", actor, "Manual run requested approval")
-		c.JSON(http.StatusAccepted, gin.H{"status": "pending_approval", "approval_id": approvalID})
+	if result.Status == "pending_approval" {
+		c.JSON(http.StatusAccepted, result)
 		return
 	}
-
-	execID, status, err := services.ExecuteSTETaskNow(tid, id, taskID, name, "manual", actor)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"status": status, "execution_id": execID})
+	c.JSON(http.StatusOK, result)
 }
 
 // GET /api/ste/executions
@@ -651,8 +524,8 @@ func GetSTEExecutions(c *gin.Context) {
 
 	execs := []map[string]any{}
 	runningIdx := map[int]int{} // db row id -> index into execs
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, err := tx.Query(q, args...)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(c.Request.Context(), q, args...)
 		if err != nil {
 			return err
 		}
@@ -667,8 +540,10 @@ func GetSTEExecutions(c *gin.Context) {
 				startTime                                   time.Time
 				endTime                                     *time.Time
 			)
-			rows.Scan(&id, &execID, &taskID2, &taskName, &startTime, &endTime, &duration, &status2,
-				&trigger2, &executedBy, &targetCount, &successCount, &failureCount, &outputLogs, &errMsg, &exitCode)
+			if err := rows.Scan(&id, &execID, &taskID2, &taskName, &startTime, &endTime, &duration, &status2,
+				&trigger2, &executedBy, &targetCount, &successCount, &failureCount, &outputLogs, &errMsg, &exitCode); err != nil {
+				return err
+			}
 			e := map[string]any{
 				"id": id, "execution_id": execID, "task_id": taskID2, "task_name": taskName,
 				"start_time": startTime.Format(time.RFC3339), "status": status2,
@@ -695,10 +570,10 @@ func GetSTEExecutions(c *gin.Context) {
 				runningIdx[id] = len(execs) - 1
 			}
 		}
-		return nil
+		return rows.Err()
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeSTEReadError(c, "execution history", err)
 		return
 	}
 
@@ -715,16 +590,22 @@ func GetSTEExecutions(c *gin.Context) {
 		}
 		services.SyncSTEExecutions(tid, ids)
 		for id, idx := range runningIdx {
-			var st, statusOut string
+			var st string
+			var success, failure int
+			var reason *string
 			var duration, exitCode *int
 			var endTime *time.Time
 			scanErr := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-				return tx.QueryRow(`SELECT status,duration,exit_code,end_time FROM ste_executions WHERE id=$1`, id).
-					Scan(&st, &duration, &exitCode, &endTime)
+				return tx.QueryRow(`SELECT status,duration,exit_code,end_time,success_count,failure_count,error_message FROM ste_executions WHERE tenant_id=$1 AND id=$2`, tid, id).
+					Scan(&st, &duration, &exitCode, &endTime, &success, &failure, &reason)
 			})
 			if scanErr == nil {
-				statusOut = st
-				execs[idx]["status"] = statusOut
+				execs[idx]["status"] = st
+				execs[idx]["success_count"] = success
+				execs[idx]["failure_count"] = failure
+				if reason != nil {
+					execs[idx]["error_message"] = *reason
+				}
 				if duration != nil {
 					execs[idx]["duration"] = *duration
 				}
@@ -744,8 +625,8 @@ func GetSTEExecutions(c *gin.Context) {
 func GetSTEUpcoming(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	items := []map[string]any{}
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT task_id,name,category,task_type,next_run_at,cron_expr,owner,priority
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(c.Request.Context(), `SELECT task_id,name,category,task_type,next_run_at,COALESCE(cron_expr,''),COALESCE(owner,''),priority
 			FROM ste_tasks WHERE tenant_id=$1 AND enabled=TRUE AND next_run_at IS NOT NULL
 			ORDER BY next_run_at ASC LIMIT 50`, tid)
 		if err != nil {
@@ -755,17 +636,19 @@ func GetSTEUpcoming(c *gin.Context) {
 		for rows.Next() {
 			var taskID, name, cat, tt, cron, owner, priority string
 			var nextRun time.Time
-			rows.Scan(&taskID, &name, &cat, &tt, &nextRun, &cron, &owner, &priority)
+			if err := rows.Scan(&taskID, &name, &cat, &tt, &nextRun, &cron, &owner, &priority); err != nil {
+				return err
+			}
 			items = append(items, map[string]any{
 				"task_id": taskID, "name": name, "category": cat, "task_type": tt,
 				"next_run_at": nextRun.Format(time.RFC3339), "cron_expr": cron,
 				"owner": owner, "priority": priority,
 			})
 		}
-		return nil
+		return rows.Err()
 	})
 	if err != nil {
-		c.JSON(http.StatusOK, []any{})
+		writeSTEReadError(c, "upcoming runs", err)
 		return
 	}
 	c.JSON(http.StatusOK, items)
@@ -775,17 +658,18 @@ func GetSTEUpcoming(c *gin.Context) {
 func GetSTEApprovals(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	status := c.Query("status")
-	q := `SELECT id,task_id,task_name,execution_id,requester,approver,status,reason,decision_note,policy,decided_at,expires_at,created_at
+	const state = `CASE WHEN status='pending' AND expires_at<=now() AT TIME ZONE 'UTC' THEN 'expired' ELSE status END`
+	q := `SELECT id,task_id,task_name,execution_id,requester,approver,` + state + `,reason,decision_note,policy,decided_at,expires_at,created_at
 		FROM ste_approvals WHERE tenant_id=$1`
 	args := []any{tid}
 	if status != "" {
-		q += ` AND status=$2`
+		q += ` AND (` + state + `)=$2`
 		args = append(args, status)
 	}
 	q += ` ORDER BY created_at DESC LIMIT 100`
 	items := []map[string]any{}
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, err := tx.Query(q, args...)
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(c.Request.Context(), q, args...)
 		if err != nil {
 			return err
 		}
@@ -796,7 +680,9 @@ func GetSTEApprovals(c *gin.Context) {
 			var execID, approver, reason, decisionNote *string
 			var decidedAt, expiresAt *time.Time
 			var createdAt time.Time
-			rows.Scan(&id, &taskID, &taskName, &execID, &requester, &approver, &status2, &reason, &decisionNote, &policy, &decidedAt, &expiresAt, &createdAt)
+			if err := rows.Scan(&id, &taskID, &taskName, &execID, &requester, &approver, &status2, &reason, &decisionNote, &policy, &decidedAt, &expiresAt, &createdAt); err != nil {
+				return err
+			}
 			it := map[string]any{
 				"id": id, "task_id": taskID, "task_name": taskName,
 				"requester": requester, "status": status2, "policy": policy,
@@ -822,10 +708,10 @@ func GetSTEApprovals(c *gin.Context) {
 			}
 			items = append(items, it)
 		}
-		return nil
+		return rows.Err()
 	})
 	if err != nil {
-		c.JSON(http.StatusOK, []any{})
+		writeSTEReadError(c, "approvals", err)
 		return
 	}
 	c.JSON(http.StatusOK, items)
@@ -833,69 +719,27 @@ func GetSTEApprovals(c *gin.Context) {
 
 // POST /api/ste/approvals/:id/decide
 func PostSTEApprovalDecide(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
-	id := c.Param("id")
 	var b struct {
 		Decision string `json:"decision"`
 		Note     string `json:"note"`
 	}
-	c.ShouldBindJSON(&b)
-	if b.Decision != "approved" && b.Decision != "rejected" {
+	if err := c.ShouldBindJSON(&b); err != nil || (b.Decision != "approved" && b.Decision != "rejected") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "decision must be approved or rejected"})
 		return
 	}
-	var taskID, taskName string
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE ste_approvals SET status=$1,approver=$2,decision_note=$3,decided_at=NOW() WHERE tenant_id=$4 AND id=$5`,
-			b.Decision, actor, b.Note, tid, id)
-		if err != nil {
-			return err
-		}
-		tx.QueryRow(`SELECT task_id,task_name FROM ste_approvals WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&taskID, &taskName)
-		return nil
-	})
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	result, err := services.DecideSTEApproval(c.Request.Context(), tenantIDFromContext(c), c.Param("id"), usernameFromContext(c), b.Decision, b.Note)
+	if respondSTEError(c, err) {
 		return
 	}
-	steAudit(tid, taskID, taskName, b.Decision, actor, b.Note)
-	severity := "info"
-	if b.Decision == "rejected" {
-		severity = "warning"
-	}
-	steNotify(tid, taskID, taskName, "approval_"+b.Decision, fmt.Sprintf("Task '%s' %s by %s", taskName, b.Decision, actor), severity)
-
-	// Approving used to only flip ste_approvals.status — it never actually
-	// dispatched the task, and PostSTERunTask unconditionally re-checks
-	// requires_approval on every "Run Now" click regardless of any existing
-	// decision, so a task with requires_approval=true could never run at
-	// all: approving it did nothing, and running it again just filed
-	// another pending approval request. Dispatch for real once approved.
-	if b.Decision == "approved" {
-		var dbID int
-		found := false
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			found = tx.QueryRow(`SELECT id FROM ste_tasks WHERE tenant_id=$1 AND task_id=$2`, tid, taskID).Scan(&dbID) == nil
-			return nil
-		})
-		if found {
-			execID, status, execErr := services.ExecuteSTETaskNow(tid, strconv.Itoa(dbID), taskID, taskName, "manual", actor)
-			if execErr == nil {
-				c.JSON(http.StatusOK, gin.H{"ok": true, "execution_id": execID, "status": status})
-				return
-			}
-		}
-	}
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	c.JSON(http.StatusOK, result)
 }
 
 // GET /api/ste/notifications
 func GetSTENotifications(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	items := []map[string]any{}
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT id,task_id,task_name,event_type,message,severity,read,created_at
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(c.Request.Context(), `SELECT id,COALESCE(task_id,''),task_name,event_type,message,severity,COALESCE(read,FALSE),created_at
 			FROM ste_notifications WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, tid)
 		if err != nil {
 			return err
@@ -907,7 +751,9 @@ func GetSTENotifications(c *gin.Context) {
 			var taskName *string
 			var read bool
 			var createdAt time.Time
-			rows.Scan(&id, &taskID, &taskName, &eventType, &message, &severity, &read, &createdAt)
+			if err := rows.Scan(&id, &taskID, &taskName, &eventType, &message, &severity, &read, &createdAt); err != nil {
+				return err
+			}
 			it := map[string]any{
 				"id": id, "task_id": taskID, "event_type": eventType,
 				"message": message, "severity": severity, "read": read,
@@ -918,10 +764,10 @@ func GetSTENotifications(c *gin.Context) {
 			}
 			items = append(items, it)
 		}
-		return nil
+		return rows.Err()
 	})
 	if err != nil {
-		c.JSON(http.StatusOK, []any{})
+		writeSTEReadError(c, "notifications", err)
 		return
 	}
 	c.JSON(http.StatusOK, items)
@@ -929,96 +775,82 @@ func GetSTENotifications(c *gin.Context) {
 
 // PATCH /api/ste/notifications/read
 func PatchSTENotificationsRead(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.Exec(`UPDATE ste_notifications SET read=TRUE WHERE tenant_id=$1`, tid)
-		return nil
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE ste_notifications SET read=TRUE WHERE tenant_id=$1 AND read IS NOT TRUE`, tid)
+		return err
 	})
+	if respondSTEError(c, err) {
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 // GET /api/ste/analytics
 func GetSTEAnalytics(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-
-	type catStat struct {
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	type categoryStat struct {
 		Category    string  `json:"category"`
 		Total       int     `json:"total"`
 		SuccessRate float64 `json:"success_rate"`
 		AvgDuration float64 `json:"avg_duration"`
 	}
-	// ste_executions itself has no category column — it only exists on
-	// ste_tasks. This query used to select category directly from
-	// ste_executions, which fails outright (undefined column) on every
-	// call, silently discarded via the ignored Query error — by_category
-	// was permanently empty regardless of how much real execution data
-	// existed. Joined to ste_tasks for the real category, mirroring the
-	// by_task_type query just below, which already does this correctly.
-	catStats := []catStat{}
 	type typeStat struct {
 		TaskType   string `json:"task_type"`
 		Executions int    `json:"executions"`
 	}
-	typeStats := []typeStat{}
-	var totalCompleted, totalFailed int
-	var totalDuration float64
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, _ := tx.Query(`SELECT t.category,
-			COUNT(e.id) as total,
-			COALESCE(AVG(CASE WHEN e.status='completed' THEN 1.0 ELSE 0.0 END)*100,0) as success_rate,
-			COALESCE(AVG(e.duration),0) as avg_duration
-			FROM ste_executions e JOIN ste_tasks t ON t.task_id=e.task_id AND t.tenant_id=e.tenant_id
-			WHERE e.tenant_id=$1
-			GROUP BY t.category ORDER BY total DESC LIMIT 10`, tid)
-		if rows != nil {
-			for rows.Next() {
-				var cs catStat
-				rows.Scan(&cs.Category, &cs.Total, &cs.SuccessRate, &cs.AvgDuration)
-				catStats = append(catStats, cs)
-			}
-			rows.Close()
+	var categories []categoryStat
+	var types []typeStat
+	var completed, failed int
+	var average, completedMilliseconds float64
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		// A legacy task ID can occur more than once. A single match keeps
+		// those rows from multiplying the historical execution counts.
+		const executionsWithSchedule = ` FROM ste_executions e LEFT JOIN LATERAL (
+			SELECT t.category,t.task_type FROM ste_tasks t
+			WHERE t.tenant_id=e.tenant_id AND t.task_id=e.task_id ORDER BY t.id LIMIT 1
+		) schedule ON TRUE WHERE e.tenant_id=$1 `
+		var err error
+		categories, err = readSTERows(ctx, tx, `SELECT COALESCE(schedule.category,'unknown'),count(*),
+			COALESCE(100.0*count(*) FILTER (WHERE e.status='completed')
+			 / NULLIF(count(*) FILTER (WHERE e.status IN ('completed','failed')),0),0),
+			COALESCE(avg(e.duration) FILTER (WHERE e.status='completed'),0)`+
+			executionsWithSchedule+`GROUP BY 1 ORDER BY 2 DESC,1 LIMIT 10`, tid,
+			func(rows *sql.Rows, item *categoryStat) error {
+				return rows.Scan(&item.Category, &item.Total, &item.SuccessRate, &item.AvgDuration)
+			})
+		if err != nil {
+			return err
 		}
-
-		trows, _ := tx.Query(`SELECT t.task_type, COUNT(e.id) as executions
-			FROM ste_tasks t LEFT JOIN ste_executions e ON e.task_id=t.task_id AND e.tenant_id=t.tenant_id
-			WHERE t.tenant_id=$1 GROUP BY t.task_type ORDER BY executions DESC LIMIT 10`, tid)
-		if trows != nil {
-			for trows.Next() {
-				var ts typeStat
-				trows.Scan(&ts.TaskType, &ts.Executions)
-				typeStats = append(typeStats, ts)
-			}
-			trows.Close()
+		types, err = readSTERows(ctx, tx, `SELECT COALESCE(schedule.task_type,'unknown'),count(*)`+
+			executionsWithSchedule+`GROUP BY 1 ORDER BY 2 DESC,1 LIMIT 10`, tid,
+			func(rows *sql.Rows, item *typeStat) error { return rows.Scan(&item.TaskType, &item.Executions) })
+		if err != nil {
+			return err
 		}
-
-		tx.QueryRow(`SELECT COUNT(*) FILTER (WHERE status='completed'), COUNT(*) FILTER (WHERE status='failed'), COALESCE(AVG(duration),0) FROM ste_executions WHERE tenant_id=$1`, tid).Scan(&totalCompleted, &totalFailed, &totalDuration)
-		return nil
+		return tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE status='completed'), count(*) FILTER (WHERE status='failed'),
+			COALESCE(avg(duration) FILTER (WHERE status='completed'),0), COALESCE(sum(duration) FILTER (WHERE status='completed'),0)
+			FROM ste_executions WHERE tenant_id=$1`, tid).Scan(&completed, &failed, &average, &completedMilliseconds)
 	})
-	total := totalCompleted + totalFailed
-	successRate := 0.0
-	if total > 0 {
-		successRate = float64(totalCompleted) / float64(total) * 100
+	if err != nil {
+		writeSTEReadError(c, "analytics", err)
+		return
 	}
-
-	automationHours := float64(totalCompleted) * (totalDuration / 1000) / 3600
-
-	c.JSON(http.StatusOK, gin.H{
-		"total_completed":  totalCompleted,
-		"total_failed":     totalFailed,
-		"success_rate":     successRate,
-		"avg_duration_ms":  totalDuration,
-		"automation_hours": automationHours,
-		"by_category":      catStats,
-		"by_task_type":     typeStats,
-	})
+	rate := 0.0
+	if completed+failed > 0 {
+		rate = 100 * float64(completed) / float64(completed+failed)
+	}
+	c.JSON(http.StatusOK, gin.H{"total_completed": completed, "total_failed": failed, "success_rate": rate,
+		"avg_duration_ms": average, "completed_runtime_hours": completedMilliseconds / 3600000,
+		"automation_hours": completedMilliseconds / 3600000, "by_category": categories, "by_task_type": types})
 }
 
 // GET /api/ste/audit
 func GetSTEAudit(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	items := []map[string]any{}
-	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT id,task_id,task_name,action,actor,details,created_at
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(c.Request.Context(), `SELECT id,COALESCE(task_id,''),task_name,action,actor,details,created_at
 			FROM ste_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 200`, tid)
 		if err != nil {
 			return err
@@ -1029,7 +861,9 @@ func GetSTEAudit(c *gin.Context) {
 			var taskID, action, actor string
 			var taskName, details *string
 			var createdAt time.Time
-			rows.Scan(&id, &taskID, &taskName, &action, &actor, &details, &createdAt)
+			if err := rows.Scan(&id, &taskID, &taskName, &action, &actor, &details, &createdAt); err != nil {
+				return err
+			}
 			it := map[string]any{
 				"id": id, "task_id": taskID, "action": action,
 				"actor": actor, "created_at": createdAt.Format(time.RFC3339),
@@ -1042,10 +876,10 @@ func GetSTEAudit(c *gin.Context) {
 			}
 			items = append(items, it)
 		}
-		return nil
+		return rows.Err()
 	})
 	if err != nil {
-		c.JSON(http.StatusOK, []any{})
+		writeSTEReadError(c, "audit trail", err)
 		return
 	}
 	c.JSON(http.StatusOK, items)
@@ -1145,102 +979,6 @@ Base your answer strictly on the data above — do not invent task names or sche
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": b.Action})
-}
-
-// POST /api/ste/report
-func PostSTEReport(c *gin.Context) {
-	tid := tenantIDFromContext(c)
-	actor := usernameFromContext(c)
-	var b struct {
-		ReportType string `json:"report_type"`
-	}
-	c.ShouldBindJSON(&b)
-
-	titles := map[string]string{
-		"scheduled_task": "Scheduled Task Report", "execution": "Execution Report",
-		"failure": "Failure Report", "automation": "Automation Report",
-		"audit": "Audit Report", "compliance": "Compliance Report",
-	}
-	title := titles[b.ReportType]
-	if title == "" {
-		title = "Scheduled Tasks Report"
-	}
-
-	var totalTasks, activeTasks, totalExecs, completedExecs, failedExecs, pendingApprovals int
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		row := func(q string) int {
-			var n int
-			tx.QueryRow(q, tid).Scan(&n)
-			return n
-		}
-		totalTasks = row(`SELECT COUNT(*) FROM ste_tasks WHERE tenant_id=$1`)
-		activeTasks = row(`SELECT COUNT(*) FROM ste_tasks WHERE tenant_id=$1 AND enabled=TRUE`)
-		totalExecs = row(`SELECT COUNT(*) FROM ste_executions WHERE tenant_id=$1`)
-		completedExecs = row(`SELECT COUNT(*) FROM ste_executions WHERE tenant_id=$1 AND status='completed'`)
-		failedExecs = row(`SELECT COUNT(*) FROM ste_executions WHERE tenant_id=$1 AND status='failed'`)
-		pendingApprovals = row(`SELECT COUNT(*) FROM ste_approvals WHERE tenant_id=$1 AND status='pending'`)
-		return nil
-	})
-	successRate := 0
-	if totalExecs > 0 {
-		successRate = completedExecs * 100 / totalExecs
-	}
-
-	// This used to return zero real numbers at all — not even a fabricated
-	// snapshot, the single most minimal fake response on this page ("X
-	// report generated successfully. Download will begin shortly."), with
-	// no key_metrics field for the frontend to render even if it wanted to.
-	prompt := fmt.Sprintf(`You are a SOC automation reporting assistant writing a %s. Real metrics for this tenant: %d total scheduled tasks (%d currently enabled), %d total executions, %d completed, %d failed (%d%% success rate), %d approvals currently pending. Respond as a JSON object with fields: executive_summary (2-3 sentences grounded only in these numbers, no invented incidents), recommendations (a JSON array of up to 4 short actionable strings based only on the real data given — if there isn't enough data, say so instead of inventing findings).`,
-		title, totalTasks, activeTasks, totalExecs, completedExecs, failedExecs, successRate, pendingApprovals)
-	var summary string
-	var recommendations []string
-	if raw, err := services.CallLLM(prompt); err == nil {
-		clean := raw
-		if idx := strings.Index(clean, "```json"); idx != -1 {
-			clean = clean[idx+7:]
-		} else if idx := strings.Index(clean, "```"); idx != -1 {
-			clean = clean[idx+3:]
-		}
-		if idx := strings.LastIndex(clean, "```"); idx != -1 {
-			clean = clean[:idx]
-		}
-		var parsed struct {
-			ExecutiveSummary string   `json:"executive_summary"`
-			Recommendations  []string `json:"recommendations"`
-		}
-		if json.Unmarshal([]byte(strings.TrimSpace(clean)), &parsed) == nil {
-			summary = parsed.ExecutiveSummary
-			recommendations = parsed.Recommendations
-		}
-	}
-	if summary == "" {
-		if totalTasks == 0 {
-			summary = "No scheduled tasks have been configured for this tenant."
-		} else {
-			summary = fmt.Sprintf("%d scheduled tasks configured (%d enabled), %d executions recorded with a %d%% success rate. %d approval(s) currently pending.", totalTasks, activeTasks, totalExecs, successRate, pendingApprovals)
-		}
-		recommendations = []string{}
-	}
-
-	steAudit(tid, "", "", "report_generated", actor, fmt.Sprintf("Report type: %s", b.ReportType))
-	c.JSON(http.StatusOK, gin.H{
-		"ok":                true,
-		"title":             title,
-		"report_type":       b.ReportType,
-		"generated_at":      time.Now().Format(time.RFC3339),
-		"generated_by":      actor,
-		"classification":    "CONFIDENTIAL",
-		"executive_summary": summary,
-		"key_metrics": gin.H{
-			"total_tasks":       totalTasks,
-			"active_tasks":      activeTasks,
-			"total_executions":  totalExecs,
-			"success_rate":      successRate,
-			"failed_executions": failedExecs,
-			"pending_approvals": pendingApprovals,
-		},
-		"recommendations": recommendations,
-	})
 }
 
 func parseIntParam(s string, def int) int {

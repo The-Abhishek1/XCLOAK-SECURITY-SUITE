@@ -7,10 +7,19 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // enrichHeartbeat adds Linux-specific telemetry to the heartbeat payload.
 func enrichHeartbeat(data map[string]any) {
+	var volume unix.Statfs_t
+	if err := unix.Statfs("/", &volume); err == nil && volume.Blocks > 0 {
+		const gib = 1 << 30
+		data["storage_free_gb"] = float64(volume.Bavail) * float64(volume.Bsize) / gib
+		data["storage_total_gb"] = float64(volume.Blocks) * float64(volume.Bsize) / gib
+	}
+
 	// CPU load averages from /proc/loadavg: "load1 load5 load15 rq/total lastpid"
 	if raw, err := os.ReadFile("/proc/loadavg"); err == nil {
 		fields := strings.Fields(string(raw))

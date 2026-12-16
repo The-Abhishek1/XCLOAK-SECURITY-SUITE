@@ -4,6 +4,11 @@ website-content/
 
 # ── Secrets & local config ────────────────────────────────────────────────────
 .env
+.env.quickstart
+.env.quickstart.*
+.quickstart.lock
+.quickstart-setup-code
+.quickstart-setup-code.*
 *.env
 prometheus/metrics_token
 backups/

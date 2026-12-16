@@ -1,238 +1,97 @@
-//go:build windows
-
 package agent
 
 import (
-	"encoding/json"
-	"log/slog"
+	"errors"
 	"os/exec"
 	"strings"
 
+	"golang.org/x/sys/windows/registry"
 	"xcloak-agent-desktop/models"
 )
 
-// CollectPackages on Windows enumerates installed software via WMIC and,
-// if available, winget. WMIC covers all MSI/registry-installed software;
-// winget covers Microsoft Store and winget-managed packages.
-//
-// Falls back to querying the Uninstall registry keys via PowerShell if WMIC
-// is unavailable (Windows 11 22H2+).
-func CollectPackages(agentID int) {
-
-	packages := collectPackagesViaWMIC(agentID)
-	if len(packages) == 0 {
-		packages = collectViaRegistry(agentID)
-	}
-
-	// Optionally append winget packages (not available everywhere).
-	packages = append(packages, collectViaWinget(agentID)...)
-
-	if len(packages) == 0 {
-		slog.Warn("no packages found on Windows")
-		return
-	}
-
-	body, _ := json.Marshal(packages)
-	resp, err := authPost("/api/agents/packages", body)
-	if err != nil {
-		slog.Error("packages: send failed", "err", err)
-		return
-	}
-	defer resp.Body.Close()
-	slog.Info("packages sent", "count", len(packages))
+func CollectPackages(agentID int) error {
+	return runPackageSurvey(agentID, []packageProbe{
+		{"registry", collectUninstallRegistry},
+		{"appx", collectAppX},
+	})
 }
 
-// collectPackagesViaWMIC uses `wmic product get Name,Version /FORMAT:CSV`.
-func collectPackagesViaWMIC(agentID int) []models.Package {
-
-	out, err := exec.Command(
-		"wmic", "product", "get", "Name,Version", "/FORMAT:CSV",
-	).Output()
-	if err != nil {
-		return nil
-	}
-
+func collectUninstallRegistry() ([]models.Package, error) {
+	const path = `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`
 	var packages []models.Package
-	lines := strings.Split(string(out), "\n")
-	headerIdx := -1
-	var headers []string
-
-	for i, line := range lines {
-		line = strings.TrimSpace(line)
-		if strings.Contains(strings.ToLower(line), "name") &&
-			strings.Contains(strings.ToLower(line), "version") {
-			headers = splitCSV(line)
-			headerIdx = i
-			break
+	for _, location := range []struct {
+		root registry.Key
+		view uint32
+	}{
+		{registry.LOCAL_MACHINE, registry.WOW64_64KEY},
+		{registry.LOCAL_MACHINE, registry.WOW64_32KEY},
+		{registry.CURRENT_USER, 0},
+	} {
+		found, err := readUninstallRegistry(location.root, path, location.view)
+		if err != nil {
+			return nil, err
 		}
+		packages = append(packages, found...)
 	}
-	if headerIdx < 0 {
-		return nil
-	}
-
-	nameIdx, verIdx := -1, -1
-	for i, h := range headers {
-		h = strings.ToLower(strings.TrimSpace(h))
-		if h == "name" { nameIdx = i }
-		if h == "version" { verIdx = i }
-	}
-	if nameIdx < 0 {
-		return nil
-	}
-
-	for _, line := range lines[headerIdx+1:] {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		fields := splitCSV(line)
-		if len(fields) <= nameIdx {
-			continue
-		}
-		name := strings.TrimSpace(fields[nameIdx])
-		ver  := ""
-		if verIdx >= 0 && verIdx < len(fields) {
-			ver = strings.TrimSpace(fields[verIdx])
-		}
-		if name == "" {
-			continue
-		}
-		packages = append(packages, models.Package{
-			AgentID:     agentID,
-			PackageName: name,
-			Version:     ver,
-			Source:      "wmic",
-		})
-	}
-	return packages
+	return packages, nil
 }
 
-// collectViaRegistry queries the Uninstall registry keys via PowerShell.
-// This is the fallback for Windows 11 22H2+ where WMIC is removed.
-func collectViaRegistry(agentID int) []models.Package {
+func readUninstallRegistry(root registry.Key, path string, view uint32) ([]models.Package, error) {
+	parent, err := registry.OpenKey(root, path, registry.ENUMERATE_SUB_KEYS|view)
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	names, err := parent.ReadSubKeyNames(0)
+	if err != nil {
+		return nil, err
+	}
+	var packages []models.Package
+	for _, name := range names {
+		entry, err := registry.OpenKey(parent, name, registry.QUERY_VALUE|view)
+		if errors.Is(err, registry.ErrNotExist) {
+			continue // The program may have been uninstalled during enumeration.
+		}
+		if err != nil {
+			return nil, err
+		}
+		label, _, labelErr := entry.GetStringValue("DisplayName")
+		version, _, versionErr := entry.GetStringValue("DisplayVersion")
+		entry.Close()
+		if errors.Is(labelErr, registry.ErrNotExist) || errors.Is(labelErr, registry.ErrUnexpectedType) {
+			continue
+		}
+		if labelErr != nil {
+			return nil, labelErr
+		}
+		if versionErr != nil && !errors.Is(versionErr, registry.ErrNotExist) && !errors.Is(versionErr, registry.ErrUnexpectedType) {
+			return nil, versionErr
+		}
+		if label = strings.TrimSpace(label); label != "" {
+			packages = append(packages, models.Package{PackageName: label, Version: strings.TrimSpace(version)})
+		}
+	}
+	return packages, nil
+}
 
-	script := `
-$paths = @(
-  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
-  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
-)
-Get-ItemProperty $paths -ErrorAction SilentlyContinue |
-  Where-Object { $_.DisplayName -ne $null } |
-  Select-Object DisplayName, DisplayVersion |
-  ConvertTo-Json -Compress
+func collectAppX() ([]models.Package, error) {
+	const script = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+if (-not (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) { exit 42 }
+$rows = @(Get-AppxPackage | Select-Object Name,@{Name='Version';Expression={[string]$_.Version}},@{Name='Architecture';Expression={[string]$_.Architecture}})
+ConvertTo-Json -InputObject $rows -Compress
 `
-	out, err := exec.Command(
-		"powershell", "-NoProfile", "-NonInteractive", "-Command", script,
-	).Output()
+	output, err := runPackageCommand("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 42 {
+		return nil, exec.ErrNotFound
+	}
 	if err != nil {
-		slog.Error("packages: registry fallback failed", "err", err)
-		return nil
+		return nil, err
 	}
-
-	type regPkg struct {
-		Name    string `json:"DisplayName"`
-		Version string `json:"DisplayVersion"`
-	}
-
-	raw := strings.TrimSpace(string(out))
-	if raw == "" {
-		return nil
-	}
-
-	var items []regPkg
-	if strings.HasPrefix(raw, "[") {
-		json.Unmarshal([]byte(raw), &items)
-	} else {
-		var single regPkg
-		if err := json.Unmarshal([]byte(raw), &single); err == nil {
-			items = []regPkg{single}
-		}
-	}
-
-	packages := make([]models.Package, 0, len(items))
-	for _, item := range items {
-		if item.Name == "" {
-			continue
-		}
-		packages = append(packages, models.Package{
-			AgentID:     agentID,
-			PackageName: item.Name,
-			Version:     item.Version,
-			Source:      "registry",
-		})
-	}
-	return packages
-}
-
-// collectViaWinget enumerates winget-managed packages.
-// winget is not available on all systems so errors are silently ignored.
-func collectViaWinget(agentID int) []models.Package {
-
-	out, err := exec.Command("winget", "list", "--accept-source-agreements").Output()
-	if err != nil {
-		return nil
-	}
-
-	var packages []models.Package
-	lines := strings.Split(string(out), "\n")
-	headerSeen := false
-
-	for _, line := range lines {
-		line = strings.TrimRight(line, "\r")
-		if !headerSeen {
-			if strings.Contains(line, "Name") && strings.Contains(line, "Version") {
-				headerSeen = true
-			}
-			continue
-		}
-		// Skip separator line (----)
-		if strings.HasPrefix(strings.TrimSpace(line), "---") {
-			continue
-		}
-		// winget uses fixed-width columns — split by 2+ spaces
-		parts := splitFixedWidth(line)
-		if len(parts) < 2 {
-			continue
-		}
-		name := strings.TrimSpace(parts[0])
-		ver  := strings.TrimSpace(parts[1])
-		if name == "" {
-			continue
-		}
-		packages = append(packages, models.Package{
-			AgentID:     agentID,
-			PackageName: name,
-			Version:     ver,
-			Source:      "winget",
-		})
-	}
-	return packages
-}
-
-// splitFixedWidth splits a winget-style fixed-width line by 2+ space runs.
-func splitFixedWidth(line string) []string {
-	var parts []string
-	var cur strings.Builder
-	spaceRun := 0
-	for _, ch := range line {
-		if ch == ' ' {
-			spaceRun++
-			if spaceRun >= 2 && cur.Len() > 0 {
-				parts = append(parts, cur.String())
-				cur.Reset()
-				spaceRun = 0
-			}
-		} else {
-			if spaceRun > 0 && cur.Len() == 0 {
-				spaceRun = 0
-			}
-			cur.WriteRune(ch)
-			spaceRun = 0
-		}
-	}
-	if cur.Len() > 0 {
-		parts = append(parts, cur.String())
-	}
-	return parts
+	return parseAppXPackages(output)
 }

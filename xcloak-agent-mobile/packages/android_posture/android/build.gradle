@@ -1,0 +1,9 @@
+apply plugin: 'com.android.library'
+
+android {
+    namespace = 'com.xcloak.posture'
+    compileSdk = 36
+    defaultConfig {
+        minSdk = 23
+    }
+}

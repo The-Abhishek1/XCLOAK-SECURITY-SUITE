@@ -201,7 +201,7 @@ function NodeDetail({ node, edges, graph, onClose, onToast }: {
   };
   const actions = [
     { label: 'Isolate Host',       icon: Lock,   color: 'var(--red)',    fn: () => dispatchTask('isolate_host', 'Isolation') },
-    { label: 'Vulnerability Scan', icon: Bug,    color: 'var(--orange)', fn: () => dispatchTask('vulnerability_scan', 'Vulnerability scan') },
+    { label: 'Collect Package Inventory', icon: Bug,    color: 'var(--orange)', fn: () => dispatchTask('collect_packages', 'Package inventory') },
     {
       label: 'Open Incident', icon: AlertCircle, color: 'var(--red)',
       fn: async () => {

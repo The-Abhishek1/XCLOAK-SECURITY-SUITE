@@ -6,9 +6,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.2.x (latest) | ✅ |
-| 0.1.x | ⚠️ Security fixes only |
-| < 0.1 | ❌ |
+| v0.4.0 | Current published release |
+| Earlier releases | Upgrade to the current release for fixes |
 
 ---
 
@@ -67,7 +66,7 @@ We credit reporters in the release notes unless you prefer to remain anonymous.
 | User passwords | Critical | bcrypt (cost 14); never stored plaintext |
 | Agent tokens | High | SHA-256 hashed in DB; rotatable via API |
 | Audit logs | High | MinIO Object Lock (WORM) — can't be deleted even by admin |
-| Tenant data (alerts, rules, logs) | High | PostgreSQL Row-Level Security (RLS) per tenant |
+| Tenant data (alerts, rules, logs) | High | Tenant-scoped queries and targeted PostgreSQL RLS |
 | Admin API keys | High | SHA-256 hashed, `xck_` prefix for log detection |
 | TOTP secrets | High | HashiCorp Vault transit encryption at rest |
 
@@ -77,7 +76,7 @@ We credit reporters in the release notes unless you prefer to remain anonymous.
 |----------|------------|
 | Credential stuffing on `/api/auth/login` | Per-username 5-failure/15-min lockout + per-IP rate limit (10 req/min) |
 | JWT forgery / algorithm confusion | HMAC-SHA256 only; `alg:none` rejected; `type` claim validated to prevent access↔refresh swap |
-| Cross-tenant data access | PostgreSQL RLS enforced on every query via `xcloak_app` role; `SET LOCAL app.tenant_id` per transaction |
+| Cross-tenant data access | Tenant-scoped queries and targeted PostgreSQL RLS. Use one deployment and database per customer. |
 | Privilege escalation (analyst → admin) | `RequireRole()` middleware on every admin route; JWT role claim read-only after issue |
 | SSRF via webhook/integration callbacks | All outbound URLs validated against RFC 3986; private/loopback ranges blocked |
 | SQL injection via KQL search | Field names gated by `isSafeFieldName()` regex `[a-zA-Z0-9_]{1,60}`; all values parameterized |

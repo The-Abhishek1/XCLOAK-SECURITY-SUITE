@@ -7,40 +7,41 @@ import (
 
 // AITriageResult is the structured JSON the LLM returns for alert triage.
 type AITriageResult struct {
-	Summary        string   `json:"summary"`
-	Severity       string   `json:"severity"`
-	RecommendedAction string `json:"recommended_action"`
-	FalsePositive  bool     `json:"false_positive"`
-	MitreTechnique string   `json:"mitre_technique"`
-	Tags           []string `json:"tags"`
+	Summary           string   `json:"summary"`
+	Severity          string   `json:"severity"`
+	RecommendedAction string   `json:"recommended_action"`
+	FalsePositive     bool     `json:"false_positive"`
+	MitreTechnique    string   `json:"mitre_technique"`
+	Tags              []string `json:"tags"`
 }
 
 // AIIncidentSummary is what the LLM returns for incident summarization.
 type AIIncidentSummary struct {
-	Summary         string   `json:"summary"`
-	Timeline        []string `json:"timeline"`
-	RootCauseHint   string   `json:"root_cause_hint"`
+	Summary          string   `json:"summary"`
+	Timeline         []string `json:"timeline"`
+	RootCauseHint    string   `json:"root_cause_hint"`
 	RecommendedSteps []string `json:"recommended_steps"`
 }
 
 // ChatMessage represents a single turn in an AI chat session.
 type ChatMessage struct {
-	Role      string    `json:"role"`    // "user" or "assistant"
+	Role      string    `json:"role"` // "user" or "assistant"
 	Content   string    `json:"content"`
 	Timestamp time.Time `json:"timestamp"`
 }
 
 // AIChatSession stores the conversation history for one user session.
 type AIChatSession struct {
-	ID        int               `json:"id"`
-	Username  string            `json:"username"`
-	Messages  json.RawMessage   `json:"messages"`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
+	ID        int             `json:"id"`
+	Username  string          `json:"username"`
+	Messages  json.RawMessage `json:"messages"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
 }
 
 // AnomalyFinding is a behavioural anomaly detected by the AI or behavioral engine.
 type AnomalyFinding struct {
+	AssessmentID string          `json:"assessment_id,omitempty"`
 	ID           int             `json:"id"`
 	AgentID      int             `json:"agent_id"`
 	FindingType  string          `json:"finding_type"`
@@ -82,4 +83,35 @@ type AgentBaseline struct {
 	SampleCount  int       `json:"sample_count"`
 	UpdatedAt    time.Time `json:"updated_at"`
 	Hostname     string    `json:"hostname,omitempty"`
+}
+
+type AnomalyInput struct {
+	Kind       string     `json:"kind"`
+	ReceivedAt *time.Time `json:"received_at,omitempty"`
+	Observed   int        `json:"observed"`
+	Submitted  int        `json:"submitted"`
+	Status     string     `json:"status"`
+}
+
+type AnomalyAssessment struct {
+	ID           string         `json:"id"`
+	Status       string         `json:"status"`
+	Provider     string         `json:"provider"`
+	StartedAt    time.Time      `json:"started_at"`
+	FinishedAt   *time.Time     `json:"finished_at,omitempty"`
+	Inputs       []AnomalyInput `json:"inputs"`
+	FindingCount int            `json:"finding_count"`
+}
+
+type AnomalyAssessmentState struct {
+	LastAttempt  *AnomalyAssessment `json:"last_attempt"`
+	LastComplete *AnomalyAssessment `json:"last_complete"`
+}
+
+type AnomalyAssessmentView struct {
+	AnomalyAssessmentState
+	Provider           string           `json:"provider"`
+	ProviderConfigured bool             `json:"provider_configured"`
+	Findings           []AnomalyFinding `json:"findings"`
+	History            []AnomalyFinding `json:"history"`
 }

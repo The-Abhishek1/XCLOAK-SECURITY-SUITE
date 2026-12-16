@@ -19,9 +19,8 @@ import { SHARED_STORAGE_STATE } from './global-setup';
 //   threat_trend were all fully hardcoded fake arrays. top_apps is now a
 //   real device-count grouping (the same query GetMDMEApps already does
 //   correctly elsewhere on this page, just never reused here).
-//   enrollment_trend is now real, computed from enrolled_at/updated_at
-//   over the last 6 real calendar months — no new snapshot table needed,
-//   the same pattern used on Assets/CMDB's asset_growth. compliance_trend
+//   enrollment_trend groups the enrollment dates recorded on current
+//   inventory rows across six UTC calendar months. compliance_trend
 //   was dropped (no real historical basis — compliance_status has no
 //   change-history tracking) and threat_trend was dropped as dead code,
 //   confirmed via grep it was never rendered anywhere in the frontend.
@@ -52,7 +51,7 @@ import { SHARED_STORAGE_STATE } from './global-setup';
 test.use({ storageState: SHARED_STORAGE_STATE });
 
 const ALL_TABS = [
-  'Dashboard', 'Devices', 'Applications', 'Policies', 'Compliance', 'Remote Actions',
+  'Dashboard', 'Devices', 'Extended Devices', 'Applications', 'Policies', 'Compliance', 'Remote Actions',
   'Threats', 'Analytics', 'AI Assistant', 'Reports', 'Notifications', 'Audit Trail',
 ];
 
@@ -119,15 +118,20 @@ test.describe('MDM — regression guard: bridged data reflects real state, not h
   });
 
   test('analytics top_apps/enrollment_trend are real, and dead compliance_trend/threat_trend are dropped', async ({ page }) => {
-    const realOutlookDevices = Number(PSQL(`SELECT count(DISTINCT device_id) FROM mdme_apps WHERE tenant_id='9999' AND app_name='Microsoft Outlook';`));
+    const realOutlookDevices = Number(PSQL(`SELECT count(DISTINCT a.device_id) FROM mdme_apps a
+      JOIN mdme_devices d USING (tenant_id, device_id)
+      WHERE a.tenant_id='9999' AND a.app_name='Microsoft Outlook' AND a.bundle_id='com.microsoft.Outlook';`));
     const analytics = await page.request.get('/api/mdme/analytics').then(r => r.json());
-    const outlook = analytics.top_apps.find((a: any) => a.app_name === 'Microsoft Outlook');
+    const outlook = analytics.top_apps.find((a: any) => a.app_name === 'Microsoft Outlook' && a.bundle_id === 'com.microsoft.Outlook');
     expect(outlook?.device_count).toBe(realOutlookDevices);
     expect(analytics).not.toHaveProperty('compliance_trend');
     expect(analytics).not.toHaveProperty('threat_trend');
     expect(analytics.enrollment_trend).toHaveLength(6);
     const realDeviceCount = Number(PSQL(`SELECT count(*) FROM mdme_devices WHERE tenant_id='9999';`));
-    expect(analytics.enrollment_trend[5].enrolled).toBeLessThanOrEqual(realDeviceCount);
+    const months = analytics.enrollment_trend.map((row: { month_start: string }) => row.month_start);
+    expect(months).toEqual([...new Set(months)].sort());
+    const recordedEnrollments = analytics.enrollment_trend.reduce((total: number, row: { enrolled: number }) => total + row.enrolled, 0);
+    expect(recordedEnrollments).toBeLessThanOrEqual(realDeviceCount);
   });
 });
 

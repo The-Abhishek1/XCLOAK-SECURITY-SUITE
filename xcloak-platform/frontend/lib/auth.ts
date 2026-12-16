@@ -19,13 +19,18 @@ export const isAuthenticated = (): boolean => {
 // Kept as a no-op export so callers that were updated elsewhere don't break.
 export const getToken = (): string | null => null;
 
-export const logout = (): void => {
-  // Ask the backend to revoke the token and expire the httpOnly cookie.
-  // Fire-and-forget so the redirect is instant.
-  fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
-  if (typeof window !== 'undefined') {
-    window.location.href = '/login';
+export const logout = async (): Promise<void> => {
+  if (typeof window === 'undefined') return;
+  try {
+    const response = await fetch('/api/auth/refresh/logout', { method: 'POST', credentials: 'same-origin' });
+    if (response.ok) {
+      window.location.replace('/login');
+      return;
+    }
+  } catch {
+    // Keep the page open so the user can retry after the connection recovers.
   }
+  window.alert('Could not sign out. Try again when the server is reachable.');
 };
 
 export const useAuth = () => {

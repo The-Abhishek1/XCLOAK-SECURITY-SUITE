@@ -37,7 +37,7 @@ func GetSelfSummary(c *gin.Context) {
 	if !ok {
 		return
 	}
-	summary, err := services.GetAgentSummary(fmt.Sprintf("%d", agent.ID))
+	summary, err := services.GetAgentSummary(fmt.Sprintf("%d", agent.ID), agent.TenantID)
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
@@ -70,7 +70,7 @@ func GetSelfTimeline(c *gin.Context) {
 	if !ok {
 		return
 	}
-	timeline, err := services.GetAgentTimeline(agent.ID)
+	timeline, err := services.GetTenantTimeline(c.Request.Context(), agent.TenantID, services.TimelineFilter{AgentID: agent.ID, Limit: 500})
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return

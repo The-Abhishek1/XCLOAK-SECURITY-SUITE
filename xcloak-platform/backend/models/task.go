@@ -14,4 +14,5 @@ type AgentTask struct {
 	Result      *string         `json:"result"`
 	CreatedAt   time.Time       `json:"created_at"`
 	CompletedAt *time.Time      `json:"completed_at"`
+	RequestedBy *string         `json:"requested_by,omitempty"`
 }

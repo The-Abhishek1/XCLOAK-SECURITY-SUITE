@@ -1,51 +1,39 @@
 package services
 
-// CIS Benchmark compliance scanner — closes the gap vs Tenable.io,
-// Qualys, and Rapid7 continuous compliance scanning.
-//
-// Approach: passive checks derived from data the agent already sends
-// (packages, services, users, registry entries). No new agent commands
-// are required; the scanner runs against the most-recently-collected
-// snapshot for each agent.
-//
-// Benchmarks implemented:
-//   CIS Linux Level 1  — 18 controls across 4 categories
-//   CIS Windows Level 1 — 10 controls across 3 categories
-//
-// Platform is auto-detected from agents.os (linux / windows / darwin).
-// Darwin/macOS agents receive the Linux benchmark as a best-effort fallback.
-//
-// Findings are upserted into cis_findings so each (agent, control_id)
-// always reflects the most recent scan result.
+// The assessment evaluates a limited set of endpoint controls using recorded
+// inventory and local policy observations.
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
 	"xcloak-platform/database"
+	"xcloak-platform/models"
 )
 
 // ── Data model ─────────────────────────────────────────────────────────────────
 
 type CISControl struct {
-	ID          string
-	Platform    string // linux | windows
-	Profile     string // Level 1 | Level 2
-	Category    string
-	Title       string
-	Description string
-	Severity    string // info | low | medium | high | critical
-	Remediation string
+	ID          string `json:"control_id"`
+	Platform    string `json:"platform"`
+	Profile     string `json:"profile"`
+	Category    string `json:"category"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Severity    string `json:"severity"`
+	Remediation string `json:"remediation"`
 }
 
 type CISFinding struct {
 	CISControl
-	AgentID  int
-	TenantID int
-	Status   string // pass | fail | warn | unknown
-	Evidence string
+	Status    string    `json:"status"`
+	Evidence  string    `json:"evidence"`
+	CheckedAt time.Time `json:"checked_at"`
 }
 
 // ── Linux Level 1 control definitions ─────────────────────────────────────────
@@ -62,14 +50,14 @@ var linuxControls = []CISControl{
 	{
 		ID: "CIS-L-2.2.2", Platform: "linux", Profile: "Level 1",
 		Category: "Network Services", Severity: "medium",
-		Title:       "Ensure Avahi Server is not installed",
+		Title:       "Ensure the Avahi service is inactive",
 		Description: "Avahi is a mDNS/DNS-SD protocol daemon used for auto-discovery. It is unnecessary on most servers and increases attack surface.",
 		Remediation: "systemctl disable avahi-daemon && apt purge avahi-daemon",
 	},
 	{
 		ID: "CIS-L-2.2.3", Platform: "linux", Profile: "Level 1",
 		Category: "Network Services", Severity: "low",
-		Title:       "Ensure CUPS is not installed",
+		Title:       "Ensure CUPS is absent from native package inventory and inactive",
 		Description: "CUPS (print server) is unnecessary on non-print-server hosts.",
 		Remediation: "apt purge cups",
 	},
@@ -113,14 +101,14 @@ var linuxControls = []CISControl{
 	{
 		ID: "CIS-L-4.1.1", Platform: "linux", Profile: "Level 1",
 		Category: "Logging & Auditing", Severity: "high",
-		Title:       "Ensure auditing is enabled (auditd)",
+		Title:       "Ensure the auditd service is running",
 		Description: "The Linux Audit Subsystem (auditd) records security-relevant kernel events. Without it, forensic investigation after a breach is severely limited.",
 		Remediation: "apt install auditd && systemctl enable auditd && systemctl start auditd",
 	},
 	{
 		ID: "CIS-L-4.2.1", Platform: "linux", Profile: "Level 1",
 		Category: "Logging & Auditing", Severity: "medium",
-		Title:       "Ensure rsyslog is installed and running",
+		Title:       "Ensure a syslog service is running",
 		Description: "System logs must be collected and forwarded to a central log management system.",
 		Remediation: "apt install rsyslog && systemctl enable rsyslog",
 	},
@@ -129,7 +117,7 @@ var linuxControls = []CISControl{
 	{
 		ID: "CIS-L-3.4.1", Platform: "linux", Profile: "Level 1",
 		Category: "Network Firewall", Severity: "high",
-		Title:       "Ensure a firewall is installed and running",
+		Title:       "Verify host firewall enforcement",
 		Description: "A host-based firewall (iptables, nftables, firewalld, or ufw) should be active to restrict inbound and outbound traffic.",
 		Remediation: "apt install ufw && ufw enable  OR  systemctl enable --now firewalld",
 	},
@@ -138,7 +126,7 @@ var linuxControls = []CISControl{
 	{
 		ID: "CIS-L-5.4.1", Platform: "linux", Profile: "Level 1",
 		Category: "Access Control", Severity: "critical",
-		Title:       "Ensure no accounts have empty password fields",
+		Title:       "Ensure local accounts have no empty password fields",
 		Description: "Accounts with empty passwords can be accessed without credentials.",
 		Remediation: "passwd -l <username> for each account with an empty password",
 	},
@@ -153,7 +141,7 @@ var linuxControls = []CISControl{
 		ID: "CIS-L-5.4.3", Platform: "linux", Profile: "Level 1",
 		Category: "Access Control", Severity: "medium",
 		Title:       "Ensure system accounts do not have login shells",
-		Description: "System accounts (UID < 1000) should have /sbin/nologin or /bin/false as their shell to prevent interactive login.",
+		Description: "System account classification uses UID_MIN from the endpoint. Interactive shells can expose service accounts to logins.",
 		Remediation: "usermod -s /usr/sbin/nologin <system_account>",
 	},
 	{
@@ -168,16 +156,16 @@ var linuxControls = []CISControl{
 	{
 		ID: "CIS-L-5.2.1", Platform: "linux", Profile: "Level 1",
 		Category: "SSH", Severity: "high",
-		Title:       "Ensure SSH service is running",
-		Description: "SSH should be the only remote access method on the system. Verify it is running and properly configured.",
-		Remediation: "systemctl enable --now sshd",
+		Title:       "Review SSH service availability",
+		Description: "Service inventory can show SSH activity. Review whether remote login is required on this endpoint.",
+		Remediation: "Review the organization’s remote access policy before enabling SSH.",
 	},
 	{
 		ID: "CIS-L-5.2.2", Platform: "linux", Profile: "Level 1",
 		Category: "SSH", Severity: "critical",
 		Title:       "Ensure no insecure remote access services are running (telnet/rsh/ftp)",
-		Description: "telnetd, rshd, vsftpd in active state indicate unencrypted remote access is available.",
-		Remediation: "systemctl disable telnet rsh vsftpd && remove packages",
+		Description: "Telnet, rsh, and FTP daemon activity warrants review of the configured remote access protocols.",
+		Remediation: "Review and remove unnecessary remote services in a maintenance window.",
 	},
 }
 
@@ -231,21 +219,21 @@ var windowsControls = []CISControl{
 		Category: "Windows Firewall", Severity: "high",
 		Title:       "Ensure 'Windows Firewall: Domain: Firewall state' is set to 'On'",
 		Description: "Windows Firewall provides host-based traffic filtering.",
-		Remediation: "Registry: HKLM\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\DomainProfile\\EnableFirewall = 1",
+		Remediation: "Set Firewall state to On in the effective Domain profile policy.",
 	},
 	{
 		ID: "CIS-W-9.2.1", Platform: "windows", Profile: "Level 1",
 		Category: "Windows Firewall", Severity: "high",
 		Title:       "Ensure 'Windows Firewall: Private: Firewall state' is set to 'On'",
 		Description: "Windows Firewall private profile must be enabled.",
-		Remediation: "Registry: HKLM\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\StandardProfile\\EnableFirewall = 1",
+		Remediation: "Set Firewall state to On in the effective Private profile policy.",
 	},
 	{
 		ID: "CIS-W-9.3.1", Platform: "windows", Profile: "Level 1",
 		Category: "Windows Firewall", Severity: "high",
 		Title:       "Ensure 'Windows Firewall: Public: Firewall state' is set to 'On'",
 		Description: "Windows Firewall public profile must be enabled.",
-		Remediation: "Registry: HKLM\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\PublicProfile\\EnableFirewall = 1",
+		Remediation: "Set Firewall state to On in the effective Public profile policy.",
 	},
 
 	// Guest account
@@ -262,7 +250,7 @@ var windowsControls = []CISControl{
 		ID: "CIS-W-18.9.65.2", Platform: "windows", Profile: "Level 1",
 		Category: "Remote Access", Severity: "high",
 		Title:       "Ensure 'Require use of specific security layer for RDP' is Enabled",
-		Description: "RDP should require NLA or TLS to prevent credential interception.",
+		Description: "The observed RDP listener should use the TLS security layer.",
 		Remediation: "Registry: HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp\\SecurityLayer = 2",
 	},
 	{
@@ -274,607 +262,342 @@ var windowsControls = []CISControl{
 	},
 }
 
-// ── Main entry point ───────────────────────────────────────────────────────────
+var ErrCISUnsupported = errors.New("control assessment is available for Linux and Windows endpoints")
 
-// RunCISBenchmark scans one agent against its platform's CIS Level 1 controls
-// and upserts findings into cis_findings.
-func RunCISBenchmark(agentID, tenantID int) error {
-	var osType string
-	err := database.RDB().QueryRow(
-		`SELECT lower(COALESCE(os,'')) FROM agents WHERE id = $1`, agentID,
-	).Scan(&osType)
-	if err != nil {
-		return fmt.Errorf("agent %d not found: %w", agentID, err)
-	}
-
-	findings := []CISFinding{}
-	if strings.Contains(osType, "win") {
-		findings = checkWindowsControls(agentID, tenantID)
-	} else {
-		// linux + darwin + anything unknown gets the Linux benchmark
-		findings = checkLinuxControls(agentID, tenantID)
-	}
-
-	for _, f := range findings {
-		if err := upsertCISFinding(f); err != nil {
-			log.Printf("[cis] agent %d control %s upsert error: %v", agentID, f.ID, err)
+func RunCISBenchmark(ctx context.Context, agentID, tenantID int) (CISAssessment, error) {
+	var result CISAssessment
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		snapshot, err := loadCISSnapshot(ctx, tx, agentID, tenantID)
+		if err != nil {
+			return err
 		}
+		switch snapshot.platform {
+		case "linux":
+			result.Findings = checkLinuxControls(snapshot)
+		case "windows":
+			result.Findings = checkWindowsControls(snapshot.windowsPolicy)
+		default:
+			return ErrCISUnsupported
+		}
+		result.AgentID, result.Platform = agentID, snapshot.platform
+		result.CheckedAt = &snapshot.checkedAt
+		result.Inputs = snapshot.inputs
+		result.ReviewState = "assessed"
+		for i := range result.Findings {
+			result.Findings[i].CheckedAt = snapshot.checkedAt
+		}
+		result.CISCounts = countCISFindings(result.Findings)
+		return writeCISAssessment(ctx, tx, tenantID, agentID, result)
+	})
+	return result, err
+}
+
+type controlVerdict struct {
+	status, evidence string
+}
+
+func observedControl(passed bool, evidence string) controlVerdict {
+	if passed {
+		return controlVerdict{"pass", evidence}
 	}
-	return nil
+	return controlVerdict{"fail", evidence}
 }
 
-// AgentCISScore returns the percentage of passing controls for one agent.
-func AgentCISScore(agentID int) (pass, total int, score float64) {
-	database.RDB().QueryRow(`
-		SELECT
-			COUNT(*) FILTER (WHERE status = 'pass') AS pass,
-			COUNT(*) AS total
-		FROM cis_findings
-		WHERE agent_id = $1
-	`, agentID).Scan(&pass, &total)
-	if total > 0 {
-		score = float64(pass) / float64(total) * 100
+func unavailableControl(evidence string) controlVerdict {
+	return controlVerdict{"unknown", evidence}
+}
+
+func absentPackage(snapshot cisSnapshot, packages ...string) controlVerdict {
+	if found := firstMatch(snapshot.packages, packages...); found != "" {
+		return observedControl(false, "Installed package observed: "+found+".")
 	}
-	return
+	if snapshot.packageComplete {
+		return observedControl(true, "No matching package in the current native package survey.")
+	}
+	return unavailableControl("A current, complete native package survey is required to establish absence.")
 }
 
-func upsertCISFinding(f CISFinding) error {
-	_, err := database.DB.Exec(`
-		INSERT INTO cis_findings
-			(tenant_id, agent_id, control_id, platform, profile,
-			 category, title, status, severity, description, evidence, remediation, checked_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())
-		ON CONFLICT (agent_id, control_id) DO UPDATE SET
-			status      = EXCLUDED.status,
-			evidence    = EXCLUDED.evidence,
-			severity    = EXCLUDED.severity,
-			checked_at  = EXCLUDED.checked_at
-	`,
-		f.TenantID, f.AgentID, f.ID, f.Platform, f.Profile,
-		f.Category, f.Title, f.Status, f.Severity,
-		f.Description, f.Evidence, f.Remediation,
-	)
-	return err
+func inactiveService(snapshot cisSnapshot, services ...string) controlVerdict {
+	if found := firstMatch(snapshot.services, services...); found != "" {
+		return observedControl(false, "Running service observed: "+found+".")
+	}
+	if found := firstMatch(snapshot.indeterminateServices, services...); found != "" {
+		return unavailableControl("The state of " + found + " could not establish whether the service is running.")
+	}
+	if snapshot.servicesCurrent {
+		return observedControl(true, "No matching running service in the current service snapshot.")
+	}
+	return unavailableControl("A current service snapshot is required to verify runtime state.")
 }
 
-// ── Linux passive checks ───────────────────────────────────────────────────────
+func packageAndServiceAbsence(snapshot cisSnapshot, packages, services []string) controlVerdict {
+	pkg := absentPackage(snapshot, packages...)
+	svc := inactiveService(snapshot, services...)
+	if pkg.status == "fail" {
+		return pkg
+	}
+	if svc.status == "fail" || svc.status == "unknown" {
+		return svc
+	}
+	if pkg.status == "unknown" {
+		return pkg
+	}
+	return observedControl(true, "No matching package or running service in the current snapshots.")
+}
 
-func checkLinuxControls(agentID, tenantID int) []CISFinding {
-	pkgs := agentPackageSet(agentID)
-	svcs := agentServiceSet(agentID)    // only "running"/"active" services
-	allSvcs := agentAllServiceSet(agentID) // all services regardless of state
-	users := agentUsers(agentID)
+func loggingService(snapshot cisSnapshot, packages, services []string) controlVerdict {
+	svc := inactiveService(snapshot, services...)
+	if svc.status == "fail" {
+		return observedControl(true, svc.evidence)
+	}
+	if svc.status == "unknown" {
+		return svc
+	}
+	if found := firstMatch(snapshot.packages, packages...); found != "" {
+		return controlVerdict{"warn", "Installed package observed with no matching running service: " + found + "."}
+	}
+	return observedControl(false, svc.evidence)
+}
 
+func checkLinuxControls(snapshot cisSnapshot) []CISFinding {
 	findings := make([]CISFinding, 0, len(linuxControls))
 	for _, ctrl := range linuxControls {
-		f := CISFinding{CISControl: ctrl, AgentID: agentID, TenantID: tenantID}
-		f.Status = "unknown"
-
+		var check controlVerdict
 		switch ctrl.ID {
-
-		// X Window System — fail if any xserver package is installed
 		case "CIS-L-2.2.1":
-			xpkgs := []string{"xserver-xorg", "xorg-x11-server-xorg", "xorg-x11-server-common",
-				"xserver-xorg-core", "x11-common"}
-			if found := firstMatch(pkgs, xpkgs); found != "" {
-				f.Status = "fail"
-				f.Evidence = "package installed: " + found
-			} else {
-				f.Status = "pass"
-			}
-
-		// Avahi — fail if service is running
+			check = absentPackage(snapshot, "xserver-xorg", "xorg-x11-server-xorg", "xserver-xorg-core", "xorg-x11-server")
 		case "CIS-L-2.2.2":
-			if svcs["avahi-daemon"] || svcs["avahi"] {
-				f.Status = "fail"
-				f.Evidence = "avahi-daemon is running"
-			} else {
-				f.Status = "pass"
-			}
-
-		// CUPS — fail if package or service is present
+			check = inactiveService(snapshot, "avahi-daemon", "avahi")
 		case "CIS-L-2.2.3":
-			if pkgs["cups"] {
-				f.Status = "fail"
-				f.Evidence = "cups package is installed"
-			} else if svcs["cups"] {
-				f.Status = "fail"
-				f.Evidence = "cups service is running"
-			} else {
-				f.Status = "pass"
-			}
-
-		// rpcbind — fail if running
+			check = packageAndServiceAbsence(snapshot, []string{"cups"}, []string{"cups", "cupsd"})
 		case "CIS-L-2.2.5":
-			if svcs["rpcbind"] || svcs["portmap"] {
-				f.Status = "fail"
-				f.Evidence = "rpcbind/portmap service is running"
-			} else {
-				f.Status = "pass"
-			}
-
-		// NIS server
+			check = inactiveService(snapshot, "rpcbind", "portmap")
 		case "CIS-L-2.2.6":
-			if pkgs["nis"] || pkgs["ypserv"] || svcs["ypserv"] {
-				f.Status = "fail"
-				f.Evidence = "NIS server package/service present"
-			} else {
-				f.Status = "pass"
-			}
-
-		// NIS client
+			check = packageAndServiceAbsence(snapshot, []string{"nis", "ypserv"}, []string{"ypserv"})
 		case "CIS-L-2.3.1":
-			if pkgs["nis"] || pkgs["ypbind"] || svcs["ypbind"] {
-				f.Status = "fail"
-				f.Evidence = "NIS client package/service present"
-			} else {
-				f.Status = "pass"
-			}
-
-		// rsh client
+			check = packageAndServiceAbsence(snapshot, []string{"nis", "ypbind"}, []string{"ypbind"})
 		case "CIS-L-2.3.2":
-			if pkgs["rsh-client"] || pkgs["rsh"] || pkgs["rsh-redone-client"] {
-				f.Status = "fail"
-				f.Evidence = "rsh client package is installed"
-			} else {
-				f.Status = "pass"
-			}
-
-		// telnet client
+			check = absentPackage(snapshot, "rsh-client", "rsh", "rsh-redone-client")
 		case "CIS-L-2.3.4":
-			if pkgs["telnet"] || pkgs["telnet-client"] || pkgs["inetutils-telnet"] {
-				f.Status = "fail"
-				f.Evidence = "telnet client package is installed"
-			} else {
-				f.Status = "pass"
-			}
-
-		// auditd
+			check = absentPackage(snapshot, "telnet", "telnet-client", "inetutils-telnet")
 		case "CIS-L-4.1.1":
-			if svcs["auditd"] || svcs["audit"] {
-				f.Status = "pass"
-			} else if pkgs["auditd"] || pkgs["audit"] {
-				f.Status = "warn"
-				f.Evidence = "auditd package installed but service not running"
-			} else {
-				f.Status = "fail"
-				f.Evidence = "auditd package not installed and service not running"
-			}
-
-		// rsyslog / syslog
+			check = loggingService(snapshot, []string{"auditd", "audit"}, []string{"auditd", "audit"})
 		case "CIS-L-4.2.1":
-			if svcs["rsyslog"] || svcs["syslog"] || svcs["syslog-ng"] {
-				f.Status = "pass"
-			} else if pkgs["rsyslog"] || pkgs["syslog-ng"] {
-				f.Status = "warn"
-				f.Evidence = "syslog package installed but service not running"
-			} else {
-				f.Status = "fail"
-				f.Evidence = "no syslog service detected"
-			}
-
-		// Firewall
+			check = loggingService(snapshot, []string{"rsyslog", "syslog-ng"}, []string{"rsyslog", "syslog", "syslog-ng"})
 		case "CIS-L-3.4.1":
-			firewallSvcs := []string{"iptables", "ip6tables", "firewalld", "ufw", "nftables"}
-			if found := firstMatchInSet(svcs, firewallSvcs); found != "" {
-				f.Status = "pass"
-			} else if found := firstMatchInSet(allSvcs, firewallSvcs); found != "" {
-				f.Status = "warn"
-				f.Evidence = found + " installed but not running"
-			} else {
-				f.Status = "fail"
-				f.Evidence = "no firewall service detected"
+			check = unavailableControl("Firewall policy must be verified from the endpoint’s filtering rules.")
+			if found := firstMatch(snapshot.services, "firewalld", "ufw", "nftables", "iptables"); found != "" {
+				check = controlVerdict{"warn", "Firewall service observed: " + found + ". Verify the endpoint’s filtering rules."}
 			}
-
-		// Empty passwords — check for users with empty shell (proxy for unconfigured accounts)
 		case "CIS-L-5.4.1":
-			empties := []string{}
-			for _, u := range users {
-				if u.shell == "" || u.shell == "/bin/sh" && u.uid == 0 && u.username != "root" {
-					empties = append(empties, u.username)
+			check = unavailableControl("Local password-field evidence is unavailable to the agent.")
+			if policy := snapshot.linuxPolicy; policy != nil && policy.EmptyPasswords != nil {
+				check = observedControl(!*policy.EmptyPasswords, "The local account password-field probe reported whether an empty field exists.")
+				if *policy.EmptyPasswords {
+					check.evidence = "The endpoint reported at least one empty local password field."
+				} else {
+					check.evidence = "The endpoint reported no empty fields among its local account records."
 				}
 			}
-			if len(empties) > 0 {
-				f.Status = "warn"
-				f.Evidence = "accounts may have empty passwords: " + strings.Join(empties, ", ")
-			} else {
-				f.Status = "pass"
-			}
-
-		// Duplicate UIDs
-		case "CIS-L-5.4.2":
-			uidCounts := make(map[int][]string)
-			for _, u := range users {
-				if u.uid >= 0 {
-					uidCounts[u.uid] = append(uidCounts[u.uid], u.username)
-				}
-			}
-			dups := []string{}
-			for uid, names := range uidCounts {
-				if len(names) > 1 {
-					dups = append(dups, fmt.Sprintf("uid=%d: %s", uid, strings.Join(names, ",")))
-				}
-			}
-			if len(dups) > 0 {
-				f.Status = "fail"
-				f.Evidence = "duplicate UIDs: " + strings.Join(dups, "; ")
-			} else {
-				f.Status = "pass"
-			}
-
-		// System accounts with login shells
-		case "CIS-L-5.4.3":
-			loginShells := map[string]bool{
-				"/bin/bash": true, "/bin/sh": true, "/bin/zsh": true,
-				"/bin/ksh": true, "/usr/bin/bash": true, "/usr/bin/zsh": true,
-			}
-			bad := []string{}
-			for _, u := range users {
-				if u.uid > 0 && u.uid < 1000 && u.username != "sync" && loginShells[u.shell] {
-					bad = append(bad, fmt.Sprintf("%s(uid=%d,shell=%s)", u.username, u.uid, u.shell))
-				}
-			}
-			if len(bad) > 0 {
-				f.Status = "fail"
-				f.Evidence = "system accounts with login shells: " + strings.Join(bad, ", ")
-			} else {
-				f.Status = "pass"
-			}
-
-		// Root is only UID 0
-		case "CIS-L-5.4.4":
-			uid0 := []string{}
-			for _, u := range users {
-				if u.uid == 0 && u.username != "root" {
-					uid0 = append(uid0, u.username)
-				}
-			}
-			if len(uid0) > 0 {
-				f.Status = "fail"
-				f.Evidence = "non-root UID 0 accounts: " + strings.Join(uid0, ", ")
-			} else {
-				f.Status = "pass"
-			}
-
-		// SSH is running
+		case "CIS-L-5.4.2", "CIS-L-5.4.3", "CIS-L-5.4.4":
+			check = localAccountVerdict(snapshot, ctrl.ID)
 		case "CIS-L-5.2.1":
-			if svcs["sshd"] || svcs["ssh"] || svcs["openssh-server"] {
-				f.Status = "pass"
-			} else {
-				f.Status = "warn"
-				f.Evidence = "no SSH service detected as running"
+			check = inactiveService(snapshot, "ssh", "sshd", "openssh-server")
+			switch check.status {
+			case "fail":
+				check = observedControl(true, check.evidence)
+			case "pass":
+				check = controlVerdict{"warn", "No running SSH service observed. Review the host’s remote-access policy."}
 			}
-
-		// Insecure remote access services
 		case "CIS-L-5.2.2":
-			badSvcs := []string{"telnetd", "in.telnetd", "rshd", "in.rshd", "vsftpd",
-				"ftpd", "wu-ftpd", "in.ftpd"}
-			if found := firstMatchInSet(svcs, badSvcs); found != "" {
-				f.Status = "fail"
-				f.Evidence = "insecure remote access service running: " + found
-			} else {
-				f.Status = "pass"
-			}
+			check = inactiveService(snapshot, "telnetd", "in.telnetd", "telnet", "rshd", "in.rshd", "rsh", "vsftpd", "ftpd", "wu-ftpd", "in.ftpd", "proftpd")
 		}
-
-		findings = append(findings, f)
+		findings = append(findings, withCISVerdict(ctrl, check))
 	}
 	return findings
 }
 
-// ── Windows passive checks ─────────────────────────────────────────────────────
+func localAccountVerdict(snapshot cisSnapshot, id string) controlVerdict {
+	if !snapshot.usersCurrent {
+		return unavailableControl("A current local account inventory is required.")
+	}
+	incomplete := false
+	uidCounts := make(map[int]int)
+	for _, u := range snapshot.users {
+		if u.username == "" || u.uid < 0 {
+			incomplete = true
+			continue
+		}
+		uidCounts[u.uid]++
+	}
+	switch id {
+	case "CIS-L-5.4.2":
+		for _, count := range uidCounts {
+			if count > 1 {
+				return observedControl(false, "Multiple local account records share a UID.")
+			}
+		}
+		if incomplete {
+			return unavailableControl("One or more local accounts did not include a valid UID.")
+		}
+		return observedControl(true, "No duplicate UID was observed in the local account snapshot.")
+	case "CIS-L-5.4.3":
+		policy := snapshot.linuxPolicy
+		if policy == nil || policy.RegularUIDMin == nil || *policy.RegularUIDMin <= 0 {
+			return unavailableControl("The endpoint did not report UID_MIN from its local account policy.")
+		}
+		for _, u := range snapshot.users {
+			if u.uid <= 0 || u.uid >= *policy.RegularUIDMin {
+				continue
+			}
+			switch u.shell {
+			case "/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/false", "/usr/bin/false":
+				continue
+			case "":
+				incomplete = true
+			default:
+				return observedControl(false, "At least one local system account uses a shell outside the allowed non-interactive list.")
+			}
+		}
+		if incomplete {
+			return unavailableControl("One or more local account UIDs or shells were unavailable.")
+		}
+		return observedControl(true, "Observed local system accounts use an allowed non-interactive shell.")
+	default: // CIS-L-5.4.4
+		rootPresent := false
+		for _, u := range snapshot.users {
+			if u.uid != 0 {
+				continue
+			}
+			if u.username == "root" {
+				rootPresent = true
+			} else if u.username != "" {
+				return observedControl(false, "A local account other than root has UID 0.")
+			}
+		}
+		if incomplete || !rootPresent {
+			return unavailableControl("The local account snapshot could not establish that root is the only UID 0 account.")
+		}
+		return observedControl(true, "The root account is the only local account observed with UID 0.")
+	}
+}
 
-func checkWindowsControls(agentID, tenantID int) []CISFinding {
-	users := agentUsers(agentID)
-	svcs := agentServiceSet(agentID)
-
+func checkWindowsControls(policy *models.WindowsPolicyEvidence) []CISFinding {
 	findings := make([]CISFinding, 0, len(windowsControls))
 	for _, ctrl := range windowsControls {
-		f := CISFinding{CISControl: ctrl, AgentID: agentID, TenantID: tenantID}
-		f.Status = "unknown"
-
+		check := unavailableControl("A current observation of this Windows policy setting is required.")
+		if policy == nil {
+			findings = append(findings, withCISVerdict(ctrl, check))
+			continue
+		}
+		var value *bool
 		switch ctrl.ID {
-
-		// Password complexity (registry: Lsa PasswordComplexity = 1)
 		case "CIS-W-1.1.1":
-			f.Status, f.Evidence = checkRegistry(agentID,
-				`SYSTEM\CurrentControlSet\Control\Lsa`, "PasswordComplexity", "1", "eq")
-
-		// Min password length ≥ 14
+			value = policy.PasswordComplexity
 		case "CIS-W-1.1.4":
-			f.Status, f.Evidence = checkRegistryNumeric(agentID,
-				`SYSTEM\CurrentControlSet\Services\Netlogon\Parameters`, "MinimumPasswordLength", 14, "gte")
-
-		// Account lockout threshold ≤ 5
+			if v := policy.MinimumPassword; v != nil && *v >= 0 && *v <= 65535 {
+				check = observedControl(*v >= 14, fmt.Sprintf("Merged Windows security policy minimum password length: %d.", *v))
+			}
 		case "CIS-W-1.2.1":
-			status, ev := checkRegistryNumeric(agentID,
-				`SYSTEM\CurrentControlSet\Services\Netlogon\Parameters`, "LockoutBadCount", 5, "lte")
-			// 0 means "never lock out" which also fails
-			if status == "pass" {
-				val := registryValue(agentID,
-					`SYSTEM\CurrentControlSet\Services\Netlogon\Parameters`, "LockoutBadCount")
-				if val == "0" {
-					status = "fail"
-					ev = "LockoutBadCount = 0 (never lock out)"
-				}
+			if v := policy.LockoutThreshold; v != nil && *v >= 0 && *v <= 65535 {
+				check = observedControl(*v >= 1 && *v <= 5, fmt.Sprintf("Merged Windows security policy lockout threshold: %d.", *v))
 			}
-			f.Status, f.Evidence = status, ev
-
-		// UAC EnableLUA = 1
 		case "CIS-W-2.3.11.6":
-			f.Status, f.Evidence = checkRegistry(agentID,
-				`SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, "EnableLUA", "1", "eq")
-
-		// Don't display last username
+			value = policy.AdminApprovalMode
 		case "CIS-W-2.3.7.4":
-			f.Status, f.Evidence = checkRegistry(agentID,
-				`SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, "DontDisplayLastUserName", "1", "eq")
-
-		// Windows Firewall — Domain
+			value = policy.HideLastUser
 		case "CIS-W-9.1.1":
-			f.Status, f.Evidence = checkRegistry(agentID,
-				`SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\DomainProfile`,
-				"EnableFirewall", "1", "eq")
-
-		// Windows Firewall — Private
+			value = policy.FirewallDomain
 		case "CIS-W-9.2.1":
-			f.Status, f.Evidence = checkRegistry(agentID,
-				`SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\StandardProfile`,
-				"EnableFirewall", "1", "eq")
-
-		// Windows Firewall — Public
+			value = policy.FirewallPrivate
 		case "CIS-W-9.3.1":
-			f.Status, f.Evidence = checkRegistry(agentID,
-				`SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\PublicProfile`,
-				"EnableFirewall", "1", "eq")
-
-		// Guest account disabled — check endpoint_users for 'Guest' username
+			value = policy.FirewallPublic
 		case "CIS-W-2.3.1.2":
-			guestFound := false
-			for _, u := range users {
-				if strings.EqualFold(u.username, "guest") {
-					guestFound = true
-					break
-				}
-			}
-			// Guest account presence in endpoint_users means it's enabled
-			if guestFound {
-				f.Status = "warn"
-				f.Evidence = "Guest account detected in endpoint users — verify it is disabled"
-			} else {
-				f.Status = "pass"
-			}
-
-		// RDP security layer
+			value = policy.GuestDisabled
 		case "CIS-W-18.9.65.2":
-			f.Status, f.Evidence = checkRegistry(agentID,
-				`SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp`,
-				"SecurityLayer", "2", "eq")
-
-		// RDP NLA required
+			if v := policy.RDPSecurityLayer; v != nil && *v >= 0 && *v <= 2 {
+				check = observedControl(*v == 2, fmt.Sprintf("The observed RDP listener security layer is %d. TLS corresponds to 2.", *v))
+			}
 		case "CIS-W-18.9.65.3":
-			f.Status, f.Evidence = checkRegistry(agentID,
-				`SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp`,
-				"UserAuthentication", "1", "eq")
-			// Additional signal: check if RDP is even running
-			if !svcs["termservice"] && !svcs["remote desktop services"] {
-				f.Status = "pass"
-				f.Evidence = "RDP service (TermService) not running — NLA check not applicable"
+			value = policy.RDPNLARequired
+		}
+		if value != nil {
+			check = observedControl(*value, "The endpoint reported that this setting does not meet the assessment requirement.")
+			if *value {
+				check.evidence = "The endpoint reported that this setting meets the assessment requirement."
 			}
 		}
-
-		findings = append(findings, f)
+		findings = append(findings, withCISVerdict(ctrl, check))
 	}
 	return findings
 }
 
-// ── Registry helpers ───────────────────────────────────────────────────────────
-
-func registryValue(agentID int, keyPath, name string) string {
-	var data string
-	database.RDB().QueryRow(`
-		SELECT COALESCE(data,'') FROM registry_entries
-		WHERE agent_id = $1
-		  AND lower(key_path) = lower($2)
-		  AND lower(name) = lower($3)
-		LIMIT 1
-	`, agentID, keyPath, name).Scan(&data)
-	return data
+func withCISVerdict(ctrl CISControl, check controlVerdict) CISFinding {
+	if check.status == "" {
+		check = unavailableControl("Evidence for this control is unavailable.")
+	}
+	return CISFinding{CISControl: ctrl, Status: check.status, Evidence: check.evidence}
 }
 
-// checkRegistry checks whether a registry key equals (or matches) a target value.
-func checkRegistry(agentID int, keyPath, name, wantVal, op string) (status, evidence string) {
-	data := registryValue(agentID, keyPath, name)
-	if data == "" {
-		return "unknown", fmt.Sprintf("registry key not found: %s\\%s", keyPath, name)
-	}
-	match := false
-	switch op {
-	case "eq":
-		match = strings.EqualFold(data, wantVal)
-	}
-	if match {
-		return "pass", fmt.Sprintf("%s\\%s = %s", keyPath, name, data)
-	}
-	return "fail", fmt.Sprintf("%s\\%s = %s (want %s)", keyPath, name, data, wantVal)
-}
-
-// checkRegistryNumeric checks whether a registry DWORD satisfies a numeric comparison.
-func checkRegistryNumeric(agentID int, keyPath, name string, threshold int, op string) (status, evidence string) {
-	data := registryValue(agentID, keyPath, name)
-	if data == "" {
-		return "unknown", fmt.Sprintf("registry key not found: %s\\%s", keyPath, name)
-	}
-	var val int
-	if _, err := fmt.Sscanf(data, "%d", &val); err != nil {
-		return "unknown", fmt.Sprintf("non-numeric registry value: %s", data)
-	}
-	match := false
-	switch op {
-	case "gte":
-		match = val >= threshold
-	case "lte":
-		match = val <= threshold
-	case "gt":
-		match = val > threshold
-	case "lt":
-		match = val < threshold
-	}
-	if match {
-		return "pass", fmt.Sprintf("%s\\%s = %d", keyPath, name, val)
-	}
-	return "fail", fmt.Sprintf("%s\\%s = %d (want %s %d)", keyPath, name, val, op, threshold)
-}
-
-// ── Agent data loaders ─────────────────────────────────────────────────────────
-
-func agentPackageSet(agentID int) map[string]bool {
-	rows, err := database.RDB().Query(`
-		SELECT lower(COALESCE(package_name,'')) FROM endpoint_packages
-		WHERE agent_id = $1 AND collected_at > NOW() - INTERVAL '48 hours'
-	`, agentID)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	m := make(map[string]bool)
-	for rows.Next() {
-		var n string
-		rows.Scan(&n)
-		if n != "" {
-			m[n] = true
-		}
-	}
-	return m
-}
-
-func agentServiceSet(agentID int) map[string]bool {
-	rows, err := database.RDB().Query(`
-		SELECT lower(COALESCE(service_name,''))
-		FROM endpoint_services
-		WHERE agent_id = $1
-		  AND lower(COALESCE(service_state,'')) IN ('running','active','started')
-		  AND collected_at > NOW() - INTERVAL '48 hours'
-	`, agentID)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	m := make(map[string]bool)
-	for rows.Next() {
-		var n string
-		rows.Scan(&n)
-		if n != "" {
-			m[n] = true
-		}
-	}
-	return m
-}
-
-func agentAllServiceSet(agentID int) map[string]bool {
-	rows, err := database.RDB().Query(`
-		SELECT lower(COALESCE(service_name,''))
-		FROM endpoint_services
-		WHERE agent_id = $1 AND collected_at > NOW() - INTERVAL '48 hours'
-	`, agentID)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	m := make(map[string]bool)
-	for rows.Next() {
-		var n string
-		rows.Scan(&n)
-		if n != "" {
-			m[n] = true
-		}
-	}
-	return m
-}
-
-type agentUser struct {
-	username string
-	uid      int
-	shell    string
-}
-
-func agentUsers(agentID int) []agentUser {
-	rows, err := database.RDB().Query(`
-		SELECT COALESCE(username,''), COALESCE(uid,-1), COALESCE(shell,'')
-		FROM endpoint_users
-		WHERE agent_id = $1 AND collected_at > NOW() - INTERVAL '48 hours'
-	`, agentID)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	users := []agentUser{}
-	for rows.Next() {
-		var u agentUser
-		rows.Scan(&u.username, &u.uid, &u.shell)
-		users = append(users, u)
-	}
-	return users
-}
-
-// ── Set helpers ────────────────────────────────────────────────────────────────
-
-func firstMatch(set map[string]bool, candidates []string) string {
-	for _, c := range candidates {
-		if set[strings.ToLower(c)] {
-			return c
+func firstMatch(set map[string]bool, candidates ...string) string {
+	for _, candidate := range candidates {
+		if set[strings.ToLower(candidate)] {
+			return candidate
 		}
 	}
 	return ""
 }
-
-func firstMatchInSet(set map[string]bool, candidates []string) string {
-	for _, c := range candidates {
-		if set[strings.ToLower(c)] {
-			return c
-		}
-	}
-	return ""
-}
-
-// ── Scheduler ─────────────────────────────────────────────────────────────────
 
 const cisInterval = 6 * time.Hour
 
-// StartCISScheduler runs the benchmark scanner for all active agents every 6 hours.
+// StartCISScheduler refreshes the same assessment used by the operator action.
 func StartCISScheduler() {
 	go func() {
-		time.Sleep(3 * time.Minute) // stagger from other schedulers
+		time.Sleep(3 * time.Minute)
 		for {
-			if err := runCISForAllAgents(); err != nil {
-				log.Printf("[cis] scheduler error: %v", err)
+			if err := runCISForAllAgents(context.Background()); err != nil {
+				slog.Warn("scheduled endpoint control assessment failed", "error", err)
 			}
 			time.Sleep(cisInterval)
 		}
 	}()
 }
 
-func runCISForAllAgents() error {
-	rows, err := database.DB.Query(`
-		SELECT a.id, a.tenant_id
-		FROM agents a
-		JOIN tenants t ON t.id = a.tenant_id AND t.is_active = TRUE
-		WHERE a.status != 'offline'
-		  AND a.last_seen > NOW() - INTERVAL '48 hours'
-	`)
+func runCISForAllAgents(ctx context.Context) error {
+	tenants, err := database.AllActiveTenantIDs()
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID, tenantID int
-		if err := rows.Scan(&agentID, &tenantID); err != nil {
-			continue
+	for _, tenantID := range tenants {
+		var agents []int
+		err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+			rows, err := tx.QueryContext(ctx, `SELECT id FROM agents
+				WHERE tenant_id=$1 AND platform_category IN ('linux','windows')
+				  AND last_seen > (now() AT TIME ZONE 'UTC') - interval '8 minutes' ORDER BY id`, tenantID)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id int
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				agents = append(agents, id)
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			return err
 		}
-		if err := RunCISBenchmark(agentID, tenantID); err != nil {
-			log.Printf("[cis] agent %d: %v", agentID, err)
+		for _, agentID := range agents {
+			runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			_, err := RunCISBenchmark(runCtx, agentID, tenantID)
+			cancel()
+			if err != nil {
+				slog.Warn("endpoint control assessment failed", "agent_id", agentID, "error", err)
+			}
 		}
 	}
-	return rows.Err()
+	return nil
 }

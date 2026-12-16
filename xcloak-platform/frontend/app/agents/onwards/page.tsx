@@ -2,8 +2,8 @@
 
 import { useState, useEffect } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { integrationsAPI, agentsAPI, mdmAPI } from '@/lib/api';
-import { ArrowLeft, Check, CheckCircle, ChevronRight, Copy, Cpu, FileText, Key, Play, RefreshCw, Shield, Smartphone, Terminal } from '@/lib/icon-stubs';
+import { integrationsAPI, mdmAPI } from '@/lib/api';
+import { ArrowLeft, Check, CheckCircle, ChevronRight, Copy, Cpu, FileText, Key, Play, RefreshCw, Shield, Smartphone, Terminal } from 'lucide-react';
 
 const STEPS = [
   { id: 1, label: 'Generate Token', icon: Key      },
@@ -20,75 +20,102 @@ export default function OnboardPage() {
   const [token, setToken]           = useState('');
   const [label, setLabel]           = useState('');
   const [serverURL, setServerURL]   = useState('http://localhost:8080');
+  const [releaseURL, setReleaseURL] = useState('');
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    setServerURL(`${window.location.protocol}//${window.location.hostname}:8080`);
+    setServerURL(window.location.origin);
+    const request = new AbortController();
+    fetch('/api/auth/setup', { cache: 'no-store', signal: request.signal })
+      .then(async response => {
+        if (response.ok) {
+          const status = await response.json();
+          if (status.enabled) setReleaseURL(status.release_url || '');
+        }
+      })
+      .catch(() => {});
+    return () => request.abort();
   }, []);
+  const downloadBase = releaseURL.replace('/releases/tag/', '/releases/download/');
   const [generating, setGenerating] = useState(false);
   const [copied, setCopied]         = useState<string | null>(null);
   const [checking, setChecking]     = useState(false);
-  const [found, setFound]           = useState(false);
+  const [found, setFound] = useState(false);
+  const [enrollmentId, setEnrollmentId] = useState<number | null>(null);
+  const [verification, setVerification] = useState('');
+  const [endpoint, setEndpoint] = useState<{
+    id: number; hostname: string; heartbeat: string; heartbeatReceived: boolean; processesReceived: boolean;
+  } | null>(null);
 
   const switchPlatform = (p: Platform) => {
     setPlatform(p);
     setStep(1);
     setToken('');
     setFound(false);
+    setEnrollmentId(null);
+    setVerification('');
+    setEndpoint(null);
   };
 
-  const copyText = (text: string, key: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(key);
-    setTimeout(() => setCopied(null), 2000);
+  const copyText = async (text: string, key: string) => {
+    setVerification('');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(key);
+      setTimeout(() => setCopied(null), 2000);
+    } catch {
+      setVerification('Clipboard unavailable. Select and copy the text manually.');
+    }
   };
 
   const generate = async () => {
     setGenerating(true);
+    setVerification('');
+    setFound(false);
+    setEndpoint(null);
     try {
       // Mobile devices enroll against a completely separate token system
       // (POST /api/mdm/enrollment-tokens, "xck-enroll-…") from desktop
       // agents (POST /api/integrations/install-tokens) — the mobile app's
       // Setup screen only accepts the former.
       const r = platform === 'mobile'
-        ? await mdmAPI.createToken(label, 'android')
+        ? await mdmAPI.createToken(label, 'android', undefined, 86400)
         : await integrationsAPI.createInstallToken(label);
+      if (!r.data?.id || !r.data?.token) throw new Error('Enrollment token response is incomplete.');
       setToken(r.data.token);
+      setEnrollmentId(r.data.id);
       setStep(2);
     } catch {
-      alert('Failed to generate token — ensure you are logged in as admin.');
+      setVerification('Unable to generate an enrollment token. Confirm your enrollment permissions and retry.');
     } finally {
       setGenerating(false);
     }
   };
 
   const checkForAgent = async () => {
+    if (enrollmentId === null || checking) return;
+    setVerification('');
     setChecking(true);
     try {
       if (platform === 'mobile') {
-        const r = await mdmAPI.getDevices();
-        const devices = r.data?.devices || [];
-        const recent = devices.find((d: any) => {
-          const created = new Date(d.enrolled_at).getTime();
-          return Date.now() - created < 2 * 60 * 1000;
-        });
-        if (recent) setFound(true);
+        const { data } = await mdmAPI.getTokenStatus(enrollmentId);
+        const enrolled = (data?.used_count ?? 0) > 0;
+        setFound(enrolled);
+        if (!enrolled) setVerification(data.expired ? 'This token expired. Generate a new one to continue.' : 'No enrollment has been recorded for this token.');
         return;
       }
-      // Look for a recently registered agent (within last 2 minutes) — this
-      // used to fall back to `|| agents.length > 0`, which made the check
-      // meaningless for any tenant with pre-existing agents (the overwhelming
-      // majority, including this demo tenant's 4 seeded agents): "Check Now"
-      // would unconditionally report "Agent detected!" on the very first
-      // click regardless of whether the agent from *this* onboarding session
-      // ever actually registered.
-      const r = await agentsAPI.getAll();
-      const agents = r.data || [];
-      const recent = agents.find((a: any) => {
-        const created = new Date(a.created_at || a.last_seen).getTime();
-        return Date.now() - created < 2 * 60 * 1000;
-      });
-      if (recent) setFound(true);
+      const { data } = await integrationsAPI.getInstallTokenStatus(enrollmentId);
+      setFound(Boolean(data.agent_id));
+      setEndpoint(data.agent_id ? {
+        id: data.agent_id, hostname: data.hostname, heartbeat: data.heartbeat_state,
+        heartbeatReceived: data.heartbeat_received, processesReceived: data.process_inventory_received,
+      } : null);
+      if (!data.agent_id) setVerification(
+        data.expired ? 'This token expired. Generate a new one to continue.' :
+        data.used ? 'The server has no endpoint linked to this token. Check the agent registration log.' :
+        'This token is waiting to be used.',
+      );
+    } catch {
+      setVerification('Unable to check enrollment. Retry after confirming the server is reachable.');
     } finally {
       setChecking(false);
     }
@@ -125,7 +152,7 @@ export default function OnboardPage() {
 
         {/* Platform toggle */}
         <div className="flex rounded-lg overflow-hidden w-fit" style={{ border: '1px solid var(--border)' }}>
-          <button onClick={() => switchPlatform('desktop')}
+          <button aria-pressed={platform === 'desktop'} disabled={generating || checking} onClick={() => switchPlatform('desktop')}
             className="px-4 py-1.5 text-xs font-semibold flex items-center gap-1.5 transition-all"
             style={{
               background: platform === 'desktop' ? 'var(--accent-glow)' : 'transparent',
@@ -133,7 +160,7 @@ export default function OnboardPage() {
             }}>
             <Cpu className="h-3.5 w-3.5" /> Desktop (Linux / Windows)
           </button>
-          <button onClick={() => switchPlatform('mobile')}
+          <button aria-pressed={platform === 'mobile'} disabled={generating || checking} onClick={() => switchPlatform('mobile')}
             className="px-4 py-1.5 text-xs font-semibold flex items-center gap-1.5 transition-all"
             style={{
               background: platform === 'mobile' ? 'var(--accent-glow)' : 'transparent',
@@ -175,6 +202,8 @@ export default function OnboardPage() {
           })}
         </div>
 
+        {verification && <p role="status" className="g-card p-3 text-sm">{verification}</p>}
+
         {/* ── Step 1: Generate token ────────────────────────── */}
         {step === 1 && (
           <div className="g-card p-6 space-y-4">
@@ -184,7 +213,7 @@ export default function OnboardPage() {
               </p>
               <p className="text-xs" style={{ color: 'var(--text-3)' }}>
                 {platform === 'mobile'
-                  ? 'A token the XCloak mobile app uses to self-enroll this device. Does not expire unless you set a limit.'
+                  ? 'Use this token to enroll a new Android device. It can be used once and expires in 24 hours.'
                   : 'A one-time token that lets the agent register securely. Expires in 24 hours and can only be used once.'}
               </p>
             </div>
@@ -283,8 +312,8 @@ export default function OnboardPage() {
                     Configure the agent
                   </p>
                   <p className="text-xs" style={{ color: 'var(--text-3)' }}>
-                    Create a <code className="mono">.env</code> file in the agent directory with these values.
-                    The agent reads this file automatically on startup — no shell exports needed.
+                    {releaseURL ? 'Copy the server URL and the one-time token for the installer.' :
+                      <>Create a <code className="mono">.env</code> file in the agent directory. The agent reads it on startup.</>}
                   </p>
                 </div>
 
@@ -311,10 +340,10 @@ export default function OnboardPage() {
 
                 <div>
                   <p className="text-xs font-medium mb-2" style={{ color: 'var(--text-2)' }}>
-                    1. Create <code className="mono">xcloak-agent-desktop/.env</code>
+                    {releaseURL ? 'Server URL for the installer' : '1. Create xcloak-agent-desktop/.env'}
                   </p>
                   <CodeBlock
-                    code={`XCLOAK_INSTALL_TOKEN=${token}\nXCLOAK_SERVER_URL=${serverURL}`}
+                    code={releaseURL ? serverURL : `XCLOAK_INSTALL_TOKEN=${token}\nSERVER_URL=${serverURL}`}
                     copyKey="dotenv"
                   />
                 </div>
@@ -355,10 +384,10 @@ export default function OnboardPage() {
                   <p className="text-xs font-medium mb-2" style={{ color: 'var(--text-2)' }}>
                     1. Get the APK onto the device
                   </p>
-                  <CodeBlock
+                  {releaseURL ? <a className="g-btn g-btn-ghost" href={`${downloadBase}/app-release.apk`}>Download the signed Android APK</a> : <CodeBlock
                     code={`cd xcloak-agent-mobile\nflutter build apk --release\n# Output: build/app/outputs/flutter-apk/app-release.apk\n# Sideload it, or distribute via your MDM of choice.`}
                     copyKey="apk"
-                  />
+                  />}
                 </div>
 
                 <div className="rounded-xl p-3 text-xs"
@@ -379,6 +408,20 @@ export default function OnboardPage() {
                     The app switches to Agent Mode / Admin Console selection — enrollment succeeded and the
                     device now appears under MDM devices.
                   </p>
+                </div>
+              </>
+            ) : releaseURL ? (
+              <>
+                <p className="text-sm font-semibold">Install the desktop agent</p>
+                <div className="space-y-2 text-xs" style={{ color: 'var(--text-2)' }}>
+                  <p>On Linux, download the installer and run it as an administrator. Paste the server URL and token when prompted.</p>
+                  <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-install`}>Download the Linux installer</a>
+                  <CodeBlock code="sudo bash xcloak-agent-install" copyKey="linux-install" />
+                  <p>On Windows, use a separate install token. Download the matching executable and save a file named <code>.env</code> in the same folder. Run the executable from that folder in PowerShell.</p>
+                  <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-windows-amd64.exe`}>Download the Windows agent</a>
+                  <CodeBlock code={`SERVER_URL=${serverURL}\nXCLOAK_INSTALL_TOKEN=${token}\nXCLOAK_MONITOR_ONLY=true`} copyKey="windows-env" />
+                  <CodeBlock code={'.\\xcloak-agent-windows-amd64.exe'} copyKey="windows-run" />
+                  <p>For an internal HTTPS certificate, trust your organization&apos;s CA on the endpoint before installing.</p>
                 </div>
               </>
             ) : (
@@ -472,7 +515,8 @@ sudo systemctl status xcloak-agent-desktop`}
                       {platform === 'mobile' ? 'Device detected!' : 'Agent detected!'}
                     </p>
                     <p className="text-xs mt-1" style={{ color: 'var(--text-3)' }}>
-                      {platform === 'mobile' ? 'Your device is enrolled and reporting.' : 'Your agent is registered and running.'}
+                      {platform === 'mobile' ? 'This token was used to enroll a device.' :
+                        <><a className="underline" href={`/agents/${endpoint?.id}`}>{endpoint?.hostname}</a> · {endpoint?.heartbeat === 'awaiting_reconnect' ? 'Awaiting reconnect' : endpoint?.heartbeatReceived ? `Heartbeat ${endpoint.heartbeat}` : 'Waiting for first heartbeat'} · {endpoint?.processesReceived ? 'Process inventory received' : 'Waiting for process inventory'}</>}
                     </p>
                   </>
                 : <>{platform === 'mobile'
@@ -483,8 +527,8 @@ sudo systemctl status xcloak-agent-desktop`}
                     </p>
                     <p className="text-xs mt-1" style={{ color: 'var(--text-3)' }}>
                       {platform === 'mobile'
-                        ? 'Complete enrollment on the device. It will appear here within 30 seconds.'
-                        : 'Run the agent on the target machine. It will appear here within 30 seconds.'}
+                        ? 'Complete enrollment on the device, then select Check Now.'
+                        : 'Run the agent using this token, then select Check Now.'}
                     </p>
                   </>
               }
@@ -499,7 +543,7 @@ sudo systemctl status xcloak-agent-desktop`}
 
             <div className="space-y-1.5 text-xs" style={{ color: 'var(--text-2)' }}>
               <p className="font-semibold" style={{ color: 'var(--text-1)' }}>
-                {platform === 'mobile' ? 'What this device reports at enrollment and check-in:' : 'What this agent will collect every 30s:'}
+                {platform === 'mobile' ? 'What this device reports at enrollment and check-in:' : 'Telemetry the agent can report:'}
               </p>
               {(platform === 'mobile'
                 ? [

@@ -53,86 +53,13 @@ func ValidatePasswordComplexity(password string, policy models.TenantSecurityPol
 	return nil
 }
 
-// RegisterUser creates a new user.
-// Only the FIRST user ever registered gets admin role.
-// All subsequent registrations are forced to "analyst" regardless of what the client sends.
-func RegisterUser(user models.User) error {
-	// Count existing users
-	var count int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&count)
-
-	if count == 0 {
-		// First user — allow admin
-		user.Role = "admin"
-	} else {
-		// All subsequent users are analysts — never trust client-provided role
-		user.Role = "analyst"
+// LoginUser verifies the password against the same account snapshot used
+// to establish the session version. A concurrent account change invalidates it.
+func LoginUser(ctx context.Context, user *models.User, password string) (models.User, error) {
+	if user == nil || !user.IsActive || !auth.VerifyPassword(password, user.PasswordHash) {
+		return models.User{}, errors.New("invalid credentials")
 	}
-
-	hash, err := auth.HashPassword(user.Password)
-	if err != nil {
-		return err
-	}
-	user.PasswordHash = hash
-	return repositories.CreateUser(user)
-}
-
-// LoginUser validates credentials and returns a JWT.
-// Returns needs_2fa=true signal if the user has TOTP enabled.
-func LoginUser(username, password string) (string, bool, error) {
-	user, err := repositories.GetUserByUsernameOrEmail(username)
-	if err != nil {
-		return "", false, errors.New("invalid credentials")
-	}
-
-	if !auth.VerifyPassword(password, user.PasswordHash) {
-		return "", false, errors.New("invalid credentials")
-	}
-
-	if !user.IsActive {
-		return "", false, errors.New("account is disabled")
-	}
-
-	var tenantActive, totpEnabled bool
-	var tenantErr, totpErr error
-	txErr := database.WithTenantTx(context.Background(), user.TenantID, func(tx *sql.Tx) error {
-		tenantErr = tx.QueryRow(
-			`SELECT is_active FROM tenants WHERE id=$1`, user.TenantID,
-		).Scan(&tenantActive)
-
-		// Check if 2FA is enabled. A failed/errored query must NOT be treated
-		// as "2FA disabled" — that would silently issue a real working JWT
-		// and bypass the TOTP requirement on a transient DB hiccup.
-		totpErr = tx.QueryRow(
-			`SELECT COALESCE(totp_enabled, FALSE) FROM users WHERE id=$1`, user.ID,
-		).Scan(&totpEnabled)
-
-		if totpErr == nil && !totpEnabled {
-			tx.Exec(`UPDATE users SET last_login=NOW() WHERE id=$1`, user.ID)
-		}
-		return nil
-	})
-
-	if txErr != nil || tenantErr != nil || !tenantActive {
-		return "", false, errors.New("this tenant has been suspended")
-	}
-
-	if totpErr != nil {
-		return "", false, errors.New("login temporarily unavailable — please try again")
-	}
-
-	if totpEnabled {
-		// Return empty token — caller must complete TOTP flow
-		return "", true, nil
-	}
-
-	token, err := auth.GenerateJWT(user.ID, user.Username, user.Role, user.TenantID, user.IsPlatformAdmin)
-	if err != nil {
-		return "", false, err
-	}
-
-	LogEvent("LOGIN", "User logged in", user.Username)
-	return token, false, nil
+	return repositories.GetActiveUserSession(ctx, user.ID, user.TenantID, user.SessionVersion)
 }
 
 // ChangePassword updates a user's password after verifying the current one.
@@ -170,138 +97,56 @@ func ChangePassword(userID int, currentPassword, newPassword string) error {
 	return err
 }
 
-// InviteUser creates a new user scoped to tenantID and emails them a
-// set-password link (reuses the same password_reset_token/email plumbing as
-// RequestPasswordReset — there's no functional difference between "set your
-// password for the first time" and "reset your password" once a token
-// exists). The account gets an unusable random password hash until the
-// invitee follows the link, so it can't be logged into in the meantime.
-func InviteUser(username, email, role string, tenantID int) error {
-	if !IsValidRole(role, tenantID) {
-		return errors.New("invalid role — must be admin, analyst, viewer, or an existing custom role")
-	}
-
-	var exists bool
-	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		return tx.QueryRow(
-			`SELECT EXISTS(SELECT 1 FROM users WHERE username=$1 OR email=$2)`, username, email,
-		).Scan(&exists)
-	})
-	if err != nil {
-		return err
-	}
-	if exists {
-		return errors.New("a user with that username or email already exists")
-	}
-
-	// Check SMTP before creating the row — an invited user with no email
-	// sent and no API to retrieve their token would be a permanently
-	// orphaned, unusable account.
-	cfg := loadSMTPConfig()
-	if cfg == nil {
-		return fmt.Errorf("SMTP not configured — cannot send invite email")
-	}
-
-	placeholder := make([]byte, 32)
-	rand.Read(placeholder)
-	hash, err := auth.HashPassword(hex.EncodeToString(placeholder))
-	if err != nil {
-		return err
-	}
-
-	var userID int
-	b := make([]byte, 32)
-	rand.Read(b)
-	token := hex.EncodeToString(b)
-	expiry := time.Now().Add(24 * time.Hour)
-
-	err = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		if err := tx.QueryRow(`
-			INSERT INTO users (username, email, password_hash, role, tenant_id, is_active)
-			VALUES ($1, $2, $3, $4, $5, TRUE)
-			RETURNING id
-		`, username, email, hash, role, tenantID).Scan(&userID); err != nil {
-			return err
-		}
-		tx.Exec(`
-			UPDATE users
-			SET password_reset_token=$1, password_reset_expiry=$2
-			WHERE id=$3
-		`, token, expiry, userID)
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-
-	if err := SendInviteEmail(cfg, email, username, role, token); err != nil {
-		// Don't leave a password-less account stranded with no way to claim
-		// it — roll back so the admin can safely retry the invite.
-		database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-			_, err := tx.Exec(`DELETE FROM users WHERE id=$1`, userID)
-			return err
-		})
-		return fmt.Errorf("failed to send invite email: %w", err)
-	}
-
-	LogEvent("INVITE_USER", "Invited "+username+" ("+role+")", fmt.Sprintf("tenant_id:%d", tenantID))
-	return nil
+type UserInvitation struct {
+	Link      string
+	ExpiresAt time.Time
 }
 
-// InviteUserGetLink creates the user account and returns a set-password link
-// without sending an email — used as a fallback when SMTP is not configured.
-// The caller is responsible for sharing the link with the new user.
-func InviteUserGetLink(username, email, role string, tenantID int) (string, error) {
+var ErrInvitationConflict = errors.New("a user with that username or email already exists")
+
+// InviteUser stores the account and its one-use password link together. If
+// email cannot be delivered, the same link can be shared by the administrator.
+func InviteUser(ctx context.Context, username, email, role string, tenantID int) (UserInvitation, error) {
 	if !IsValidRole(role, tenantID) {
-		return "", errors.New("invalid role — must be admin, analyst, viewer, or an existing custom role")
+		return UserInvitation{}, errors.New("invalid user role")
 	}
 
-	var exists bool
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		tx.QueryRow(
-			`SELECT EXISTS(SELECT 1 FROM users WHERE username=$1 OR email=$2)`, username, email,
-		).Scan(&exists)
-		return nil
-	})
-	if exists {
-		return "", errors.New("a user with that username or email already exists")
+	var placeholder, secret [32]byte
+	if _, err := rand.Read(placeholder[:]); err != nil {
+		return UserInvitation{}, err
 	}
-
-	placeholder := make([]byte, 32)
-	rand.Read(placeholder)
-	hash, err := auth.HashPassword(hex.EncodeToString(placeholder))
+	if _, err := rand.Read(secret[:]); err != nil {
+		return UserInvitation{}, err
+	}
+	hash, err := auth.HashPassword(hex.EncodeToString(placeholder[:]))
 	if err != nil {
-		return "", err
+		return UserInvitation{}, err
+	}
+	token := hex.EncodeToString(secret[:])
+	cfg := LoadSMTPConfigForTenant(tenantID)
+	expires := time.Now().UTC().Add(24 * time.Hour)
+	if cfg == nil {
+		expires = time.Now().UTC().Add(7 * 24 * time.Hour)
 	}
 
-	var userID int
-	b := make([]byte, 32)
-	rand.Read(b)
-	token := hex.EncodeToString(b)
-	expiry := time.Now().Add(7 * 24 * time.Hour) // 7 days for manual sharing
-
-	err = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		if err := tx.QueryRow(`
-			INSERT INTO users (username, email, password_hash, role, tenant_id, is_active)
-			VALUES ($1, $2, $3, $4, $5, TRUE)
-			RETURNING id
-		`, username, email, hash, role, tenantID).Scan(&userID); err != nil {
-			return err
-		}
-		tx.Exec(`
-			UPDATE users
-			SET password_reset_token=$1, password_reset_expiry=$2
-			WHERE id=$3
-		`, token, expiry, userID)
-		return nil
+	err = database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		var id int
+		return tx.QueryRowContext(ctx, `
+			INSERT INTO users (username, email, password_hash, role, tenant_id, is_active, password_reset_token, password_reset_expiry, invitation_pending)
+			VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7, TRUE)
+			ON CONFLICT DO NOTHING RETURNING id
+		`, username, email, hash, role, tenantID, token, expires).Scan(&id)
 	})
-	if err != nil {
-		return "", err
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserInvitation{}, ErrInvitationConflict
 	}
-
-	link := appURL() + "/reset-password?token=" + token
-	LogEvent("INVITE_USER", "Invited "+username+" ("+role+") — link generated (no SMTP)", fmt.Sprintf("tenant_id:%d", tenantID))
-	return link, nil
+	if err != nil {
+		return UserInvitation{}, err
+	}
+	if cfg != nil && SendInviteEmail(cfg, email, username, role, token) == nil {
+		return UserInvitation{ExpiresAt: expires}, nil
+	}
+	return UserInvitation{Link: appURL() + "/reset-password?token=" + token, ExpiresAt: expires}, nil
 }
 
 // InviteUserDirectly creates a user account without sending an email — used
@@ -334,31 +179,39 @@ func InviteUserDirectly(username, email, role string, tenantID int) error {
 func RequestPasswordReset(email string) error {
 	var userID int
 	var username string
+	var tenantID int
 	err := database.DB.QueryRow(
-		`SELECT id, username FROM users WHERE email=$1 AND is_active=TRUE`, email,
-	).Scan(&userID, &username)
+		`SELECT id, username, tenant_id FROM users WHERE email=$1 AND is_active=TRUE`, email,
+	).Scan(&userID, &username, &tenantID)
 
 	if err != nil {
 		// Don't reveal if email exists
 		return nil
 	}
+	cfg := LoadSMTPConfigForTenant(tenantID)
+	if cfg == nil {
+		return nil
+	}
 
 	// Generate secure random token
 	b := make([]byte, 32)
-	rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
 	token := hex.EncodeToString(b)
 	expiry := time.Now().Add(1 * time.Hour)
 
-	database.DB.Exec(`
+	result, err := database.DB.Exec(`
 		UPDATE users
 		SET password_reset_token=$1, password_reset_expiry=$2
-		WHERE id=$3
-	`, token, expiry, userID)
-
-	// Send reset email
-	cfg := loadSMTPConfig()
-	if cfg == nil {
-		return fmt.Errorf("SMTP not configured — cannot send reset email")
+		WHERE id=$3 AND tenant_id=$4 AND is_active
+	`, token, expiry, userID, tenantID)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil || changed == 0 {
+		return err
 	}
 
 	return SendPasswordResetEmail(cfg, email, username, token)
@@ -368,24 +221,26 @@ func RequestPasswordReset(email string) error {
 // token is looked up first so the tenant's own password policy (not a
 // fixed global one) governs complexity — password_reset_token doesn't
 // reveal which tenant issued it without this lookup.
-func ResetPassword(token, newPassword string) error {
+func ResetPassword(ctx context.Context, token, newPassword string) error {
+	if len(token) != 64 {
+		return errors.New("invalid or expired reset token")
+	}
+	if _, err := hex.DecodeString(token); err != nil {
+		return errors.New("invalid or expired reset token")
+	}
 	var userID, tenantID int
-	var expiry time.Time
-	err := database.DB.QueryRow(`
-		SELECT id, tenant_id, password_reset_expiry
-		FROM users
-		WHERE password_reset_token=$1
-	`, token).Scan(&userID, &tenantID, &expiry)
-
+	err := database.DB.QueryRowContext(ctx, `
+		SELECT id, tenant_id FROM users
+		WHERE password_reset_token=$1 AND password_reset_expiry > NOW() AND is_active
+	`, token).Scan(&userID, &tenantID)
 	if err != nil {
 		return errors.New("invalid or expired reset token")
 	}
 
-	if time.Now().After(expiry) {
-		return errors.New("reset token has expired — please request a new one")
+	policy, err := repositories.GetSecurityPolicy(tenantID)
+	if err != nil {
+		return errors.New("unable to check password policy")
 	}
-
-	policy, _ := repositories.GetSecurityPolicy(tenantID)
 	if err := ValidatePasswordComplexity(newPassword, policy); err != nil {
 		return err
 	}
@@ -394,17 +249,28 @@ func ResetPassword(token, newPassword string) error {
 	if err != nil {
 		return err
 	}
-
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		tx.Exec(`
+	err = database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `
 			UPDATE users
-			SET password_hash=$1, password_reset_token=NULL, password_reset_expiry=NULL, password_changed_at=NOW()
-			WHERE id=$2
-		`, newHash, userID)
+			SET password_hash=$1, password_reset_token=NULL, password_reset_expiry=NULL, password_changed_at=NOW(), invitation_pending=FALSE
+			WHERE id=$2 AND tenant_id=$3 AND password_reset_token=$4 AND password_reset_expiry > NOW() AND is_active
+		`, newHash, userID, tenantID, token)
+		if err != nil {
+			return err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed != 1 {
+			return errors.New("invalid or expired reset token")
+		}
 		return nil
 	})
-
-	LogEvent("PASSWORD_RESET", "Password reset via email token", fmt.Sprintf("user_id:%d", userID))
+	if err != nil {
+		return err
+	}
+	LogTenantEvent(tenantID, "PASSWORD_RESET", "Password set via one-use link", fmt.Sprintf("user_id:%d", userID))
 	return nil
 }
 
@@ -453,25 +319,34 @@ func GetUserProfile(userID int) (map[string]interface{}, error) {
 	}, nil
 }
 
-// RegisterUserFromAPI is called from the API handler with plain fields.
-func RegisterUserFromAPI(username, email, password string) error {
-	// Count existing users to determine role
-	var count int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&count)
-
-	role := "analyst"
-	if count == 0 {
-		role = "admin"
-	}
-
+// RegisterUserFromAPI is the legacy registration path for standalone deployments.
+func RegisterUserFromAPI(ctx context.Context, username, email, password string) error {
 	hash, err := auth.HashPassword(password)
 	if err != nil {
 		return err
 	}
 
-	_, err = database.DB.Exec(`
-		INSERT INTO users (username, email, password_hash, role, is_active)
-		VALUES ($1, $2, $3, $4, TRUE)
-	`, username, email, hash, role)
-	return err
+	const defaultTenant = 1
+	return database.WithTenantTx(ctx, defaultTenant, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "SELECT id FROM tenants WHERE id = $1 FOR UPDATE", defaultTenant); err != nil {
+			return err
+		}
+		initialized, err := repositories.InitialUserSetupComplete(ctx, tx, defaultTenant)
+		if err != nil {
+			return err
+		}
+		role := "analyst"
+		if !initialized {
+			role = "admin"
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE tenants SET initial_setup_completed_at = now() WHERE id = $1`, defaultTenant); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO users (tenant_id, username, email, password_hash, role, is_active)
+			VALUES ($1, $2, $3, $4, $5, TRUE)
+		`, defaultTenant, username, email, hash, role)
+		return err
+	})
 }

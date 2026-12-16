@@ -4,155 +4,85 @@ package agent
 
 import (
 	"bufio"
-	"encoding/json"
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"xcloak-agent-desktop/models"
 )
 
-// CollectProcesses snapshots every running process and ships rich telemetry
-// to the server in one POST. Fields captured per process:
-//   - pid, ppid       — from ps -eo pid,ppid
-//   - name (comm)     — short executable name
-//   - cmdline         — full argv from /proc/<pid>/cmdline
-//   - username        — owning user from ps -eo user
-//   - cpu%,mem%       — from ps -eo pcpu,pmem
-//   - exe_path        — resolved via /proc/<pid>/exe symlink
-//
-// The extra fields — especially cmdline — are what make detections like
-// "powershell -EncodedCommand", "bash -c /dev/tcp/...", and "python -c exec(...)"
-// possible at the process level rather than only from log heuristics.
-func CollectProcesses(agentID int) {
+func CollectProcesses(agentID int) error {
+	processCollectionMu.Lock()
+	defer processCollectionMu.Unlock()
 
-	// ── Snapshot via ps ──────────────────────────────────────────
-	// pid ppid user %cpu %mem comm → six fixed-width fields; comm is last
-	// so spaces in username don't break parsing.
-	// We use -ww to prevent ps from truncating long command lines in comm.
-	out, err := runPS()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := buildPSCommand(ctx).Output()
+	if ctx.Err() != nil {
+		return fmt.Errorf("read process list: %w", ctx.Err())
+	}
 	if err != nil {
-		fmt.Println("[collector] processes: ps failed:", err)
-		return
+		return fmt.Errorf("read process list: %w", err)
 	}
-
-	// Build a pid→Process map from ps output.
-	byPID := parsePS(agentID, out)
-
-	// ── Enrich with /proc/<pid>/cmdline ─────────────────────────
-	// ps comm is truncated to 15 chars; /proc/<pid>/cmdline gives the full
-	// argument vector. We do this per-process so missing /proc entries
-	// (e.g. a process that died between ps and now) are skipped gracefully.
-	for pid, p := range byPID {
-		p.Cmdline = readCmdline(pid)
-		p.ExePath  = readExePath(pid)
-		byPID[pid] = p
-	}
-
-	// ── Flatten to slice and ship ────────────────────────────────
-	processes := make([]models.Process, 0, len(byPID))
-	for _, p := range byPID {
-		processes = append(processes, p)
-	}
-
-	body, _ := json.Marshal(processes)
-	resp, err := authPost("/api/agents/processes", body)
+	processes, err := parsePS(agentID, string(out))
 	if err != nil {
-		fmt.Println("[collector] processes: send failed:", err)
-		return
+		return err
 	}
-	defer resp.Body.Close()
-
-	fmt.Printf("[collector] processes: sent %d\n", len(processes))
+	for i := range processes {
+		process := &processes[i]
+		process.Cmdline = readCmdline(process.PID)
+		process.ExePath = readExePath(process.PID)
+	}
+	return sendProcessSnapshot(processes)
 }
 
-// runPS executes ps and returns its raw output.
-func runPS() (string, error) {
-	// -e  : all processes
-	// -o  : custom format
-	// -ww : unlimited line width (prevents comm truncation in some ps versions)
-	cmd := buildPSCommand()
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
-}
-
-// parsePS converts ps output lines into a pid→Process map.
-func parsePS(agentID int, raw string) map[int]models.Process {
-	result := make(map[int]models.Process)
-
+// parsePS reads the headerless process list. A partially decoded list must
+// never replace the last good snapshot.
+func parsePS(agentID int, raw string) ([]models.Process, error) {
+	var processes []models.Process
 	scanner := bufio.NewScanner(strings.NewReader(raw))
-	first := true
-	for scanner.Scan() {
-		if first {
-			first = false
-			continue // skip header
-		}
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+	for line := 1; scanner.Scan(); line++ {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) == 0 {
 			continue
 		}
-
-		// Format: pid ppid user cpu mem comm
-		// Fields are separated by whitespace; comm may contain spaces on some
-		// systems but we only need up to field 5 for the ps fields.
-		fields := strings.Fields(line)
 		if len(fields) < 6 {
-			continue
+			return nil, fmt.Errorf("incomplete process row on line %d", line)
 		}
-
-		pid, _  := strconv.Atoi(fields[0])
-		ppid, _ := strconv.Atoi(fields[1])
-		user    := fields[2]
-		cpu     := fields[3]
-		mem     := fields[4]
-		name    := strings.Join(fields[5:], " ") // comm can be multi-word
-
-		if pid == 0 {
-			continue
+		pid, pidErr := strconv.ParseInt(fields[0], 10, 32)
+		ppid, ppidErr := strconv.ParseInt(fields[1], 10, 32)
+		if pidErr != nil || ppidErr != nil || pid <= 0 || ppid < 0 {
+			return nil, fmt.Errorf("invalid process identifier on line %d", line)
 		}
-
-		result[pid] = models.Process{
-			AgentID:    agentID,
-			PID:        pid,
-			PPID:       ppid,
-			Name:       name,
-			Username:   user,
-			CPUPercent: cpu,
-			MemPercent: mem,
-		}
+		processes = append(processes, models.Process{
+			AgentID: agentID, PID: int(pid), PPID: int(ppid), Username: fields[2],
+			CPUPercent: fields[3], MemPercent: fields[4], Name: strings.Join(fields[5:], " "),
+		})
 	}
-	return result
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read process rows: %w", err)
+	}
+	return processes, nil
 }
 
-// readCmdline reads the full command line for a process from /proc/<pid>/cmdline.
-// The kernel stores argv as NUL-separated bytes; we replace NUL with space.
-// Returns "" if the file is unreadable (kernel threads, permission denied, etc.)
 func readCmdline(pid int) string {
-	path := fmt.Sprintf("/proc/%d/cmdline", pid)
-	data, err := os.ReadFile(path)
-	if err != nil || len(data) == 0 {
-		return ""
-	}
-	// Replace NUL separators with spaces and trim trailing whitespace/NUL.
-	for i, b := range data {
-		if b == 0 {
-			data[i] = ' '
-		}
-	}
-	return strings.TrimSpace(string(data))
-}
-
-// readExePath resolves /proc/<pid>/exe to the real binary path.
-// Returns "" for kernel threads or if permission is denied.
-func readExePath(pid int) string {
-	link := fmt.Sprintf("/proc/%d/exe", pid)
-	target, err := os.Readlink(link)
+	file, err := os.Open(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {
 		return ""
 	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxProcessCommandBytes+1))
+	if err != nil {
+		return ""
+	}
+	return processCommandPreview(strings.ReplaceAll(string(data), "\x00", " "))
+}
+
+func readExePath(pid int) string {
+	target, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 	return target
 }

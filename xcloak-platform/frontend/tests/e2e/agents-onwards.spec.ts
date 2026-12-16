@@ -7,27 +7,8 @@ import { SHARED_STORAGE_STATE } from './global-setup';
 // dashboard.spec.ts's header comment for the dev-stack recipe, and
 // global-setup.ts for the shared-login rationale.
 //
-// This page was flagged during the Agents page work as still needing its
-// own full audit (it was only spot-checked then, to decide it was the
-// better of two duplicate onboarding flows). Backend (api/integrations.go's
-// GenerateInstallToken + api/agents.go's RegisterAgent) is real and
-// correctly built: tokens are single-use (atomic `UPDATE ... SET used=true
-// WHERE used=false ... RETURNING`, so two concurrent registrations can't
-// both claim one token), tenant-scoped, and expire via a real 24h DB column
-// default — confirmed live via curl: generating a token, registering an
-// agent with it, then reusing the same token correctly gets rejected with
-// "invalid, already-used, or expired install token".
-//
-// One real frontend bug found: Step 4's `checkForAgent` had
-// `if (recent || agents.length > 0) setFound(true)` — the `|| agents.length
-// > 0` fallback made the whole "did MY new agent register" check
-// meaningless for any tenant with pre-existing agents (the overwhelming
-// majority, including this demo tenant's 4 seeded agents). Clicking "Check
-// Now" would unconditionally show "Agent detected! Your agent is registered
-// and running" on the very first click, regardless of whether the agent
-// from *this* onboarding session ever actually ran — the opposite of what
-// the page claims to verify. Fixed by removing the fallback so only a
-// genuinely recent (< 2 min old) agent registration counts.
+// Step 4 verifies the token issued by the current wizard session. The test
+// also enrolls a different endpoint to guard against a false success.
 test.use({ storageState: SHARED_STORAGE_STATE });
 
 // These tests register real agents against the shared `agents` table (there
@@ -132,8 +113,22 @@ test.describe('Deploy Agent — regression guard: Step 4 only reports success fo
     await page.getByRole('button', { name: 'Next' }).click();
     await expect(page.getByText('Verify the agent is connected')).toBeVisible({ timeout: 10_000 });
 
+    const other = await page.request.post('/api/integrations/install-tokens', { data: { label: 'Unrelated test enrollment' } });
+    expect(other.ok()).toBeTruthy();
+    const unrelated = await other.json();
+    const unrelatedAgent = await page.request.post('/api/agents/register', {
+      data: {
+        install_token: unrelated.token,
+        machine_id: `spec-recent-unrelated-${Date.now()}`,
+        hostname: 'spec-recent-unrelated',
+        os: 'Linux',
+        ip_address: '192.0.2.30',
+      },
+    });
+    expect(unrelatedAgent.ok()).toBeTruthy();
+
     await page.getByRole('button', { name: /Check Now/i }).click();
-    await expect(page.getByText(/Waiting for agent…/i)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(/This token is waiting to be used/i)).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText(/Agent detected!/i)).not.toBeVisible();
   });
 

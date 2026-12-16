@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"fmt"
 
 	"github.com/gin-gonic/gin"
@@ -69,4 +70,11 @@ func agentIDFromContext(c *gin.Context) int {
 	default:
 		return 0
 	}
+}
+
+func recordTenantAudit(c *gin.Context, tx *sql.Tx, tenantID int, action, details string) error {
+	_, err := tx.ExecContext(c.Request.Context(), `
+		INSERT INTO audit_logs (tenant_id, action, details, username) VALUES ($1, $2, $3, $4)
+	`, tenantID, action, details, usernameFromContext(c))
+	return err
 }

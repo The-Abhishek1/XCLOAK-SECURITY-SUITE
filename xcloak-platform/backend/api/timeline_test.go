@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -22,6 +23,53 @@ func timelineRouter(tenantID int) *gin.Engine {
 	r.GET("/api/timeline", GetTenantTimeline)
 	r.GET("/api/agents/:id/timeline", GetAgentTimeline)
 	return r
+}
+
+func TestGetTenantTimeline_ExactHostAndLiteralSearch(t *testing.T) {
+	setupIntegration(t)
+	first, second := insertTestAgent(t), insertTestAgent(t)
+	var hostname string
+	if err := database.DB.QueryRow("SELECT hostname FROM agents WHERE id = $1", first).Scan(&hostname); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(time.Second)
+	for _, fixture := range []struct {
+		agentID int
+		message string
+	}{
+		{first, "capacity at 100%"},
+		{first, "capacity at 100x"},
+		{second, "other endpoint mentions " + hostname + " at 100%"},
+	} {
+		var id int
+		if err := database.DB.QueryRow(`
+			INSERT INTO alerts (agent_id, tenant_id, rule_name, severity, created_at)
+			VALUES ($1, 1, $2, 'high', ($3::timestamptz AT TIME ZONE 'UTC')) RETURNING id
+		`, fixture.agentID, fixture.message, at).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.DB.Exec("DELETE FROM alerts WHERE id = $1", id) })
+	}
+
+	query := url.Values{"hostname": {hostname}, "search": {"100%"}, "event_types": {"alert"}}
+	router := timelineRouter(1)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/timeline?"+query.Encode(), nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("filtered timeline returned %d: %s", response.Code, response.Body.String())
+	}
+	var events []models.TimelineEvent
+	if err := json.Unmarshal(response.Body.Bytes(), &events); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Message != "capacity at 100%" || !events[0].CreatedAt.Equal(at) {
+		t.Fatalf("unexpected filtered events: %+v", events)
+	}
+	response = httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/timeline?from=invalid", nil))
+	if response.Code != http.StatusBadRequest {
+		t.Errorf("invalid time range returned %d", response.Code)
+	}
 }
 
 // TestGetTenantTimeline_Returns200 verifies the tenant-wide endpoint is
@@ -104,8 +152,8 @@ func TestGetTenantTimeline_TenantIsolation(t *testing.T) {
 	unique := fmt.Sprintf("iso-tl-%d", time.Now().UnixNano())
 	var agentID2 int
 	err := database.DB.QueryRow(`
-		INSERT INTO agents (hostname, os, status, machine_id, token, tenant_id)
-		VALUES ($1, 'linux', 'online', $2, $3, 2)
+		INSERT INTO agents (hostname, os, status, machine_id, token_digest, tenant_id)
+		VALUES ($1, 'linux', 'online', $2, sha256(convert_to($3, 'UTF8')), 2)
 		RETURNING id
 	`, unique, unique, unique).Scan(&agentID2)
 	if err != nil {

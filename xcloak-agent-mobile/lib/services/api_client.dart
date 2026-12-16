@@ -95,24 +95,34 @@ class ApiClient {
         return <String, dynamic>{};
       }
     }
-    final msg = _tryErrorMsg(res.body) ?? 'HTTP ${res.statusCode}';
-    throw ApiException(res.statusCode, msg);
-  }
-
-  String? _tryErrorMsg(String body) {
+    Map<String, dynamic>? errorBody;
     try {
-      final j = jsonDecode(body) as Map<String, dynamic>;
-      return j['error']?.toString();
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map<String, dynamic>) errorBody = decoded;
     } catch (_) {
-      return null;
+      // Proxies can return an HTML error response.
     }
+    throw ApiException(
+      res.statusCode,
+      errorBody?['error']?.toString() ?? 'HTTP ${res.statusCode}',
+      code: errorBody?['code']?.toString(),
+    );
   }
 }
 
 class ApiException implements Exception {
-  final int    statusCode;
+  final int statusCode;
   final String message;
-  ApiException(this.statusCode, this.message);
+  final String? code;
+  ApiException(this.statusCode, this.message, {this.code});
+
+  String? get agentAccessMessage {
+    if (code == 'device_blocked') return 'Your organization blocked access to XCloak. Contact your administrator.';
+    if (statusCode == 401) return 'The server rejected this device credential. Ask your administrator for a new enrollment grant.';
+    if (statusCode == 403) return 'The server denied device access. Contact your administrator.';
+    return null;
+  }
+
   @override
   String toString() => 'ApiException($statusCode): $message';
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -42,11 +43,12 @@ type ParsedFields struct {
 	SessionID  string `json:"session_id,omitempty"`
 
 	// Windows Event Log
-	EventID    string `json:"event_id,omitempty"`
-	Channel    string `json:"channel,omitempty"`    // "Security", "System", etc.
-	SubjectUser string `json:"subject_user,omitempty"`
-	TargetUser  string `json:"target_user,omitempty"`
-	LogonType  string `json:"logon_type,omitempty"`
+	EventID         string `json:"event_id,omitempty"`
+	EventRecordID   string `json:"event_record_id,omitempty"`
+	Channel         string `json:"channel,omitempty"` // "Security", "System", etc.
+	SubjectUser     string `json:"subject_user,omitempty"`
+	TargetUser      string `json:"target_user,omitempty"`
+	LogonType       string `json:"logon_type,omitempty"`
 	WorkstationName string `json:"workstation_name,omitempty"`
 
 	// Syslog
@@ -199,7 +201,7 @@ var (
 
 	// RFC5424: <PRI>1 TIMESTAMP HOSTNAME APP-NAME PROCID MSGID ...
 	rfc5424RE = regexp.MustCompile(
-		`^<\d+>1\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\S+\s+(?:\[.*?\]\s+)?(.*)$`,
+		`^<\d+>1\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\S+\s+(?:(?:\[.*?\]|-)\s+)?((?s:.*))$`,
 	)
 
 	// SSH patterns within the syslog message body.
@@ -309,6 +311,10 @@ func parseWindowsEvent(message string) *ParsedFields {
 		switch strings.ToLower(key) {
 		case "event id", "eventid", "event_id":
 			f.EventID = val
+		case "event record id", "eventrecordid":
+			if id, err := strconv.ParseUint(val, 10, 64); err == nil && id > 0 {
+				f.EventRecordID = val
+			}
 		case "date", "time created":
 			f.Timestamp = val
 		case "log name", "logname":

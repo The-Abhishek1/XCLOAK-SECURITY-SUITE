@@ -1,6 +1,9 @@
 package api
 
 import (
+	"errors"
+	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -29,40 +32,47 @@ func GetUsers(c *gin.Context) {
 
 // InviteUserHandler — POST /api/users/invite (admin only)
 // Body: { "username": "...", "email": "...", "role": "analyst" }
-// Creates the user in the caller's tenant and emails them a set-password link.
+// Creates the user in the caller's tenant and delivers a one-time setup link.
 func InviteUserHandler(c *gin.Context) {
-
+	c.Header("Cache-Control", "no-store")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 	var body struct {
-		Username string `json:"username"`
-		Email    string `json:"email"`
-		Role     string `json:"role"`
+		Username string `json:"username" binding:"required,max=100"`
+		Email    string `json:"email" binding:"required,email,max=254"`
+		Role     string `json:"role" binding:"required,max=50"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Username == "" || body.Email == "" || body.Role == "" {
-		c.JSON(400, gin.H{"error": "username, email, and role are required"})
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Username) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "enter a username, email address, and role"})
+		return
+	}
+	body.Username = strings.TrimSpace(body.Username)
+	body.Email = strings.ToLower(body.Email)
+	tenantID := tenantIDFromContext(c)
+	if !services.IsValidRole(body.Role, tenantID) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user role"})
 		return
 	}
 
-	err := services.InviteUser(body.Username, body.Email, body.Role, tenantIDFromContext(c))
-	if err == nil {
-		c.JSON(200, gin.H{"message": "Invite sent to " + body.Email})
+	invite, err := services.InviteUser(c.Request.Context(), body.Username, body.Email, body.Role, tenantID)
+	switch {
+	case errors.Is(err, services.ErrInvitationConflict):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	case err != nil:
+		slog.Error("could not create user invitation", "tenant_id", tenantID, "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to create invitation"})
 		return
 	}
 
-	// SMTP not configured — fall back to returning a copyable link.
-	if strings.Contains(err.Error(), "SMTP not configured") {
-		link, linkErr := services.InviteUserGetLink(body.Username, body.Email, body.Role, tenantIDFromContext(c))
-		if linkErr != nil {
-			c.JSON(400, gin.H{"error": linkErr.Error()})
-			return
-		}
-		c.JSON(200, gin.H{
-			"invite_link": link,
-			"message":     "SMTP not configured — share this link with " + body.Username,
+	services.LogTenantEvent(tenantIDFromContext(c), "INVITE_USER", "Invited "+body.Username+" ("+body.Role+")", c.GetString("username"))
+	if invite.Link != "" {
+		c.JSON(http.StatusOK, gin.H{
+			"invite_link": invite.Link, "expires_at": invite.ExpiresAt,
+			"message": "Share the invitation link with " + body.Username,
 		})
 		return
 	}
-
-	c.JSON(400, gin.H{"error": err.Error()})
+	c.JSON(http.StatusOK, gin.H{"message": "Invite sent to " + body.Email, "expires_at": invite.ExpiresAt})
 }
 
 // UpdateUserRole — PUT /api/users/:id/role
@@ -88,16 +98,12 @@ func UpdateUserRole(c *gin.Context) {
 		return
 	}
 
-	if err := repositories.UpdateUserRole(id, body.Role, tenantIDFromContext(c)); err != nil {
-		if err == repositories.ErrUserNotFound {
-			c.JSON(404, gin.H{"error": "user not found"})
-			return
-		}
-		c.JSON(500, gin.H{"error": err.Error()})
+	if err := repositories.UpdateUserRole(c.Request.Context(), id, body.Role, tenantIDFromContext(c)); err != nil {
+		writeUserChangeError(c, err)
 		return
 	}
 
-	services.LogEvent("UPDATE_USER_ROLE", strconv.Itoa(id)+" -> "+body.Role, "admin")
+	services.LogTenantEvent(tenantIDFromContext(c), "UPDATE_USER_ROLE", strconv.Itoa(id)+" -> "+body.Role, c.GetString("username"))
 
 	c.JSON(200, gin.H{"message": "Role updated"})
 }
@@ -112,22 +118,19 @@ func ToggleUserActive(c *gin.Context) {
 	}
 
 	var body struct {
-		Active bool `json:"is_active"`
+		Active *bool `json:"is_active"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+	if err := c.ShouldBindJSON(&body); err != nil || body.Active == nil {
+		c.JSON(400, gin.H{"error": "is_active must be true or false"})
 		return
 	}
 
-	if err := repositories.SetUserActive(id, body.Active, tenantIDFromContext(c)); err != nil {
-		if err == repositories.ErrUserNotFound {
-			c.JSON(404, gin.H{"error": "user not found"})
-			return
-		}
-		c.JSON(500, gin.H{"error": err.Error()})
+	if err := repositories.SetUserActive(c.Request.Context(), id, *body.Active, tenantIDFromContext(c), c.GetString("role") == "admin"); err != nil {
+		writeUserChangeError(c, err)
 		return
 	}
 
+	services.LogTenantEvent(tenantIDFromContext(c), "SET_USER_ACTIVE", strconv.Itoa(id)+" active="+strconv.FormatBool(*body.Active), c.GetString("username"))
 	c.JSON(200, gin.H{"message": "User status updated"})
 }
 
@@ -149,16 +152,26 @@ func DeleteUser(c *gin.Context) {
 		}
 	}
 
-	if err := repositories.DeleteUser(id, tenantIDFromContext(c)); err != nil {
-		if err == repositories.ErrUserNotFound {
-			c.JSON(404, gin.H{"error": "user not found"})
-			return
-		}
-		c.JSON(500, gin.H{"error": err.Error()})
+	if err := repositories.DeleteUser(c.Request.Context(), id, tenantIDFromContext(c), c.GetString("role") == "admin"); err != nil {
+		writeUserChangeError(c, err)
 		return
 	}
 
-	services.LogEvent("DELETE_USER", strconv.Itoa(id), "admin")
+	services.LogTenantEvent(tenantIDFromContext(c), "DELETE_USER", strconv.Itoa(id), c.GetString("username"))
 
 	c.JSON(200, gin.H{"message": "User deleted"})
+}
+
+func writeUserChangeError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, repositories.ErrUserNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	case errors.Is(err, repositories.ErrLastAdministrator):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+	case errors.Is(err, repositories.ErrAdministratorChangeDenied):
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+	default:
+		slog.Error("could not update user account", "tenant_id", tenantIDFromContext(c), "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to update user account"})
+	}
 }

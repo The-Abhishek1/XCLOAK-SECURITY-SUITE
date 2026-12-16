@@ -10,6 +10,7 @@ import {
 } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import { MetricCard } from '@/components/design-system';
+import { SigmaReplayPanel } from './SigmaReplayPanel';
 import { Activity, AlertTriangle, BarChart2, BookOpen, Brain, Check, CheckCircle2, ChevronDown, ChevronUp, Code2, Copy, Cpu, Database, Eye, FileText, FlaskConical, GitBranch, Globe, Layers, Play, Plus, RefreshCw, Search, Settings, Shield, Target, ToggleLeft, ToggleRight, Trash2, Upload, Zap, Lock } from 'lucide-react';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -488,14 +489,35 @@ function AIAssistantPanel() {
 // ── Testing Panel ─────────────────────────────────────────────────────────────
 
 function TestingPanel({ sigmaRules }: { sigmaRules: SigmaRule[] }) {
+  const [tool, setTool] = useState<'sigma' | 'yara' | 'correlation'>('sigma');
+
+  return (
+    <div className="space-y-4">
+      <label className="block max-w-xs space-y-1 text-xs">
+        <span>Detection test</span>
+        <select value={tool} onChange={e => {
+          const value = e.target.value;
+          setTool(value === 'yara' || value === 'correlation' ? value : 'sigma');
+        }} className="g-select text-xs w-full">
+          <option value="sigma">Sigma replay</option>
+          <option value="yara">YARA match history</option>
+          <option value="correlation">Correlation match history</option>
+        </select>
+      </label>
+      {tool === 'sigma' ? <SigmaReplayPanel rules={sigmaRules} /> : <HistoricalMatchesPanel key={tool} ruleType={tool} />}
+    </div>
+  );
+}
+
+function HistoricalMatchesPanel({ ruleType }: { ruleType: 'yara' | 'correlation' }) {
   const [selectedRule, setSelectedRule] = useState<number>(0);
-  const [ruleType, setRuleType]         = useState('sigma');
   const [hours, setHours]               = useState(24);
   const [loading, setLoading]           = useState(false);
   const [result, setResult]             = useState<SimResult | null>(null);
+  const needsRule = ruleType === 'correlation';
 
   const run = async () => {
-    if (!selectedRule) return;
+    if (needsRule && selectedRule <= 0) return;
     setLoading(true);
     try {
       const res = await detectionAPI.simulate(ruleType, selectedRule, hours);
@@ -514,40 +536,25 @@ function TestingPanel({ sigmaRules }: { sigmaRules: SigmaRule[] }) {
   return (
     <div className="space-y-4">
       <div className="g-card p-4 space-y-3">
-        <p className="text-xs font-semibold" style={{ color: 'var(--text-1)' }}>Rule Simulation</p>
+        <p className="text-xs font-semibold" style={{ color: 'var(--text-1)' }}>{ruleType === 'yara' ? 'YARA match history' : 'Correlation match history'}</p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className="text-[10px] uppercase tracking-wider mb-1 block font-semibold" style={{ color: 'var(--text-3)' }}>Rule Type</label>
-            <select value={ruleType} onChange={e => setRuleType(e.target.value)} className="g-select text-xs w-full">
-              <option value="sigma">Sigma</option>
-              <option value="yara">YARA</option>
-              <option value="correlation">Correlation</option>
-            </select>
-          </div>
-          <div>
+          {needsRule && (
             <label className="text-[10px] uppercase tracking-wider mb-1 block font-semibold" style={{ color: 'var(--text-3)' }}>
-              {ruleType === 'sigma' ? 'Sigma Rule' : 'Rule ID'}
+              Rule ID
+              <input type="number" min={1} value={selectedRule || ''} onChange={e => setSelectedRule(Number(e.target.value))}
+                className="g-input text-xs w-full" />
             </label>
-            {ruleType === 'sigma' ? (
-              <select value={selectedRule} onChange={e => setSelectedRule(Number(e.target.value))} className="g-select text-xs w-full">
-                <option value={0}>Select rule…</option>
-                {sigmaRules.map(r => <option key={r.id} value={r.id}>{r.title}</option>)}
-              </select>
-            ) : (
-              <input type="number" value={selectedRule || ''} onChange={e => setSelectedRule(Number(e.target.value))}
-                placeholder="Rule ID" className="g-input text-xs w-full" />
-            )}
-          </div>
+          )}
           <div>
             <label className="text-[10px] uppercase tracking-wider mb-1 block font-semibold" style={{ color: 'var(--text-3)' }}>Time Window</label>
             <select value={hours} onChange={e => setHours(Number(e.target.value))} className="g-select text-xs w-full">
-              {[1, 6, 12, 24, 48, 168].map(h => <option key={h} value={h}>{h < 24 ? `${h}h` : h === 168 ? '7d' : '24h'}</option>)}
+              {[1, 6, 12, 24, 48, 168].map(h => <option key={h} value={h}>{h === 168 ? '7d' : `${h}h`}</option>)}
             </select>
           </div>
         </div>
-        <button onClick={run} disabled={loading || !selectedRule} className="g-btn g-btn-primary text-xs">
+        <button onClick={run} disabled={loading || (needsRule && selectedRule <= 0)} className="g-btn g-btn-primary text-xs">
           <Play className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          {loading ? 'Simulating…' : 'Run Simulation'}
+          {loading ? 'Loading…' : 'Load match history'}
         </button>
       </div>
 
@@ -555,7 +562,7 @@ function TestingPanel({ sigmaRules }: { sigmaRules: SigmaRule[] }) {
         <div className="g-card p-4 space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {[
-              { label: 'Estimated Matches', val: result.estimated_matches, color: 'var(--accent)' },
+              { label: 'Recorded matches', val: result.estimated_matches, color: 'var(--accent)' },
               { label: 'Window Hours', val: result.window_hours, color: 'var(--text-2)' },
               { label: 'Rule Type', val: result.rule_type, color: 'var(--text-2)' },
               { label: 'Last Match', val: result.last_match ? timeAgo(result.last_match) : 'Never', color: result.last_match ? '#fbbf24' : 'var(--text-3)' },
@@ -1397,14 +1404,7 @@ export default function ThreatDetectionPage() {
       )}
 
       {/* ── Testing ── */}
-      {tab === 'testing' && (
-        <div className="space-y-4">
-          <p className="text-xs" style={{ color: 'var(--text-3)' }}>
-            Simulate detection rules against historical logs to estimate match rate before enabling.
-          </p>
-          <TestingPanel sigmaRules={sigmaRules} />
-        </div>
-      )}
+      {tab === 'testing' && <TestingPanel sigmaRules={sigmaRules} />}
 
       {/* ── AI Assistant ── */}
       {tab === 'ai' && <AIAssistantPanel />}

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { executiveAPI } from '@/lib/api';
+import { ExecutiveSchedules } from './ExecutiveSchedules';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
   LayoutDashboard, ShieldAlert, Gauge, DollarSign, Flame, ShieldCheck, Bug,
@@ -640,6 +641,7 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
   };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <ExecutiveSchedules />
       <SectionCard>
         <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
           <div style={{ flex: 1, minWidth: 200 }}>

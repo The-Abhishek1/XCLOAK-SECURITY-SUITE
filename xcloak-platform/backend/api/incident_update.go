@@ -1,8 +1,13 @@
 package api
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -44,13 +49,13 @@ func UpdateIncidentStatus(c *gin.Context) {
 	}
 
 	if err := services.UpdateIncidentStatus(id, body.Status, tenantIDFromContext(c)); err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(404, gin.H{"error": "incident not found"})
+			return
+		}
+		slog.Error("incident status update failed", "incident_id", id, "error", err)
+		c.JSON(500, gin.H{"error": "could not update incident status"})
 		return
-	}
-
-	// Record MTTR when incident is resolved or closed.
-	if body.Status == "resolved" || body.Status == "closed" {
-		services.RecordMTTR(id)
 	}
 
 	username, _ := c.Get("username")
@@ -81,7 +86,7 @@ func AddIncidentNote(c *gin.Context) {
 	var body struct {
 		Note string `json:"note"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Note == "" {
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Note) == "" {
 		c.JSON(400, gin.H{"error": "note is required"})
 		return
 	}
@@ -115,40 +120,56 @@ func GetIncidentAlerts(c *gin.Context) {
 		return
 	}
 
-	type linkedAlert struct {
-		ID        int       `json:"id"`
-		AgentID   int       `json:"agent_id"`
-		Severity  string    `json:"severity"`
-		RuleName  string    `json:"rule_name"`
-		CreatedAt time.Time `json:"created_at"`
-	}
-
-	rows, err := database.DB.Query(`
-		SELECT a.id, a.agent_id, a.severity, a.rule_name, a.created_at
-		FROM alerts a
-		JOIN alert_cluster_members acm ON acm.alert_id = a.id
-		JOIN alert_clusters ac ON ac.id = acm.cluster_id
-		WHERE ac.auto_incident_id = $1 AND a.tenant_id = $2
-		ORDER BY a.created_at DESC
-		LIMIT 50
-	`, id, tenantID)
+	alerts, err := readLinkedIncidentAlerts(c.Request.Context(), id, tenantID)
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		c.JSON(500, gin.H{"error": "linked alerts are unavailable"})
 		return
 	}
-	defer rows.Close()
-
-	alerts := []linkedAlert{}
-	for rows.Next() {
-		var a linkedAlert
-		if err := rows.Scan(&a.ID, &a.AgentID, &a.Severity, &a.RuleName, &a.CreatedAt); err == nil {
-			alerts = append(alerts, a)
-		}
-	}
-	if alerts == nil {
-		alerts = []linkedAlert{}
-	}
 	c.JSON(200, alerts)
+}
+
+type linkedIncidentAlert struct {
+	ID         int       `json:"id"`
+	AgentID    int       `json:"agent_id"`
+	Severity   string    `json:"severity"`
+	RuleName   string    `json:"rule_name"`
+	CreatedAt  time.Time `json:"created_at"`
+	LogMessage string    `json:"-"`
+	Technique  string    `json:"-"`
+}
+
+const incidentAlertLinks = `
+	SELECT c.auto_incident_id AS incident_id, m.alert_id FROM alert_clusters c
+	JOIN alert_cluster_members m ON m.cluster_id = c.id
+	WHERE c.tenant_id = $1 AND c.auto_incident_id IS NOT NULL
+	UNION
+	SELECT incident_id, trigger_alert_id FROM correlation_matches
+	WHERE tenant_id = $1 AND incident_id IS NOT NULL AND trigger_alert_id IS NOT NULL`
+
+func readLinkedIncidentAlerts(ctx context.Context, incidentID, tenantID int) ([]linkedIncidentAlert, error) {
+	alerts := []linkedIncidentAlert{}
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT a.id, COALESCE(a.agent_id,0), COALESCE(a.severity,''), COALESCE(a.rule_name,''),
+			       a.created_at AT TIME ZONE 'UTC', COALESCE(a.log_message,''), COALESCE(a.mitre_technique,'')
+			FROM alerts a JOIN (`+incidentAlertLinks+`) links ON links.alert_id = a.id
+			WHERE a.tenant_id = $1 AND links.incident_id = $2
+			ORDER BY a.created_at DESC, a.id DESC LIMIT 50
+		`, tenantID, incidentID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var alert linkedIncidentAlert
+			if err := rows.Scan(&alert.ID, &alert.AgentID, &alert.Severity, &alert.RuleName, &alert.CreatedAt, &alert.LogMessage, &alert.Technique); err != nil {
+				return err
+			}
+			alerts = append(alerts, alert)
+		}
+		return rows.Err()
+	})
+	return alerts, err
 }
 
 // UpdateIncidentSeverity — PATCH /api/incidents/:id/severity
@@ -180,16 +201,18 @@ func UpdateIncidentSeverity(c *gin.Context) {
 		return
 	}
 
-	res, err := database.DB.Exec(
-		`UPDATE incidents SET severity = $1 WHERE id = $2 AND tenant_id = $3`,
-		body.Severity, id, tenantID,
-	)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	ctx := c.Request.Context()
+	err = database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		var updatedID int
+		return tx.QueryRowContext(ctx, `UPDATE incidents SET severity = $1 WHERE id = $2 AND tenant_id = $3 RETURNING id`,
+			body.Severity, id, tenantID).Scan(&updatedID)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(404, gin.H{"error": "incident not found"})
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		c.JSON(404, gin.H{"error": "incident not found"})
+	if err != nil {
+		c.JSON(500, gin.H{"error": "could not update incident severity"})
 		return
 	}
 

@@ -1,6 +1,10 @@
 package repositories
 
 import (
+	"context"
+	"database/sql"
+	"time"
+
 	"xcloak-platform/database"
 	"xcloak-platform/models"
 )
@@ -8,41 +12,51 @@ import (
 // SaveProcesses replaces the current process snapshot for an agent.
 // The endpoint_processes table is a rolling snapshot (latest state), not a
 // history table — so we delete and re-insert every collection cycle.
-func SaveProcesses(processes []models.Process) error {
-
+func SaveProcesses(ctx context.Context, agentID, tenantID int, processes []models.Process) error {
 	if len(processes) == 0 {
 		return nil
 	}
-
-	tx, err := database.DB.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	agentID := processes[0].AgentID
-
-	_, err = tx.Exec(`DELETE FROM endpoint_processes WHERE agent_id = $1`, agentID)
-	if err != nil {
-		return err
-	}
-
-	for _, p := range processes {
-		_, err := tx.Exec(`
-			INSERT INTO endpoint_processes
-			  (agent_id, pid, ppid, process_name, cmdline,
-			   username, cpu_percent, mem_percent, exe_path)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		`,
-			p.AgentID, p.PID, p.PPID, p.ProcessName, p.Cmdline,
-			p.Username, p.CPUPercent, p.MemPercent, p.ExePath,
-		)
-		if err != nil {
+	return replaceAgentSnapshot(ctx, "endpoint_processes", agentID, tenantID, func(tx *sql.Tx) error {
+		var collectedAt time.Time
+		if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&collectedAt); err != nil {
 			return err
 		}
-	}
+		for _, p := range processes {
+			_, err := tx.ExecContext(ctx, `
+			INSERT INTO endpoint_processes
+			  (agent_id, pid, ppid, process_name, cmdline,
+			   username, cpu_percent, mem_percent, exe_path, tenant_id, collected_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::timestamptz AT TIME ZONE 'UTC')
+		`,
+				agentID, p.PID, p.PPID, p.ProcessName, p.Cmdline,
+				p.Username, p.CPUPercent, p.MemPercent, p.ExePath,
+				tenantID, collectedAt,
+			)
+			if err != nil {
+				return err
+			}
+		}
 
-	return tx.Commit()
+		return nil
+	})
+}
+
+const processSearchCondition = `($3::text = '' OR
+	strpos(lower(process_name), lower($3)) > 0 OR strpos(pid::text, $3) > 0 OR strpos(ppid::text, $3) > 0 OR
+	(NOT $7::boolean AND (strpos(lower(username), lower($3)) > 0 OR
+	 strpos(lower(cmdline), lower($3)) > 0 OR strpos(lower(exe_path), lower($3)) > 0)))`
+
+func GetAgentProcessSnapshot(ctx context.Context, agentID, tenantID int, query InventorySnapshotQuery) (models.ProcessInventorySnapshot, error) {
+	columns := `id, agent_id, pid, COALESCE(ppid,0) AS ppid, COALESCE(process_name,'') AS process_name,
+		       CASE WHEN $7::boolean THEN '' ELSE COALESCE(cmdline,'') END AS cmdline,
+		       CASE WHEN $7::boolean THEN '' ELSE COALESCE(username,'') END AS username,
+		       CASE WHEN $7::boolean THEN '' ELSE COALESCE(exe_path,'') END AS exe_path,
+		       COALESCE(cpu_percent,'') AS cpu_percent, COALESCE(mem_percent,'') AS mem_percent,
+		       collected_at AT TIME ZONE 'UTC' AS collected_at`
+	page, rows, err := readInventorySnapshot[models.Process](ctx, agentID, tenantID, query, inventorySnapshotSource{
+		table: "endpoint_processes", columns: columns, search: processSearchCondition, receipt: "summary.last_row",
+	})
+	return models.ProcessInventorySnapshot{InventorySnapshotPage: page, Processes: rows, MetadataOnly: query.MetadataOnly}, err
 }
 
 // SaveAuditEvents appends execve events to audit_events and runs threat

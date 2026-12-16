@@ -1,6 +1,9 @@
 package database
 
 import (
+	"context"
+	"database/sql"
+	sqldriver "database/sql/driver"
 	"embed"
 	"errors"
 	"fmt"
@@ -23,12 +26,24 @@ var migrationsFS embed.FS
 // The migration SQL itself is idempotent (uses CREATE TABLE IF NOT EXISTS,
 // IF NOT EXISTS guards in PL/pgSQL blocks, etc.) so re-running it is safe.
 func Migrate() error {
+	return MigrateDB(MigrationDB)
+}
+
+// MigrateDB applies the embedded migrations using a dedicated connection from db.
+func MigrateDB(db *sql.DB) error {
 	source, err := iofs.New(migrationsFS, "migrations")
 	if err != nil {
 		return fmt.Errorf("loading embedded migrations: %w", err)
 	}
 
-	driver, err := postgres.WithInstance(MigrationDB, &postgres.Config{})
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("opening migration connection: %w", err)
+	}
+	defer conn.Close()
+
+	driver, err := postgres.WithConnection(ctx, conn, &postgres.Config{})
 	if err != nil {
 		return fmt.Errorf("creating migrate driver: %w", err)
 	}
@@ -62,11 +77,15 @@ func Migrate() error {
 			}
 			// Re-run from the forced version.
 			if rerr := m.Up(); rerr != nil && !errors.Is(rerr, migrate.ErrNoChange) {
+				_ = conn.Raw(func(any) error { return sqldriver.ErrBadConn })
 				return fmt.Errorf("applying migrations after force: %w", rerr)
 			}
 			return nil
 		}
 
+		// A failed explicit SQL transaction can leave the session aborted
+		// and holding its advisory lock. Discard this dedicated connection.
+		_ = conn.Raw(func(any) error { return sqldriver.ErrBadConn })
 		return fmt.Errorf("applying migrations: %w", err)
 	}
 

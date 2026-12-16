@@ -10,6 +10,9 @@ dependencies:
   flutter:
     sdk: flutter
 
+  android_posture:
+    path: packages/android_posture
+
   # HTTP client
   http: ^1.2.2
 

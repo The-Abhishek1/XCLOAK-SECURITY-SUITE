@@ -1,12 +1,16 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 
 	"xcloak-platform/models"
+	"xcloak-platform/repositories"
 	"xcloak-platform/services"
 )
 
@@ -15,45 +19,32 @@ import (
 func TriageAlertHandler(c *gin.Context) {
 
 	alertID, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
+	if err != nil || alertID < 1 {
 		c.JSON(400, gin.H{"error": "invalid alert id"})
 		return
 	}
 
-	// Fetch the alert.
-	alerts, err := services.GetAlerts(tenantIDFromContext(c))
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-
-	var target *models.Alert
-	for _, a := range alerts {
-		if a.ID == alertID {
-			alert := a
-			target = &alert
-			break
-		}
-	}
-
-	if target == nil {
+	target, err := loadAlertDetails(c.Request.Context(), tenantIDFromContext(c), alertID)
+	if errors.Is(err, sql.ErrNoRows) {
 		c.JSON(404, gin.H{"error": "alert not found"})
 		return
 	}
-
-	// Run triage synchronously for on-demand requests (async for auto-triage).
-	services.TriageAlert(*target)
-
-	summary, action, triagedAt, err := services.GetTriageResult(alertID)
 	if err != nil {
-		c.JSON(200, gin.H{"message": "Triage complete"})
+		c.JSON(500, gin.H{"error": "could not load alert"})
+		return
+	}
+
+	result, triagedAt, err := services.RunAlertTriage(c.Request.Context(), target)
+	if err != nil {
+		slog.Warn("alert triage unavailable", "alert_id", alertID, "error", err)
+		c.JSON(502, gin.H{"error": "AI triage could not produce a saved result"})
 		return
 	}
 
 	c.JSON(200, gin.H{
 		"message":       "Triage complete",
-		"ai_summary":    summary,
-		"ai_action":     action,
+		"ai_summary":    result.Summary,
+		"ai_action":     result.RecommendedAction,
 		"ai_triaged_at": triagedAt,
 	})
 }
@@ -77,51 +68,91 @@ func SummarizeIncidentHandler(c *gin.Context) {
 	c.JSON(200, summary)
 }
 
-// RunAnomalyDetection — POST /api/ai/anomaly/:agent_id
-// Triggers AI anomaly detection for an agent.
+// RunAnomalyDetectionHandler assesses the stored endpoint inventory.
 func RunAnomalyDetectionHandler(c *gin.Context) {
-
-	agentID, err := strconv.Atoi(c.Param("agent_id"))
-	if err != nil {
+	c.Header("Cache-Control", "private, no-store")
+	agentID, err := strconv.ParseInt(c.Param("agent_id"), 10, 32)
+	if err != nil || agentID <= 0 {
 		c.JSON(400, gin.H{"error": "invalid agent id"})
 		return
 	}
-	if !agentOwnedBy404(c, c.Param("agent_id")) {
+	run, findings, err := services.RunAnomalyDetection(c.Request.Context(), int(agentID), tenantIDFromContext(c))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		c.JSON(404, gin.H{"error": "agent not found"})
+		return
+	case errors.Is(err, repositories.ErrAnomalyRunInProgress), errors.Is(err, repositories.ErrAnomalyRunSuperseded):
+		c.JSON(409, gin.H{"error": "Another assessment is already running or has superseded this request."})
+		return
+	case err != nil:
+		slog.Error("endpoint AI assessment write failed", "agent_id", agentID, "error", err)
+		c.JSON(500, gin.H{"error": "Unable to save the endpoint assessment."})
 		return
 	}
 
-	findings, err := services.RunAnomalyDetection(agentID)
-	if err != nil {
-		c.JSON(502, gin.H{"error": "AI unavailable: " + err.Error()})
-		return
+	status, message := 200, ""
+	switch run.Status {
+	case "inventory_unavailable":
+		status, message = 422, "Collect fresh process, connection, or local account inventory first."
+	case "provider_unconfigured":
+		status, message = 503, "Endpoint AI requires a configured Anthropic or Ollama provider."
+	case "provider_unavailable":
+		status, message = 502, "The AI provider could not complete the assessment."
+	case "response_invalid":
+		status, message = 502, "The AI provider did not return a valid assessment of the submitted evidence."
+	case "provider_timeout":
+		status, message = 504, "The AI provider timed out."
+	case "interrupted":
+		status, message = 408, "The assessment was interrupted."
 	}
-
-	if findings == nil {
-		findings = []models.AnomalyFinding{}
+	reply := gin.H{"agent_id": agentID, "assessment": run, "findings": findings, "count": len(findings)}
+	if message != "" {
+		reply["error"] = message
 	}
-
-	c.JSON(200, gin.H{
-		"agent_id": agentID,
-		"findings": findings,
-		"count":    len(findings),
-	})
+	c.JSON(status, reply)
 }
 
-// GetAnomalies — GET /api/ai/anomalies?agent_id=N
+// GetAnomaliesHandler preserves the finding list used by fleet views and
+// also exposes per-endpoint run receipts.
 func GetAnomaliesHandler(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	var agentID int64
+	if param := c.Query("agent_id"); param != "" {
+		id, err := strconv.ParseInt(param, 10, 32)
+		if err != nil || id <= 0 {
+			c.JSON(400, gin.H{"error": "invalid agent id"})
+			return
+		}
+		agentID = id
+	}
 
-	agentID := c.Query("agent_id")
-
-	findings, err := services.GetAnomalies(agentID, tenantIDFromContext(c))
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	ctx, tenantID := c.Request.Context(), tenantIDFromContext(c)
+	if c.Query("view") == "assessment" {
+		if agentID == 0 {
+			c.JSON(400, gin.H{"error": "agent id is required for an assessment"})
+			return
+		}
+		view, err := repositories.GetAnomalyAssessment(ctx, tenantID, int(agentID))
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(404, gin.H{"error": "agent not found"})
+			return
+		}
+		if err != nil {
+			slog.Error("endpoint AI assessment read failed", "agent_id", agentID, "error", err)
+			c.JSON(500, gin.H{"error": "Unable to read the endpoint assessment."})
+			return
+		}
+		view.Provider, view.ProviderConfigured = services.AnomalyProviderStatus()
+		c.JSON(200, view)
 		return
 	}
 
-	if findings == nil {
-		findings = []models.AnomalyFinding{}
+	findings, err := repositories.GetAnomalyFindings(ctx, tenantID, int(agentID))
+	if err != nil {
+		slog.Error("endpoint AI findings read failed", "agent_id", agentID, "error", err)
+		c.JSON(500, gin.H{"error": "Unable to read endpoint AI findings."})
+		return
 	}
-
 	c.JSON(200, findings)
 }
 

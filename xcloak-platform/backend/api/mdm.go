@@ -4,6 +4,10 @@ import (
 	"net/http"
 	"strconv"
 
+	"database/sql"
+	"errors"
+	"log/slog"
+
 	"github.com/gin-gonic/gin"
 
 	"xcloak-platform/services"
@@ -28,9 +32,27 @@ func EnrollMDMDevice(c *gin.Context) {
 		return
 	}
 
+	switch d.Platform {
+	case "android", "ios", "windows", "macos":
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported device platform"})
+		return
+	}
+	switch d.EnrollmentType {
+	case "":
+		d.EnrollmentType = "user"
+	case "user", "supervised", "corporate", "byod":
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported enrollment type"})
+		return
+	}
+
 	id, err := services.EnrollDevice(d)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = services.ErrMDMEnrollmentConflict
+	}
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeMDMError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"id": id, "message": "device enrolled"})
@@ -40,17 +62,14 @@ func EnrollMDMDevice(c *gin.Context) {
 // Query params: platform, status, owner_email
 func ListMDMDevices(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
-	platform   := c.Query("platform")
-	status     := c.Query("status")
+	platform := c.Query("platform")
+	status := c.Query("status")
 	ownerEmail := c.Query("owner_email")
 
-	devices, err := services.ListDevices(tenantID, platform, status, ownerEmail)
+	devices, err := services.ListDevices(c.Request.Context(), tenantID, platform, status, ownerEmail)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeMDMError(c, err)
 		return
-	}
-	if devices == nil {
-		devices = []services.MDMDevice{}
 	}
 	c.JSON(http.StatusOK, gin.H{"devices": devices, "count": len(devices)})
 }
@@ -58,122 +77,182 @@ func ListMDMDevices(c *gin.Context) {
 // GET /api/mdm/devices/:id
 func GetMDMDevice(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
-	deviceID, _ := strconv.Atoi(c.Param("id"))
+	deviceID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || deviceID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device id"})
+		return
+	}
 
-	device, err := services.GetDevice(deviceID, tenantID)
+	device, _, err := services.GetDevice(c.Request.Context(), tenantID, deviceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = services.ErrMDMDeviceNotFound
+	}
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "device not found"})
+		writeMDMError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, device)
 }
 
-// DELETE /api/mdm/devices/:id
+func GetMDMDeviceApps(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	deviceID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || deviceID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device id"})
+		return
+	}
+	snapshot, err := services.GetDeviceAppSnapshot(c.Request.Context(), tenantIDFromContext(c), deviceID)
+	if err != nil {
+		writeMDMError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, snapshot)
+}
+
 func UnenrollMDMDevice(c *gin.Context) {
-	tenantID := tenantIDFromContext(c)
-	deviceID, _ := strconv.Atoi(c.Param("id"))
-
-	if err := services.UnenrollDevice(deviceID, tenantID); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"message": "device unenrolled"})
+	changeMDMEnrollment(c, services.MDMUnenrolled)
 }
 
-// POST /api/mdm/devices/:id/block
 func BlockMDMDevice(c *gin.Context) {
-	tenantID := tenantIDFromContext(c)
-	deviceID, _ := strconv.Atoi(c.Param("id"))
-
-	if err := services.BlockDevice(deviceID, tenantID); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"message": "device blocked"})
+	changeMDMEnrollment(c, services.MDMBlocked)
 }
 
-// POST /api/mdm/devices/:id/unblock
 func UnblockMDMDevice(c *gin.Context) {
-	tenantID := tenantIDFromContext(c)
-	deviceID, _ := strconv.Atoi(c.Param("id"))
+	changeMDMEnrollment(c, services.MDMEnrolled)
+}
 
-	if err := services.UnblockDevice(deviceID, tenantID); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+func changeMDMEnrollment(c *gin.Context, status services.MDMEnrollmentStatus) {
+	deviceID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || deviceID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device id"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "device unblocked"})
+	err = services.ChangeMDMEnrollment(c.Request.Context(), tenantIDFromContext(c), deviceID, status, usernameFromContext(c), nil)
+	if err != nil {
+		writeMDMError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": status})
+}
+
+func SelfUnenrollMDMDevice(c *gin.Context) {
+	agent, ok := selfAgent(c)
+	if !ok {
+		return
+	}
+	deviceID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || deviceID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device id"})
+		return
+	}
+	err = services.ChangeMDMEnrollment(c.Request.Context(), agent.TenantID, deviceID, services.MDMUnenrolled, "mobile agent", agent)
+	if err != nil {
+		writeMDMError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": services.MDMUnenrolled})
+}
+
+func writeMDMError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, services.ErrMDMDeviceNotFound), errors.Is(err, services.ErrMDMPolicyNotFound),
+		errors.Is(err, services.ErrMobileGrantNotFound), errors.Is(err, services.ErrMDMRefreshNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	case errors.Is(err, services.ErrMDMEnrollmentConflict), errors.Is(err, services.ErrMobileRecoveryUnavailable),
+		errors.Is(err, services.ErrMDMRefreshPending), errors.Is(err, services.ErrMDMRefreshCompleted):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+	default:
+		slog.Error("MDM operation failed", "err", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to complete mobile management request"})
+	}
 }
 
 // ── Compliance endpoints ──────────────────────────────────────────────────────
 
-// GET /api/mdm/devices/:id/compliance
 func GetMDMDeviceCompliance(c *gin.Context) {
-	tenantID := tenantIDFromContext(c)
-	deviceID, _ := strconv.Atoi(c.Param("id"))
-
-	results, err := services.GetDeviceCompliance(deviceID, tenantID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	deviceID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || deviceID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device id"})
 		return
 	}
-	if results == nil {
-		results = []services.MDMComplianceResult{}
+	_, result, err := services.GetDevice(c.Request.Context(), tenantIDFromContext(c), deviceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = services.ErrMDMDeviceNotFound
 	}
-	c.JSON(http.StatusOK, gin.H{"results": results, "count": len(results)})
+	if err != nil {
+		writeMDMError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }
 
-// GET /api/mdm/compliance/summary
+// GET /api/mdm/compliance/summary and POST /api/mdm/compliance/run
 func GetMDMComplianceSummary(c *gin.Context) {
-	tenantID := tenantIDFromContext(c)
-	c.JSON(http.StatusOK, services.GetComplianceSummary(tenantID))
-}
-
-// POST /api/mdm/compliance/run
-// Manually trigger a compliance evaluation for the tenant.
-func TriggerMDMCompliance(c *gin.Context) {
-	tenantID := tenantIDFromContext(c)
-	go services.RunComplianceForTenant(tenantID)
-	c.JSON(http.StatusAccepted, gin.H{"message": "compliance evaluation started"})
-}
-
-// ── Policy endpoints ──────────────────────────────────────────────────────────
-
-// GET /api/mdm/policies
-func ListMDMPolicies(c *gin.Context) {
-	tenantID := tenantIDFromContext(c)
-	policies, err := services.ListPolicies(tenantID)
+	summary, err := services.GetComplianceSummary(c.Request.Context(), tenantIDFromContext(c))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeMDMError(c, err)
 		return
 	}
-	if policies == nil {
-		policies = []services.MDMPolicy{}
+	c.JSON(http.StatusOK, summary)
+}
+
+func ListMDMPolicies(c *gin.Context) {
+	policies, err := services.ListMDMPolicies(c.Request.Context(), tenantIDFromContext(c))
+	if err != nil {
+		writeMDMError(c, err)
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{"policies": policies, "count": len(policies)})
 }
 
-// POST /api/mdm/policies
-func CreateMDMPolicy(c *gin.Context) {
-	tenantID := tenantIDFromContext(c)
-
-	var p services.MDMPolicy
-	if err := c.ShouldBindJSON(&p); err != nil {
+func SaveMDMPolicy(c *gin.Context) {
+	var req struct {
+		Name        string                   `json:"name"`
+		Description string                   `json:"description"`
+		Platforms   []string                 `json:"platforms"`
+		IsActive    *bool                    `json:"is_active"`
+		Rules       []services.MDMPolicyRule `json:"rules"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid policy data"})
+		return
+	}
+	p := services.MDMPolicy{
+		TenantID: tenantIDFromContext(c), Name: req.Name, Description: req.Description,
+		Platforms: req.Platforms, IsActive: req.IsActive == nil || *req.IsActive, Rules: req.Rules,
+	}
+	status := http.StatusCreated
+	if c.Request.Method == http.MethodPut {
+		id, err := strconv.Atoi(c.Param("id"))
+		if err != nil || id <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid policy id"})
+			return
+		}
+		p.ID, status = id, http.StatusOK
+	}
+	if err := services.ValidateMDMPolicy(&p); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	p.TenantID = tenantID
-
-	if p.Name == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
-		return
-	}
-
-	id, err := services.CreatePolicy(p)
+	id, err := services.SaveMDMPolicy(c.Request.Context(), p, usernameFromContext(c))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeMDMError(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, gin.H{"id": id, "message": "policy created"})
+	c.JSON(status, gin.H{"id": id})
+}
+
+func DeleteMDMPolicy(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid policy id"})
+		return
+	}
+	if err := services.DeleteMDMPolicy(c.Request.Context(), tenantIDFromContext(c), id, usernameFromContext(c)); err != nil {
+		writeMDMError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 // ── Command endpoints ─────────────────────────────────────────────────────────
@@ -182,8 +261,12 @@ func CreateMDMPolicy(c *gin.Context) {
 // Body: { "command_type": "lock"|"wipe"|"sync"|"push_profile"|..., "payload": {} }
 func QueueMDMCommand(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
-	userID   := userIDFromContext(c)
-	deviceID, _ := strconv.Atoi(c.Param("id"))
+	userID := userIDFromContext(c)
+	deviceID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || deviceID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device id"})
+		return
+	}
 
 	var req struct {
 		CommandType string         `json:"command_type" binding:"required"`
@@ -199,24 +282,42 @@ func QueueMDMCommand(c *gin.Context) {
 
 	id, err := services.QueueCommand(tenantID, deviceID, userID, req.CommandType, req.Payload)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeMDMError(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"command_id": id, "status": "pending"})
 }
 
+func CancelMDMRefresh(c *gin.Context) {
+	deviceID, deviceErr := strconv.Atoi(c.Param("id"))
+	commandID, commandErr := strconv.Atoi(c.Param("commandId"))
+	if deviceErr != nil || commandErr != nil || deviceID <= 0 || commandID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device or command id"})
+		return
+	}
+	if err := services.CancelMDMRefresh(c.Request.Context(), tenantIDFromContext(c), deviceID, commandID, usernameFromContext(c)); err != nil {
+		writeMDMError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 // GET /api/mdm/devices/:id/commands
 func ListMDMCommands(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
-	deviceID, _ := strconv.Atoi(c.Param("id"))
+	deviceID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || deviceID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device id"})
+		return
+	}
 	limit := 50
 	if l, err := strconv.Atoi(c.Query("limit")); err == nil && l > 0 && l <= 200 {
 		limit = l
 	}
 
-	commands, err := services.ListCommands(deviceID, tenantID, limit)
+	commands, err := services.ListCommands(c.Request.Context(), deviceID, tenantID, limit)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		writeMDMError(c, err)
 		return
 	}
 	if commands == nil {
@@ -228,16 +329,30 @@ func ListMDMCommands(c *gin.Context) {
 // POST /api/mdm/commands/:id/acknowledge
 // Called by the device agent after executing a command.
 func AcknowledgeMDMCommand(c *gin.Context) {
-	commandID, _ := strconv.Atoi(c.Param("id"))
-
+	commandID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || commandID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid command id"})
+		return
+	}
+	agent, ok := selfAgent(c)
+	if !ok {
+		return
+	}
 	var req struct {
-		Success bool   `json:"success"`
+		Success *bool  `json:"success" binding:"required"`
 		ErrMsg  string `json:"error_msg"`
 	}
-	c.ShouldBindJSON(&req)
-
-	if err := services.AcknowledgeCommand(commandID, req.Success, req.ErrMsg); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "command result must include success"})
+		return
+	}
+	err = services.AcknowledgeCommand(c.Request.Context(), commandID, agent, *req.Success, req.ErrMsg)
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "command is unavailable for this device"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to record command result"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "acknowledged"})
@@ -287,7 +402,7 @@ func CreateMDMProfile(c *gin.Context) {
 // Queues push_profile commands for all matching enrolled devices.
 func DeployMDMProfile(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
-	userID   := userIDFromContext(c)
+	userID := userIDFromContext(c)
 	profileID, _ := strconv.Atoi(c.Param("id"))
 
 	count, err := services.DeployProfileToDevices(profileID, tenantID, userID)
@@ -296,7 +411,7 @@ func DeployMDMProfile(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"message":         "profile queued for deployment",
+		"message":          "profile queued for deployment",
 		"devices_targeted": count,
 	})
 }

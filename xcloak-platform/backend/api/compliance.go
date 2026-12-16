@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -177,12 +178,21 @@ func ExportIncidentsCSV(c *gin.Context) {
 		w.Write([]string{
 			fmt.Sprintf("%d", i.ID),
 			fmt.Sprintf("%d", i.AgentID),
-			i.Title, i.Severity, i.Status,
-			i.Description,
+			safeIncidentExportCell(i.Title), safeIncidentExportCell(i.Severity), safeIncidentExportCell(i.Status),
+			safeIncidentExportCell(i.Description),
 			i.CreatedAt.Format(time.RFC3339),
 		})
 	}
 	w.Flush()
+}
+
+func safeIncidentExportCell(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if strings.HasPrefix(value, "\t") || strings.HasPrefix(value, "\r") || strings.HasPrefix(value, "\n") ||
+		(trimmed != "" && strings.ContainsRune("=+-@", rune(trimmed[0]))) {
+		return "'" + value
+	}
+	return value
 }
 
 // ExportVulnerabilitiesCSV — GET /api/export/vulnerabilities

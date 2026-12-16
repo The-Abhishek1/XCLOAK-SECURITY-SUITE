@@ -1,157 +1,186 @@
 package services
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
+	"path"
 	"strings"
 
 	"xcloak-platform/models"
 	"xcloak-platform/repositories"
 )
 
-// ProcessFIMScan compares the incoming scan results against the stored
-// baseline and raises an alert for any change — hash modification, file
-// permission change (chmod), or ownership change (chown). On the first
-// scan (no baseline yet) it establishes the baseline silently.
-func ProcessFIMScan(payload models.FIMScanPayload) error {
+// ProcessFIMScan commits the scan receipt, baseline, and change records
+// atomically before emitting notifications.
+func ProcessFIMScan(ctx context.Context, tenantID int, scan models.FIMScanPayload) error {
+	receipt := models.FIMScanReceipt{
+		Files: len(scan.Files), WatchedRoots: len(scan.WatchPaths),
+		ExcludedPaths: len(scan.ExcludedPaths), Coverage: "unreported",
+	}
+	var complete []string
+	if scan.CompletePaths != nil {
+		complete = *scan.CompletePaths
+		receipt.CheckedRoots = len(complete)
+		receipt.Coverage = "complete"
+		if len(complete) != len(scan.WatchPaths) || len(scan.ExcludedPaths) > 0 {
+			receipt.Coverage = "partial"
+		}
+	} else if scan.SkipDeletion {
+		receipt.Coverage = "partial"
+	}
 
-	baseline, err := repositories.GetFIMBaseline(payload.AgentID)
+	var alerts []models.FIMAlert
+	err := repositories.WithFIMTransaction(ctx, scan.AgentID, tenantID, func(tx repositories.FIMTransaction) error {
+		baseline, err := tx.Baselines()
+		if err != nil {
+			return err
+		}
+		initialized := tx.BaselineInitialized || len(baseline) > 0
+		receipt.BaselineInitialized = initialized || len(scan.Files) > 0 || receipt.Coverage == "complete"
+		if !initialized {
+			for _, f := range scan.Files {
+				if err := tx.StoreBaseline(f); err != nil {
+					return err
+				}
+			}
+			return tx.StoreReceipt(receipt)
+		}
+
+		pending, err := tx.Pending()
+		if err != nil {
+			return err
+		}
+		existing := make(map[string]models.FIMBaseline, len(baseline))
+		for _, b := range baseline {
+			existing[b.FilePath] = b
+		}
+		seen := make(map[string]bool, len(scan.Files))
+		record := func(change models.FIMAlert) error {
+			if last, ok := pending[change.FilePath]; ok {
+				if sameFIMObservation(last, change) {
+					return nil
+				}
+				if err := tx.FinishReview(last.ID, "superseded"); err != nil {
+					return err
+				}
+			}
+			change, err := tx.RecordChange(change)
+			if err == nil {
+				alerts = append(alerts, change)
+			}
+			return err
+		}
+		resolve := func(path string) error {
+			if previous, ok := pending[path]; ok {
+				return tx.FinishReview(previous.ID, "resolved")
+			}
+			return nil
+		}
+		for _, f := range scan.Files {
+			seen[f.FilePath] = true
+			prior, known := existing[f.FilePath]
+			if f.Mode == "" && known {
+				f.Mode, f.UID, f.GID = prior.FileMode, prior.FileUID, prior.FileGID
+			}
+			change := models.FIMAlert{
+				FilePath: f.FilePath, OldHash: prior.SHA256, NewHash: f.SHA256,
+				OldMode: prior.FileMode, NewMode: f.Mode, OldUID: prior.FileUID, NewUID: f.UID,
+				OldGID: prior.FileGID, NewGID: f.GID, NewFileSize: f.FileSize, NewModTime: f.ModTime,
+			}
+			switch {
+			case !known:
+				change.ChangeType = "created"
+			case prior.SHA256 != f.SHA256:
+				change.ChangeType = "modified"
+			case prior.FileMode != "" && (prior.FileMode != f.Mode || prior.FileUID != f.UID || prior.FileGID != f.GID):
+				change.ChangeType = "permission_change"
+			default:
+				if err := resolve(f.FilePath); err != nil {
+					return err
+				}
+				// Older baselines may lack ownership metadata. A matching
+				// hash can establish the initial metadata without a change event.
+				if prior.FileMode == "" && f.Mode != "" {
+					if err := tx.StoreBaseline(f); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if err := record(change); err != nil {
+				return err
+			}
+		}
+
+		excluded := make(map[string]bool, len(scan.ExcludedPaths))
+		for _, path := range scan.ExcludedPaths {
+			excluded[path] = true
+		}
+		missing := func(candidate string) bool {
+			if !strings.HasPrefix(candidate, "/") || seen[candidate] || !FIMPathInScope(candidate, complete) {
+				return false
+			}
+			// An excluded directory or symlink also invalidates coverage
+			// for paths previously tracked underneath it.
+			for {
+				if excluded[candidate] {
+					return false
+				}
+				if candidate == "/" {
+					return true
+				}
+				candidate = path.Dir(candidate)
+			}
+		}
+		for _, old := range baseline {
+			if missing(old.FilePath) {
+				if err := record(models.FIMAlert{FilePath: old.FilePath, ChangeType: "deleted",
+					OldHash: old.SHA256, OldMode: old.FileMode, OldUID: old.FileUID, OldGID: old.FileGID}); err != nil {
+					return err
+				}
+			}
+		}
+		for file, change := range pending {
+			if change.ChangeType == "created" && missing(file) {
+				if err := resolve(file); err != nil {
+					return err
+				}
+			} else if !seen[file] && !missing(file) && FIMPathInScope(file, scan.WatchPaths) {
+				if err := tx.FinishReview(change.ID, "unverified"); err != nil {
+					return err
+				}
+			}
+		}
+		return tx.StoreReceipt(receipt)
+	})
 	if err != nil {
 		return err
 	}
-
-	baselineMap := make(map[string]models.FIMBaseline, len(baseline))
-	for _, b := range baseline {
-		baselineMap[b.FilePath] = b
+	for _, change := range alerts {
+		notifyFIMChange(change)
 	}
-
-	scannedPaths := make(map[string]bool)
-
-	for _, f := range payload.Files {
-		scannedPaths[f.FilePath] = true
-		existing, known := baselineMap[f.FilePath]
-
-		if !known {
-			repositories.UpsertFIMEntry(fileEntryToBaseline(payload.AgentID, f))
-			if len(baseline) > 0 {
-				createFIMChange(payload.AgentID, f.FilePath, "created", models.FIMAlert{
-					NewHash: f.SHA256,
-					NewMode: f.Mode,
-					NewUID:  f.UID,
-				})
-			}
-			continue
-		}
-
-		hashChanged := existing.SHA256 != f.SHA256
-		// Permission or ownership changed when the agent reports non-empty mode
-		// and it differs from the stored baseline — catching chmod/chown attacks
-		// that don't alter file content (e.g., adding the setuid bit).
-		permChanged := f.Mode != "" && (existing.FileMode != f.Mode || existing.FileUID != f.UID)
-
-		switch {
-		case hashChanged && permChanged:
-			// Both content and permissions changed — record all deltas.
-			createFIMChange(payload.AgentID, f.FilePath, "modified", models.FIMAlert{
-				OldHash: existing.SHA256, NewHash: f.SHA256,
-				OldMode: existing.FileMode, NewMode: f.Mode,
-				OldUID: existing.FileUID, NewUID: f.UID,
-			})
-		case hashChanged:
-			createFIMChange(payload.AgentID, f.FilePath, "modified", models.FIMAlert{
-				OldHash: existing.SHA256, NewHash: f.SHA256,
-				OldMode: existing.FileMode, NewMode: f.Mode,
-			})
-		case permChanged:
-			// Hash unchanged but permissions/ownership drifted — this is the
-			// classic setuid-backdoor pattern: attacker adds the s bit to a
-			// binary without touching its contents.
-			createFIMChange(payload.AgentID, f.FilePath, "permission_change", models.FIMAlert{
-				OldHash: existing.SHA256, NewHash: existing.SHA256,
-				OldMode: existing.FileMode, NewMode: f.Mode,
-				OldUID: existing.FileUID, NewUID: f.UID,
-			})
-		}
-	}
-
-	if len(baseline) > 0 {
-		for path := range baselineMap {
-			if scannedPaths[path] {
-				continue
-			}
-			// Only a real deletion if this scan's scope actually covered the
-			// path — a scoped scan (custom watch_paths override) legitimately
-			// skips everything outside its scope, and that must not look like
-			// mass deletion of every other baselined file. Agents that don't
-			// send WatchPaths (older binaries) fall back to the prior
-			// full-coverage assumption.
-			if len(payload.WatchPaths) > 0 && !pathInScope(path, payload.WatchPaths) {
-				continue
-			}
-			createFIMChange(payload.AgentID, path, "deleted", models.FIMAlert{
-				OldHash: baselineMap[path].SHA256,
-				OldMode: baselineMap[path].FileMode,
-			})
-		}
-	}
-
 	return nil
 }
 
-// pathInScope reports whether path is, or is contained in, one of the scan's
-// requested watch paths (an exact file match or inside a watched directory).
-func pathInScope(path string, watchPaths []string) bool {
-	for _, wp := range watchPaths {
-		if path == wp || strings.HasPrefix(path, wp+"/") {
+func sameFIMObservation(a, b models.FIMAlert) bool {
+	return a.ChangeType == b.ChangeType && a.NewHash == b.NewHash &&
+		a.NewMode == b.NewMode && a.NewUID == b.NewUID && a.NewGID == b.NewGID && a.NewFileSize == b.NewFileSize
+}
+
+func FIMPathInScope(path string, roots []string) bool {
+	for _, root := range roots {
+		if path == root || root == "/" || strings.HasPrefix(path, root+"/") {
 			return true
 		}
 	}
 	return false
 }
 
-// AcceptFIMBaseline re-baselines a single file to the state from its most
-// recent alert — the analyst's explicit sign-off replaces the old automatic
-// re-baselining that silently accepted tampered files.
-func AcceptFIMBaseline(agentID int, filePath string) error {
-	latest, err := repositories.GetLatestFIMAlert(agentID, filePath)
-	if err != nil {
-		return err
-	}
-	if latest == nil {
-		return fmt.Errorf("no FIM alert found for %s on agent %d", filePath, agentID)
-	}
-	if latest.ChangeType == "deleted" {
-		return repositories.DeleteFIMEntry(agentID, filePath)
-	}
-	return repositories.UpsertFIMEntry(models.FIMBaseline{
-		AgentID:  agentID,
-		FilePath: filePath,
-		SHA256:   latest.NewHash,
-		FileMode: latest.NewMode,
-		FileUID:  latest.NewUID,
-	})
-}
-
-func fileEntryToBaseline(agentID int, f models.FIMFileEntry) models.FIMBaseline {
-	return models.FIMBaseline{
-		AgentID:  agentID,
-		FilePath: f.FilePath,
-		SHA256:   f.SHA256,
-		FileSize: f.FileSize,
-		FileMode: f.Mode,
-		FileUID:  f.UID,
-		FileGID:  f.GID,
-		ModTime:  f.ModTime,
-	}
-}
-
-func createFIMChange(agentID int, path, changeType string, delta models.FIMAlert) {
-	delta.AgentID = agentID
-	delta.FilePath = path
-	delta.ChangeType = changeType
-	repositories.CreateFIMAlert(delta)
-
+func notifyFIMChange(change models.FIMAlert) {
+	agentID, path, changeType := change.AgentID, change.FilePath, change.ChangeType
 	if IsKafkaEnabled() {
-		go PublishFIMAlert(agentID, path, changeType, delta.NewHash)
+		go PublishFIMAlert(agentID, path, changeType, change.NewHash)
 	} else {
 		go queueFIMQuarantineIfCritical(agentID, path, changeType)
 	}
@@ -160,23 +189,18 @@ func createFIMChange(agentID int, path, changeType string, delta models.FIMAlert
 	if changeType == "created" {
 		severity = "medium"
 	}
-
-	logMsg := fmt.Sprintf("%s: %s", changeType, path)
-	if delta.OldHash != "" {
-		logMsg += fmt.Sprintf(" (hash was: %s)", truncate(delta.OldHash, 12))
+	logMessage := fmt.Sprintf("%s: %s", changeType, path)
+	if change.OldHash != "" {
+		logMessage += fmt.Sprintf(" (hash was: %s)", truncate(change.OldHash, 12))
 	}
-	if delta.OldMode != "" && delta.NewMode != "" && delta.OldMode != delta.NewMode {
-		logMsg += fmt.Sprintf(" [mode: %s → %s]", delta.OldMode, delta.NewMode)
+	if change.OldMode != "" && change.NewMode != "" && change.OldMode != change.NewMode {
+		logMessage += fmt.Sprintf(" [mode: %s → %s]", change.OldMode, change.NewMode)
 	}
-
-	CreateAlert(models.Alert{
-		AgentID:        agentID,
-		Severity:       severity,
-		RuleName:       "File Integrity Violation",
-		LogMessage:     logMsg,
-		MitreTactic:    "Defense Evasion",
-		MitreTechnique: "T1565",
-		MitreName:      "Data Manipulation",
-		Fingerprint:    fmt.Sprintf("fim-%d-%s-%s", agentID, changeType, path),
-	})
+	if err := CreateAlert(models.Alert{
+		AgentID: agentID, Severity: severity, RuleName: "File Integrity Violation",
+		LogMessage: logMessage, MitreTactic: "Defense Evasion", MitreTechnique: "T1565",
+		MitreName: "Data Manipulation", Fingerprint: fmt.Sprintf("fim-%d-%s-%s", agentID, changeType, path),
+	}); err != nil {
+		slog.Warn("FIM notification failed", "agent_id", agentID, "change_id", change.ID, "error", err)
+	}
 }

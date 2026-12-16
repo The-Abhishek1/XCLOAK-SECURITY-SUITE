@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../../services/api_client.dart';
 import '../api.dart';
 import '../widgets.dart';
 
@@ -709,26 +710,114 @@ class LogSearchScreen extends StatefulWidget {
 }
 
 class _LogSearchState extends State<LogSearchScreen> {
+  static const _pageSize = 100;
   final _qCtrl = TextEditingController();
   List _results = [], _saved = [];
+  Map<String, String> _applied = {};
+  int _page = 0;
+  int _total = 0;
+  bool _hasMore = false;
+  bool _searched = false;
   bool _searching = false;
-  bool _aiBusy    = false;
+  bool _aiBusy = false;
+  String? _searchError;
+  String? _savedError;
 
   @override void initState() { super.initState(); _loadSaved(); }
   @override void dispose() { _qCtrl.dispose(); super.dispose(); }
 
   Future<void> _loadSaved() async {
-    final r = await widget.api.savedSearches();
-    if (!mounted) return;
-    setState(() => _saved = r);
+    try {
+      final searches = await widget.api.listLogSearches();
+      if (mounted) setState(() { _saved = searches; _savedError = null; });
+    } catch (_) {
+      if (mounted) setState(() { _saved = []; _savedError = 'Unable to load saved searches.'; });
+    }
   }
 
-  Future<void> _search() async {
-    if (_qCtrl.text.trim().isEmpty) return;
-    setState(() => _searching = true);
-    final r = await widget.api.searchLogs(q: _qCtrl.text.trim(), limit: 100);
+  Future<void> _search() => _run({'q': _qCtrl.text.trim(), 'range': '24h'});
+
+  Future<void> _run(Map<String, String> filters, {int page = 0, int? savedId}) async {
+    if (_searching) return;
+    setState(() { _searching = true; _searchError = null; });
+    try {
+      final result = savedId == null
+          ? await widget.api.searchLogPage({...filters, 'limit': '$_pageSize', 'page': '$page'})
+          : await widget.api.runSavedLogSearch(savedId, limit: _pageSize);
+      if (!mounted) return;
+      setState(() {
+        _results = result['logs'] as List;
+        _page = result['page'] as int;
+        _total = result['total'] as int;
+        _hasMore = result['has_more'] == true;
+        _searched = true;
+        final from = result['from'] as String?;
+        final to = result['to'] as String?;
+        _applied = {
+          ...filters,
+          if (from != null && !from.startsWith('0001-')) 'from': from,
+          if (to != null) 'to': to,
+          if (result['snapshot_id'] != null) 'snapshot_id': result['snapshot_id'].toString(),
+          if (result['metadata_only'] == true) 'metadata_only': '1',
+        }..remove('range');
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _searched = true;
+        _results = [];
+        _applied = {};
+        _total = 0;
+        _page = 0;
+        _hasMore = false;
+        _searchError = error is ApiException ? error.message : 'Unable to complete log search.';
+      });
+    } finally {
+      if (mounted) setState(() => _searching = false);
+    }
+  }
+
+  Future<void> _runSaved(Map<String, dynamic> saved) async {
+    if (_searching) return;
+    final id = saved['id'] as int?;
+    if (id == null) return;
+    final q = saved['query'] as String? ?? '';
+    final savedFilters = saved['filters'] as Map? ?? {};
+    _qCtrl.text = q;
+    await _run({
+      'q': q,
+      if (savedFilters['agent_id'] is int && savedFilters['agent_id'] != 0)
+        'agent_id': savedFilters['agent_id'].toString(),
+      if (savedFilters['source'] is String) 'source': savedFilters['source'] as String,
+    }, savedId: id);
+    if (mounted) await _loadSaved();
+  }
+
+  Future<void> _saveSearch() async {
+    final query = _qCtrl.text.trim();
+    if (query.isEmpty || _searching) return;
+    var name = '';
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Save search'),
+        content: TextField(autofocus: true, maxLength: 200,
+          decoration: const InputDecoration(labelText: 'Search name'),
+          onChanged: (value) => name = value.trim()),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Save')),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    if (name.isEmpty) {
+      xSnack(context, 'Enter a search name.', error: true);
+      return;
+    }
+    final saved = await widget.api.saveSearch(name, query);
     if (!mounted) return;
-    setState(() { _results = r; _searching = false; });
+    if (saved) { await _loadSaved(); } else { xSnack(context, 'Unable to save this search.', error: true); }
   }
 
   Future<void> _askAI() async {
@@ -762,7 +851,7 @@ class _LogSearchState extends State<LogSearchScreen> {
     if (_results.isEmpty) return;
     setState(() => _aiBusy = true);
     final samples = _results.take(10).map((l) => str((l as Map)['log_message'])).toList();
-    final r = await widget.api.aiLogExplain(_qCtrl.text.trim(), _results.length, samples);
+    final r = await widget.api.aiLogExplain(_applied['q'] ?? '', _total, samples);
     if (!mounted) return;
     setState(() => _aiBusy = false);
     if (r == null || r['error'] != null) {
@@ -797,6 +886,21 @@ class _LogSearchState extends State<LogSearchScreen> {
     ));
   }
 
+  String logSeverity(Map<String, dynamic> log) {
+    final fields = log['parsed_fields'];
+    if (fields is String) {
+      try {
+        final parsed = jsonDecode(fields);
+        if (parsed is Map && parsed['severity'] is String) {
+          return parsed['severity'] as String;
+        }
+      } on FormatException {
+        // Older records can lack structured metadata.
+      }
+    }
+    return logSevFromMessage(str(log['log_message']));
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(children: [
@@ -809,12 +913,12 @@ class _LogSearchState extends State<LogSearchScreen> {
             onSubmitted: (_) => _search(),
           )),
           const SizedBox(width: 8),
-          FilledButton(onPressed: _search, child: const Text('Search')),
+          FilledButton(onPressed: _searching ? null : _search, child: const Text('Search')),
         ]),
       ),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: Row(children: [
+        child: Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
           TextButton.icon(
             onPressed: _aiBusy ? null : _askAI,
             icon: const Icon(Icons.psychology_outlined, size: 15),
@@ -830,21 +934,18 @@ class _LogSearchState extends State<LogSearchScreen> {
           if (_aiBusy) const Padding(padding: EdgeInsets.only(left: 8), child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))),
         ]),
       ),
-      if (_saved.isNotEmpty) ...[
-        Padding(
+      Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Row(children: [
             const Text('SAVED', style: TextStyle(fontSize: 11, color: Colors.grey, letterSpacing: 1.2)),
             const Spacer(),
             TextButton.icon(icon: const Icon(Icons.save, size: 14), label: const Text('Save', style: TextStyle(fontSize: 12)),
-              onPressed: () async {
-                if (_qCtrl.text.trim().isEmpty) return;
-                await widget.api.saveSearch('Search ${DateTime.now().millisecondsSinceEpoch}', _qCtrl.text.trim());
-                _loadSaved();
-              },
+              onPressed: _searching ? null : _saveSearch,
             ),
           ]),
         ),
+      if (_savedError != null) Text(_savedError!),
+      if (_saved.isNotEmpty)
         SizedBox(height: 40, child: ListView.separated(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -852,16 +953,21 @@ class _LogSearchState extends State<LogSearchScreen> {
           separatorBuilder: (_, __) => const SizedBox(width: 6),
           itemBuilder: (_, i) {
             final s = _saved[i] as Map<String,dynamic>;
-            return Chip(
+            return InputChip(
               label: Text(str(s['name']), style: const TextStyle(fontSize: 12)),
-              onDeleted: () async { await widget.api.deleteSavedSearch(s['id'] as int? ?? 0); _loadSaved(); },
+              onPressed: _searching ? null : () => _runSaved(s),
+              onDeleted: _searching ? null : () async {
+                final deleted = await widget.api.deleteSavedSearch(s['id'] as int? ?? 0);
+                if (!mounted) return;
+                if (deleted) { await _loadSaved(); } else { xSnack(context, 'Unable to delete saved search.', error: true); }
+              },
               deleteIcon: const Icon(Icons.close, size: 14),
             );
           },
         )),
-      ],
       if (_searching) const Padding(padding: EdgeInsets.all(20), child: CircularProgressIndicator())
-      else if (_results.isEmpty) const Expanded(child: XEmptyState('Run a search to see results'))
+      else if (_searchError != null) Expanded(child: XEmptyState(_searchError!))
+      else if (_results.isEmpty) Expanded(child: XEmptyState(_searched ? 'No logs matched' : 'Run a search to see results'))
       else Expanded(child: ListView.builder(
         padding: const EdgeInsets.all(8),
         itemCount: _results.length,
@@ -871,12 +977,13 @@ class _LogSearchState extends State<LogSearchScreen> {
           // exist, so every result used to render a blank message and a
           // blank/em-dash severity chip regardless of the real log content.
           final l = _results[i] as Map<String,dynamic>;
-          final msg = str(l['log_message'] ?? l['message'] ?? l['raw']);
+          final msg = str(l['log_message']);
+          final severity = logSeverity(l);
           return Card(child: Padding(
             padding: const EdgeInsets.all(10),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
-                StatusChip(logSevFromMessage(msg)),
+                StatusChip(severity),
                 const SizedBox(width: 8),
                 Text(timeAgo(l['collected_at'] ?? l['timestamp']), style: const TextStyle(fontSize: 11, color: Colors.grey)),
                 const Spacer(),
@@ -888,6 +995,12 @@ class _LogSearchState extends State<LogSearchScreen> {
           ));
         },
       )),
+      if (!_searching && _searched && _searchError == null && _total > 0)
+        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          IconButton(tooltip: 'Previous page', onPressed: _page == 0 ? null : () => _run(_applied, page: _page - 1), icon: const Icon(Icons.chevron_left)),
+          Text('Page ${_page + 1} · $_total matches'),
+          IconButton(tooltip: 'Next page', onPressed: _hasMore ? () => _run(_applied, page: _page + 1) : null, icon: const Icon(Icons.chevron_right)),
+        ]),
     ]);
   }
 }

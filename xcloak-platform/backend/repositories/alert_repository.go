@@ -13,7 +13,7 @@ import (
 // notably the WebSocket broadcast — can reference the real row instead of a
 // zero value.
 func CreateAlert(
-	alert models.Alert,
+	alert *models.Alert,
 ) (int, error) {
 
 	// Resolve the owning tenant before opening the RLS transaction. The
@@ -68,6 +68,10 @@ func CreateAlert(
 			tenantID,
 		).Scan(&newID)
 	})
+	if err == nil {
+		alert.TenantID = tenantID
+	}
+
 	return newID, err
 }
 
@@ -181,11 +185,12 @@ func AlertExists(
 			SELECT COUNT(*)
 			FROM alerts
 			WHERE
-				fingerprint = $1
+				tenant_id = $1
+				AND fingerprint = $2
 				AND created_at >
 				NOW() - INTERVAL '10 minutes'
 		`,
-			fingerprint,
+			tenantID, fingerprint,
 		).Scan(&count)
 	})
 

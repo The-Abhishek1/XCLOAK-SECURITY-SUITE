@@ -1,8 +1,10 @@
 package repositories
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"xcloak-platform/database"
@@ -10,44 +12,50 @@ import (
 )
 
 var ErrAPIKeyNotFound = errors.New("api key not found")
+var ErrAPIKeyRoleNotFound = errors.New("choose a built-in role or an existing custom role in this organization")
 
-// CreateAPIKey inserts a new key row. Only the hash + a short prefix are
-// stored — the full key is never persisted anywhere.
+// apiKeyRoleUnavailable rejects deleted custom roles, even if their name is reused.
+const apiKeyRoleUnavailable = `(k.role NOT IN ('admin', 'analyst', 'viewer') AND
+	NOT EXISTS (SELECT 1 FROM custom_roles r WHERE r.id = k.custom_role_id
+		AND r.tenant_id = k.tenant_id AND r.name = k.role))`
+
 func CreateAPIKey(tenantID int, label, keyHash, keyPrefix, role, createdBy string, expiresAt *time.Time) (*models.APIKey, error) {
-
-	var k models.APIKey
-	k.TenantID = tenantID
-	k.Label = label
-	k.KeyPrefix = keyPrefix
-	k.Role = role
-	k.CreatedBy = createdBy
-	k.ExpiresAt = expiresAt
-
-	err := database.DB.QueryRow(`
-		INSERT INTO api_keys (tenant_id, label, key_hash, key_prefix, role, created_by, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING id, created_at
-	`, tenantID, label, keyHash, keyPrefix, role, createdBy, expiresAt).Scan(&k.ID, &k.CreatedAt)
-
+	k := models.APIKey{
+		TenantID: tenantID, Label: label, KeyPrefix: keyPrefix,
+		Role: role, CreatedBy: createdBy, ExpiresAt: expiresAt,
+	}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		err := tx.QueryRow(`
+			INSERT INTO api_keys (tenant_id, label, key_hash, key_prefix, role, created_by, expires_at, custom_role_id)
+			SELECT $1::bigint, $2, $3, $4, $5::text, $6, $7, r.id
+			FROM (SELECT 1) AS input
+			LEFT JOIN custom_roles r ON r.tenant_id = $1 AND r.name = $5 AND $5 NOT IN ('admin', 'analyst', 'viewer')
+			WHERE r.id IS NOT NULL OR $5 IN ('admin', 'analyst', 'viewer')
+			RETURNING id, created_at
+		`, tenantID, label, keyHash, keyPrefix, role, createdBy, expiresAt).Scan(&k.ID, &k.CreatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAPIKeyRoleNotFound
+		}
+		if err != nil {
+			return err
+		}
+		details := fmt.Sprintf("key id %d (%s role)", k.ID, role)
+		return recordAPIKeyAudit(tx, tenantID, "CREATE_API_KEY", details, createdBy)
+	})
 	if err != nil {
 		return nil, err
 	}
-
 	return &k, nil
 }
 
-// GetAPIKeysByTenant lists every key (active or revoked) for a tenant —
-// never returns key_hash; callers only get key_prefix for display.
 func GetAPIKeysByTenant(tenantID int) ([]models.APIKey, error) {
-
 	rows, err := database.DB.Query(`
-		SELECT id, tenant_id, label, key_prefix, role, created_by, created_at,
-		       expires_at, revoked_at, last_used_at
-		FROM api_keys
-		WHERE tenant_id = $1
-		ORDER BY created_at DESC
+		SELECT k.id, k.tenant_id, k.label, k.key_prefix, k.role, k.created_by, k.created_at,
+		       k.expires_at, k.revoked_at, k.last_used_at, `+apiKeyRoleUnavailable+`
+		FROM api_keys k
+		WHERE k.tenant_id = $1
+		ORDER BY k.created_at DESC, k.id DESC
 	`, tenantID)
-
 	if err != nil {
 		return nil, err
 	}
@@ -57,57 +65,63 @@ func GetAPIKeysByTenant(tenantID int) ([]models.APIKey, error) {
 	for rows.Next() {
 		var k models.APIKey
 		if err := rows.Scan(&k.ID, &k.TenantID, &k.Label, &k.KeyPrefix, &k.Role, &k.CreatedBy,
-			&k.CreatedAt, &k.ExpiresAt, &k.RevokedAt, &k.LastUsedAt); err == nil {
-			keys = append(keys, k)
+			&k.CreatedAt, &k.ExpiresAt, &k.RevokedAt, &k.LastUsedAt, &k.RoleUnavailable); err != nil {
+			return nil, err
 		}
+		keys = append(keys, k)
 	}
-
-	return keys, nil
+	return keys, rows.Err()
 }
 
-// GetAPIKeyByHash is the validation-path lookup — called on every API-key
-// authenticated request, so it's a single indexed equality lookup, same
-// cost as the plaintext agent-token lookup elsewhere in this codebase.
 func GetAPIKeyByHash(keyHash string) (*models.APIKey, error) {
-
 	var k models.APIKey
-
 	err := database.DB.QueryRow(`
-		SELECT id, tenant_id, label, role, created_by, created_at,
-		       expires_at, revoked_at, last_used_at
-		FROM api_keys
-		WHERE key_hash = $1
+		SELECT k.id, k.tenant_id, k.label, k.role, k.created_by, k.created_at,
+		       k.expires_at, k.revoked_at, k.last_used_at, `+apiKeyRoleUnavailable+`
+		FROM api_keys k
+		JOIN tenants t ON t.id = k.tenant_id AND t.is_active
+		WHERE k.key_hash = $1
 	`, keyHash).Scan(&k.ID, &k.TenantID, &k.Label, &k.Role, &k.CreatedBy,
-		&k.CreatedAt, &k.ExpiresAt, &k.RevokedAt, &k.LastUsedAt)
-
-	if err == sql.ErrNoRows {
+		&k.CreatedAt, &k.ExpiresAt, &k.RevokedAt, &k.LastUsedAt, &k.RoleUnavailable)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrAPIKeyNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-
 	return &k, nil
 }
 
-// RevokeAPIKey is IDOR-safe — WHERE id=$1 AND tenant_id=$2, same pattern as
-// every other tenant-scoped mutation this session.
-func RevokeAPIKey(id, tenantID int) error {
-	tag, err := database.DB.Exec(`
-		UPDATE api_keys SET revoked_at = NOW()
-		WHERE id = $1 AND tenant_id = $2 AND revoked_at IS NULL
-	`, id, tenantID)
-	if err != nil {
-		return err
-	}
-	if n, _ := tag.RowsAffected(); n == 0 {
-		return ErrAPIKeyNotFound
-	}
-	return nil
+func RevokeAPIKey(id, tenantID int, revokedBy string) error {
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		var keyID int
+		err := tx.QueryRow(`
+			UPDATE api_keys SET revoked_at = NOW()
+			WHERE id = $1 AND tenant_id = $2 AND revoked_at IS NULL
+			RETURNING id
+		`, id, tenantID).Scan(&keyID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAPIKeyNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return recordAPIKeyAudit(tx, tenantID, "REVOKE_API_KEY", fmt.Sprintf("key id %d", keyID), revokedBy)
+	})
 }
 
-// TouchLastUsed updates last_used_at — called fire-and-forget from the auth
-// middleware so it never adds latency to the request it's authenticating.
-func TouchLastUsed(id int) {
-	database.DB.Exec(`UPDATE api_keys SET last_used_at = NOW() WHERE id = $1`, id)
+func recordAPIKeyAudit(tx *sql.Tx, tenantID int, action, details, actor string) error {
+	_, err := tx.Exec(`
+		INSERT INTO audit_logs (tenant_id, action, details, username)
+		VALUES ($1, $2, $3, left($4, 100))
+	`, tenantID, action, details, actor)
+	return err
+}
+
+func TouchAPIKeyLastUsed(id int) {
+	_, _ = database.DB.Exec(`
+		UPDATE api_keys SET last_used_at = NOW()
+		WHERE id = $1 AND revoked_at IS NULL
+			AND (last_used_at IS NULL OR last_used_at <= NOW() - INTERVAL '1 minute')
+	`, id)
 }

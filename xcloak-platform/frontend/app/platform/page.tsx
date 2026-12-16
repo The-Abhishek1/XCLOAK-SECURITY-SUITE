@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState, useCallback } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { tneAPI, platformAPI } from '@/lib/api';
+import { tneAPI, platformAPI, authAPI } from '@/lib/api';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton } from '@/components/design-system';
 import {
   LayoutDashboard, Building2, KeyRound, BarChart3, FileBarChart2,
@@ -160,6 +160,17 @@ export default function PlatformPage() {
   const [saving, setSaving] = useState(false);
   const [msg, setMsg]       = useState('');
 
+  const [access, setAccess] = useState<'loading' | 'allowed' | 'denied' | 'error'>('loading');
+  useEffect(() => {
+    let current = true;
+    authAPI.getProfile().then(({ data }) => {
+      if (current) setAccess(data.is_platform_admin === true ? 'allowed' : 'denied');
+    }).catch(() => {
+      if (current) setAccess('error');
+    });
+    return () => { current = false; };
+  }, []);
+
   const [capabilities, setCapabilities] = useState<any>(null);
   const [modeToggling, setModeToggling] = useState<'saas' | 'license' | null>(null);
 
@@ -184,7 +195,7 @@ export default function PlatformPage() {
       .catch((err: any) => realFail(err, 'Failed to load live tenants.'));
   }, []);
 
-  useEffect(() => { if (section === 'live') loadRealTenants(); }, [section, loadRealTenants]);
+  useEffect(() => { if (access === 'allowed' && section === 'live') loadRealTenants(); }, [access, section, loadRealTenants]);
 
   const createRealTenant = () => {
     platformAPI.createTenant(newRealTenant.name, newRealTenant.slug, newRealTenant.admin_username, newRealTenant.admin_email)
@@ -235,6 +246,7 @@ export default function PlatformPage() {
   };
 
   const loadAll = useCallback(async () => {
+    if (access !== 'allowed') return;
     const [dash, tList, anal, ph, aud, rpts, caps] = await Promise.all([
       tneAPI.getDashboard(),
       tneAPI.getTenants(),
@@ -251,7 +263,7 @@ export default function PlatformPage() {
     setAudit(Array.isArray(aud.data) ? aud.data : []);
     setReports(rpts.data);
     setCapabilities(caps.data);
-  }, []);
+  }, [access]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
 
@@ -1222,6 +1234,17 @@ export default function PlatformPage() {
   };
 
   // ── layout ──────────────────────────────────────────────────────────────────
+
+  if (access !== 'allowed') {
+    const message = access === 'loading' ? 'Checking platform access…'
+      : access === 'denied' ? 'This page requires a platform administrator account.'
+      : 'Platform access could not be checked. Reload to retry.';
+    return (
+      <RootLayout title="Platform">
+        <p role={access === 'error' ? 'alert' : 'status'} className="g-card p-4 text-sm">{message}</p>
+      </RootLayout>
+    );
+  }
 
   const sidebarItems = SIDEBAR[tab] ?? [];
 

@@ -112,7 +112,7 @@ func GetCaseByID(id, tenantID int) (models.Case, error) {
 
 func UpdateCase(c models.Case) error {
 	return database.WithTenantTx(context.Background(), c.TenantID, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`
+		result, err := tx.Exec(`
 			UPDATE cases SET
 			  title=$1, description=$2, severity=$3, status=$4, phase=$5,
 			  assigned_to=$6, assigned_to_name=$7, sla_hours=$8,
@@ -124,6 +124,13 @@ func UpdateCase(c models.Case) error {
 			c.MITRETactic, c.MITRETechnique, c.RCA,
 			c.ClosedAt, c.ID, c.TenantID,
 		)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err == nil && n == 0 {
+			return sql.ErrNoRows
+		}
 		return err
 	})
 }
@@ -135,45 +142,56 @@ func DeleteCase(id, tenantID int) error {
 	})
 }
 
-// LinkAlertToCase / UnlinkAlertFromCase resolve the case's tenant via
-// resolve_case_tenant() (a SECURITY DEFINER function) since neither takes a
-// tenantID directly — case_alerts has no tenant_id column of its own; it's
-// scoped transitively through the case it belongs to.
-func LinkAlertToCase(caseID, alertID int) error {
-	var tid int
-	if err := database.DB.QueryRow(`SELECT resolve_case_tenant($1)`, caseID).Scan(&tid); err != nil {
-		return err
+// SetCaseAlertLink validates ownership of both records and saves the timeline
+// event in the same transaction as the relationship change.
+func SetCaseAlertLink(ctx context.Context, tenantID, caseID, alertID int, actor string, link bool) (bool, error) {
+	query := `DELETE FROM case_alerts WHERE case_id = $1 AND alert_id = $2`
+	eventType, detail := "alert_unlinked", "unlinked"
+	if link {
+		query = `INSERT INTO case_alerts (case_id, alert_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`
+		eventType, detail = "alert_linked", "linked"
 	}
-	return database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		_, err := tx.Exec(
-			`INSERT INTO case_alerts (case_id, alert_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`,
-			caseID, alertID,
-		)
+	var affected int64
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		var owned int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT 1 FROM cases c JOIN alerts a ON a.tenant_id = c.tenant_id
+			WHERE c.tenant_id = $1 AND c.id = $2 AND a.id = $3 FOR KEY SHARE OF c, a
+		`, tenantID, caseID, alertID).Scan(&owned); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, query, caseID, alertID)
+		if err != nil {
+			return err
+		}
+		affected, err = result.RowsAffected()
+		if err != nil || affected == 0 {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO case_timeline (case_id, tenant_id, event, actor, event_type)
+			VALUES ($1, $2, $3, $4, $5)
+		`, caseID, tenantID, fmt.Sprintf("Alert #%d %s", alertID, detail), actor, eventType)
 		return err
 	})
-}
-
-func UnlinkAlertFromCase(caseID, alertID int) error {
-	var tid int
-	if err := database.DB.QueryRow(`SELECT resolve_case_tenant($1)`, caseID).Scan(&tid); err != nil {
-		return err
-	}
-	return database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`DELETE FROM case_alerts WHERE case_id=$1 AND alert_id=$2`, caseID, alertID)
-		return err
-	})
+	return affected == 1 && err == nil, err
 }
 
 func GetCaseAlerts(caseID, tenantID int) ([]models.Alert, error) {
 	out := []models.Alert{}
 	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		var ownedID int
+		if err := tx.QueryRow(`SELECT id FROM cases WHERE id = $1 AND tenant_id = $2`, caseID, tenantID).Scan(&ownedID); err != nil {
+			return err
+		}
 		rows, err := tx.Query(`
 			SELECT a.id, COALESCE(a.agent_id,0), COALESCE(a.severity,''), COALESCE(a.rule_name,''), COALESCE(a.log_message,''),
 			       COALESCE(a.mitre_tactic,''), COALESCE(a.mitre_technique,''),
-			       a.created_at
+				a.created_at AT TIME ZONE 'UTC', COALESCE(a.status, 'open')
 			FROM case_alerts ca
-			JOIN alerts a ON a.id = ca.alert_id
-			WHERE ca.case_id=$1 AND a.tenant_id=$2
+			JOIN cases c ON c.id = ca.case_id
+			JOIN alerts a ON a.id = ca.alert_id AND a.tenant_id = c.tenant_id
+			WHERE ca.case_id = $1 AND c.tenant_id = $2
 			ORDER BY a.created_at DESC
 		`, caseID, tenantID)
 		if err != nil {
@@ -184,12 +202,13 @@ func GetCaseAlerts(caseID, tenantID int) ([]models.Alert, error) {
 			var a models.Alert
 			if err := rows.Scan(
 				&a.ID, &a.AgentID, &a.Severity, &a.RuleName, &a.LogMessage,
-				&a.MitreTactic, &a.MitreTechnique, &a.CreatedAt,
-			); err == nil {
-				out = append(out, a)
+				&a.MitreTactic, &a.MitreTechnique, &a.CreatedAt, &a.Status,
+			); err != nil {
+				return err
 			}
+			out = append(out, a)
 		}
-		return nil
+		return rows.Err()
 	})
 	return out, err
 }
@@ -347,120 +366,6 @@ func GetCaseMetrics(tenantID int) (open, critical int, mttrHours float64, slaRat
 		return nil
 	})
 	return
-}
-
-func GetCasesGrouped(tenantID int, groupBy string) ([]models.LabelCount, error) {
-	col := "severity"
-	if groupBy == "phase" {
-		col = "phase"
-	} else if groupBy == "status" {
-		col = "status"
-	}
-	out := []models.LabelCount{}
-	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		rows, err := tx.Query(`
-			SELECT `+col+`, COUNT(*) FROM cases
-			WHERE tenant_id=$1 GROUP BY `+col+` ORDER BY COUNT(*) DESC
-		`, tenantID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var lc models.LabelCount
-			if err := rows.Scan(&lc.Label, &lc.Count); err == nil {
-				out = append(out, lc)
-			}
-		}
-		return nil
-	})
-	return out, err
-}
-
-func GetTopMITRETactics(tenantID int) ([]models.LabelCount, error) {
-	out := []models.LabelCount{}
-	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		rows, err := tx.Query(`
-			SELECT mitre_tactic, COUNT(*) FROM cases
-			WHERE tenant_id=$1 AND mitre_tactic != ''
-			GROUP BY mitre_tactic ORDER BY COUNT(*) DESC LIMIT 8
-		`, tenantID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var lc models.LabelCount
-			rows.Scan(&lc.Label, &lc.Count)
-			out = append(out, lc)
-		}
-		return nil
-	})
-	return out, err
-}
-
-func GetAlertVolumeLast30Days(tenantID int) ([]models.DailyCount, error) {
-	out := []models.DailyCount{}
-	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		rows, err := tx.Query(`
-			SELECT TO_CHAR(created_at::date, 'YYYY-MM-DD'), COUNT(*)
-			FROM alerts
-			WHERE tenant_id=$1 AND created_at >= NOW() - INTERVAL '30 days'
-			GROUP BY created_at::date
-			ORDER BY created_at::date ASC
-		`, tenantID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var dc models.DailyCount
-			rows.Scan(&dc.Date, &dc.Count)
-			out = append(out, dc)
-		}
-		return nil
-	})
-	return out, err
-}
-
-func GetRiskTrend(tenantID int) ([]models.DailyScore, error) {
-	out := []models.DailyScore{}
-	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		rows, err := tx.Query(`
-			SELECT TO_CHAR(scored_at::date, 'YYYY-MM-DD'), AVG(score)
-			FROM agent_anomaly_scores aas
-			JOIN agents a ON a.id = aas.agent_id
-			WHERE a.tenant_id=$1 AND aas.scored_at >= NOW() - INTERVAL '30 days'
-			GROUP BY scored_at::date
-			ORDER BY scored_at::date ASC
-		`, tenantID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var ds models.DailyScore
-			rows.Scan(&ds.Date, &ds.Score)
-			out = append(out, ds)
-		}
-		return nil
-	})
-	return out, err
-}
-
-func GetMTTDHours(tenantID int) (float64, error) {
-	// Proxy: avg time from alert creation to case creation for linked cases
-	var h float64
-	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		return tx.QueryRow(`
-			SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (c.created_at - a.created_at))/3600), 0)
-			FROM case_alerts ca
-			JOIN cases c ON c.id = ca.case_id
-			JOIN alerts a ON a.id = ca.alert_id
-			WHERE c.tenant_id=$1 AND c.created_at > a.created_at
-		`, tenantID).Scan(&h)
-	})
-	return h, err
 }
 
 func SLAHoursForSeverity(severity string) int {

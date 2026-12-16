@@ -15,7 +15,6 @@ ENV_FILE="${CONFIG_DIR}/.env"
 SERVICE_FILE="/etc/systemd/system/xcloak-agent.service"
 REPO_URL="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE"
 REPO_CLONE_URL="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE.git"
-BUILD_DIR="/tmp/xcloak-agent-build"
 
 # ── colours ───────────────────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -101,20 +100,22 @@ echo ""
 info "Step 3 — Installing agent binary..."
 
 DOWNLOADED=false
+work_dir=$(mktemp -d -t xcloak-agent-install.XXXXXX)
+trap 'rm -rf -- "$work_dir"' EXIT
 
 # Try a pre-built release binary first.
-RELEASE_URL="${REPO_URL}/releases/latest/download/xcloak-agent-linux-${GOARCH}"
+release_asset="xcloak-agent-linux-${GOARCH}"
+release_base="${REPO_URL}/releases/latest/download"
+RELEASE_URL="${release_base}/${release_asset}"
 info "Checking for pre-built release at ${RELEASE_URL} ..."
-if curl -sf --max-time 30 -L "$RELEASE_URL" -o /tmp/xcloak-agent-dl 2>/dev/null; then
-  if file /tmp/xcloak-agent-dl 2>/dev/null | grep -q "ELF"; then
-    install -m 755 /tmp/xcloak-agent-dl "$INSTALL_PATH"
-    rm -f /tmp/xcloak-agent-dl
-    DOWNLOADED=true
-    success "Downloaded pre-built binary (linux/${GOARCH})."
-  else
-    rm -f /tmp/xcloak-agent-dl
-    info "Downloaded file is not an ELF binary — will build from source."
-  fi
+if curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 "$RELEASE_URL" -o "$work_dir/$release_asset"; then
+  command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required to verify the release binary."
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 "$release_base/SHA256SUMS.txt" -o "$work_dir/SHA256SUMS.txt" || die "Could not download the release checksums."
+  awk -v asset="$release_asset" '$2 == asset { print }' "$work_dir/SHA256SUMS.txt" > "$work_dir/agent.sha256"
+  (cd "$work_dir" && sha256sum --strict -c agent.sha256) || die "Release checksum verification failed."
+  install -m 755 "$work_dir/$release_asset" "$INSTALL_PATH"
+  DOWNLOADED=true
+  success "Verified and installed the release binary (linux/${GOARCH})."
 else
   info "No pre-built release found — will build from source."
 fi
@@ -133,15 +134,9 @@ if [ "$DOWNLOADED" = false ]; then
     AGENT_SRC="$(cd "$(dirname "$0")/.." && pwd)/xcloak-agent-desktop"
     info "Using local source at ${AGENT_SRC}"
   else
-    if [ -d "${BUILD_DIR}/.git" ]; then
-      info "Updating cached source..."
-      git -C "$BUILD_DIR" pull --ff-only --quiet
-    else
-      rm -rf "$BUILD_DIR"
-      info "Cloning repository..."
-      git clone --depth 1 "$REPO_CLONE_URL" "$BUILD_DIR" --quiet
-    fi
-    AGENT_SRC="${BUILD_DIR}/xcloak-agent-desktop"
+    info "Cloning repository..."
+    git clone --depth 1 "$REPO_CLONE_URL" "$work_dir/source" --quiet
+    AGENT_SRC="$work_dir/source/xcloak-agent-desktop"
   fi
 
   (
@@ -155,12 +150,20 @@ fi
 mkdir -p "$CONFIG_DIR"
 chmod 750 "$CONFIG_DIR"
 
+monitor_only="${XCLOAK_MONITOR_ONLY:-}"
+if [[ -z "$monitor_only" && -f "$ENV_FILE" ]]; then
+  monitor_only=$(sed -n 's/^XCLOAK_MONITOR_ONLY=//p' "$ENV_FILE" | tail -1)
+fi
+monitor_only="${monitor_only:-false}"
+[[ "$monitor_only" == true || "$monitor_only" == false ]] || die "XCLOAK_MONITOR_ONLY must be true or false."
+
 # Write the env file. After the agent registers for the first time it saves a
 # permanent token; XCLOAK_INSTALL_TOKEN is only needed on the first run and is
 # silently ignored on subsequent starts once a saved token exists.
 cat > "$ENV_FILE" <<EOF
 SERVER_URL=${SERVER_URL}
 XCLOAK_INSTALL_TOKEN=${INSTALL_TOKEN}
+XCLOAK_MONITOR_ONLY=${monitor_only}
 LOG_LEVEL=info
 EOF
 chmod 640 "$ENV_FILE"

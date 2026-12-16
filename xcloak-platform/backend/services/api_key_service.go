@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"time"
 
@@ -27,10 +26,6 @@ func hashAPIKey(rawKey string) string {
 // its hash and a short display prefix are.
 func CreateAPIKey(tenantID int, createdBy, label, role string, expiresAt *time.Time) (string, *models.APIKey, error) {
 
-	if !IsValidRole(role, tenantID) {
-		return "", nil, errors.New("invalid role — must be admin, analyst, viewer, or an existing custom role")
-	}
-
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", nil, err
@@ -43,7 +38,7 @@ func CreateAPIKey(tenantID int, createdBy, label, role string, expiresAt *time.T
 		return "", nil, err
 	}
 
-	LogEvent("CREATE_API_KEY", fmt.Sprintf("%s (%s role)", label, role), createdBy)
+	PublishTenantAuditEvent(tenantID, "CREATE_API_KEY", fmt.Sprintf("key id %d (%s role)", key.ID, role), createdBy)
 
 	return fullKey, key, nil
 }
@@ -53,10 +48,10 @@ func GetAPIKeys(tenantID int) ([]models.APIKey, error) {
 }
 
 func RevokeAPIKey(id, tenantID int, revokedBy string) error {
-	if err := repositories.RevokeAPIKey(id, tenantID); err != nil {
+	if err := repositories.RevokeAPIKey(id, tenantID, revokedBy); err != nil {
 		return err
 	}
-	LogEvent("REVOKE_API_KEY", fmt.Sprintf("key id %d", id), revokedBy)
+	PublishTenantAuditEvent(tenantID, "REVOKE_API_KEY", fmt.Sprintf("key id %d", id), revokedBy)
 	return nil
 }
 
@@ -68,14 +63,13 @@ func ValidateAPIKey(rawKey string) (*models.APIKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if key.RevokedAt != nil {
-		return nil, errors.New("api key has been revoked")
+	if key.RevokedAt != nil || key.RoleUnavailable ||
+		(key.ExpiresAt != nil && !time.Now().Before(*key.ExpiresAt)) {
+		return nil, repositories.ErrAPIKeyNotFound
 	}
-	if key.ExpiresAt != nil && time.Now().After(*key.ExpiresAt) {
-		return nil, errors.New("api key has expired")
+	if key.LastUsedAt == nil || time.Since(*key.LastUsedAt) >= time.Minute {
+		repositories.TouchAPIKeyLastUsed(key.ID)
 	}
-
-	go repositories.TouchLastUsed(key.ID)
 
 	return key, nil
 }

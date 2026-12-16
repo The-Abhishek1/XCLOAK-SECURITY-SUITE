@@ -1,7 +1,9 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
+import { isAxiosError } from 'axios';
 import { Notification } from '@/types';
+import { liveStreamAPI } from '@/lib/api';
 
 interface NotifCtx {
   notifications: Notification[];
@@ -36,7 +38,6 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const [liveAlerts,    setLiveAlerts]    = useState<LiveAlert[]>([]);
   const wsRef       = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<NodeJS.Timeout>();
-  const mountedRef  = useRef(true);
 
   const addNotif = useCallback((n: Notification) => {
     setNotifications(prev => {
@@ -47,27 +48,28 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     });
   }, []);
 
-  const connectWS = useCallback(async () => {
-    if (!mountedRef.current) return;
+  const connectWS = useCallback(async (signal: AbortSignal): Promise<void> => {
+    if (signal.aborted) return;
 
-    // Fetch a short-lived single-use ticket via the proxy (carries the
-    // httpOnly session cookie). The WS connection goes direct to the backend
-    // port and can't carry the cookie, so we use the ticket instead.
-    let ticket = '';
+    let ticket: string;
+    let sameOrigin: boolean | undefined;
     try {
-      const r = await fetch('/api/ws/ticket', { method: 'POST', credentials: 'include' });
-      if (!r.ok) return; // not authenticated
-      const data = await r.json();
+      const { data } = await liveStreamAPI.issueTicket(signal);
+      if (signal.aborted || !data?.ticket) return;
       ticket = data.ticket;
-    } catch {
+      sameOrigin = data.same_origin;
+    } catch (error) {
+      const status = isAxiosError(error) ? error.response?.status : undefined;
+      if (!signal.aborted && (!status || status >= 500 || status === 429)) {
+        reconnectRef.current = setTimeout(() => connectWS(signal), 5000);
+      }
       return;
     }
-    if (!mountedRef.current) return;
 
     // In demo mode the WS backend isn't running — pre-populate with recent alerts instead
     if (ticket === 'demo-ws-ticket-noop') {
       try {
-        const ar = await fetch('/api/alerts', { credentials: 'include' });
+        const ar = await fetch('/api/alerts', { credentials: 'include', signal });
         if (ar.ok) {
           const alerts = await ar.json();
           const live = (Array.isArray(alerts) ? alerts : []).slice(0, 50).map((a: any) => ({
@@ -78,16 +80,16 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
             message:   a.log_message ?? a.rule_name ?? '',
             timestamp: a.created_at ?? new Date().toISOString(),
           }));
-          if (mountedRef.current) setLiveAlerts(live);
+          if (!signal.aborted) setLiveAlerts(live);
         }
       } catch { /* ignore */ }
       return;
     }
 
     const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const host     = window.location.hostname;
+    const host = sameOrigin ? window.location.host : `${window.location.hostname}:8080`;
     const ws = new WebSocket(
-      `${protocol}://${host}:8080/api/notifications/stream?ticket=${encodeURIComponent(ticket)}`
+      `${protocol}://${host}/api/notifications/stream?ticket=${encodeURIComponent(ticket)}`
     );
     wsRef.current = ws;
 
@@ -96,6 +98,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     };
 
     ws.onmessage = (ev) => {
+      if (signal.aborted) return;
       try {
         const payload = JSON.parse(ev.data);
         if (payload.type === 'ping') return;
@@ -139,22 +142,21 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       } catch { /* ignore malformed */ }
     };
 
-    ws.onclose = () => {
-      if (!mountedRef.current) return;
-      // Reconnect with 5s backoff
-      reconnectRef.current = setTimeout(connectWS, 5000);
-    };
-
-    ws.onerror = () => {
-      ws.close();
+    ws.onclose = event => {
+      if (signal.aborted) return;
+      if (event.code === 1008) {
+        setNotifications([]);
+        setLiveAlerts([]);
+      }
+      reconnectRef.current = setTimeout(() => connectWS(signal), 5000);
     };
   }, [addNotif]);
 
   useEffect(() => {
-    mountedRef.current = true;
-    connectWS();
+    const controller = new AbortController();
+    void connectWS(controller.signal);
     return () => {
-      mountedRef.current = false;
+      controller.abort();
       clearTimeout(reconnectRef.current);
       wsRef.current?.close();
     };

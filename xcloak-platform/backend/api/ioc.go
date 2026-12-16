@@ -53,10 +53,10 @@ func CreateIOC(c *gin.Context) {
 }
 
 func GetIOCs(c *gin.Context) {
-	page, _  := strconv.Atoi(c.DefaultQuery("page", "1"))
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
-	search   := c.Query("search")
-	iocType  := c.Query("type")
+	search := c.Query("search")
+	iocType := c.Query("type")
 
 	result, err := repositories.GetIOCsPaged(tenantIDFromContext(c), page, limit, search, iocType)
 	if err != nil {
@@ -145,7 +145,7 @@ func DeleteIOC(c *gin.Context) {
 	}
 
 	username, _ := c.Get("username")
-	services.LogEvent("IOC_DELETE", fmt.Sprintf("id=%s", id), fmt.Sprintf("%v", username))
+	services.LogTenantEvent(tenantIDFromContext(c), "IOC_DELETE", fmt.Sprintf("id=%s", id), fmt.Sprintf("%v", username))
 	c.JSON(200, gin.H{
 		"message": "IOC Deleted",
 	})

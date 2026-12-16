@@ -39,7 +39,7 @@ import { SHARED_STORAGE_STATE } from './global-setup';
 //    Rule, Run Playbook, Open Incident, Patch Host, Remove Privilege, Hunt
 //    IOC) all just called a local toast function with canned text and made
 //    zero API calls. Rewired the 3 real capabilities (tasksAPI.create for
-//    isolate_host/vulnerability_scan — real agent_tasks the executor
+//    isolate_host/collect_packages — real agent_tasks the executor
 //    genuinely handles; dpiAPI.responseAction('create_incident') — the
 //    shared response-action dispatcher NBA/DPI/Network Map already use) and
 //    removed the rest, since none has any real backend capability behind it
@@ -162,7 +162,7 @@ test.describe('Attack Paths — node detail: real actions only', () => {
       expect(actionsPanelText).not.toContain(fake);
     }
     await expect(page.getByRole('button', { name: 'Isolate Host' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Vulnerability Scan' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Collect Package Inventory' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Open Incident' })).toBeVisible();
   });
 

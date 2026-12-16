@@ -18,6 +18,8 @@ package services
 //  10. Scanner fingerprints — Nmap HTTP scripts, Nikto, sqlmap, Gobuster
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -27,6 +29,7 @@ import (
 
 	"xcloak-platform/database"
 	"xcloak-platform/models"
+	"xcloak-platform/repositories"
 )
 
 // StartHTTPInspectionScheduler runs HTTP pattern checks every 10 minutes.
@@ -42,14 +45,10 @@ func StartHTTPInspectionScheduler() {
 }
 
 func runHTTPInspectionAll() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active=true`)
+	tenantIDs, err := repositories.GetActiveTenantIDs()
 	if err != nil { return }
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		if rows.Scan(&id) == nil {
-			RunHTTPInspectionForTenant(id)
-		}
+	for _, id := range tenantIDs {
+		RunHTTPInspectionForTenant(id)
 	}
 }
 
@@ -119,69 +118,72 @@ var maliciousUAPatterns = []uaPattern{
 var uaLogRE = regexp.MustCompile(`(?i)(?:user.?agent|ua)[=:]\s*"?([^"\n]{5,256})"?`)
 
 func scanMaliciousUserAgents(tenantID int) {
-	// Source 1: http_user_agent from NCE DPI fields
-	nceRows, err := database.DB.Query(`
-		SELECT DISTINCT agent_id, http_user_agent, http_host, remote_address
-		FROM network_connect_events
-		WHERE tenant_id = $1
-		  AND created_at > NOW() - INTERVAL '10 minutes'
-		  AND http_user_agent != ''
-	`, tenantID)
-	if err == nil {
-		defer nceRows.Close()
-		for nceRows.Next() {
-			var agentID int
-			var ua, host, remote string
-			if nceRows.Scan(&agentID, &ua, &host, &remote) == nil {
-				checkUA(agentID, tenantID, ua, host, remote)
-			}
-		}
-	}
-
-	// Source 2: parsed_fields in endpoint_logs (web/proxy access logs)
-	pfRows, err := database.DB.Query(`
-		SELECT el.agent_id,
-		       COALESCE(el.parsed_fields->>'user_agent', el.parsed_fields->>'http_user_agent', '') AS ua,
-		       COALESCE(el.parsed_fields->>'dst_ip',''), el.log_message
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id
-		WHERE a.tenant_id = $1
-		  AND el.collected_at > NOW() - INTERVAL '10 minutes'
-		  AND (el.parsed_fields->>'user_agent' IS NOT NULL
-		    OR el.parsed_fields->>'http_user_agent' IS NOT NULL)
-	`, tenantID)
-	if err == nil {
-		defer pfRows.Close()
-		for pfRows.Next() {
-			var agentID int
-			var ua, dst, raw string
-			if pfRows.Scan(&agentID, &ua, &dst, &raw) == nil && ua != "" {
-				checkUA(agentID, tenantID, ua, "", dst)
-			}
-		}
-	}
-
-	// Source 3: regex extraction from raw log_message
-	rawRows, err := database.DB.Query(`
-		SELECT el.agent_id, el.log_message
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id
-		WHERE a.tenant_id = $1
-		  AND el.collected_at > NOW() - INTERVAL '10 minutes'
-		  AND el.log_message ILIKE '%user-agent%'
-	`, tenantID)
-	if err == nil {
-		defer rawRows.Close()
-		for rawRows.Next() {
-			var agentID int
-			var msg string
-			if rawRows.Scan(&agentID, &msg) == nil {
-				if m := uaLogRE.FindStringSubmatch(msg); len(m) >= 2 {
-					checkUA(agentID, tenantID, m[1], "", "")
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck
+		// Source 1: http_user_agent from NCE DPI fields
+		nceRows, err := tx.Query(`
+			SELECT DISTINCT agent_id, http_user_agent, http_host, remote_address
+			FROM network_connect_events
+			WHERE tenant_id = $1
+			  AND created_at > NOW() - INTERVAL '10 minutes'
+			  AND http_user_agent != ''
+		`, tenantID)
+		if err == nil {
+			defer nceRows.Close()
+			for nceRows.Next() {
+				var agentID int
+				var ua, host, remote string
+				if nceRows.Scan(&agentID, &ua, &host, &remote) == nil {
+					checkUA(agentID, tenantID, ua, host, remote)
 				}
 			}
 		}
-	}
+
+		// Source 2: parsed_fields in endpoint_logs (web/proxy access logs)
+		pfRows, err := tx.Query(`
+			SELECT el.agent_id,
+			       COALESCE(el.parsed_fields->>'user_agent', el.parsed_fields->>'http_user_agent', '') AS ua,
+			       COALESCE(el.parsed_fields->>'dst_ip',''), el.log_message
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id
+			WHERE a.tenant_id = $1
+			  AND el.collected_at > NOW() - INTERVAL '10 minutes'
+			  AND (el.parsed_fields->>'user_agent' IS NOT NULL
+			    OR el.parsed_fields->>'http_user_agent' IS NOT NULL)
+		`, tenantID)
+		if err == nil {
+			defer pfRows.Close()
+			for pfRows.Next() {
+				var agentID int
+				var ua, dst, raw string
+				if pfRows.Scan(&agentID, &ua, &dst, &raw) == nil && ua != "" {
+					checkUA(agentID, tenantID, ua, "", dst)
+				}
+			}
+		}
+
+		// Source 3: regex extraction from raw log_message
+		rawRows, err := tx.Query(`
+			SELECT el.agent_id, el.log_message
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id
+			WHERE a.tenant_id = $1
+			  AND el.collected_at > NOW() - INTERVAL '10 minutes'
+			  AND el.log_message ILIKE '%user-agent%'
+		`, tenantID)
+		if err == nil {
+			defer rawRows.Close()
+			for rawRows.Next() {
+				var agentID int
+				var msg string
+				if rawRows.Scan(&agentID, &msg) == nil {
+					if m := uaLogRE.FindStringSubmatch(msg); len(m) >= 2 {
+						checkUA(agentID, tenantID, m[1], "", "")
+					}
+				}
+			}
+		}
+		return nil
+	})
 }
 
 func checkUA(agentID, tenantID int, ua, host, remote string) {
@@ -215,46 +217,49 @@ var webShellPaths = []string{
 }
 
 func scanWebShellPaths(tenantID int) {
-	// NCE DPI path field
-	nceRows, err := database.DB.Query(`
-		SELECT agent_id, http_path, http_host, remote_address
-		FROM network_connect_events
-		WHERE tenant_id = $1
-		  AND created_at > NOW() - INTERVAL '10 minutes'
-		  AND http_path != ''
-	`, tenantID)
-	if err == nil {
-		defer nceRows.Close()
-		for nceRows.Next() {
-			var agentID int
-			var path, host, remote string
-			if nceRows.Scan(&agentID, &path, &host, &remote) == nil {
-				checkWebShellPath(agentID, tenantID, path, host, remote)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck
+		// NCE DPI path field
+		nceRows, err := tx.Query(`
+			SELECT agent_id, http_path, http_host, remote_address
+			FROM network_connect_events
+			WHERE tenant_id = $1
+			  AND created_at > NOW() - INTERVAL '10 minutes'
+			  AND http_path != ''
+		`, tenantID)
+		if err == nil {
+			defer nceRows.Close()
+			for nceRows.Next() {
+				var agentID int
+				var path, host, remote string
+				if nceRows.Scan(&agentID, &path, &host, &remote) == nil {
+					checkWebShellPath(agentID, tenantID, path, host, remote)
+				}
 			}
 		}
-	}
 
-	// parsed_fields url/http_path
-	pfRows, err := database.DB.Query(`
-		SELECT el.agent_id,
-		       COALESCE(el.parsed_fields->>'url', el.parsed_fields->>'http_path', el.parsed_fields->>'cs-uri-stem', '') AS path,
-		       COALESCE(el.parsed_fields->>'dst_ip', '')
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id
-		WHERE a.tenant_id = $1
-		  AND el.collected_at > NOW() - INTERVAL '10 minutes'
-		  AND (el.parsed_fields->>'url' IS NOT NULL OR el.parsed_fields->>'http_path' IS NOT NULL)
-	`, tenantID)
-	if err == nil {
-		defer pfRows.Close()
-		for pfRows.Next() {
-			var agentID int
-			var path, dst string
-			if pfRows.Scan(&agentID, &path, &dst) == nil && path != "" {
-				checkWebShellPath(agentID, tenantID, path, "", dst)
+		// parsed_fields url/http_path
+		pfRows, err := tx.Query(`
+			SELECT el.agent_id,
+			       COALESCE(el.parsed_fields->>'url', el.parsed_fields->>'http_path', el.parsed_fields->>'cs-uri-stem', '') AS path,
+			       COALESCE(el.parsed_fields->>'dst_ip', '')
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id
+			WHERE a.tenant_id = $1
+			  AND el.collected_at > NOW() - INTERVAL '10 minutes'
+			  AND (el.parsed_fields->>'url' IS NOT NULL OR el.parsed_fields->>'http_path' IS NOT NULL)
+		`, tenantID)
+		if err == nil {
+			defer pfRows.Close()
+			for pfRows.Next() {
+				var agentID int
+				var path, dst string
+				if pfRows.Scan(&agentID, &path, &dst) == nil && path != "" {
+					checkWebShellPath(agentID, tenantID, path, "", dst)
+				}
 			}
 		}
-	}
+		return nil
+	})
 }
 
 func checkWebShellPath(agentID, tenantID int, path, host, remote string) {
@@ -318,86 +323,102 @@ var suspiciousHTTPMethods = map[string]struct {
 }
 
 func scanSuspiciousMethods(tenantID int) {
-	rows, err := database.DB.Query(`
-		SELECT DISTINCT agent_id, http_method, http_path, http_host, remote_address
-		FROM network_connect_events
-		WHERE tenant_id = $1
-		  AND created_at > NOW() - INTERVAL '10 minutes'
-		  AND http_method != ''
-		  AND http_method NOT IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS')
-	`, tenantID)
-	if err != nil { return }
-	defer rows.Close()
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck
+		rows, err := tx.Query(`
+			SELECT DISTINCT agent_id, http_method, http_path, http_host, remote_address
+			FROM network_connect_events
+			WHERE tenant_id = $1
+			  AND created_at > NOW() - INTERVAL '10 minutes'
+			  AND http_method != ''
+			  AND http_method NOT IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS')
+		`, tenantID)
+		if err != nil { return err }
+		defer rows.Close()
 
-	for rows.Next() {
-		var agentID int
-		var method, path, host, remote string
-		if rows.Scan(&agentID, &method, &path, &host, &remote) != nil {
-			continue
+		for rows.Next() {
+			var agentID int
+			var method, path, host, remote string
+			if rows.Scan(&agentID, &method, &path, &host, &remote) != nil {
+				continue
+			}
+			if info, ok := suspiciousHTTPMethods[strings.ToUpper(method)]; ok {
+				recordHTTPFinding(agentID, tenantID, info.severity,
+					fmt.Sprintf("Suspicious HTTP method %q to %s%s", method, host, path),
+					method, info.mitre, map[string]interface{}{
+						"method": method, "path": path, "host": host,
+						"remote": remote, "reason": "suspicious_method",
+					}, 70)
+			}
 		}
-		if info, ok := suspiciousHTTPMethods[strings.ToUpper(method)]; ok {
-			recordHTTPFinding(agentID, tenantID, info.severity,
-				fmt.Sprintf("Suspicious HTTP method %q to %s%s", method, host, path),
-				method, info.mitre, map[string]interface{}{
-					"method": method, "path": path, "host": host,
-					"remote": remote, "reason": "suspicious_method",
-				}, 70)
-		}
-	}
+		return nil
+	})
 }
 
 // ── 4. NCE DPI field analysis ─────────────────────────────────────────────────
 
 func scanHTTPNCEFields(tenantID int) {
-	// High-entropy user agents (possible obfuscated C2 beacon UA)
-	rows, err := database.DB.Query(`
-		SELECT agent_id, http_user_agent, http_host, remote_address
-		FROM network_connect_events
-		WHERE tenant_id = $1
-		  AND created_at > NOW() - INTERVAL '10 minutes'
-		  AND http_user_agent != ''
-		  AND entropy_score >= 75
-	`, tenantID)
-	if err != nil { return }
-	defer rows.Close()
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck
+		// High-entropy user agents (possible obfuscated C2 beacon UA)
+		rows, err := tx.Query(`
+			SELECT agent_id, http_user_agent, http_host, remote_address
+			FROM network_connect_events
+			WHERE tenant_id = $1
+			  AND created_at > NOW() - INTERVAL '10 minutes'
+			  AND http_user_agent != ''
+			  AND entropy_score >= 75
+		`, tenantID)
+		if err != nil { return err }
+		defer rows.Close()
 
-	for rows.Next() {
-		var agentID int
-		var ua, host, remote string
-		if rows.Scan(&agentID, &ua, &host, &remote) == nil {
-			if IsBase64Encoded(ua) || ShannonEntropy(ua) >= 4.0 {
-				recordHTTPFinding(agentID, tenantID, "high",
-					fmt.Sprintf("High-entropy User-Agent (possible C2 beacon): %q → %s", truncate(ua, 60), remote),
-					ua, "T1071.001", map[string]interface{}{
-						"user_agent": ua, "host": host, "remote": remote,
-						"entropy": ShannonEntropy(ua), "reason": "high_entropy_ua",
-					}, 75)
+		for rows.Next() {
+			var agentID int
+			var ua, host, remote string
+			if rows.Scan(&agentID, &ua, &host, &remote) == nil {
+				if IsBase64Encoded(ua) || ShannonEntropy(ua) >= 4.0 {
+					recordHTTPFinding(agentID, tenantID, "high",
+						fmt.Sprintf("High-entropy User-Agent (possible C2 beacon): %q → %s", truncate(ua, 60), remote),
+						ua, "T1071.001", map[string]interface{}{
+							"user_agent": ua, "host": host, "remote": remote,
+							"entropy": ShannonEntropy(ua), "reason": "high_entropy_ua",
+						}, 75)
+				}
 			}
 		}
-	}
+		return nil
+	})
 }
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
 func recordHTTPFinding(agentID, tenantID int, severity, desc, indicator, mitre string, ctx map[string]interface{}, score int) {
-	var existing int
-	database.DB.QueryRow(`
-		SELECT COUNT(*) FROM dpi_findings
-		WHERE agent_id=$1 AND finding_type='http_pattern' AND indicator=$2
-		  AND detected_at > NOW() - INTERVAL '30 minutes'
-	`, agentID, truncate(indicator, 255)).Scan(&existing)
-	if existing > 0 {
+	alertFired := score >= 70
+	var skip bool
+
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck
+		var existing int
+		tx.QueryRow(`
+			SELECT COUNT(*) FROM dpi_findings
+			WHERE agent_id=$1 AND finding_type='http_pattern' AND indicator=$2
+			  AND detected_at > NOW() - INTERVAL '30 minutes'
+		`, agentID, truncate(indicator, 255)).Scan(&existing)
+		if existing > 0 {
+			skip = true
+			return nil
+		}
+
+		ctxJSON, _ := json.Marshal(ctx)
+		tx.Exec(`
+			INSERT INTO dpi_findings
+			  (agent_id, tenant_id, finding_type, severity, score, indicator,
+			   description, mitre_technique, raw_context, alert_fired)
+			VALUES ($1,$2,'http_pattern',$3,$4,$5,$6,$7,$8,$9)
+		`, agentID, tenantID, severity, score, truncate(indicator, 255), desc, mitre, ctxJSON, alertFired)
+		return nil
+	})
+
+	if skip {
 		return
 	}
-
-	ctxJSON, _ := json.Marshal(ctx)
-	alertFired := score >= 70
-	database.DB.Exec(`
-		INSERT INTO dpi_findings
-		  (agent_id, tenant_id, finding_type, severity, score, indicator,
-		   description, mitre_technique, raw_context, alert_fired)
-		VALUES ($1,$2,'http_pattern',$3,$4,$5,$6,$7,$8,$9)
-	`, agentID, tenantID, severity, score, truncate(indicator, 255), desc, mitre, ctxJSON, alertFired)
 
 	if alertFired {
 		log.Printf("[HTTP] agent=%d sev=%s: %s", agentID, severity, truncate(desc, 100))

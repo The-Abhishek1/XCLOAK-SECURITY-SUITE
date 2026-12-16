@@ -892,9 +892,9 @@ func PostHuntResponse(c *gin.Context) {
 		task := models.AgentTask{AgentID: body.AgentID, TaskType: taskType, Payload: payloadJSON}
 		var err error
 		if services.IsDestructiveTask(taskType) {
-			err = repositories.CreateTaskPendingApproval(task)
+			err = repositories.CreateTaskPendingApproval(task, tid)
 		} else {
-			err = repositories.CreateTask(task)
+			err = repositories.CreateTask(task, tid)
 		}
 		if err != nil {
 			return "", err

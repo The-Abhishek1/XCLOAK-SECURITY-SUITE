@@ -26,7 +26,7 @@ func TestReceiveConnections_StoresProcessFields(t *testing.T) {
 	agentID := insertTestAgent(t)
 
 	r := gin.New()
-	r.Use(injectClaims(1, 1, "admin"))
+	r.Use(injectAgent(agentID))
 	r.POST("/api/agents/connections", ReceiveConnections)
 
 	pid := 1234
@@ -86,7 +86,7 @@ func TestReceiveConnections_ReplacesSnapshot(t *testing.T) {
 	agentID := insertTestAgent(t)
 
 	r := gin.New()
-	r.Use(injectClaims(1, 1, "admin"))
+	r.Use(injectAgent(agentID))
 	r.POST("/api/agents/connections", ReceiveConnections)
 
 	post := func(conns []map[string]any) {
@@ -121,7 +121,7 @@ func TestReceiveConnections_BadJSON(t *testing.T) {
 	setupIntegration(t)
 
 	r := gin.New()
-	r.Use(injectClaims(1, 1, "admin"))
+	r.Use(injectAgent(1))
 	r.POST("/api/agents/connections", ReceiveConnections)
 
 	w := httptest.NewRecorder()
@@ -140,7 +140,7 @@ func TestReceiveConnections_NoProcessName(t *testing.T) {
 	agentID := insertTestAgent(t)
 
 	r := gin.New()
-	r.Use(injectClaims(1, 1, "admin"))
+	r.Use(injectAgent(agentID))
 	r.POST("/api/agents/connections", ReceiveConnections)
 
 	payload := []map[string]any{

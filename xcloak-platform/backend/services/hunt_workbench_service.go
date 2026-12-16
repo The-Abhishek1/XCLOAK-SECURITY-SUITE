@@ -1,76 +1,102 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/lib/pq"
 
 	"xcloak-platform/database"
 	"xcloak-platform/models"
+	"xcloak-platform/repositories"
 )
 
 // ── Hunt Templates ─────────────────────────────────────────────────────────
 
 func CreateHuntTemplate(t models.HuntTemplate) (models.HuntTemplate, error) {
-	err := database.DB.QueryRow(`
-		INSERT INTO hunt_templates
-		  (tenant_id, name, description, mitre_tactic, mitre_technique, kql_query, schedule, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-		RETURNING id, tenant_id, name, description, mitre_tactic, mitre_technique,
-		          kql_query, schedule, is_active, created_by, created_at, updated_at`,
-		t.TenantID, t.Name, t.Description, t.MitreTactic, t.MitreTechnique,
-		t.KQLQuery, t.Schedule, t.CreatedBy,
-	).Scan(&t.ID, &t.TenantID, &t.Name, &t.Description, &t.MitreTactic, &t.MitreTechnique,
-		&t.KQLQuery, &t.Schedule, &t.IsActive, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt)
+	err := database.WithTenantTx(context.Background(), t.TenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO hunt_templates
+			  (tenant_id, name, description, mitre_tactic, mitre_technique, kql_query, schedule, created_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+			RETURNING id, tenant_id, name, description, mitre_tactic, mitre_technique,
+			          kql_query, schedule, is_active, created_by, created_at, updated_at`,
+			t.TenantID, t.Name, t.Description, t.MitreTactic, t.MitreTechnique,
+			t.KQLQuery, t.Schedule, t.CreatedBy,
+		).Scan(&t.ID, &t.TenantID, &t.Name, &t.Description, &t.MitreTactic, &t.MitreTechnique,
+			&t.KQLQuery, &t.Schedule, &t.IsActive, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt)
+	})
 	return t, err
 }
 
 func GetHuntTemplates(tenantID int) ([]models.HuntTemplate, error) {
-	rows, err := database.DB.Query(`
-		SELECT id, tenant_id, name, description, mitre_tactic, mitre_technique,
-		       kql_query, schedule, is_active, created_by, created_at, updated_at
-		FROM hunt_templates WHERE tenant_id=$1 ORDER BY updated_at DESC`, tenantID)
+	out := []models.HuntTemplate{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, tenant_id, name, description, mitre_tactic, mitre_technique,
+			       kql_query, schedule, is_active, created_by, created_at, updated_at
+			FROM hunt_templates WHERE tenant_id=$1 ORDER BY updated_at DESC`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t models.HuntTemplate
+			rows.Scan(&t.ID, &t.TenantID, &t.Name, &t.Description, &t.MitreTactic, &t.MitreTechnique,
+				&t.KQLQuery, &t.Schedule, &t.IsActive, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt)
+			out = append(out, t)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	out := []models.HuntTemplate{}
-	for rows.Next() {
-		var t models.HuntTemplate
-		rows.Scan(&t.ID, &t.TenantID, &t.Name, &t.Description, &t.MitreTactic, &t.MitreTechnique,
-			&t.KQLQuery, &t.Schedule, &t.IsActive, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt)
-		out = append(out, t)
 	}
 	return out, nil
 }
 
 func DeleteHuntTemplate(id, tenantID int) error {
-	_, err := database.DB.Exec(`DELETE FROM hunt_templates WHERE id=$1 AND tenant_id=$2`, id, tenantID)
-	return err
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM hunt_templates WHERE id=$1 AND tenant_id=$2`, id, tenantID)
+		return err
+	})
 }
 
 // ── Hunt Runs ──────────────────────────────────────────────────────────────
 
 func GetHuntRuns(tenantID int) ([]models.HuntRun, error) {
-	rows, err := database.DB.Query(`
-		SELECT id, template_id, tenant_id, name, kql_query, status, hit_count,
-		       findings::text, analyst, severity, notes, started_at, completed_at
-		FROM hunt_runs WHERE tenant_id=$1 ORDER BY started_at DESC LIMIT 100`, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanHuntRuns(rows)
+	var out []models.HuntRun
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, template_id, tenant_id, name, kql_query, status, hit_count,
+			       findings::text, analyst, severity, notes, started_at, completed_at
+			FROM hunt_runs WHERE tenant_id=$1 ORDER BY started_at DESC LIMIT 100`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var scanErr error
+		out, scanErr = scanHuntRuns(rows)
+		return scanErr
+	})
+	return out, err
 }
 
 func GetHuntRun(id, tenantID int) (models.HuntRun, error) {
-	row := database.DB.QueryRow(`
-		SELECT id, template_id, tenant_id, name, kql_query, status, hit_count,
-		       findings::text, analyst, severity, notes, started_at, completed_at
-		FROM hunt_runs WHERE id=$1 AND tenant_id=$2`, id, tenantID)
-	runs, err := scanHuntRuns(&singleRow{r: row})
+	var runs []models.HuntRun
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		row := tx.QueryRow(`
+			SELECT id, template_id, tenant_id, name, kql_query, status, hit_count,
+			       findings::text, analyst, severity, notes, started_at, completed_at
+			FROM hunt_runs WHERE id=$1 AND tenant_id=$2`, id, tenantID)
+		var scanErr error
+		runs, scanErr = scanHuntRuns(&singleRow{r: row})
+		return scanErr
+	})
 	if err != nil || len(runs) == 0 {
 		return models.HuntRun{}, err
 	}
@@ -78,21 +104,25 @@ func GetHuntRun(id, tenantID int) (models.HuntRun, error) {
 }
 
 func UpdateHuntRunNotes(id, tenantID int, notes, severity string) error {
-	_, err := database.DB.Exec(`
-		UPDATE hunt_runs SET notes=$1, severity=$2 WHERE id=$3 AND tenant_id=$4`,
-		notes, severity, id, tenantID)
-	return err
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			UPDATE hunt_runs SET notes=$1, severity=$2 WHERE id=$3 AND tenant_id=$4`,
+			notes, severity, id, tenantID)
+		return err
+	})
 }
 
 // ExecuteHunt runs a KQL-lite query against endpoint_logs and saves results.
 func ExecuteHunt(tenantID int, templateID *int, name, kqlQuery, analyst string) (models.HuntRun, error) {
 	// Create run record
 	var runID int
-	err := database.DB.QueryRow(`
-		INSERT INTO hunt_runs (tenant_id, template_id, name, kql_query, status, analyst)
-		VALUES ($1,$2,$3,$4,'running',$5) RETURNING id`,
-		tenantID, templateID, name, kqlQuery, analyst,
-	).Scan(&runID)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO hunt_runs (tenant_id, template_id, name, kql_query, status, analyst)
+			VALUES ($1,$2,$3,$4,'running',$5) RETURNING id`,
+			tenantID, templateID, name, kqlQuery, analyst,
+		).Scan(&runID)
+	})
 	if err != nil {
 		return models.HuntRun{}, err
 	}
@@ -101,9 +131,12 @@ func ExecuteHunt(tenantID int, templateID *int, name, kqlQuery, analyst string) 
 		findings, hitCount := runKQLHunt(tenantID, kqlQuery)
 		findingsJSON, _ := json.Marshal(findings)
 		now := time.Now()
-		database.DB.Exec(`
-			UPDATE hunt_runs SET status='completed', hit_count=$1, findings=$2, completed_at=$3
-			WHERE id=$4`, hitCount, string(findingsJSON), now, runID)
+		database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`
+				UPDATE hunt_runs SET status='completed', hit_count=$1, findings=$2, completed_at=$3
+				WHERE id=$4`, hitCount, string(findingsJSON), now, runID)
+			return err
+		})
 		log.Printf("[Hunt] run #%d completed: %d hits", runID, hitCount)
 	}()
 
@@ -138,8 +171,11 @@ func runKQLHunt(tenantID int, query string) ([]models.HuntFinding, int) {
 				agentIDs = append(agentIDs, r.AgentID)
 			}
 		}
-		rows, err := database.DB.Query(`SELECT id, hostname FROM agents WHERE tenant_id=$1 AND id = ANY($2)`, tenantID, pq.Array(agentIDs))
-		if err == nil {
+		database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+			rows, err := tx.Query(`SELECT id, hostname FROM agents WHERE tenant_id=$1 AND id = ANY($2)`, tenantID, pq.Array(agentIDs))
+			if err != nil {
+				return err
+			}
 			defer rows.Close()
 			for rows.Next() {
 				var id int
@@ -148,7 +184,8 @@ func runKQLHunt(tenantID int, query string) ([]models.HuntFinding, int) {
 					hostnames[id] = hostname
 				}
 			}
-		}
+			return nil
+		})
 	}
 
 	findings := []models.HuntFinding{}
@@ -171,29 +208,87 @@ func StartHuntScheduler() {
 	go func() {
 		for {
 			time.Sleep(10 * time.Minute)
-			rows, err := database.DB.Query(`
-				SELECT id, tenant_id, name, kql_query, schedule, created_by
-				FROM hunt_templates
-				WHERE is_active=true AND schedule!='' AND schedule IS NOT NULL`)
+			tenantIDs, err := repositories.GetActiveTenantIDs()
 			if err != nil {
 				continue
 			}
-			for rows.Next() {
-				var t models.HuntTemplate
-				rows.Scan(&t.ID, &t.TenantID, &t.Name, &t.KQLQuery, &t.Schedule, &t.CreatedBy)
-				if shouldRunHunt(t.Schedule) {
-					ExecuteHunt(t.TenantID, &t.ID, t.Name+" (scheduled)", t.KQLQuery, "scheduler")
+			for _, tid := range tenantIDs {
+				var templates []models.HuntTemplate
+				err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+					rows, err := tx.Query(`
+						SELECT id, tenant_id, name, kql_query, schedule, created_by
+						FROM hunt_templates
+						WHERE tenant_id=$1 AND is_active=true AND schedule!='' AND schedule IS NOT NULL`, tid)
+					if err != nil {
+						return err
+					}
+					defer rows.Close()
+					for rows.Next() {
+						var t models.HuntTemplate
+						rows.Scan(&t.ID, &t.TenantID, &t.Name, &t.KQLQuery, &t.Schedule, &t.CreatedBy)
+						templates = append(templates, t)
+					}
+					return nil
+				})
+				if err != nil {
+					continue
+				}
+				for _, t := range templates {
+					if shouldRunHunt(t.Schedule) {
+						ExecuteHunt(t.TenantID, &t.ID, t.Name+" (scheduled)", t.KQLQuery, "scheduler")
+					}
 				}
 			}
-			rows.Close()
 		}
 	}()
 }
 
-// shouldRunHunt checks a 5-part cron expression against the current hour.
+// shouldRunHunt uses the legacy hour-based hunt matcher.
 func shouldRunHunt(schedule string) bool {
 	now := time.Now()
 	return scheduleFired(schedule, nil, now)
+}
+
+// scheduleFired returns true if the cron-like schedule should fire between
+// lastSent (or epoch if nil) and now. Supports simple patterns:
+//
+//	"0 8 * * 1"  → Mondays at 08:00
+//	"0 8 * * *"  → Daily at 08:00
+//	"0 8 1 * *"  → Monthly on the 1st at 08:00
+func scheduleFired(schedule string, lastSent *time.Time, now time.Time) bool {
+	parts := strings.Fields(schedule)
+	if len(parts) != 5 {
+		return false
+	}
+
+	var since time.Time
+	if lastSent != nil {
+		since = *lastSent
+	}
+
+	// Walk each hour in [since+1h, now] and check if any matches the pattern.
+	check := since.Truncate(time.Hour).Add(time.Hour)
+	for !check.After(now) {
+		if matchCronField(parts[1], check.Hour()) && // hour
+			matchCronField(parts[2], check.Day()) && // day of month
+			matchCronField(parts[3], int(check.Month())) && // month
+			matchCronField(parts[4], int(check.Weekday())) { // day of week (0=Sun)
+			return true
+		}
+		check = check.Add(time.Hour)
+	}
+	return false
+}
+
+func matchCronField(expr string, val int) bool {
+	if expr == "*" {
+		return true
+	}
+	var n int
+	if _, err := fmt.Sscanf(expr, "%d", &n); err == nil {
+		return n == val
+	}
+	return false
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────

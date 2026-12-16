@@ -77,6 +77,8 @@ spec:
             - configMapRef:
                 name: {{ include "xcloak.backend.fullname" . }}
           env:
+            - name: RPE_REPORT_DELIVERY_ENABLED
+              value: {{ .Values.backend.env.RPE_REPORT_DELIVERY_ENABLED | quote }}
             {{- $secretName := .Values.backend.secrets.existingSecret | default (include "xcloak.backend.fullname" .) }}
             - name: JWT_SECRET
               valueFrom: { secretKeyRef: { name: {{ $secretName }}, key: JWT_SECRET } }

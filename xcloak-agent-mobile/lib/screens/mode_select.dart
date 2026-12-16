@@ -2,11 +2,10 @@ import 'package:flutter/material.dart';
 import '../admin/api.dart';
 import '../admin/shell.dart';
 import '../services/api_client.dart';
-import '../services/enrollment_service.dart';
+import '../services/background_worker.dart';
 import '../services/secure_storage.dart';
 import 'admin_login.dart';
 import 'agent_shell.dart';
-import 'setup_screen.dart';
 
 /// Entry point shown when the device is enrolled.
 /// The user chooses between Agent Mode (this device's monitoring) and
@@ -56,47 +55,22 @@ class _ModeSelectState extends State<ModeSelectScreen> {
     try {
       final client = await ApiClient.fromStorage();
       await client.get('/api/agents/self/summary');
-      // Server confirmed the device is still enrolled — proceed.
-      if (!mounted) return;
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (_) => const AgentShell()),
-      );
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      if (e.statusCode == 403 || e.statusCode == 401) {
-        // Server rejected the request — device was unenrolled remotely.
-        await EnrollmentService.unenroll();
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('This device has been unenrolled. Please re-enroll to continue.'),
-            backgroundColor: Colors.red,
-          ),
-        );
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (_) => const SetupScreen()),
-        );
-      } else {
-        // Some other server error (500, etc.) — still let them in so
-        // temporary connectivity issues don't block the agent UI.
-        if (!mounted) return;
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (_) => const AgentShell()),
-        );
+      await startEnrolledMonitoring();
+    } on ApiException catch (error) {
+      final message = error.agentAccessMessage;
+      if (mounted && message != null) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
       }
     } catch (_) {
-      // Network unreachable — allow access so offline scenarios still work.
-      if (!mounted) return;
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (_) => const AgentShell()),
-      );
+      // Agent Mode can show local posture while the server is unreachable.
     } finally {
       if (mounted) setState(() => _verifyingAgent = false);
     }
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (_) => const AgentShell()),
+    );
   }
 
   Future<void> _goAdminMode() async {

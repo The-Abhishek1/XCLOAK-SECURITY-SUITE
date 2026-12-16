@@ -1,6 +1,8 @@
 package api
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -8,7 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 
 	"xcloak-platform/auth"
 	"xcloak-platform/models"
@@ -51,6 +53,10 @@ func RevokeSession(c *gin.Context) {
 		return
 	}
 	hash, expiresAt, err := repositories.RevokeSessionByID(id, tenantID)
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "session not found"})
+		return
+	}
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
@@ -111,8 +117,8 @@ func UpdateSecurityPolicy(c *gin.Context) {
 	detail := fmt.Sprintf("session_timeout=%dm max_sessions=%d mfa_required=%v min_pwd_len=%d max_failed_logins=%d lockout=%dm",
 		body.SessionTimeoutMins, body.MaxConcurrentSessions, body.MFARequired,
 		body.MinPasswordLength, body.MaxFailedLogins, body.LockoutDurationMins)
-	services.LogEvent("SECURITY_POLICY_UPDATE", detail, fmt.Sprintf("%v", username))
-	c.JSON(http.StatusOK, gin.H{"message": "security policy updated"})
+	services.LogTenantEvent(tenantID, "SECURITY_POLICY_UPDATE", detail, fmt.Sprintf("%v", username))
+	c.JSON(http.StatusOK, gin.H{"message": "security policy updated", "mfa_required": body.MFARequired})
 }
 
 // GetFeedSyncLog — GET /api/threat-feeds/:id/sync-log
@@ -131,46 +137,53 @@ func GetFeedSyncLog(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"logs": logs})
 }
 
-// CreateSessionOnLogin persists a session record after successful login.
-func CreateSessionOnLogin(tokenStr, username, ip, ua string, userID, tenantID int) {
-	token, err := jwt.Parse(tokenStr, func(t *jwt.Token) (interface{}, error) {
-		return auth.JwtSecret(), nil
-	})
-	var expiresAt time.Time
-	if err == nil && token.Valid {
-		claims := token.Claims.(jwt.MapClaims)
-		if exp, ok := claims["exp"].(float64); ok {
-			expiresAt = time.Unix(int64(exp), 0)
-		}
+// beginUserSession persists the sign-in before exposing its credentials.
+func beginUserSession(c *gin.Context, user models.User, canRefresh, mfaVerified bool) (string, error) {
+	claims := auth.UserClaims{
+		UserID: user.ID, Username: user.Username, Role: user.Role, TenantID: user.TenantID,
+		IsPlatformAdmin: user.IsPlatformAdmin, SessionVersion: user.SessionVersion, SessionKey: uuid.NewString(), MFAVerified: mfaVerified,
 	}
-	if expiresAt.IsZero() {
-		expiresAt = time.Now().Add(8 * time.Hour)
+	access, refresh, expiresAt, err := auth.IssueSessionTokens(claims, canRefresh)
+	if err != nil {
+		return "", err
 	}
+	policy, err := repositories.GetSecurityPolicy(user.TenantID)
+	if err != nil {
+		return "", err
+	}
+	revoked, err := repositories.RegisterSession(c.Request.Context(), models.Session{
+		TenantID: user.TenantID, UserID: &user.ID, Username: user.Username,
+		IPAddress: c.ClientIP(), UserAgent: c.GetHeader("User-Agent"),
+		TokenHash: access, ExpiresAt: expiresAt, AccountVersion: user.SessionVersion, SessionKey: claims.SessionKey,
+	}, refresh, policy.MaxConcurrentSessions)
+	if err != nil {
+		return "", err
+	}
+	for _, session := range revoked {
+		services.RevokeTokenHash(session.Hash, session.ExpiresAt)
+	}
+	setAuthCookie(c, access, canRefresh)
+	if refresh != "" {
+		setRefreshCookie(c, refresh)
+	} else {
+		// An access-only sign-in must not inherit an old browser refresh cookie.
+		expireAuthCookie(c, "refresh_token", "/api/auth/refresh", true)
+	}
+	return access, nil
+}
 
-	uid := userID
-	repositories.CreateSession(models.Session{
-		TenantID:  tenantID,
-		UserID:    &uid,
-		Username:  username,
-		IPAddress: ip,
-		UserAgent: ua,
-		TokenHash: tokenStr,
-		ExpiresAt: expiresAt,
-	})
-
-	// Enforce the tenant's max_concurrent_sessions policy — previously this
-	// was a real, saved, displayed security policy field with zero code
-	// path anywhere that ever called the (otherwise correctly-written)
-	// enforcement function. Revoked-in-DB sessions are also blacklisted in
-	// Redis so their JWTs stop working immediately, not just at natural
-	// expiry.
-	policy, err := repositories.GetSecurityPolicy(tenantID)
-	if err == nil && policy.MaxConcurrentSessions > 0 {
-		revoked, _ := repositories.EnforceConcurrentSessionLimit(tenantID, userID, policy.MaxConcurrentSessions)
-		for _, s := range revoked {
-			services.RevokeTokenHash(s.Hash, s.ExpiresAt)
-		}
+// beginExchangedSession converts a server-side authentication result into a sign-in.
+func beginExchangedSession(c *gin.Context, token string) error {
+	claims, err := auth.ParseUserToken(token)
+	if err != nil {
+		return err
 	}
+	user, err := repositories.GetActiveUserSession(c.Request.Context(), claims.UserID, claims.TenantID, claims.SessionVersion)
+	if err != nil {
+		return err
+	}
+	_, err = beginUserSession(c, user, false, false)
+	return err
 }
 
 // StartSessionPurger removes expired sessions once per day.

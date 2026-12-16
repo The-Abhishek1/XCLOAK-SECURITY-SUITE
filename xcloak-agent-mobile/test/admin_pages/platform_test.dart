@@ -1,7 +1,6 @@
 // Live integration tests for lib/admin/screens/platform.dart
 // Screens: AIAssistantScreen, SettingsScreen, TenantsScreen
 import 'package:flutter_test/flutter_test.dart';
-import 'package:xcloak_agent/admin/api.dart';
 import 'test_helper.dart';
 
 void main() {
@@ -130,8 +129,7 @@ void main() {
       // key's role (middleware/auth.go) — by design, a key can never
       // reach this screen. Use the real admin session (password login)
       // instead, matching how a human platform admin actually gets here.
-      mockSecureStorage();
-      final api = await DashboardApi.login(testServerUrl, 'admin', 'admin1234');
+      final api = await testPlatformAdminApi();
       final list = await api.tenants();
       expect(list, isNotEmpty, reason: 'expected at least the seeded tenant');
 

@@ -10,4 +10,5 @@ type Log struct {
 	LogMessage   string    `json:"log_message"`
 	ParsedFields string    `json:"parsed_fields,omitempty"` // JSONB stored as string
 	CollectedAt  time.Time `json:"collected_at"`
+	ReceiptKey   []byte    `json:"-"`
 }

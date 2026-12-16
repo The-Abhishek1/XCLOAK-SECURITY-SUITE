@@ -4,63 +4,50 @@ package agent
 
 import (
 	"bufio"
-	"encoding/json"
-	"log/slog"
-	"os/exec"
+	"errors"
+	"io"
+	"os"
+	"strconv"
 	"strings"
 )
 
-type KernelModule struct {
-	AgentID int    `json:"agent_id"`
-	Name    string `json:"name"`
-	Size    string `json:"size"`
-	UsedBy  string `json:"used_by"`
+func readDriverInventory() ([]driverInventoryRecord, error) {
+	file, err := os.Open("/proc/modules")
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	const limit = 4 << 20
+	bounded := &io.LimitedReader{R: file, N: limit + 1}
+	rows, err := parseLinuxModules(bounded)
+	if bounded.N == 0 {
+		return nil, errors.New("kernel module list exceeded the output limit")
+	}
+	return rows, err
 }
 
-// CollectKernelModules enumerates loaded kernel modules via lsmod.
-// Unexpected modules (e.g. rootkit drivers) are a key persistence indicator.
-func CollectKernelModules(agentID int) {
-	out, err := exec.Command("lsmod").Output()
-	if err != nil {
-		slog.Error("lsmod failed", "err", err)
-		return
-	}
-
-	var modules []KernelModule
-	sc := bufio.NewScanner(strings.NewReader(string(out)))
-	first := true
-	for sc.Scan() {
-		if first {
-			first = false
+func parseLinuxModules(reader io.Reader) ([]driverInventoryRecord, error) {
+	rows := []driverInventoryRecord{}
+	scanner := bufio.NewScanner(reader)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) == 0 {
 			continue
 		}
-		fields := strings.Fields(sc.Text())
-		if len(fields) < 3 {
-			continue
+		if len(fields) < 6 {
+			return nil, errors.New("invalid kernel module record")
 		}
-		usedBy := ""
-		if len(fields) >= 4 {
-			usedBy = strings.Join(fields[3:], " ")
+		size, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || size < 0 {
+			return nil, errors.New("invalid kernel module size")
 		}
-		modules = append(modules, KernelModule{
-			AgentID: agentID,
-			Name:    fields[0],
-			Size:    fields[1],
-			UsedBy:  usedBy,
+		usedBy := strings.TrimSuffix(fields[3], ",")
+		if usedBy == "-" {
+			usedBy = ""
+		}
+		rows = append(rows, driverInventoryRecord{
+			Name: fields[0], SizeBytes: &size, UsedBy: usedBy, State: strings.ToLower(fields[4]),
 		})
 	}
-
-	if len(modules) == 0 {
-		slog.Debug("no kernel modules found")
-		return
-	}
-
-	body, _ := json.Marshal(modules)
-	resp, err := authPost("/api/agents/kernel_modules", body)
-	if err != nil {
-		slog.Error("failed sending kernel modules", "err", err)
-		return
-	}
-	defer resp.Body.Close()
-	slog.Info("kernel modules sent", "count", len(modules))
+	return rows, scanner.Err()
 }

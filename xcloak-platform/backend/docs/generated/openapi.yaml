@@ -98,7 +98,7 @@ tags:
   - name: RiskPosture
     description: Tenant-wide risk posture scoring
   - name: ScheduledReports
-    description: Scheduled compliance and executive reports
+    description: Scheduled Executive PDF email delivery
   - name: Scheduler
     description: Background task scheduler
   - name: Scripts
@@ -132,6 +132,20 @@ components:
       name: X-Agent-Key
 
   schemas:
+    ExecutiveScheduleInput:
+      type: object
+      required: [name, schedule, recipients]
+      properties:
+        name: { type: string }
+        report_type: { type: string, enum: [executive], default: executive }
+        schedule: { type: string, description: Five-field UTC cron expression, example: "17 8 * * 1" }
+        recipients:
+          type: array
+          minItems: 1
+          maxItems: 25
+          items: { type: string, format: email }
+        enabled: { type: boolean, default: false }
+
     Error:
       type: object
       properties:
@@ -1121,6 +1135,25 @@ paths:
       responses:
         "200":
           description: Match list
+    post:
+      tags: [YARA]
+      summary: Agent reports a YARA match event
+      security:
+        - agentKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rule_name, file_path, agent_id]
+              properties:
+                rule_name:  { type: string }
+                file_path:  { type: string }
+                agent_id:   { type: integer }
+                sha256:     { type: string }
+      responses:
+        "200": { description: Match recorded }
 
   # ── Firewall ─────────────────────────────────────────────────────────────────
 
@@ -3245,47 +3278,67 @@ paths:
   /scheduled-reports:
     get:
       tags: [ScheduledReports]
-      summary: List scheduled reports
+      summary: List Executive PDF email schedules in the signed-in tenant
+      description: Recipients are shown to users with manage_notifications permission.
       responses:
-        "200": { description: Report schedule list }
+        "200": { description: Scheduled reports with the next run and latest delivery outcome }
     post:
       tags: [ScheduledReports]
-      summary: Create a scheduled report
+      summary: Create an Executive PDF email schedule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecutiveScheduleInput" }
+      responses:
+        "201": { description: Created }
+        "400": { description: Invalid schedule settings }
+        "403": { description: Requires manage_notifications permission }
+
+  /scheduled-reports/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    put:
+      tags: [ScheduledReports]
+      summary: Replace the settings for an Executive PDF email schedule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecutiveScheduleInput" }
+      responses:
+        "200": { description: Updated }
+        "400": { description: Invalid schedule settings }
+        "403": { description: Requires manage_notifications permission }
+        "404": { description: Schedule not found in the tenant }
+    delete:
+      tags: [ScheduledReports]
+      summary: Delete an Executive PDF email schedule and retain its exports
+      responses:
+        "200": { description: Deleted }
+        "403": { description: Requires manage_notifications permission }
+        "404": { description: Schedule not found in the tenant }
+
+  /scheduled-reports/{id}/status:
+    patch:
+      tags: [ScheduledReports]
+      summary: Pause or resume an Executive PDF email schedule
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [name, report_type, cron, recipients]
+              required: [enabled]
               properties:
-                name:        { type: string }
-                report_type: { type: string, enum: [executive, compliance, alert_summary] }
-                cron:        { type: string, example: "0 8 * * 1" }
-                recipients:  { type: array, items: { type: string, format: email } }
+                enabled: { type: boolean }
       responses:
-        "200": { description: Created }
-
-  /scheduled-reports/{id}:
-    put:
-      tags: [ScheduledReports]
-      summary: Update a scheduled report
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { type: object }
-      responses:
-        "200": { description: Updated }
-    delete:
-      tags: [ScheduledReports]
-      summary: Delete a scheduled report
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
-      responses:
-        "200": { description: Deleted }
+        "200": { description: Schedule status updated }
+        "400": { description: Invalid status or unsupported stored settings }
+        "403": { description: Requires manage_notifications permission }
+        "404": { description: Schedule not found in the tenant }
 
   # ── Scheduler ─────────────────────────────────────────────────────────────────
 
@@ -4145,27 +4198,6 @@ paths:
       responses:
         "200": { description: Enabled rules }
 
-  /yara/matches:
-    post:
-      tags: [YARA]
-      summary: Agent reports a YARA match event
-      security:
-        - agentKey: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [rule_name, file_path, agent_id]
-              properties:
-                rule_name:  { type: string }
-                file_path:  { type: string }
-                agent_id:   { type: integer }
-                sha256:     { type: string }
-      responses:
-        "200": { description: Match recorded }
-
   # ── Dashboard extensions ───────────────────────────────────────────────────────
 
   /dashboard/metrics:
@@ -4806,13 +4838,6 @@ paths:
         - { name: id, in: path, required: true, schema: { type: integer } }
       responses:
         "200": { description: Deleted }
-
-  /ioc-blocks:
-    get:
-      tags: [IOC]
-      summary: List IOC-triggered firewall blocks (duplicate path alias)
-      responses:
-        "200": { description: Block list }
 
   /health/deep:
     get:

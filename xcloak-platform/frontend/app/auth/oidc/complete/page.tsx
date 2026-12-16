@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, Suspense } from 'react';
+import { useEffect, useRef, useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { ShieldCheck, AlertCircle } from 'lucide-react';
 
@@ -18,8 +18,11 @@ function OIDCCompleteContent() {
   const ssoError = searchParams.get('error') || '';
   const [error, setError] = useState(ssoError);
 
+  const exchangedCode = useRef('');
+
   useEffect(() => {
-    if (!code) return;
+    if (!code || exchangedCode.current === code) return;
+    exchangedCode.current = code;
 
     // Exchange the one-time code for a session cookie. This request goes
     // through the Next.js proxy so Set-Cookie lands on the correct origin
@@ -31,9 +34,11 @@ function OIDCCompleteContent() {
       credentials: 'include',
       body: JSON.stringify({ code }),
     })
-      .then(r => {
-        if (!r.ok) throw new Error('exchange failed');
-        window.location.href = '/dashboard';
+      .then(async response => {
+        if (!response.ok) throw new Error('exchange failed');
+        const result = await response.json();
+        const destination = result.needs_2fa ? '/login?oidc_mfa=1' : result.mfa_setup_required ? '/mfa/enroll' : '/dashboard';
+        window.location.replace(destination);
       })
       .catch(() => setError('SSO sign-in succeeded but session setup failed — try logging in again.'));
   }, [code]);

@@ -10,9 +10,8 @@ import { SHARED_STORAGE_STATE } from './global-setup';
 // and most of `api/cluster_enterprise.go` were already real and
 // well-built — genuine grouping by MITRE technique/rule/agent, genuine
 // auto-promotion to incidents (already fixed in an earlier pass to record
-// a real `incident_events` row instead of a no-op `alerts.incident_id`
-// UPDATE against a column that doesn't exist), genuine MTTR/size-
-// distribution/campaign-breakdown analytics, and a real LLM-backed AI panel.
+// a real `incident_events` row), size-distribution and campaign analytics,
+// and an LLM-backed AI panel.
 //
 // What was found and fixed this pass, continuing from a bug flagged (but
 // not fixed) during the Correlation page's work:
@@ -108,6 +107,28 @@ test.describe('Alert Clusters — regression guard: source_ip fixes', () => {
   });
 });
 
+test('Observed Sequence renders the selected cluster’s stored alerts in order', async ({ page }) => {
+  const response = await page.request.get('/api/clusters/list?limit=200');
+  expect(response.ok()).toBe(true);
+  const clusters: Array<{ id: number; alert_count: number }> = await response.json();
+  const cluster = clusters.find(row => row.alert_count > 0);
+  test.skip(!cluster, 'seed data has no cluster with member alerts');
+  const timeline = await page.request.get(`/api/clusters/${cluster!.id}/timeline`);
+  expect(timeline.ok()).toBe(true);
+  const { events }: { events: Array<{ rule_name: string; time: string }> } = await timeline.json();
+  expect(events).toHaveLength(cluster!.alert_count);
+
+  await page.goto('/clusters');
+  await page.getByRole('button', { name: 'Observed Sequence' }).click();
+  await page.getByRole('combobox', { name: 'Cluster' }).selectOption(String(cluster!.id));
+  const rows = page.getByRole('list', { name: 'Recorded alerts' }).getByRole('listitem');
+  await expect(rows).toHaveCount(events.length);
+  for (const [index, event] of events.entries()) {
+    await expect(rows.nth(index)).toContainText(event.rule_name);
+    await expect(rows.nth(index).locator('time')).toHaveAttribute('datetime', event.time);
+  }
+});
+
 test.describe('Alert Clusters — regression guard: AI panel blank-cluster fallback', () => {
   test('AI summary with cluster_id=0 resolves to the real most-recent cluster instead of sending zero context', async ({ page }) => {
     // Real local-LLM inference — see elastic-query.spec.ts's header for the
@@ -119,9 +140,11 @@ test.describe('Alert Clusters — regression guard: AI panel blank-cluster fallb
     // cluster's rule name) is recorded in project memory.
     test.setTimeout(150_000);
 
-    const listRes = await page.request.get('/api/clusters?limit=200');
-    const clusters = await listRes.json();
-    test.skip((clusters as any[]).length === 0, 'no clusters in seed data to verify against');
+    const listRes = await page.request.get('/api/clusters/list?limit=200');
+    expect(listRes.ok()).toBe(true);
+    const clusters: Array<{ id: number; alert_count: number }> = await listRes.json();
+    const latestWithAlerts = clusters.find(row => row.alert_count > 0);
+    test.skip(!latestWithAlerts, 'seed data has no cluster with member alerts');
 
     const aiRes = await page.request.post('/api/clusters/ai', {
       data: { action: 'summarize', cluster_id: 0, context: '' },
@@ -129,6 +152,7 @@ test.describe('Alert Clusters — regression guard: AI panel blank-cluster fallb
     });
     expect(aiRes.ok()).toBe(true);
     const result = await aiRes.json();
+    expect(result.cluster_id).toBe(latestWithAlerts!.id);
     expect(typeof result.summary).toBe('string');
     expect(result.summary.length).toBeGreaterThan(20);
   });

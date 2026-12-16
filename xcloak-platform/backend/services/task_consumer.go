@@ -63,15 +63,11 @@ func processTaskEvent(raw []byte) {
 		taskID := int(jsonFloat(payload, "task_id"))
 		agentID := int(jsonFloat(payload, "agent_id"))
 		taskType, _ := payload["task_type"].(string)
-		result, _ := payload["result"].(string)
-		PublishEventBroadcast(
-			"task_completed",
-			taskID,
-			"info",
-			taskType,
-			agentID,
-			fmt.Sprintf("Task %s completed: %s", taskType, truncate(result, 80)),
-		)
+		PublishEventBroadcast(NotificationEvent{
+			TenantID: int(jsonFloat(payload, "tenant_id")), Type: "task_completed",
+			ID: taskID, Severity: "info", RuleName: taskType, AgentID: agentID,
+			Message: fmt.Sprintf("Task %s finished", taskType),
+		})
 
 	default:
 		slog.Warn("kafka: task consumer unknown event_type", "event_type", envelope.EventType)

@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -33,69 +35,92 @@ type SuppressionRule struct {
 // Also updates match counts and suppression state in the DB.
 func IsSuppressed(alert models.Alert) bool {
 
-	rows, err := database.DB.Query(`
-		SELECT id, rule_name, agent_id, severity, mitre_technique, window_minutes, expires_at
-		FROM suppression_rules
-		WHERE enabled = TRUE
-		AND (expires_at IS NULL OR expires_at > now())
-		AND tenant_id = (SELECT tenant_id FROM agents WHERE id = $1)
-	`, alert.AgentID)
+	// Resolve the alert's tenant from its owning agent — no per-request
+	// tenant context is available here, so this bootstrap lookup has to run
+	// unscoped before a tenant transaction can even be opened.
+	var tenantID int
+	if err := database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id=$1`, alert.AgentID).Scan(&tenantID); err != nil || tenantID <= 0 {
+		return false
+	}
+
+	type suppressionRule struct {
+		ID             int
+		RuleName       string
+		AgentID        int
+		Severity       string
+		MitreTechnique string
+		WindowMinutes  int
+		ExpiresAt      *time.Time
+	}
+
+	suppressed := false
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, rule_name, agent_id, severity, mitre_technique, window_minutes, expires_at
+			FROM suppression_rules
+			WHERE enabled = TRUE
+			AND (expires_at IS NULL OR expires_at > now())
+			AND tenant_id = $1
+		`, tenantID)
+		if err != nil {
+			return err
+		}
+
+		var candidates []suppressionRule
+		for rows.Next() {
+			var r suppressionRule
+			if err := rows.Scan(&r.ID, &r.RuleName, &r.AgentID, &r.Severity,
+				&r.MitreTechnique, &r.WindowMinutes, &r.ExpiresAt); err != nil {
+				continue
+			}
+			candidates = append(candidates, r)
+		}
+		rows.Close()
+
+		for _, r := range candidates {
+			if !matchesSuppression(alert, r.RuleName, r.AgentID, r.Severity, r.MitreTechnique) {
+				continue
+			}
+
+			// Check if within suppression window.
+			var lastMatched time.Time
+			err := tx.QueryRow(`
+				SELECT last_matched FROM suppression_state
+				WHERE suppression_id=$1 AND agent_id=$2 AND rule_name=$3
+			`, r.ID, alert.AgentID, alert.RuleName).Scan(&lastMatched)
+
+			inWindow := err == nil && time.Since(lastMatched) < time.Duration(r.WindowMinutes)*time.Minute
+
+			if inWindow {
+				// Still in window — suppress and increment counter.
+				tx.Exec(`
+					UPDATE suppression_rules SET match_count = match_count + 1 WHERE id=$1`, r.ID)
+				suppressed = true
+				return nil
+			}
+
+			// First match or window expired — record state, let this one through.
+			tx.Exec(`
+				INSERT INTO suppression_state (suppression_id, agent_id, rule_name, last_matched)
+				VALUES ($1,$2,$3,now())
+				ON CONFLICT (suppression_id, agent_id, rule_name)
+				DO UPDATE SET last_matched = now()
+			`, r.ID, alert.AgentID, alert.RuleName)
+			tx.Exec(`
+				UPDATE suppression_rules SET match_count = match_count + 1 WHERE id=$1`, r.ID)
+
+			// First occurrence passes through — subsequent ones in the window are suppressed.
+			suppressed = false
+			return nil
+		}
+
+		return nil
+	})
 	if err != nil {
 		return false
 	}
-	defer rows.Close()
 
-	for rows.Next() {
-		var r struct {
-			ID             int
-			RuleName       string
-			AgentID        int
-			Severity       string
-			MitreTechnique string
-			WindowMinutes  int
-			ExpiresAt      *time.Time
-		}
-
-		if err := rows.Scan(&r.ID, &r.RuleName, &r.AgentID, &r.Severity,
-			&r.MitreTechnique, &r.WindowMinutes, &r.ExpiresAt); err != nil {
-			continue
-		}
-
-		if !matchesSuppression(alert, r.RuleName, r.AgentID, r.Severity, r.MitreTechnique) {
-			continue
-		}
-
-		// Check if within suppression window.
-		var lastMatched time.Time
-		err := database.DB.QueryRow(`
-			SELECT last_matched FROM suppression_state
-			WHERE suppression_id=$1 AND agent_id=$2 AND rule_name=$3
-		`, r.ID, alert.AgentID, alert.RuleName).Scan(&lastMatched)
-
-		inWindow := err == nil && time.Since(lastMatched) < time.Duration(r.WindowMinutes)*time.Minute
-
-		if inWindow {
-			// Still in window — suppress and increment counter.
-			database.DB.Exec(`
-				UPDATE suppression_rules SET match_count = match_count + 1 WHERE id=$1`, r.ID)
-			return true
-		}
-
-		// First match or window expired — record state, let this one through.
-		database.DB.Exec(`
-			INSERT INTO suppression_state (suppression_id, agent_id, rule_name, last_matched)
-			VALUES ($1,$2,$3,now())
-			ON CONFLICT (suppression_id, agent_id, rule_name)
-			DO UPDATE SET last_matched = now()
-		`, r.ID, alert.AgentID, alert.RuleName)
-		database.DB.Exec(`
-			UPDATE suppression_rules SET match_count = match_count + 1 WHERE id=$1`, r.ID)
-
-		// First occurrence passes through — subsequent ones in the window are suppressed.
-		return false
-	}
-
-	return false
+	return suppressed
 }
 
 func matchesSuppression(alert models.Alert, ruleName string, agentID int, severity, mitre string) bool {
@@ -115,39 +140,47 @@ func matchesSuppression(alert models.Alert, ruleName string, agentID int, severi
 }
 
 func GetSuppressionRules(tenantID int) ([]SuppressionRule, error) {
-	rows, err := database.DB.Query(`
-		SELECT id, name, description, rule_name, agent_id, severity, mitre_technique,
-		       window_minutes, expires_at AT TIME ZONE 'UTC', enabled, match_count, created_by,
-		       created_at AT TIME ZONE 'UTC'
-		FROM suppression_rules WHERE tenant_id=$1 ORDER BY created_at DESC
-	`, tenantID)
+	rules := []SuppressionRule{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, name, description, rule_name, agent_id, severity, mitre_technique,
+			       window_minutes, expires_at AT TIME ZONE 'UTC', enabled, match_count, created_by,
+			       created_at AT TIME ZONE 'UTC'
+			FROM suppression_rules WHERE tenant_id=$1 ORDER BY created_at DESC
+		`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var r SuppressionRule
+			if err := rows.Scan(&r.ID, &r.Name, &r.Description, &r.RuleName, &r.AgentID,
+				&r.Severity, &r.MitreTechnique, &r.WindowMinutes, &r.ExpiresAt,
+				&r.Enabled, &r.MatchCount, &r.CreatedBy, &r.CreatedAt); err == nil {
+				rules = append(rules, r)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-
-	rules := []SuppressionRule{}
-	for rows.Next() {
-		var r SuppressionRule
-		if err := rows.Scan(&r.ID, &r.Name, &r.Description, &r.RuleName, &r.AgentID,
-			&r.Severity, &r.MitreTechnique, &r.WindowMinutes, &r.ExpiresAt,
-			&r.Enabled, &r.MatchCount, &r.CreatedBy, &r.CreatedAt); err == nil {
-			rules = append(rules, r)
-		}
 	}
 	return rules, nil
 }
 
 func CreateSuppressionRule(r SuppressionRule, tenantID int) (*SuppressionRule, error) {
-	err := database.DB.QueryRow(`
-		INSERT INTO suppression_rules
-		(name, description, rule_name, agent_id, severity, mitre_technique,
-		 window_minutes, expires_at, enabled, created_by, tenant_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,$9,$10)
-		RETURNING id, created_at AT TIME ZONE 'UTC'
-	`, r.Name, r.Description, r.RuleName, r.AgentID, r.Severity,
-		r.MitreTechnique, r.WindowMinutes, r.ExpiresAt, r.CreatedBy, tenantID).
-		Scan(&r.ID, &r.CreatedAt)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO suppression_rules
+			(name, description, rule_name, agent_id, severity, mitre_technique,
+			 window_minutes, expires_at, enabled, created_by, tenant_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,$9,$10)
+			RETURNING id, created_at AT TIME ZONE 'UTC'
+		`, r.Name, r.Description, r.RuleName, r.AgentID, r.Severity,
+			r.MitreTechnique, r.WindowMinutes, r.ExpiresAt, r.CreatedBy, tenantID).
+			Scan(&r.ID, &r.CreatedAt)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -155,23 +188,39 @@ func CreateSuppressionRule(r SuppressionRule, tenantID int) (*SuppressionRule, e
 }
 
 func DeleteSuppressionRule(id string, tenantID int) error {
-	tag, err := database.DB.Exec(`DELETE FROM suppression_rules WHERE id=$1 AND tenant_id=$2`, id, tenantID)
+	var rowsAffected int64
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tag, err := tx.Exec(`DELETE FROM suppression_rules WHERE id=$1 AND tenant_id=$2`, id, tenantID)
+		if err != nil {
+			return err
+		}
+		rowsAffected, _ = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	if rowsAffected == 0 {
 		return errors.New("suppression rule not found")
 	}
 	return nil
 }
 
 func ToggleSuppressionRule(id string, enabled bool, tenantID int) error {
-	tag, err := database.DB.Exec(
-		`UPDATE suppression_rules SET enabled=$1 WHERE id=$2 AND tenant_id=$3`, enabled, id, tenantID)
+	var rowsAffected int64
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tag, err := tx.Exec(
+			`UPDATE suppression_rules SET enabled=$1 WHERE id=$2 AND tenant_id=$3`, enabled, id, tenantID)
+		if err != nil {
+			return err
+		}
+		rowsAffected, _ = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	if rowsAffected == 0 {
 		return errors.New("suppression rule not found")
 	}
 	return nil
@@ -181,8 +230,11 @@ func ToggleSuppressionRule(id string, enabled bool, tenantID int) error {
 func GetSuppressionStats(tenantID int) map[string]int {
 	stats := map[string]int{}
 	var activeRules, totalSuppressed int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM suppression_rules WHERE enabled=TRUE AND tenant_id=$1`, tenantID).Scan(&activeRules)
-	database.DB.QueryRow(`SELECT COALESCE(SUM(match_count),0) FROM suppression_rules WHERE tenant_id=$1`, tenantID).Scan(&totalSuppressed)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT COUNT(*) FROM suppression_rules WHERE enabled=TRUE AND tenant_id=$1`, tenantID).Scan(&activeRules)
+		tx.QueryRow(`SELECT COALESCE(SUM(match_count),0) FROM suppression_rules WHERE tenant_id=$1`, tenantID).Scan(&totalSuppressed)
+		return nil
+	})
 	stats["active_rules"] = activeRules
 	stats["total_suppressed"] = totalSuppressed
 	return stats

@@ -1,9 +1,17 @@
 package agent
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
+
+	"xcloak-agent-desktop/models"
 )
 
 // TestFIMHashFile_PopulatesMode verifies that fimHashFile returns a non-empty
@@ -98,26 +106,133 @@ func TestFIMPayloadContract(t *testing.T) {
 	}
 }
 
-// TestFIMScanPath_ExpandsDirectory verifies that fimScanPath returns at least
-// one entry for a directory that is guaranteed to have files (/etc on Linux).
 func TestFIMScanPath_ExpandsDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("path conventions differ on Windows")
+	root := t.TempDir()
+	nested := filepath.Join(root, "nested")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
 	}
-	entries, err := fimScanPath("/etc")
+	for _, path := range []string{filepath.Join(root, "one.txt"), filepath.Join(nested, "two.txt")} {
+		if err := os.WriteFile(path, []byte("integrity fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	budget := newFIMScanBudget()
+	entries, excluded, err := scanFIMRoot(root, &budget)
 	if err != nil {
-		t.Fatalf("fimScanPath /etc: %v", err)
+		t.Fatalf("fimScanPath: %v", err)
 	}
-	if len(entries) == 0 {
-		t.Error("fimScanPath returned 0 entries for /etc — directory expansion broken")
+	if len(excluded) != 0 {
+		t.Fatalf("unexpected exclusions: %v", excluded)
 	}
-	// Each entry must have non-empty FilePath and SHA256.
-	for i, e := range entries {
-		if e.FilePath == "" {
-			t.Errorf("entry[%d].FilePath is empty", i)
+	if len(entries) != 2 {
+		t.Fatalf("fimScanPath returned %d entries, want 2", len(entries))
+	}
+	for _, entry := range entries {
+		if entry.FilePath == "" || entry.SHA256 == "" {
+			t.Errorf("incomplete entry: %+v", entry)
 		}
-		if e.SHA256 == "" {
-			t.Errorf("entry[%d].SHA256 is empty for %s", i, e.FilePath)
+	}
+}
+
+func TestFIMScanTracksCompleteRootsAndExclusions(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses Linux symlinks")
+	}
+	root := t.TempDir()
+	absent := filepath.Join(root, "absent")
+	path := filepath.Join(root, "file")
+	link := filepath.Join(root, "link")
+	if err := os.WriteFile(path, []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := collectFIMScan(1, []string{root, absent, root + "/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.WatchPaths) != 2 || len(payload.CompletePaths) != 2 || len(payload.Files) != 1 ||
+		len(payload.ExcludedPaths) != 1 || payload.ExcludedPaths[0] != link || !payload.SkipDeletion {
+		t.Fatalf("incorrect collection coverage: %+v", payload)
+	}
+	payload, err = collectFIMScan(1, []string{absent})
+	if err != nil || payload.Files == nil || len(payload.Files) != 0 ||
+		len(payload.CompletePaths) != 1 || payload.SkipDeletion {
+		t.Fatalf("absent root did not confirm empty scope: %+v, %v", payload, err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Matching names and sizes cannot make metadata from one inode valid for another.
+	if _, err := fimHashFile(path, info); err == nil {
+		t.Fatal("accepted a file replaced between inspection and hashing")
+	}
+}
+
+func TestFIMAndFileHashUploadsRequireAcknowledgments(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses Linux file monitoring task paths")
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if err := SaveToken("fim-fixture"); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "absent")
+	replies := make(chan string, 3)
+	replies <- `{"message":"FIM scan processed"}`
+	replies <- `{"message":"unexpected response"}`
+	replies <- `{"message":"Hashes saved","count":1}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fim-fixture" {
+			t.Error("inventory upload omitted its agent credential")
 		}
+		switch r.URL.Path {
+		case fimScanUploadPath:
+			var scan fimScanPayload
+			err := json.NewDecoder(r.Body).Decode(&scan)
+			if err != nil || scan.Files == nil || len(scan.Files) != 0 ||
+				len(scan.CompletePaths) != 1 || scan.CompletePaths[0] != root {
+				t.Errorf("invalid empty FIM scan: %+v, err=%v", scan, err)
+			}
+		case "/api/filehashes":
+			var hashes []models.FileHash
+			if err := json.NewDecoder(r.Body).Decode(&hashes); err != nil || len(hashes) != 1 {
+				t.Errorf("invalid file hash batch: %+v, err=%v", hashes, err)
+			}
+		default:
+			t.Errorf("unexpected inventory route %s", r.URL.Path)
+		}
+		select {
+		case reply := <-replies:
+			fmt.Fprint(w, reply)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("SERVER_URL", server.URL)
+	task, err := json.Marshal(fimTaskPayload{WatchPaths: []string{root}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := RunFIMScan(7, task); n != 0 || err != nil {
+		t.Fatalf("verified empty scan did not succeed: %d, %v", n, err)
+	}
+	hashes := []models.FileHash{{AgentID: 7, FilePath: root}}
+	if err := SendFileHashes(hashes); !errors.Is(err, errCollectorUpload) {
+		t.Fatalf("file hash upload accepted an invalid acknowledgment: %v", err)
+	}
+	if err := SendFileHashes(hashes); err != nil {
+		t.Fatalf("file hash upload rejected the acknowledgment: %v", err)
 	}
 }

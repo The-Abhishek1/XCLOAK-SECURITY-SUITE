@@ -25,6 +25,8 @@ async function proxy(request: NextRequest): Promise<NextResponse> {
   try {
     upstream = await fetch(url, {
       method: request.method,
+      // Hand OIDC redirects to the browser so it can interact with the identity provider.
+      redirect: 'manual',
       headers,
       body: hasBody ? request.body : undefined,
       // @ts-ignore — required for streaming request bodies in Node.js

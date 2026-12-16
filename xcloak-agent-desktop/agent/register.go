@@ -13,8 +13,8 @@ import (
 	"os"
 	"strings"
 
-	"xcloak-agent-desktop/config"
 	"golang.org/x/term"
+	"xcloak-agent-desktop/config"
 )
 
 // ErrInvalidToken is returned when the install token is missing or rejected by the server.
@@ -142,9 +142,8 @@ func sendRegistration(installToken string) (int, error) {
 		return 0, fmt.Errorf("server returned agent_id=0")
 	}
 
-	if result.Token != "" {
-		SaveToken(result.Token)
-		fmt.Println("✓ Agent token saved")
+	if err := SaveToken(result.Token); err != nil {
+		return 0, fmt.Errorf("registration completed but local token could not be saved: %w", err)
 	}
 
 	fmt.Printf("✓ Registered as agent #%d (hostname: %s)\n", result.AgentID, hostname)

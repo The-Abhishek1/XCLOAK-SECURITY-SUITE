@@ -12,17 +12,18 @@ import (
 // ─────────────────────────────────────────────────────────────────────────────
 
 const (
-	intervalProcesses     = 5 * time.Minute
-	intervalConnections   = 5 * time.Minute
-	intervalServices      = 15 * time.Minute
-	intervalUsers         = 30 * time.Minute
-	intervalAuthLogs      = 2 * time.Minute  // more frequent — feeds SIEM detections
-	intervalPackages      = 6 * time.Hour    // slow-changing, expensive to collect
-	intervalFileHashes    = 1 * time.Hour    // CPU-intensive directory walk
-	intervalCronJobs      = 1 * time.Hour
-	intervalKernelModules = 30 * time.Minute
-	intervalSUIDScan      = 6 * time.Hour    // expensive filesystem walk
-	intervalDiskUsage     = 5 * time.Minute
+	intervalProcesses      = 5 * time.Minute
+	intervalConnections    = 5 * time.Minute
+	intervalServices       = 15 * time.Minute
+	intervalUsers          = 30 * time.Minute
+	intervalAuthLogs       = 2 * time.Minute // more frequent — feeds SIEM detections
+	intervalPackages       = 6 * time.Hour   // slow-changing, expensive to collect
+	intervalFileHashes     = 1 * time.Hour   // CPU-intensive directory walk
+	intervalScheduledTasks = 1 * time.Hour
+	intervalKernelModules  = 30 * time.Minute
+	intervalStartup        = time.Hour
+	intervalSUIDScan       = 6 * time.Hour // expensive filesystem walk
+	intervalDiskUsage      = 5 * time.Minute
 )
 
 // maxJitter is added as a random delay before the first tick of each
@@ -41,9 +42,6 @@ type LogTailState struct {
 	inode  uint64 // 0 on Windows (no inode API)
 }
 
-// AuthLogState is the shared tail state for auth.log / /var/log/secure.
-var AuthLogState = &LogTailState{}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // StartCollectors launches all autonomous collection goroutines.
 // Call once, immediately after the agent is registered.
@@ -52,17 +50,26 @@ var AuthLogState = &LogTailState{}
 func StartCollectors(agentID int) {
 	slog.Info("starting autonomous collectors", "agent_id", agentID)
 
-	go runCollector("processes",   intervalProcesses,   maxJitter, func() { CollectProcesses(agentID) })
-	go runCollector("connections", intervalConnections, maxJitter, func() { CollectConnections(agentID) })
-	go runCollector("services",    intervalServices,    maxJitter, func() { CollectServices(agentID) })
-	go runCollector("users",       intervalUsers,       maxJitter, func() { CollectUsers(agentID) })
-	go runCollector("packages",    intervalPackages,    maxJitter, func() { CollectPackages(agentID) })
+	for _, item := range []struct {
+		name     string
+		interval time.Duration
+		collect  func(int) error
+	}{
+		{"processes", intervalProcesses, CollectProcesses},
+		{"connections", intervalConnections, CollectConnections},
+		{"services", intervalServices, CollectServices},
+		{"startup", intervalStartup, CollectStartup},
+		{"drivers", intervalKernelModules, CollectKernelModules},
+		{"scheduled_tasks", intervalScheduledTasks, CollectScheduledTasks},
+		{"users", intervalUsers, CollectUsers},
+		{"packages", intervalPackages, CollectPackages},
+		{"auth_logs", intervalAuthLogs, CollectAuthLogs},
+	} {
+		go runCollector(item.name, item.interval, maxJitter,
+			scheduledCollectorHealth.track(item.name, item.interval, item.collect, agentID))
+	}
 
-	// Auth logs use the incremental tail path — see collector_tail_linux.go /
-	// collector_tail_windows.go for the platform-specific implementations.
-	go runCollector("auth_logs", intervalAuthLogs, maxJitter, func() {
-		collectAuthLogsTail(agentID)
-	})
+	go runCollector("security_posture", intervalSecurityPosture, maxJitter, collectDesktopPosture)
 
 	// auditd execve events — near-real-time command-line monitoring.
 	// No-op on Windows (stub in auditd_collector_windows.go).
@@ -84,18 +91,10 @@ func StartCollectors(agentID int) {
 	go runCollector("file_hashes", intervalFileHashes, maxJitter, func() {
 		hashes := CollectFileHashes(agentID)
 		if len(hashes) > 0 {
-			SendFileHashes(hashes)
+			if err := SendFileHashes(hashes); err != nil {
+				slog.Warn("file hash upload failed", "agent_id", agentID, "error", err)
+			}
 		}
-	})
-
-	// Cron jobs / Windows Scheduled Tasks — persistence indicator.
-	go runCollector("cron_jobs", intervalCronJobs, maxJitter, func() {
-		CollectCronJobs(agentID)
-	})
-
-	// Loaded kernel modules (Linux) / drivers (Windows) — rootkit detection.
-	go runCollector("kernel_modules", intervalKernelModules, maxJitter, func() {
-		CollectKernelModules(agentID)
 	})
 
 	// SUID/SGID binary scan (Linux only) — privilege-escalation vector inventory.

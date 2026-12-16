@@ -71,7 +71,7 @@ func TriggerForensicCollection(agentID, tenantID int, incidentID *int, label, us
 			Payload:  payload,
 			Status:   "pending",
 		}
-		if err := CreateTask(task); err != nil {
+		if err := CreateTask(task, tenantID); err != nil {
 			log.Printf("[DFIR] queue task %s for agent %d: %v", taskType, agentID, err)
 		}
 	}

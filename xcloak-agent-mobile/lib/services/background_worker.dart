@@ -2,9 +2,10 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter_background_service/flutter_background_service.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import 'command_service.dart';
-import 'enrollment_service.dart';
 import 'log_forwarder.dart';
 import 'posture_collector.dart';
 import 'secure_storage.dart';
@@ -20,7 +21,6 @@ const _checkinInterval   = Duration(minutes: 5);
 const _cmdPollInterval   = Duration(minutes: 2);
 const _logInterval       = Duration(minutes: 10);
 const _inventoryInterval = Duration(minutes: 30);
-const _threatInterval    = Duration(minutes: 15);
 
 // Maximum jitter added to the first tick of each collector.
 const _maxJitterSeconds = 30;
@@ -48,6 +48,18 @@ Future<void> initializeBackgroundService() async {
   );
 }
 
+Future<bool> startEnrolledMonitoring() async {
+  try {
+    if (!await SecureStore.isEnrolled() || !await Permission.notification.isGranted) {
+      return false;
+    }
+    final service = FlutterBackgroundService();
+    return await service.isRunning() || await service.startService();
+  } catch (_) {
+    return false;
+  }
+}
+
 @pragma('vm:entry-point')
 Future<bool> onIosBackground(ServiceInstance service) async => true;
 
@@ -59,16 +71,22 @@ void onServiceStart(ServiceInstance service) async {
 
   service.on('stop').listen((_) => service.stopSelf());
 
+  var appVersion = '';
+  try {
+    appVersion = (await PackageInfo.fromPlatform()).version;
+  } catch (_) {
+    // An unavailable build version must not prevent device check-ins.
+  }
+
   // Immediate first runs (no jitter on startup to confirm liveness quickly).
-  await _checkIn(service);
+  await _checkIn(service, appVersion);
   await _pollCommands();
 
   // Staggered periodic timers.
-  _schedulePeriodic(_checkinInterval,   () => _checkIn(service));
+  _schedulePeriodic(_checkinInterval,   () => _checkIn(service, appVersion));
   _schedulePeriodic(_cmdPollInterval,   _pollCommands);
   _schedulePeriodic(_logInterval,       LogForwarder.forwardBatch);
   _schedulePeriodic(_inventoryInterval, _runInventory);
-  _schedulePeriodic(_threatInterval,    _runThreatScan);
 }
 
 // Applies random jitter before the first tick, then uses a fixed interval.
@@ -82,7 +100,7 @@ void _schedulePeriodic(Duration interval, Future<void> Function() fn) {
 
 // ── Check-in ─────────────────────────────────────────────────────────────────
 
-Future<void> _checkIn(ServiceInstance service) async {
+Future<void> _checkIn(ServiceInstance service, String appVersion) async {
   final enrolled = await SecureStore.isEnrolled();
   if (!enrolled) return;
 
@@ -95,12 +113,12 @@ Future<void> _checkIn(ServiceInstance service) async {
     final posture = await PostureCollector.collect();
 
     // MDM device posture update
-    await client.put('/api/mdm/devices/$deviceId/checkin', posture.toJson());
+    await client.put('/api/mdm/devices/$deviceId/checkin', await PostureCollector.checkInBody(posture));
 
     // Enriched agent heartbeat
     await client.post('/api/agents/heartbeat', {
       'agent_id':       agentId,
-      'version':        '1.0.0',
+      'version':        appVersion,
       'platform':       'android',
       'battery_level':  posture.batteryLevel,
       'battery_charging': posture.batteryCharging,
@@ -119,9 +137,13 @@ Future<void> _checkIn(ServiceInstance service) async {
 
   } on ApiException catch (e) {
     if (e.statusCode == 403 || e.statusCode == 401) {
-      // Server unenrolled this device — wipe credentials.
-      await EnrollmentService.unenroll();
-      _updateNotification(service, 'Unenrolled — open app to re-enroll');
+      // A check-in may have started just before local credential rotation.
+      // Preserve enrollment so the next check-in can use the current token.
+      _updateNotification(service, e.code == 'device_blocked'
+          ? 'Organization blocked device access'
+          : 'Check-in rejected — review enrollment in the app');
+    } else if (e.code == 'device_identity_conflict') {
+      _updateNotification(service, 'Device identity changed — contact your administrator for recovery');
     } else {
       _onCheckinFailure(service, 'Check-in error: ${e.statusCode}');
     }
@@ -159,21 +181,10 @@ Future<void> _pollCommands() async {
 Future<void> _runInventory() async {
   final enrolled = await SecureStore.isEnrolled();
   if (!enrolled) return;
-  await ThreatDetector.runInventoryScan();
-}
-
-// ── Threat scan (posture re-check + threat summary ship) ─────────────────────
-
-Future<void> _runThreatScan() async {
-  final enrolled = await SecureStore.isEnrolled();
-  if (!enrolled) return;
 
   try {
-    final client   = await ApiClient.fromStorage();
-    final deviceId = await SecureStore.deviceId();
-    if (deviceId == null) return;
-
-    final summary = await ThreatDetector.threatSummary();
-    await client.post('/api/mdm/devices/$deviceId/threat-scan', summary);
-  } catch (_) {}
+    await ThreatDetector.runInventoryScan();
+  } catch (_) {
+    // Keep the previous snapshot and try again on the next scheduled run.
+  }
 }

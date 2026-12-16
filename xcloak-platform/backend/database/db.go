@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -166,11 +167,19 @@ func ConnectReadReplica() error {
 	}
 	user := os.Getenv("DB_READ_USER")
 	if user == "" {
-		user = os.Getenv("DB_USER")
+		user = os.Getenv("APP_DB_USER")
+		if user == "" {
+			user = os.Getenv("DB_USER")
+		}
 	}
 	password := secrets.Resolve("DB_READ_PASSWORD", "xcloak/backend", "db_read_password")
 	if password == "" {
-		password = secrets.Resolve("DB_PASSWORD", "xcloak/backend", "db_password")
+		if user == os.Getenv("APP_DB_USER") && user != "" {
+			password = os.Getenv("APP_DB_PASSWORD")
+		}
+		if password == "" {
+			password = secrets.Resolve("DB_PASSWORD", "xcloak/backend", "db_password")
+		}
 	}
 	dbName := os.Getenv("DB_NAME")
 	sslmode := os.Getenv("DB_SSLMODE")
@@ -225,18 +234,20 @@ func toStats(db *sql.DB) DBStats {
 }
 
 func buildConnStr(host, port, user, password, dbname, sslmode string) string {
+	quote := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
 	s := fmt.Sprintf(
-		"host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
-		host, port, user, password, dbname, sslmode,
+		"host='%s' port='%s' user='%s' password='%s' dbname='%s' sslmode='%s' timezone=UTC",
+		quote.Replace(host), quote.Replace(port), quote.Replace(user),
+		quote.Replace(password), quote.Replace(dbname), quote.Replace(sslmode),
 	)
 	if v := os.Getenv("DB_SSLROOTCERT"); v != "" {
-		s += " sslrootcert=" + v
+		s += " sslrootcert='" + quote.Replace(v) + "'"
 	}
 	if v := os.Getenv("DB_SSLCERT"); v != "" {
-		s += " sslcert=" + v
+		s += " sslcert='" + quote.Replace(v) + "'"
 	}
 	if v := os.Getenv("DB_SSLKEY"); v != "" {
-		s += " sslkey=" + v
+		s += " sslkey='" + quote.Replace(v) + "'"
 	}
 	return s
 }

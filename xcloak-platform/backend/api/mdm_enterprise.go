@@ -1,9 +1,15 @@
 package api
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,14 +32,27 @@ func mdmeID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano()+int64(rand.Intn(9999)))
 }
 
-func mdmeAudit(tid int, action, objType, objID, objName, actor, details string) {
-	db := database.DB
-	if db == nil {
+func mdmeAudit(ctx context.Context, tid int, action, objType, objID, objName, actor, details string) {
+	if database.DB == nil {
 		return
 	}
-	db.Exec(`INSERT INTO mdme_audit (tenant_id,action,object_type,object_id,object_name,actor,details)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-		tid, action, objType, mdmeNullStr(objID), mdmeNullStr(objName), actor, details)
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO mdme_audit (tenant_id,action,object_type,object_id,object_name,actor,details)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+			tid, action, objType, mdmeNullStr(objID), mdmeNullStr(objName), actor, details)
+		return err
+	})
+	if err != nil {
+		slog.Error("extended MDM audit write failed", "action", action, "error", err)
+	}
+}
+
+func readMDMETenantJSON(ctx context.Context, tenantID int, query string, args ...any) (json.RawMessage, error) {
+	var result json.RawMessage
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, query, args...).Scan(&result)
+	})
+	return result, err
 }
 
 func mdmeNotify(tid int, evtType, title, message, severity, deviceID string) {
@@ -145,21 +164,6 @@ func InitMDMETables() {
 			created_at TIMESTAMP DEFAULT NOW(),
 			updated_at TIMESTAMP DEFAULT NOW())`,
 
-		`CREATE TABLE IF NOT EXISTS mdme_threats (
-			id SERIAL PRIMARY KEY,
-			tenant_id TEXT NOT NULL,
-			threat_id TEXT NOT NULL UNIQUE,
-			device_id TEXT NOT NULL,
-			device_name TEXT,
-			threat_type TEXT NOT NULL,
-			title TEXT NOT NULL,
-			description TEXT,
-			severity TEXT NOT NULL DEFAULT 'medium',
-			status TEXT NOT NULL DEFAULT 'open',
-			detected_at TIMESTAMP DEFAULT NOW(),
-			resolved_at TIMESTAMP,
-			resolved_by TEXT)`,
-
 		`CREATE TABLE IF NOT EXISTS mdme_remote_actions (
 			id SERIAL PRIMARY KEY,
 			tenant_id TEXT NOT NULL,
@@ -206,18 +210,6 @@ func InitMDMETables() {
 			device_id TEXT,
 			read BOOLEAN DEFAULT FALSE,
 			created_at TIMESTAMP DEFAULT NOW())`,
-
-		`CREATE TABLE IF NOT EXISTS mdme_audit (
-			id SERIAL PRIMARY KEY,
-			tenant_id TEXT NOT NULL,
-			action TEXT NOT NULL,
-			object_type TEXT NOT NULL,
-			object_id TEXT,
-			object_name TEXT,
-			actor TEXT NOT NULL,
-			ip_address TEXT,
-			details TEXT,
-			created_at TIMESTAMP DEFAULT NOW())`,
 	}
 	for _, s := range stmts {
 		db.Exec(s)
@@ -228,78 +220,78 @@ func InitMDMETables() {
 // ── Dashboard ─────────────────────────────────────────────────────────────────
 
 func GetMDMEDashboard(c *gin.Context) {
-	db := database.DB
-	tid := tenantIDFromContext(c)
-	tidStr := fmt.Sprintf("%d", tid)
-
-	var total, enrolled, unmanaged, compliant, nonCompliant, rooted, lost, quarantined int
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&total)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND enrollment_status='enrolled'`, tidStr).Scan(&enrolled)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND enrollment_status='unenrolled'`, tidStr).Scan(&unmanaged)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='compliant'`, tidStr).Scan(&compliant)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='non_compliant'`, tidStr).Scan(&nonCompliant)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND (rooted=TRUE OR jailbroken=TRUE)`, tidStr).Scan(&rooted)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_lost=TRUE`, tidStr).Scan(&lost)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_quarantined=TRUE`, tidStr).Scan(&quarantined)
-
-	var avgRisk float64
-	db.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&avgRisk)
-
-	enrollmentRate := 0
-	if total > 0 {
-		enrollmentRate = enrolled * 100 / total
+	c.Header("Cache-Control", "private, no-store")
+	tenantID := tenantIDFromContext(c)
+	result, err := readMDMETenantJSON(c.Request.Context(), tenantID, `
+		WITH devices AS (
+			SELECT device_id, device_name, platform, enrollment_status, compliance_status,
+				rooted, jailbroken, is_lost, is_quarantined, risk_score, last_checkin_at
+			FROM mdme_devices WHERE tenant_id=$1
+		), totals AS (
+			SELECT count(*) AS total,
+				count(*) FILTER (WHERE enrollment_status='enrolled') AS enrolled,
+				count(*) FILTER (WHERE enrollment_status='unenrolled') AS unmanaged,
+				count(*) FILTER (WHERE compliance_status='compliant') AS compliant,
+				count(*) FILTER (WHERE compliance_status='non_compliant') AS non_compliant,
+				count(*) FILTER (WHERE rooted OR jailbroken) AS rooted_jailbroken,
+				count(*) FILTER (WHERE is_lost) AS lost,
+				count(*) FILTER (WHERE is_quarantined) AS quarantined,
+				count(*) FILTER (WHERE (rooted OR jailbroken) IS NULL OR is_lost IS NULL) AS unknown_health,
+				avg(risk_score) AS avg_risk_score,
+				count(risk_score) AS risk_observations
+			FROM devices
+		)
+		SELECT row_to_json(summary) FROM (
+			SELECT total, enrolled, unmanaged, compliant, non_compliant,
+				total-compliant-non_compliant AS unknown_compliance,
+				rooted_jailbroken, lost, quarantined, avg_risk_score, risk_observations,
+				enrolled * 100 / NULLIF(total, 0) AS enrollment_rate,
+				compliant * 100 / NULLIF(total, 0) AS compliance_rate,
+				CASE WHEN unknown_health=0 AND compliant+non_compliant=total
+					THEN (compliant*100/NULLIF(total, 0) + (total-rooted_jailbroken)*100/NULLIF(total, 0) +
+						(total-lost)*100/NULLIF(total, 0))/3 END AS health_score,
+				(SELECT count(*) FROM mdme_threats WHERE tenant_id=$1 AND status='open') AS open_threats,
+				ARRAY(
+					SELECT row_to_json(platforms) FROM (
+						SELECT platform, count(*) AS count FROM devices
+						GROUP BY platform ORDER BY count DESC, platform
+					) platforms
+				) AS by_platform,
+				ARRAY(
+					SELECT row_to_json(checkins) FROM (
+						SELECT device_id, device_name, platform, compliance_status, risk_score,
+							last_checkin_at AT TIME ZONE 'UTC' AS last_checkin_at
+						FROM devices WHERE last_checkin_at IS NOT NULL
+						ORDER BY last_checkin_at DESC, device_id LIMIT 8
+					) checkins
+				) AS recent_checkins
+			FROM totals
+		) summary`, fmt.Sprint(tenantID))
+	if err != nil {
+		writeMDMEFleetReadError(c, "dashboard", err)
+		return
 	}
-	healthScore := 0
-	if total > 0 {
-		healthScore = (compliant*100/total + (total-rooted)*100/total + (total-lost)*100/total) / 3
-	}
+	c.JSON(http.StatusOK, result)
+}
 
-	// by platform
-	platforms := []map[string]interface{}{}
-	pr, _ := db.Query(`SELECT platform, COUNT(*) FROM mdme_devices WHERE tenant_id=$1 GROUP BY platform ORDER BY COUNT(*) DESC`, tidStr)
-	if pr != nil {
-		defer pr.Close()
-		for pr.Next() {
-			var p string
-			var cnt int
-			pr.Scan(&p, &cnt)
-			platforms = append(platforms, map[string]interface{}{"platform": p, "count": cnt})
-		}
-	}
-
-	// open threats
-	var openThreats int
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_threats WHERE tenant_id=$1 AND status='open'`, tidStr).Scan(&openThreats)
-
-	// recent checkins
-	recent := []map[string]interface{}{}
-	rr, _ := db.Query(`SELECT device_id,device_name,platform,compliance_status,risk_score,last_checkin_at
-		FROM mdme_devices WHERE tenant_id=$1 ORDER BY last_checkin_at DESC NULLS LAST LIMIT 8`, tidStr)
-	if rr != nil {
-		defer rr.Close()
-		for rr.Next() {
-			var id, name, plat, comp string
-			var risk int
-			var lc *string
-			rr.Scan(&id, &name, &plat, &comp, &risk, &lc)
-			recent = append(recent, map[string]interface{}{
-				"device_id": id, "device_name": name, "platform": plat,
-				"compliance_status": comp, "risk_score": risk, "last_checkin_at": lc,
-			})
-		}
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"total": total, "enrolled": enrolled, "unmanaged": unmanaged,
-		"compliant": compliant, "non_compliant": nonCompliant,
-		"rooted_jailbroken": rooted, "lost": lost, "quarantined": quarantined,
-		"avg_risk_score": avgRisk, "enrollment_rate": enrollmentRate,
-		"health_score": healthScore, "open_threats": openThreats,
-		"by_platform": platforms, "recent_checkins": recent,
-	})
+func writeMDMEFleetReadError(c *gin.Context, operation string, err error) {
+	slog.Error("extended MDM fleet read failed", "operation", operation, "error", err)
+	c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to load the extended MDM " + operation})
 }
 
 // ── Device Inventory ──────────────────────────────────────────────────────────
+
+const mdmeDeviceListColumns = `device_id, device_name, device_type, platform, manufacturer, model,
+	serial_number, imei, os_version, owner, owner_email, department, business_unit,
+	enrollment_status, compliance_status, risk_score, battery_level, rooted, jailbroken,
+	is_lost, is_quarantined, encryption_enabled, screen_lock_enabled,
+	last_checkin_at AT TIME ZONE 'UTC' AS last_checkin_at,
+	enrolled_at AT TIME ZONE 'UTC' AS enrolled_at`
+
+func mdmeInventoryError(c *gin.Context, operation string, err error) {
+	slog.Error("extended MDM inventory read failed", "operation", operation, "error", err)
+	c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to load extended device inventory"})
+}
 
 func GetMDMEDevices(c *gin.Context) {
 	db := database.DB
@@ -350,46 +342,31 @@ func GetMDMEDevices(c *gin.Context) {
 	}
 
 	args = append(args, limit)
-	q := fmt.Sprintf(`SELECT device_id,device_name,device_type,platform,manufacturer,model,
-		serial_number,imei,os_version,owner,owner_email,department,business_unit,
-		enrollment_status,compliance_status,risk_score,battery_level,
-		rooted,jailbroken,is_lost,is_quarantined,encryption_enabled,
-		screen_lock_enabled,last_checkin_at,enrolled_at
-		FROM mdme_devices WHERE %s ORDER BY risk_score DESC, last_checkin_at DESC NULLS LAST LIMIT $%d`,
-		strings.Join(where, " AND "), i)
+	q := fmt.Sprintf(`SELECT row_to_json(device) FROM (
+		SELECT %s FROM mdme_devices WHERE %s
+		ORDER BY risk_score DESC NULLS LAST, last_checkin_at DESC NULLS LAST, device_id LIMIT $%d
+	) device`, mdmeDeviceListColumns, strings.Join(where, " AND "), i)
 
-	rows, err := db.Query(q, args...)
+	c.Header("Cache-Control", "private, no-store")
+	rows, err := db.QueryContext(c.Request.Context(), q, args...)
 	if err != nil {
-		c.JSON(http.StatusOK, []interface{}{})
+		mdmeInventoryError(c, "list devices", err)
 		return
 	}
 	defer rows.Close()
 
-	var devices []map[string]interface{}
+	devices := []json.RawMessage{}
 	for rows.Next() {
-		var id, name, dtype, plat, mfr, model, serial, imei, osv, owner, email, dept2, bu, enrollSt, compSt string
-		var risk, battery, rooted, jailbroken, lost, quar, enc, screenLock int
-		var lc, ea *string
-		if err := rows.Scan(&id, &name, &dtype, &plat, &mfr, &model, &serial, &imei, &osv,
-			&owner, &email, &dept2, &bu, &enrollSt, &compSt, &risk, &battery,
-			&rooted, &jailbroken, &lost, &quar, &enc, &screenLock, &lc, &ea); err == nil {
-			devices = append(devices, map[string]interface{}{
-				"device_id": id, "device_name": name, "device_type": dtype,
-				"platform": plat, "manufacturer": mfr, "model": model,
-				"serial_number": serial, "imei": imei, "os_version": osv,
-				"owner": owner, "owner_email": email, "department": dept2,
-				"business_unit": bu, "enrollment_status": enrollSt,
-				"compliance_status": compSt, "risk_score": risk,
-				"battery_level": battery,
-				"rooted":        rooted == 1, "jailbroken": jailbroken == 1,
-				"is_lost": lost == 1, "is_quarantined": quar == 1,
-				"encryption_enabled": enc == 1, "screen_lock_enabled": screenLock == 1,
-				"last_checkin_at": lc, "enrolled_at": ea,
-			})
+		var device json.RawMessage
+		if err := rows.Scan(&device); err != nil {
+			mdmeInventoryError(c, "scan device", err)
+			return
 		}
+		devices = append(devices, device)
 	}
-	if devices == nil {
-		devices = []map[string]interface{}{}
+	if err := rows.Err(); err != nil {
+		mdmeInventoryError(c, "read devices", err)
+		return
 	}
 	c.JSON(http.StatusOK, devices)
 }
@@ -397,530 +374,490 @@ func GetMDMEDevices(c *gin.Context) {
 // ── Device Detail ─────────────────────────────────────────────────────────────
 
 func GetMDMEDeviceDetail(c *gin.Context) {
-	db := database.DB
+	c.Header("Cache-Control", "private, no-store")
 	tid := tenantIDFromContext(c)
-	tidStr := fmt.Sprintf("%d", tid)
 	devID := c.Param("id")
 
-	row := db.QueryRow(`SELECT device_id,device_name,device_type,platform,manufacturer,model,
-		serial_number,imei,os_version,security_patch,owner,owner_email,department,business_unit,
-		enrollment_status,compliance_status,risk_score,battery_level,
-		storage_total_gb,storage_used_gb,memory_total_gb,memory_used_gb,
-		wifi_ssid,wifi_signal_pct,cellular_carrier,cellular_signal_pct,
-		bluetooth_enabled,gps_lat,gps_lon,gps_location,
-		encryption_enabled,rooted,jailbroken,screen_lock_enabled,screen_lock_timeout_min,
-		biometric_enabled,is_lost,is_quarantined,last_checkin_at,enrolled_at
-		FROM mdme_devices WHERE tenant_id=$1 AND device_id=$2`, tidStr, devID)
-
-	var (
-		id, name, dtype, plat, mfr, model, serial, imei, osv, patch, owner, email, dept, bu string
-		enrollSt, compSt, wifiSSID, carrier, gpsLoc                                         string
-		risk, battery, wifiSig, cellSig, lockTimeout                                        int
-		storTotal, storUsed, memTotal, memUsed, lat, lon                                    float64
-		bt, enc, rooted, jailb, lock, bio, lost, quar                                       bool
-		lc, ea                                                                              *string
-	)
-	err := row.Scan(&id, &name, &dtype, &plat, &mfr, &model, &serial, &imei, &osv, &patch,
-		&owner, &email, &dept, &bu, &enrollSt, &compSt, &risk, &battery,
-		&storTotal, &storUsed, &memTotal, &memUsed,
-		&wifiSSID, &wifiSig, &carrier, &cellSig,
-		&bt, &lat, &lon, &gpsLoc,
-		&enc, &rooted, &jailb, &lock, &lockTimeout, &bio, &lost, &quar, &lc, &ea)
-	if err != nil {
+	var name string
+	var detail json.RawMessage
+	err := database.DB.QueryRowContext(c.Request.Context(), `
+		SELECT device.device_name, row_to_json(device) FROM (
+			SELECT `+mdmeDeviceListColumns+`, security_patch,
+				storage_total_gb, storage_used_gb, memory_total_gb, memory_used_gb,
+				CASE WHEN storage_total_gb > 0 THEN trunc(storage_used_gb / storage_total_gb * 100)::integer END AS storage_pct,
+				CASE WHEN memory_total_gb > 0 THEN trunc(memory_used_gb / memory_total_gb * 100)::integer END AS memory_pct,
+				wifi_ssid, wifi_signal_pct, cellular_carrier, cellular_signal_pct, bluetooth_enabled,
+				gps_lat, gps_lon, gps_location, screen_lock_timeout_min, biometric_enabled,
+				ARRAY(
+					SELECT row_to_json(app) FROM (
+						SELECT app_name, bundle_id, version, vendor, category, status, size_mb, managed,
+							last_used_at AT TIME ZONE 'UTC' AS last_used_at
+						FROM mdme_apps WHERE tenant_id = d.tenant_id AND device_id = d.device_id
+						ORDER BY app_name, id LIMIT 50
+					) app
+				) AS installed_apps,
+				ARRAY(
+					SELECT row_to_json(event) FROM (
+						SELECT event_type, summary, actor, severity, details, created_at AT TIME ZONE 'UTC' AS created_at
+						FROM mdme_timeline WHERE tenant_id = d.tenant_id AND device_id = d.device_id
+						ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 20
+					) event
+				) AS timeline,
+				ARRAY(
+					SELECT row_to_json(action) FROM (
+						SELECT action_type, status, initiated_by, result, created_at AT TIME ZONE 'UTC' AS created_at
+						FROM mdme_remote_actions WHERE tenant_id = d.tenant_id AND device_id = d.device_id
+						ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 10
+					) action
+				) AS recent_actions
+			FROM mdme_devices d WHERE d.tenant_id = $1 AND d.device_id = $2
+		) device`, fmt.Sprint(tid), devID).Scan(&name, &detail)
+	if errors.Is(err, sql.ErrNoRows) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "device not found"})
 		return
 	}
-
-	// installed apps
-	apps := []map[string]interface{}{}
-	ar, _ := db.Query(`SELECT app_name,bundle_id,version,vendor,category,status,size_mb,managed,last_used_at
-		FROM mdme_apps WHERE tenant_id=$1 AND device_id=$2 ORDER BY app_name LIMIT 50`, tidStr, devID)
-	if ar != nil {
-		defer ar.Close()
-		for ar.Next() {
-			var appName, bid, ver, vendor, cat, st string
-			var sizeMB float64
-			var managed bool
-			var lua *string
-			if e := ar.Scan(&appName, &bid, &ver, &vendor, &cat, &st, &sizeMB, &managed, &lua); e == nil {
-				apps = append(apps, map[string]interface{}{
-					"app_name": appName, "bundle_id": bid, "version": ver,
-					"vendor": vendor, "category": cat, "status": st,
-					"size_mb": sizeMB, "managed": managed, "last_used_at": lua,
-				})
-			}
-		}
+	if err != nil {
+		mdmeInventoryError(c, "get device", err)
+		return
 	}
 
-	// timeline for this device
-	timeline := []map[string]interface{}{}
-	tr, _ := db.Query(`SELECT event_type,summary,actor,severity,details,created_at
-		FROM mdme_timeline WHERE tenant_id=$1 AND device_id=$2
-		ORDER BY created_at DESC LIMIT 20`, tidStr, devID)
-	if tr != nil {
-		defer tr.Close()
-		for tr.Next() {
-			var etype, summ, actor, sev string
-			var det, tca *string
-			if e := tr.Scan(&etype, &summ, &actor, &sev, &det, &tca); e == nil {
-				timeline = append(timeline, map[string]interface{}{
-					"event_type": etype, "summary": summ, "actor": actor,
-					"severity": sev, "details": det, "created_at": tca,
-				})
-			}
-		}
-	}
-
-	// recent remote actions
-	actions := []map[string]interface{}{}
-	acr, _ := db.Query(`SELECT action_type,status,initiated_by,result,created_at
-		FROM mdme_remote_actions WHERE tenant_id=$1 AND device_id=$2
-		ORDER BY created_at DESC LIMIT 10`, tidStr, devID)
-	if acr != nil {
-		defer acr.Close()
-		for acr.Next() {
-			var atype, ast, by, result string
-			var aca *string
-			if e := acr.Scan(&atype, &ast, &by, &result, &aca); e == nil {
-				actions = append(actions, map[string]interface{}{
-					"action_type": atype, "status": ast, "initiated_by": by,
-					"result": result, "created_at": aca,
-				})
-			}
-		}
-	}
-
-	mdmeAudit(tid, "device_viewed", "device", id, name, usernameFromContext(c), "")
-
-	storPct := 0
-	if storTotal > 0 {
-		storPct = int(storUsed / storTotal * 100)
-	}
-	memPct := 0
-	if memTotal > 0 {
-		memPct = int(memUsed / memTotal * 100)
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"device_id": id, "device_name": name, "device_type": dtype, "platform": plat,
-		"manufacturer": mfr, "model": model, "serial_number": serial, "imei": imei,
-		"os_version": osv, "security_patch": patch, "owner": owner, "owner_email": email,
-		"department": dept, "business_unit": bu,
-		"enrollment_status": enrollSt, "compliance_status": compSt, "risk_score": risk,
-		"battery_level":    battery,
-		"storage_total_gb": storTotal, "storage_used_gb": storUsed, "storage_pct": storPct,
-		"memory_total_gb": memTotal, "memory_used_gb": memUsed, "memory_pct": memPct,
-		"wifi_ssid": wifiSSID, "wifi_signal_pct": wifiSig,
-		"cellular_carrier": carrier, "cellular_signal_pct": cellSig,
-		"bluetooth_enabled": bt, "gps_lat": lat, "gps_lon": lon, "gps_location": gpsLoc,
-		"encryption_enabled": enc, "rooted": rooted, "jailbroken": jailb,
-		"screen_lock_enabled": lock, "screen_lock_timeout_min": lockTimeout,
-		"biometric_enabled": bio, "is_lost": lost, "is_quarantined": quar,
-		"last_checkin_at": lc, "enrolled_at": ea,
-		"installed_apps": apps, "timeline": timeline, "recent_actions": actions,
-	})
+	mdmeAudit(c.Request.Context(), tid, "device_viewed", "device", devID, name, usernameFromContext(c), "")
+	c.JSON(http.StatusOK, detail)
 }
 
 // ── Apps ──────────────────────────────────────────────────────────────────────
 
 func GetMDMEApps(c *gin.Context) {
-	db := database.DB
-	tid := tenantIDFromContext(c)
-	tidStr := fmt.Sprintf("%d", tid)
-	statusFilter := c.Query("status")
-	limit := parseLimit(c, 200)
-
-	where := []string{"tenant_id=$1"}
-	args := []interface{}{tidStr}
-	i := 2
-	if statusFilter != "" {
-		where = append(where, fmt.Sprintf("status=$%d", i))
-		args = append(args, statusFilter)
-		i++
-	}
-	args = append(args, limit)
-
-	q := fmt.Sprintf(`SELECT app_name,bundle_id,version,vendor,category,status,
-		COUNT(DISTINCT device_id) as device_count,
-		SUM(size_mb) as total_size_mb, MAX(installed_at) as last_seen
-		FROM mdme_apps WHERE %s GROUP BY app_name,bundle_id,version,vendor,category,status
-		ORDER BY device_count DESC LIMIT $%d`, strings.Join(where, " AND "), i)
-
-	rows, err := db.Query(q, args...)
-	if err != nil {
-		c.JSON(http.StatusOK, []interface{}{})
+	c.Header("Cache-Control", "private, no-store")
+	page, err := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 32)
+	if err != nil || page < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "page must be a positive integer"})
 		return
 	}
-	defer rows.Close()
+	limit := parseLimit(c, 200)
 
-	var apps []map[string]interface{}
-	for rows.Next() {
-		var name, bid, ver, vendor, cat, st string
-		var cnt int
-		var totalMB float64
-		var ls *string
-		if err := rows.Scan(&name, &bid, &ver, &vendor, &cat, &st, &cnt, &totalMB, &ls); err == nil {
-			apps = append(apps, map[string]interface{}{
-				"app_name": name, "bundle_id": bid, "version": ver, "vendor": vendor,
-				"category": cat, "status": st, "device_count": cnt,
-				"total_size_mb": totalMB, "last_seen": ls,
-			})
-		}
+	var result json.RawMessage
+	err = database.DB.QueryRowContext(c.Request.Context(), `
+		WITH inventory AS (
+			SELECT id, device_id, app_name, bundle_id, version, vendor, category, status, size_mb, installed_at
+			FROM mdme_apps
+			WHERE tenant_id = $1
+		), installations AS (
+			SELECT DISTINCT ON (app_name, bundle_id, version, vendor, category, status, device_id)
+				app_name, bundle_id, version, vendor, category, status, size_mb, installed_at
+			FROM inventory
+			WHERE ($2 = '' OR status = $2)
+				AND ($3 = '' OR strpos(lower(app_name), lower($3)) > 0
+					OR strpos(lower(COALESCE(bundle_id, '')), lower($3)) > 0)
+			ORDER BY app_name, bundle_id, version, vendor, category, status, device_id,
+				installed_at DESC NULLS LAST, id DESC
+		), app_groups AS (
+			SELECT app_name, bundle_id, version, vendor, category, status,
+				count(*) AS device_count, sum(size_mb) AS total_size_mb,
+				max(installed_at) AT TIME ZONE 'UTC' AS last_installed_at
+			FROM installations
+			GROUP BY app_name, bundle_id, version, vendor, category, status
+		)
+		SELECT json_build_object(
+			'apps', ARRAY(
+				SELECT row_to_json(app) FROM (
+					SELECT *, last_installed_at AS last_seen
+					FROM app_groups
+					ORDER BY device_count DESC, app_name, bundle_id, version, vendor, category, status
+					LIMIT $4 OFFSET $5
+				) app
+			),
+			'total', (SELECT count(*) FROM app_groups),
+			'summary', (
+				SELECT json_build_object(
+					'approved', count(DISTINCT NULLIF(btrim(bundle_id), '')) FILTER (WHERE status = 'approved'),
+					'blocked', count(DISTINCT NULLIF(btrim(bundle_id), '')) FILTER (WHERE status = 'blocked'),
+					'risky', count(DISTINCT NULLIF(btrim(bundle_id), '')) FILTER (WHERE status = 'risky')
+				)
+				FROM inventory
+			)
+		)`, fmt.Sprint(tenantIDFromContext(c)), c.Query("status"), strings.TrimSpace(c.Query("search")),
+		limit, (page-1)*int64(limit)).Scan(&result)
+	if err != nil {
+		slog.Error("extended MDM application inventory read failed", "error", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to load extended application inventory"})
+		return
 	}
-	if apps == nil {
-		apps = []map[string]interface{}{}
-	}
-
-	// summary
-	var approved, blocked, risky int
-	db.QueryRow(`SELECT COUNT(DISTINCT bundle_id) FROM mdme_apps WHERE tenant_id=$1 AND status='approved'`, tidStr).Scan(&approved)
-	db.QueryRow(`SELECT COUNT(DISTINCT bundle_id) FROM mdme_apps WHERE tenant_id=$1 AND status='blocked'`, tidStr).Scan(&blocked)
-	db.QueryRow(`SELECT COUNT(DISTINCT bundle_id) FROM mdme_apps WHERE tenant_id=$1 AND status='risky'`, tidStr).Scan(&risky)
-
-	c.JSON(http.StatusOK, gin.H{
-		"apps": apps, "summary": gin.H{
-			"approved": approved, "blocked": blocked, "risky": risky,
-		},
-	})
+	c.JSON(http.StatusOK, result)
 }
 
 // ── Policies ──────────────────────────────────────────────────────────────────
 
 func GetMDMEPolicies(c *gin.Context) {
-	db := database.DB
-	tid := tenantIDFromContext(c)
-	tidStr := fmt.Sprintf("%d", tid)
-
-	var policies []map[string]interface{}
-	rows, _ := db.Query(`SELECT policy_id,name,policy_type,platform,enabled,priority,
-		min_os_version,require_encryption,require_screen_lock,screen_lock_timeout,
-		require_biometric,block_camera,block_usb,block_bluetooth,require_vpn,
-		min_password_length,require_complex_password,max_failed_attempts,
-		devices_applied,created_by,created_at
-		FROM mdme_policies WHERE tenant_id=$1 ORDER BY priority ASC`, tidStr)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id, name, ptype, plat, minOS, createdBy string
-			var enabled, reqEnc, reqLock, reqBio, blockCam, blockUSB, blockBT, reqVPN, reqComplex bool
-			var priority, lockTimeout, minPwdLen, maxFail, devApplied int
-			var ca *string
-			if err := rows.Scan(&id, &name, &ptype, &plat, &enabled, &priority, &minOS,
-				&reqEnc, &reqLock, &lockTimeout, &reqBio, &blockCam, &blockUSB, &blockBT, &reqVPN,
-				&minPwdLen, &reqComplex, &maxFail, &devApplied, &createdBy, &ca); err == nil {
-				policies = append(policies, map[string]interface{}{
-					"policy_id": id, "name": name, "policy_type": ptype, "platform": plat,
-					"enabled": enabled, "priority": priority, "min_os_version": minOS,
-					"require_encryption": reqEnc, "require_screen_lock": reqLock,
-					"screen_lock_timeout": lockTimeout, "require_biometric": reqBio,
-					"block_camera": blockCam, "block_usb": blockUSB, "block_bluetooth": blockBT,
-					"require_vpn": reqVPN, "min_password_length": minPwdLen,
-					"require_complex_password": reqComplex, "max_failed_attempts": maxFail,
-					"devices_applied": devApplied, "created_by": createdBy, "created_at": ca,
-				})
-			}
-		}
-	}
-	if policies == nil {
-		policies = []map[string]interface{}{}
+	c.Header("Cache-Control", "private, no-store")
+	var policies json.RawMessage
+	err := database.DB.QueryRowContext(c.Request.Context(), `
+		SELECT to_json(ARRAY(
+			SELECT row_to_json(policy) FROM (
+				SELECT policy_id, name, policy_type, platform, enabled, priority, min_os_version,
+					require_encryption, require_screen_lock, screen_lock_timeout, require_biometric,
+					block_camera, block_usb, block_bluetooth, require_vpn, min_password_length,
+					require_complex_password, max_failed_attempts, devices_applied, created_by,
+					created_at AT TIME ZONE 'UTC' AS created_at
+				FROM mdme_policies WHERE tenant_id=$1
+				ORDER BY priority ASC NULLS LAST, name, policy_id
+			) policy
+		))`, fmt.Sprint(tenantIDFromContext(c))).Scan(&policies)
+	if err != nil {
+		writeMDMEComplianceError(c, "policies", err)
+		return
 	}
 	c.JSON(http.StatusOK, policies)
 }
 
-// mdmeVersionParts splits a dotted version string like "17.4.1" into
-// numeric components for ordinal comparison; non-numeric segments (e.g.
-// "23H2") stop parsing at that point.
-func mdmeVersionParts(v string) []int {
-	parts := strings.Split(v, ".")
-	out := make([]int, 0, len(parts))
-	for _, p := range parts {
-		n := 0
-		matched := false
-		for _, r := range p {
-			if r < '0' || r > '9' {
-				break
-			}
-			n = n*10 + int(r-'0')
-			matched = true
-		}
-		if !matched {
-			break
-		}
-		out = append(out, n)
-	}
-	return out
+type mdmeMinimumOS struct {
+	version string
+	invalid bool
 }
 
-// mdmeVersionBelow reports whether v is strictly below min, comparing
-// numeric components left to right (missing trailing components count as 0).
-func mdmeVersionBelow(v, min string) bool {
-	vp, mp := mdmeVersionParts(v), mdmeVersionParts(min)
-	for i := 0; i < len(vp) || i < len(mp); i++ {
-		var a, b int
-		if i < len(vp) {
-			a = vp[i]
-		}
-		if i < len(mp) {
-			b = mp[i]
-		}
-		if a != b {
-			return a < b
-		}
+func (m mdmeMinimumOS) withVersion(version string) mdmeMinimumOS {
+	base := m.version
+	if base == "" {
+		base = "0"
 	}
-	return false
+	order, valid := services.CompareMDMOSVersions(version, base)
+	if !valid {
+		m.invalid = true
+	} else if m.version == "" || order > 0 {
+		m.version = version
+	}
+	return m
 }
 
-// ── Compliance ────────────────────────────────────────────────────────────────
+type mdmeCoverage struct {
+	Control       string `json:"control"`
+	Passed        int    `json:"passed"`
+	Failed        int    `json:"failed"`
+	Unknown       int    `json:"unknown"`
+	NotApplicable int    `json:"not_applicable"`
+	Percent       int    `json:"pct"`
+}
+
+func (coverage *mdmeCoverage) observe(value *bool) {
+	switch {
+	case value == nil:
+		coverage.Unknown++
+	case *value:
+		coverage.Passed++
+	default:
+		coverage.Failed++
+	}
+}
+
+type mdmeComplianceDevice struct {
+	ID        string     `json:"device_id"`
+	Name      string     `json:"device_name"`
+	Platform  string     `json:"platform"`
+	Owner     *string    `json:"owner"`
+	Dept      *string    `json:"department"`
+	RiskScore *int       `json:"risk_score"`
+	CheckIn   *time.Time `json:"last_checkin_at"`
+}
+
+func writeMDMEComplianceError(c *gin.Context, operation string, err error) {
+	slog.Error("extended MDM compliance read failed", "operation", operation, "error", err)
+	c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to load extended MDM " + operation})
+}
 
 func GetMDMECompliance(c *gin.Context) {
-	db := database.DB
-	tid := tenantIDFromContext(c)
-	tidStr := fmt.Sprintf("%d", tid)
+	c.Header("Cache-Control", "private, no-store")
+	ctx := c.Request.Context()
+	tenantID := fmt.Sprint(tenantIDFromContext(c))
+	tx, err := database.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		writeMDMEComplianceError(c, "compliance", err)
+		return
+	}
+	defer tx.Rollback()
 
-	var total, compliant, nonCompliant, enc, screenLock, bio, noRooted int
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&total)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='compliant'`, tidStr).Scan(&compliant)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='non_compliant'`, tidStr).Scan(&nonCompliant)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND encryption_enabled=TRUE`, tidStr).Scan(&enc)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND screen_lock_enabled=TRUE`, tidStr).Scan(&screenLock)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND biometric_enabled=TRUE`, tidStr).Scan(&bio)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND rooted=FALSE AND jailbroken=FALSE`, tidStr).Scan(&noRooted)
-
-	// non-compliant device list
-	nonCompliantDevs := []map[string]interface{}{}
-	nr, _ := db.Query(`SELECT device_id,device_name,platform,owner,department,risk_score,last_checkin_at
-		FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='non_compliant'
-		ORDER BY risk_score DESC LIMIT 20`, tidStr)
-	if nr != nil {
-		defer nr.Close()
-		for nr.Next() {
-			var did, dname, plat, owner, dept string
-			var risk int
-			var lc *string
-			nr.Scan(&did, &dname, &plat, &owner, &dept, &risk, &lc)
-			nonCompliantDevs = append(nonCompliantDevs, map[string]interface{}{
-				"device_id": did, "device_name": dname, "platform": plat,
-				"owner": owner, "department": dept, "risk_score": risk, "last_checkin_at": lc,
-			})
+	minimums := map[string]mdmeMinimumOS{}
+	policies, err := tx.QueryContext(ctx, `
+		SELECT lower(trim(platform)), trim(min_os_version) FROM mdme_policies
+		WHERE tenant_id=$1 AND enabled IS TRUE AND NULLIF(trim(min_os_version), '') IS NOT NULL`, tenantID)
+	if err != nil {
+		writeMDMEComplianceError(c, "compliance", err)
+		return
+	}
+	for policies.Next() {
+		var platform, minimum string
+		if err := policies.Scan(&platform, &minimum); err != nil {
+			policies.Close()
+			writeMDMEComplianceError(c, "compliance", err)
+			return
 		}
+		minimums[platform] = minimums[platform].withVersion(minimum)
+	}
+	policies.Close()
+	if err := policies.Err(); err != nil {
+		writeMDMEComplianceError(c, "compliance", err)
+		return
 	}
 
-	pct := func(n int) int {
-		if total == 0 {
-			return 0
-		}
-		return n * 100 / total
+	rows, err := tx.QueryContext(ctx, `
+		SELECT d.device_id, d.device_name, d.platform, d.owner, d.department, d.risk_score,
+			d.last_checkin_at AT TIME ZONE 'UTC', d.compliance_status, d.os_version,
+			d.encryption_enabled, d.screen_lock_enabled, d.biometric_enabled,
+			NOT (d.rooted OR d.jailbroken), blocked.device_id IS NOT NULL
+		FROM mdme_devices d
+		LEFT JOIN (
+			SELECT DISTINCT device_id FROM mdme_apps WHERE tenant_id=$1 AND status='blocked'
+		) blocked ON blocked.device_id=d.device_id
+		WHERE d.tenant_id=$1
+		ORDER BY d.risk_score DESC NULLS LAST, d.device_id`, tenantID)
+	if err != nil {
+		writeMDMEComplianceError(c, "compliance", err)
+		return
 	}
+	defer rows.Close()
 
-	// "OS below minimum version": real per-platform minimum, taken as the
-	// strictest (max) min_os_version among enabled policies for that
-	// platform, compared against each real device's real os_version.
-	// Platforms with no version-bearing policy (e.g. windows, which only
-	// has an 'all'-platform policy with no min_os_version) are skipped
-	// rather than guessed at.
-	minOSByPlatform := map[string]string{}
-	mor, _ := db.Query(`SELECT platform, min_os_version FROM mdme_policies
-		WHERE tenant_id=$1 AND enabled=TRUE AND min_os_version IS NOT NULL AND min_os_version!='' AND platform!='all'`, tidStr)
-	if mor != nil {
-		for mor.Next() {
-			var plat, minOS string
-			mor.Scan(&plat, &minOS)
-			if cur, ok := minOSByPlatform[plat]; !ok || mdmeVersionBelow(cur, minOS) {
-				minOSByPlatform[plat] = minOS
+	enc := mdmeCoverage{Control: "Device Encryption"}
+	screenLock := mdmeCoverage{Control: "Screen Lock Enabled"}
+	bio := mdmeCoverage{Control: "Biometric Authentication"}
+	notRooted := mdmeCoverage{Control: "Not Rooted/Jailbroken"}
+	minimumOS := mdmeCoverage{Control: "Minimum OS Version"}
+	var total, compliant, nonCompliant, blockedApps int
+	devices := []mdmeComplianceDevice{}
+	for rows.Next() {
+		var device mdmeComplianceDevice
+		var status, version *string
+		var encrypted, locked, biometric, clean *bool
+		var blocked bool
+		if err := rows.Scan(&device.ID, &device.Name, &device.Platform, &device.Owner, &device.Dept,
+			&device.RiskScore, &device.CheckIn, &status, &version, &encrypted, &locked, &biometric, &clean, &blocked); err != nil {
+			writeMDMEComplianceError(c, "compliance", err)
+			return
+		}
+		total++
+		if status != nil {
+			switch *status {
+			case "compliant":
+				compliant++
+			case "non_compliant":
+				nonCompliant++
+				if len(devices) < 20 {
+					devices = append(devices, device)
+				}
 			}
 		}
-		mor.Close()
-	}
-	belowMinOS := 0
-	dvr, _ := db.Query(`SELECT platform, os_version FROM mdme_devices WHERE tenant_id=$1`, tidStr)
-	if dvr != nil {
-		for dvr.Next() {
-			var plat, osv string
-			dvr.Scan(&plat, &osv)
-			if minOS, ok := minOSByPlatform[plat]; ok && mdmeVersionBelow(osv, minOS) {
-				belowMinOS++
+		enc.observe(encrypted)
+		screenLock.observe(locked)
+		bio.observe(biometric)
+		notRooted.observe(clean)
+		if blocked {
+			blockedApps++
+		}
+
+		platform := strings.ToLower(strings.TrimSpace(device.Platform))
+		minimum := minimums["all"]
+		if specific := minimums[platform]; specific.version != "" || specific.invalid {
+			if specific.version != "" {
+				minimum = minimum.withVersion(specific.version)
+			}
+			minimum.invalid = minimum.invalid || specific.invalid
+		}
+		if minimum.version == "" && !minimum.invalid {
+			minimumOS.NotApplicable++
+			continue
+		}
+		var observed string
+		if version != nil {
+			observed = strings.TrimSpace(*version)
+			if platform == "android" {
+				observed = strings.TrimPrefix(observed, "Android ")
 			}
 		}
-		dvr.Close()
+		order, valid := services.CompareMDMOSVersions(observed, minimum.version)
+		switch {
+		case valid && order < 0:
+			minimumOS.Failed++
+		case !valid || minimum.invalid:
+			minimumOS.Unknown++
+		default:
+			minimumOS.Passed++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		writeMDMEComplianceError(c, "compliance", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		writeMDMEComplianceError(c, "compliance", err)
+		return
 	}
 
-	// "Blocked app installed": real, distinct devices with at least one
-	// app in mdme_apps flagged status='blocked'.
-	var blockedAppDevices int
-	db.QueryRow(`SELECT COUNT(DISTINCT device_id) FROM mdme_apps WHERE tenant_id=$1 AND status='blocked'`, tidStr).Scan(&blockedAppDevices)
-
-	// No certificate-expiry data exists anywhere in this codebase for MDM
-	// devices (unlike ace_assets' cert_expiry_days) — "Expired certificate"
-	// was dropped rather than faked.
-	violations := []map[string]interface{}{
-		{"violation": "Encryption disabled", "count": total - enc, "severity": "critical"},
-		{"violation": "Screen lock not set", "count": total - screenLock, "severity": "high"},
-		{"violation": "Rooted/Jailbroken", "count": total - noRooted, "severity": "critical"},
+	controls := []mdmeCoverage{enc, screenLock, bio, notRooted, minimumOS}
+	for i, coverage := range controls {
+		if applicable := total - coverage.NotApplicable; applicable > 0 {
+			controls[i].Percent = coverage.Passed * 100 / applicable
+		}
 	}
-	if belowMinOS > 0 {
-		violations = append(violations, map[string]interface{}{"violation": "OS below minimum version", "count": belowMinOS, "severity": "high"})
+	violations := []gin.H{}
+	for _, v := range []struct {
+		label, severity string
+		count           int
+	}{
+		{"Encryption disabled", "critical", enc.Failed},
+		{"Screen lock not set", "high", screenLock.Failed},
+		{"Rooted/Jailbroken", "critical", notRooted.Failed},
+		{"OS below minimum version", "high", minimumOS.Failed},
+		{"Blocked app installed", "medium", blockedApps},
+	} {
+		if v.count > 0 {
+			violations = append(violations, gin.H{"violation": v.label, "count": v.count, "severity": v.severity})
+		}
 	}
-	if blockedAppDevices > 0 {
-		violations = append(violations, map[string]interface{}{"violation": "Blocked app installed", "count": blockedAppDevices, "severity": "medium"})
+	rate := 0
+	if total > 0 {
+		rate = compliant * 100 / total
 	}
-
 	c.JSON(http.StatusOK, gin.H{
 		"total": total, "compliant": compliant, "non_compliant": nonCompliant,
-		"compliance_rate": pct(compliant),
-		"controls": []map[string]interface{}{
-			{"control": "Device Encryption", "passed": enc, "failed": total - enc, "pct": pct(enc)},
-			{"control": "Screen Lock Enabled", "passed": screenLock, "failed": total - screenLock, "pct": pct(screenLock)},
-			{"control": "Biometric Authentication", "passed": bio, "failed": total - bio, "pct": pct(bio)},
-			{"control": "Not Rooted/Jailbroken", "passed": noRooted, "failed": total - noRooted, "pct": pct(noRooted)},
-		},
-		"non_compliant_devices": nonCompliantDevs,
-		"violations":            violations,
+		"unknown": total - compliant - nonCompliant, "compliance_rate": rate,
+		"controls": controls, "non_compliant_devices": devices, "violations": violations,
 	})
 }
 
 // ── Remote Actions ────────────────────────────────────────────────────────────
 
 func PostMDMERemoteAction(c *gin.Context) {
-	db := database.DB
-	tid := tenantIDFromContext(c)
-	tidStr := fmt.Sprintf("%d", tid)
-	actor := usernameFromContext(c)
-
-	var body struct {
-		DeviceID   string `json:"device_id"`
-		DeviceName string `json:"device_name"`
-		ActionType string `json:"action_type"`
-	}
-	if err := c.BindJSON(&body); err != nil || body.DeviceID == "" || body.ActionType == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "device_id and action_type required"})
-		return
-	}
-
-	actionID := mdmeID("MDME-ACT")
-	db.Exec(`INSERT INTO mdme_remote_actions (tenant_id,action_id,device_id,device_name,action_type,initiated_by,status)
-		VALUES ($1,$2,$3,$4,$5,$6,'pending')`,
-		tidStr, actionID, body.DeviceID, body.DeviceName, body.ActionType, actor)
-
-	db.Exec(`INSERT INTO mdme_timeline (tenant_id,device_id,event_type,summary,actor,severity,details)
-		VALUES ($1,$2,'remote_action',$3,$4,'info',$5)`,
-		tidStr, body.DeviceID,
-		fmt.Sprintf("Remote action queued: %s", body.ActionType),
-		actor, fmt.Sprintf("action_id:%s", actionID))
-
-	mdmeAudit(tid, "remote_action_queued", "device", body.DeviceID, body.DeviceName, actor,
-		fmt.Sprintf("action:%s", body.ActionType))
-	mdmeNotify(tid, "remote_action", fmt.Sprintf("Remote Action: %s", body.ActionType),
-		fmt.Sprintf("Action '%s' queued for device %s by %s", body.ActionType, body.DeviceName, actor),
-		"info", body.DeviceID)
-
-	c.JSON(http.StatusOK, gin.H{"action_id": actionID, "status": "pending"})
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(http.StatusGone, gin.H{
+		"error": "Extended MDM action history is read-only. Use MDM → Devices for enrolled Android actions.",
+	})
 }
 
 func GetMDMERemoteActions(c *gin.Context) {
-	db := database.DB
-	tid := tenantIDFromContext(c)
-	tidStr := fmt.Sprintf("%d", tid)
-	devID := c.Query("device_id")
-	limit := parseLimit(c, 100)
-
-	where := []string{"tenant_id=$1"}
-	args := []interface{}{tidStr}
-	i := 2
-	if devID != "" {
-		where = append(where, fmt.Sprintf("device_id=$%d", i))
-		args = append(args, devID)
-		i++
+	c.Header("Cache-Control", "private, no-store")
+	tenantID := fmt.Sprint(tenantIDFromContext(c))
+	deviceID := c.Query("device_id")
+	rows, err := database.DB.QueryContext(c.Request.Context(), `
+		SELECT row_to_json(action) FROM (
+			SELECT action_id, device_id, device_name, action_type, status, initiated_by, result,
+				completed_at AT TIME ZONE 'UTC' AS completed_at, created_at AT TIME ZONE 'UTC' AS created_at
+			FROM mdme_remote_actions
+			WHERE tenant_id=$1 AND ($2='' OR device_id=$2)
+			ORDER BY created_at DESC NULLS LAST, id DESC LIMIT $3
+		) action`, tenantID, deviceID, parseLimit(c, 100))
+	if err != nil {
+		writeMDMEActionHistoryError(c, err)
+		return
 	}
-	args = append(args, limit)
+	defer rows.Close()
 
-	var actions []map[string]interface{}
-	rows, _ := db.Query(fmt.Sprintf(`SELECT action_id,device_id,device_name,action_type,status,
-		initiated_by,result,completed_at,created_at
-		FROM mdme_remote_actions WHERE %s ORDER BY created_at DESC LIMIT $%d`,
-		strings.Join(where, " AND "), i), args...)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var actID, devID2, dname, atype, st, by string
-			var result, compAt, ca *string
-			if err := rows.Scan(&actID, &devID2, &dname, &atype, &st, &by, &result, &compAt, &ca); err == nil {
-				actions = append(actions, map[string]interface{}{
-					"action_id": actID, "device_id": devID2, "device_name": dname,
-					"action_type": atype, "status": st, "initiated_by": by,
-					"result": result, "completed_at": compAt, "created_at": ca,
-				})
-			}
+	actions := []json.RawMessage{}
+	for rows.Next() {
+		var action json.RawMessage
+		if err := rows.Scan(&action); err != nil {
+			writeMDMEActionHistoryError(c, err)
+			return
 		}
+		actions = append(actions, action)
 	}
-	if actions == nil {
-		actions = []map[string]interface{}{}
+	if err := rows.Err(); err != nil {
+		writeMDMEActionHistoryError(c, err)
+		return
 	}
 	c.JSON(http.StatusOK, actions)
+}
+
+func writeMDMEActionHistoryError(c *gin.Context, err error) {
+	slog.Error("extended MDM action history read failed", "error", err)
+	c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to load extended MDM action history"})
 }
 
 // ── Threats ───────────────────────────────────────────────────────────────────
 
 func GetMDMEThreats(c *gin.Context) {
-	db := database.DB
-	tid := tenantIDFromContext(c)
-	tidStr := fmt.Sprintf("%d", tid)
-
-	var threats []map[string]interface{}
-	rows, _ := db.Query(`SELECT threat_id,device_id,device_name,threat_type,title,
-		description,severity,status,detected_at,resolved_at,resolved_by
-		FROM mdme_threats WHERE tenant_id=$1 ORDER BY
-		CASE status WHEN 'open' THEN 1 WHEN 'investigating' THEN 2 ELSE 3 END,
-		CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END,
-		detected_at DESC`, tidStr)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var tid2, devID, dname, ttype, title, desc, sev, st string
-			var det, res, resBy *string
-			if err := rows.Scan(&tid2, &devID, &dname, &ttype, &title, &desc, &sev, &st, &det, &res, &resBy); err == nil {
-				threats = append(threats, map[string]interface{}{
-					"threat_id": tid2, "device_id": devID, "device_name": dname,
-					"threat_type": ttype, "title": title, "description": desc,
-					"severity": sev, "status": st, "detected_at": det,
-					"resolved_at": res, "resolved_by": resBy,
-				})
-			}
-		}
-	}
-	if threats == nil {
-		threats = []map[string]interface{}{}
-	}
-
-	var open, investigating, resolved int
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_threats WHERE tenant_id=$1 AND status='open'`, tidStr).Scan(&open)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_threats WHERE tenant_id=$1 AND status='investigating'`, tidStr).Scan(&investigating)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_threats WHERE tenant_id=$1 AND status='resolved'`, tidStr).Scan(&resolved)
-
-	c.JSON(http.StatusOK, gin.H{
-		"threats": threats,
-		"summary": gin.H{"open": open, "investigating": investigating, "resolved": resolved},
-	})
-}
-
-func PatchMDMEThreat(c *gin.Context) {
-	db := database.DB
-	tid := tenantIDFromContext(c)
-	tidStr := fmt.Sprintf("%d", tid)
-	threatID := c.Param("id")
-	actor := usernameFromContext(c)
-
-	var body struct {
-		Status string `json:"status"`
-	}
-	c.BindJSON(&body)
-	if body.Status == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "status required"})
+	c.Header("Cache-Control", "private, no-store")
+	tenantID := tenantIDFromContext(c)
+	result, err := readMDMETenantJSON(c.Request.Context(), tenantID, `
+		WITH findings AS (
+			SELECT threat_id, device_id, device_name, threat_type, title, description, severity, status,
+				detected_at AT TIME ZONE 'UTC' AS detected_at,
+				CASE WHEN status='resolved' THEN resolved_at AT TIME ZONE 'UTC' END AS resolved_at,
+				CASE WHEN status='resolved' THEN resolved_by END AS resolved_by
+			FROM mdme_threats WHERE tenant_id=$1
+		)
+		SELECT json_build_object(
+			'threats', ARRAY(
+				SELECT row_to_json(finding) FROM findings finding
+				ORDER BY CASE status WHEN 'open' THEN 1 WHEN 'investigating' THEN 2 ELSE 3 END,
+					CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END,
+					detected_at DESC NULLS LAST, threat_id
+			),
+			'summary', (
+				SELECT json_build_object(
+					'open', count(*) FILTER (WHERE status='open'),
+					'investigating', count(*) FILTER (WHERE status='investigating'),
+					'resolved', count(*) FILTER (WHERE status='resolved')
+				) FROM findings
+			)
+		)`, fmt.Sprint(tenantID))
+	if err != nil {
+		slog.Error("extended MDM threat read failed", "error", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to load extended MDM threats"})
 		return
 	}
-	db.Exec(`UPDATE mdme_threats SET status=$1,resolved_by=$2,resolved_at=CASE WHEN $1='resolved' THEN NOW() ELSE NULL END
-		WHERE tenant_id=$3 AND threat_id=$4`, body.Status, actor, tidStr, threatID)
-	mdmeAudit(tid, "threat_updated", "threat", threatID, "", actor, fmt.Sprintf("status→%s", body.Status))
-	c.JSON(http.StatusOK, gin.H{"status": "updated"})
+	c.JSON(http.StatusOK, result)
+}
+
+var errMDMEThreatTransition = errors.New("threat status changed or the requested transition is unavailable")
+
+func PatchMDMEThreat(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	var body struct {
+		Status string `json:"status" binding:"required,oneof=investigating resolved"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be investigating or resolved"})
+		return
+	}
+
+	ctx := c.Request.Context()
+	tenantID := tenantIDFromContext(c)
+	threatID := c.Param("id")
+	actor := usernameFromContext(c)
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		var current, title string
+		err := tx.QueryRowContext(ctx, `
+			SELECT status, title FROM mdme_threats WHERE tenant_id=$1 AND threat_id=$2 FOR NO KEY UPDATE
+		`, fmt.Sprint(tenantID), threatID).Scan(&current, &title)
+		if err != nil || current == body.Status {
+			return err
+		}
+		if current == "resolved" || (body.Status == "investigating" && current != "open") {
+			return errMDMEThreatTransition
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE mdme_threats
+			SET status=$1, resolved_at=CASE WHEN $1='resolved' THEN NOW() END,
+				resolved_by=CASE WHEN $1='resolved' THEN $2 END
+			WHERE tenant_id=$3 AND threat_id=$4
+		`, body.Status, actor, fmt.Sprint(tenantID), threatID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO mdme_audit (tenant_id,action,object_type,object_id,object_name,actor,details)
+			VALUES ($1,'threat_updated','threat',$2,$3,$4,$5)
+		`, fmt.Sprint(tenantID), threatID, title, actor, fmt.Sprintf("%s → %s", current, body.Status))
+		return err
+	})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		c.JSON(http.StatusNotFound, gin.H{"error": "threat not found"})
+	case errors.Is(err, errMDMEThreatTransition):
+		c.JSON(http.StatusConflict, gin.H{"error": errMDMEThreatTransition.Error()})
+	case err != nil:
+		slog.Error("extended MDM threat update failed", "error", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to update extended MDM threat"})
+	default:
+		c.JSON(http.StatusOK, gin.H{"status": "updated", "threat_status": body.Status})
+	}
 }
 
 // ── Timeline ──────────────────────────────────────────────────────────────────
@@ -958,98 +895,65 @@ func GetMDMETimeline(c *gin.Context) {
 // ── Analytics ─────────────────────────────────────────────────────────────────
 
 func GetMDMEAnalytics(c *gin.Context) {
-	db := database.DB
-	tid := tenantIDFromContext(c)
-	tidStr := fmt.Sprintf("%d", tid)
-	now := time.Now()
-
-	// OS version distribution
-	osVers := []map[string]interface{}{}
-	ovr, _ := db.Query(`SELECT platform, os_version, COUNT(*) FROM mdme_devices WHERE tenant_id=$1
-		GROUP BY platform,os_version ORDER BY platform, COUNT(*) DESC`, tidStr)
-	if ovr != nil {
-		defer ovr.Close()
-		for ovr.Next() {
-			var plat, osv string
-			var cnt int
-			ovr.Scan(&plat, &osv, &cnt)
-			osVers = append(osVers, map[string]interface{}{"platform": plat, "os_version": osv, "count": cnt})
-		}
+	c.Header("Cache-Control", "private, no-store")
+	var result json.RawMessage
+	err := database.DB.QueryRowContext(c.Request.Context(), `
+		WITH devices AS (
+			SELECT device_id, platform, NULLIF(trim(os_version),'') AS os_version,
+				device_type, NULLIF(trim(department),'') AS department, enrolled_at
+			FROM mdme_devices WHERE tenant_id=$1
+		), current_month AS (
+			SELECT date_trunc('month', now() AT TIME ZONE 'UTC') AS month_start
+		), months AS (
+			SELECT generate_series(month_start - interval '5 months', month_start, interval '1 month') AS month_start
+			FROM current_month
+		), enrollments AS (
+			SELECT date_trunc('month', enrolled_at) AS month_start, count(*) AS enrolled
+			FROM devices
+			WHERE enrolled_at >= (SELECT min(month_start) FROM months)
+				AND enrolled_at <= now() AT TIME ZONE 'UTC'
+			GROUP BY 1
+		)
+		SELECT json_build_object(
+			'os_distribution', ARRAY(
+				SELECT row_to_json(os) FROM (
+					SELECT platform, os_version, count(*) AS count
+					FROM devices GROUP BY platform, os_version ORDER BY platform, count DESC, os_version NULLS LAST
+				) os
+			),
+			'type_distribution', ARRAY(
+				SELECT row_to_json(types) FROM (
+					SELECT device_type, count(*) AS count FROM devices GROUP BY device_type ORDER BY count DESC, device_type
+				) types
+			),
+			'dept_distribution', ARRAY(
+				SELECT row_to_json(departments) FROM (
+					SELECT department, count(*) AS count FROM devices GROUP BY department ORDER BY count DESC, department NULLS LAST
+				) departments
+			),
+			'enrollment_trend', ARRAY(
+				SELECT row_to_json(months_row) FROM (
+					SELECT to_char(m.month_start, 'Mon') AS month, m.month_start::date AS month_start,
+						COALESCE(e.enrolled, 0) AS enrolled
+					FROM months m LEFT JOIN enrollments e ON e.month_start=m.month_start
+					ORDER BY m.month_start
+				) months_row
+			),
+			'top_apps', ARRAY(
+				SELECT row_to_json(apps) FROM (
+					SELECT a.app_name, a.bundle_id, a.category, count(DISTINCT a.device_id) AS device_count
+					FROM mdme_apps a JOIN devices d ON d.device_id=a.device_id
+					WHERE a.tenant_id=$1
+					GROUP BY a.app_name, a.bundle_id, a.category
+					ORDER BY device_count DESC, a.app_name, a.bundle_id, a.category LIMIT 8
+				) apps
+			)
+		)`, fmt.Sprint(tenantIDFromContext(c))).Scan(&result)
+	if err != nil {
+		writeMDMEFleetReadError(c, "analytics", err)
+		return
 	}
-
-	// device type breakdown
-	typeBreak := []map[string]interface{}{}
-	tbr, _ := db.Query(`SELECT device_type, COUNT(*) FROM mdme_devices WHERE tenant_id=$1
-		GROUP BY device_type ORDER BY COUNT(*) DESC`, tidStr)
-	if tbr != nil {
-		defer tbr.Close()
-		for tbr.Next() {
-			var dt string
-			var cnt int
-			tbr.Scan(&dt, &cnt)
-			typeBreak = append(typeBreak, map[string]interface{}{"device_type": dt, "count": cnt})
-		}
-	}
-
-	// department breakdown
-	deptBreak := []map[string]interface{}{}
-	dr, _ := db.Query(`SELECT department, COUNT(*) FROM mdme_devices WHERE tenant_id=$1
-		AND department!='' GROUP BY department ORDER BY COUNT(*) DESC`, tidStr)
-	if dr != nil {
-		defer dr.Close()
-		for dr.Next() {
-			var dept string
-			var cnt int
-			dr.Scan(&dept, &cnt)
-			deptBreak = append(deptBreak, map[string]interface{}{"department": dept, "count": cnt})
-		}
-	}
-
-	// top_apps: real, mirrors GetMDMEApps' own device-count grouping —
-	// this was previously computed correctly elsewhere on this same page
-	// but faked here instead of reused.
-	topApps := []map[string]interface{}{}
-	tar, _ := db.Query(`SELECT app_name, category, COUNT(DISTINCT device_id) FROM mdme_apps
-		WHERE tenant_id=$1 GROUP BY app_name, category ORDER BY COUNT(DISTINCT device_id) DESC LIMIT 8`, tidStr)
-	if tar != nil {
-		defer tar.Close()
-		for tar.Next() {
-			var name, cat string
-			var cnt int
-			tar.Scan(&name, &cat, &cnt)
-			topApps = append(topApps, map[string]interface{}{"app_name": name, "device_count": cnt, "category": cat})
-		}
-	}
-
-	// enrollment_trend: real, computed from this tenant's own
-	// enrolled_at/updated_at columns for the last 6 real calendar months —
-	// same "no new snapshot table needed" pattern used on Assets/CMDB's
-	// asset_growth, since enrolled_at already varies per seeded device.
-	enrollmentTrend := []map[string]interface{}{}
-	for i := 5; i >= 0; i-- {
-		monthEnd := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).AddDate(0, -i+1, 0)
-		monthStart := monthEnd.AddDate(0, -1, 0)
-		var enrolledCnt, unenrolledCnt int
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND enrolled_at < $2`, tidStr, monthEnd).Scan(&enrolledCnt)
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND enrollment_status='unenrolled' AND updated_at >= $2 AND updated_at < $3`, tidStr, monthStart, monthEnd).Scan(&unenrolledCnt)
-		enrollmentTrend = append(enrollmentTrend, map[string]interface{}{
-			"month": monthStart.Format("Jan"), "enrolled": enrolledCnt, "unenrolled": unenrolledCnt,
-		})
-	}
-
-	// compliance_trend and threat_trend were both dropped: neither has a
-	// real historical basis (compliance_status has no change-history
-	// tracking — mdme_devices.updated_at is touched by any field update,
-	// not specifically compliance transitions) and threat_trend was
-	// confirmed via grep to be computed but never rendered anywhere in
-	// the frontend.
-	c.JSON(http.StatusOK, gin.H{
-		"os_distribution":   osVers,
-		"type_distribution": typeBreak,
-		"dept_distribution": deptBreak,
-		"enrollment_trend":  enrollmentTrend,
-		"top_apps":          topApps,
-	})
+	c.JSON(http.StatusOK, result)
 }
 
 // ── AI ────────────────────────────────────────────────────────────────────────
@@ -1252,7 +1156,7 @@ func PostMDMEReport(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create report"})
 		return
 	}
-	mdmeAudit(tid, "report_generated", "report", id, body.Title, actor, fmt.Sprintf("type:%s devices:%d", body.ReportType, cnt))
+	mdmeAudit(c.Request.Context(), tid, "report_generated", "report", id, body.Title, actor, fmt.Sprintf("type:%s devices:%d", body.ReportType, cnt))
 	mdmeNotify(tid, "report_ready", "MDM Report Ready: "+body.Title, "Your MDM report has been generated and is ready for review.", "info", "")
 	c.JSON(http.StatusOK, gin.H{"report_id": id, "device_count": cnt, "summary": summary})
 }
@@ -1301,30 +1205,21 @@ func PatchMDMENotificationsRead(c *gin.Context) {
 // ── Audit ─────────────────────────────────────────────────────────────────────
 
 func GetMDMEAudit(c *gin.Context) {
-	db := database.DB
-	tid := tenantIDFromContext(c)
-	tidStr := fmt.Sprintf("%d", tid)
-	limit := parseLimit(c, 100)
-
-	var entries []map[string]interface{}
-	rows, _ := db.Query(`SELECT action,object_type,object_id,object_name,actor,ip_address,details,created_at
-		FROM mdme_audit WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tidStr, limit)
-	if rows != nil {
-		defer rows.Close()
-		for rows.Next() {
-			var action, otype, actor string
-			var oid, oname, ip, det, ca *string
-			if err := rows.Scan(&action, &otype, &oid, &oname, &actor, &ip, &det, &ca); err == nil {
-				entries = append(entries, map[string]interface{}{
-					"action": action, "object_type": otype, "object_id": oid,
-					"object_name": oname, "actor": actor, "ip_address": ip,
-					"details": det, "created_at": ca,
-				})
-			}
-		}
+	c.Header("Cache-Control", "private, no-store")
+	tenantID := tenantIDFromContext(c)
+	result, err := readMDMETenantJSON(c.Request.Context(), tenantID, `
+		SELECT to_json(ARRAY(
+			SELECT row_to_json(entry) FROM (
+				SELECT action, object_type, object_id, object_name, actor, ip_address, details,
+					created_at AT TIME ZONE 'UTC' AS created_at
+				FROM mdme_audit WHERE tenant_id=$1
+				ORDER BY created_at DESC NULLS LAST, id DESC LIMIT $2
+			) entry
+		))`, fmt.Sprint(tenantID), parseLimit(c, 100))
+	if err != nil {
+		slog.Error("extended MDM audit read failed", "error", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to load extended MDM audit history"})
+		return
 	}
-	if entries == nil {
-		entries = []map[string]interface{}{}
-	}
-	c.JSON(http.StatusOK, entries)
+	c.JSON(http.StatusOK, result)
 }

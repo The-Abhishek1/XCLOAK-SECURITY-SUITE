@@ -1,46 +1,50 @@
 package auth
 
 import (
-	"fmt"
+	"errors"
 	"time"
-
-	"github.com/golang-jwt/jwt/v5"
 )
 
-// GenerateTempToken issues a 5-minute token used during 2FA login flow.
-// It can't be used for API access (type="temp").
-func GenerateTempToken(userID int, username, role string, tenantID int) (string, error) {
-	claims := jwt.MapClaims{
-		"user_id":   userID,
-		"username":  username,
-		"role":      role,
-		"tenant_id": tenantID,
-		"type":      "temp",
-		"exp":       time.Now().Add(5 * time.Minute).Unix(),
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString(JwtSecret())
+// GenerateTempToken issues a five-minute credential for completing TOTP.
+func GenerateTempToken(userID int, username, role string, tenantID int, sessionVersion int64) (string, error) {
+	return issueUserToken(UserClaims{
+		UserID: userID, Username: username, Role: role, TenantID: tenantID,
+		Type: "temp", SessionVersion: sessionVersion,
+	}, 5*time.Minute)
 }
 
-// ValidateTempToken parses a temp token and returns user info.
-func ValidateTempToken(tokenStr string) (userID int, username, role string, tenantID int, err error) {
-	token, err := jwt.Parse(tokenStr, func(t *jwt.Token) (interface{}, error) {
-		return JwtSecret(), nil
-	})
-	if err != nil || !token.Valid {
-		return 0, "", "", 0, fmt.Errorf("invalid token")
+func ValidateTempToken(raw string) (UserClaims, error) {
+	claims, err := ParseUserToken(raw)
+	if err != nil || claims.Type != "temp" || claims.Demo {
+		return UserClaims{}, errors.New("invalid second-factor credential")
 	}
-	claims := token.Claims.(jwt.MapClaims)
-	if claims["type"] != "temp" {
-		return 0, "", "", 0, fmt.Errorf("not a temp token")
+	return claims, nil
+}
+
+// GenerateOIDCExchangeToken is an internal result for the one-time SSO exchange.
+func GenerateOIDCExchangeToken(userID int, username, role string, tenantID int, sessionVersion int64) (string, error) {
+	return issueUserToken(UserClaims{
+		UserID: userID, Username: username, Role: role, TenantID: tenantID,
+		Type: "oidc_exchange", OIDC: true, SessionVersion: sessionVersion,
+	}, time.Minute)
+}
+
+func GenerateOIDCChallenge(claims UserClaims) (string, error) {
+	claims.Type = "temp"
+	return issueUserToken(claims, 5*time.Minute)
+}
+
+// GenerateMFARecoveryToken grants only temporary access to authenticator replacement.
+func GenerateMFARecoveryToken(claims UserClaims) (string, error) {
+	claims.Type = "mfa_recovery"
+	claims.SessionKey = ""
+	return issueUserToken(claims, 10*time.Minute)
+}
+
+func ValidateMFARecoveryToken(raw string) (UserClaims, error) {
+	claims, err := ParseUserToken(raw)
+	if err != nil || claims.Type != "mfa_recovery" || claims.Demo {
+		return UserClaims{}, errors.New("invalid MFA recovery credential")
 	}
-	if uid, ok := claims["user_id"].(float64); ok {
-		userID = int(uid)
-	}
-	if tid, ok := claims["tenant_id"].(float64); ok {
-		tenantID = int(tid)
-	}
-	username, _ = claims["username"].(string)
-	role, _ = claims["role"].(string)
-	return userID, username, role, tenantID, nil
+	return claims, nil
 }

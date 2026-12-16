@@ -1,9 +1,7 @@
 package api
 
 import (
-	"context"
 	"database/sql"
-	"encoding/json"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -11,95 +9,77 @@ import (
 	"xcloak-platform/database"
 )
 
-// getTaskResultJSON queries the most recent completed task of taskType for
-// agentID and parses its JSON result. Returns an empty JSON array on any error.
-func getTaskResultJSON(agentID, taskType string, tenantID int) any {
-	var result string
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		return tx.QueryRow(`
-			SELECT COALESCE(result, '[]')
-			FROM agent_tasks
-			WHERE agent_id = $1 AND task_type = $2 AND status = 'completed'
-			ORDER BY completed_at DESC
-			LIMIT 1
-		`, agentID, taskType).Scan(&result)
-	})
-	if result == "" || result == "null" {
-		return []any{}
-	}
-	var parsed any
-	if err := json.Unmarshal([]byte(result), &parsed); err != nil {
-		return []any{}
-	}
-	return parsed
-}
+const agentAuthenticationLog = "(log_source IN ('auth.log','secure','journal.auth','Security','Security-PS') OR parsed_fields ? 'auth_result')"
 
-// GetAgentStartupItems — GET /api/agents/:id/startup
-func GetAgentStartupItems(c *gin.Context) {
-	id := c.Param("id")
-	if !agentOwnedBy404(c, id) {
-		return
-	}
-	c.JSON(200, getTaskResultJSON(id, "collect_startup", tenantIDFromContext(c)))
-}
-
-// GetAgentUsbHistory — GET /api/agents/:id/usb-history
-func GetAgentUsbHistory(c *gin.Context) {
-	id := c.Param("id")
-	if !agentOwnedBy404(c, id) {
-		return
-	}
-	c.JSON(200, getTaskResultJSON(id, "collect_usb_history", tenantIDFromContext(c)))
-}
-
-// GetAgentLoginHistory — GET /api/agents/:id/login-history
-// Sources from the most recent collect_auth_logs task result.
+// GetAgentLoginHistory returns observed authentication receipts.
 func GetAgentLoginHistory(c *gin.Context) {
 	id := c.Param("id")
 	if !agentOwnedBy404(c, id) {
 		return
 	}
-	c.JSON(200, getTaskResultJSON(id, "collect_auth_logs", tenantIDFromContext(c)))
-}
-
-// GetAgentScheduledTasksList — GET /api/agents/:id/scheduled-tasks
-func GetAgentScheduledTasksList(c *gin.Context) {
-	id := c.Param("id")
-	if !agentOwnedBy404(c, id) {
-		return
+	c.Header("Cache-Control", "private, no-store")
+	viewer := c.GetString("role") == "viewer"
+	type row struct {
+		ID        int        `json:"id"`
+		Username  string     `json:"username,omitempty"`
+		TTY       string     `json:"tty,omitempty"`
+		IP        string     `json:"ip,omitempty"`
+		Method    string     `json:"method"`
+		Status    string     `json:"status"`
+		Message   string     `json:"message,omitempty"`
+		Timestamp time.Time  `json:"timestamp"`
+		EventAt   *time.Time `json:"event_at,omitempty"`
 	}
-	c.JSON(200, getTaskResultJSON(id, "collect_scheduled_tasks", tenantIDFromContext(c)))
-}
-
-// GetAgentDriversList — GET /api/agents/:id/drivers
-func GetAgentDriversList(c *gin.Context) {
-	id := c.Param("id")
-	if !agentOwnedBy404(c, id) {
-		return
-	}
-	c.JSON(200, getTaskResultJSON(id, "collect_drivers", tenantIDFromContext(c)))
-}
-
-// GetAgentPolicies — GET /api/agents/:id/policies
-// Returns agent-level policy settings. Currently derives from the agents row;
-// when agent_policies table is added this can be updated to join it.
-func GetAgentPolicies(c *gin.Context) {
-	id := c.Param("id")
-	if !agentOwnedBy404(c, id) {
-		return
-	}
-	c.JSON(200, gin.H{
-		"tamper_protection":        false,
-		"network_isolation":        false,
-		"fim_enabled":              false,
-		"yara_enabled":             false,
-		"auto_update":              true,
-		"block_removable_media":    false,
-		"script_execution_blocked": false,
-		"max_cpu_percent":          30,
-		"collection_interval_seconds": 300,
-		"fim_paths":                []string{},
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	items := []row{}
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT id, COALESCE(NULLIF(parsed_fields->>'user',''),parsed_fields->>'target_user',''),
+			       COALESCE(parsed_fields->>'tty',''), COALESCE(parsed_fields->>'src_ip',''),
+			       COALESCE(parsed_fields->>'auth_method',''), COALESCE(parsed_fields->>'auth_result',''),
+			       LEFT(COALESCE(log_message,''),2048), collected_at AT TIME ZONE 'UTC',
+			       COALESCE(parsed_fields->>'timestamp','')
+			FROM endpoint_logs WHERE agent_id=$1 AND tenant_id=$2 AND collected_at IS NOT NULL
+			AND `+agentAuthenticationLog+`
+			ORDER BY collected_at DESC, id DESC LIMIT 100`, id, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r row
+			var reported string
+			if err := rows.Scan(&r.ID, &r.Username, &r.TTY, &r.IP, &r.Method, &r.Status, &r.Message, &r.Timestamp, &reported); err != nil {
+				return err
+			}
+			// A year and explicit time zone are required to place the reported
+			// event on a timeline. Older syslog timestamps can omit both.
+			if eventAt, err := time.Parse(time.RFC3339Nano, reported); err == nil {
+				utc := eventAt.UTC()
+				r.EventAt = &utc
+			}
+			if viewer {
+				r.Username, r.TTY, r.IP, r.Message = "", "", "", ""
+				switch r.Method {
+				case "ssh", "password", "publickey", "keyboard-interactive", "gssapi-with-mic":
+				default:
+					r.Method = ""
+				}
+				switch r.Status {
+				case "success", "failure", "explicit", "logoff":
+				default:
+					r.Status = ""
+				}
+			}
+			items = append(items, r)
+		}
+		return rows.Err()
 	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": "unable to read authentication receipts"})
+		return
+	}
+	c.JSON(200, items)
 }
 
 // auditEntry is the shape returned by GetAgentAuditHistory.
@@ -113,60 +93,57 @@ type auditEntry struct {
 }
 
 // GetAgentAuditHistory — GET /api/agents/:id/audit-history
-// Returns a chronological audit trail of all admin-initiated actions on the
-// agent (task dispatches). The "Agent Installed" anchor is derived from the
-// agents table created_at so it always appears even when no tasks exist.
+// Returns task requests and credential rotations for this endpoint. The
+// registration anchor comes from the agent record.
 func GetAgentAuditHistory(c *gin.Context) {
 	id := c.Param("id")
 	if !agentOwnedBy404(c, id) {
 		return
 	}
-	tid := tenantIDFromContext(c)
-
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
 	events := []auditEntry{}
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		// Anchor: agent installation timestamp
-		var installedAt time.Time
-		if err := tx.QueryRow(
-			`SELECT created_at FROM agents WHERE id = $1`, id,
-		).Scan(&installedAt); err == nil {
-			events = append(events, auditEntry{
-				Action:    "agent_installed",
-				Actor:     "system",
-				Status:    "completed",
-				Timestamp: installedAt,
-				Detail:    "Agent registered and enrolled",
-			})
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		var registeredAt time.Time
+		if err := tx.QueryRowContext(ctx,
+			`SELECT created_at AT TIME ZONE 'UTC' FROM agents WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&registeredAt); err != nil {
+			return err
 		}
-
-		// Task-based audit trail — most recent 100 tasks
-		rows, err := tx.Query(`
-			SELECT task_type, status, created_at, completed_at, COALESCE(result,'') as result
-			FROM agent_tasks
-			WHERE agent_id = $1
-			ORDER BY created_at DESC
-			LIMIT 100
-		`, id)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var e auditEntry
-				var result string
-				e.Actor = "admin"
-				if err := rows.Scan(&e.Action, &e.Status, &e.Timestamp, &e.CompletedAt, &result); err == nil {
-					if len(result) > 120 {
-						result = result[:120] + "…"
-					}
-					e.Detail = result
-					events = append(events, e)
-				}
+		rows, err := tx.QueryContext(ctx, `
+			SELECT action, actor, status, occurred, completed_at, detail
+			FROM (
+				SELECT task_type AS action, COALESCE(requested_by,'') AS actor, status,
+				       created_at AT TIME ZONE 'UTC' AS occurred,
+				       completed_at AT TIME ZONE 'UTC' AS completed_at, ''::text AS detail, id
+				FROM agent_tasks
+				WHERE agent_id=$1 AND tenant_id=$2
+				UNION ALL
+				SELECT 'agent_token_rotated', COALESCE(username,''), 'completed',
+				       created_at AT TIME ZONE 'UTC', NULL::timestamptz, details, id
+				FROM audit_logs
+				WHERE tenant_id=$2 AND action='AGENT_TOKEN_ROTATED'
+				  AND details='token rotated for agent #' || $1::integer::text
+			) AS history
+			ORDER BY occurred DESC NULLS LAST, id DESC LIMIT 100
+		`, id, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var e auditEntry
+			if err := rows.Scan(&e.Action, &e.Actor, &e.Status, &e.Timestamp, &e.CompletedAt, &e.Detail); err != nil {
+				return err
 			}
+			events = append(events, e)
 		}
-		return nil
+		events = append(events, auditEntry{
+			Action: "agent_registered", Actor: "system", Status: "completed", Timestamp: registeredAt,
+		})
+		return rows.Err()
 	})
-
-	if events == nil {
-		events = []auditEntry{}
+	if err != nil {
+		c.JSON(500, gin.H{"error": "unable to read agent audit history"})
+		return
 	}
 	c.JSON(200, events)
 }

@@ -1,7 +1,9 @@
 package api
 
 import (
+	"database/sql"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -26,24 +28,29 @@ func ReceiveRegistry(c *gin.Context) {
 		return
 	}
 
-	authAgentID := agentIDFromContext(c)
-	saved := 0
-	for i := range entries {
-		entries[i].AgentID = authAgentID
-		entries[i].ThreatTag = classifyRegistryEntry(entries[i])
-		_, err := database.DB.Exec(`
-			INSERT INTO registry_entries (agent_id, hive, key_path, name, type, data, threat_tag)
-			VALUES ($1,$2,$3,$4,$5,$6,$7)
-			ON CONFLICT (agent_id, hive, key_path, name)
-			DO UPDATE SET type=EXCLUDED.type, data=EXCLUDED.data,
-			              threat_tag=EXCLUDED.threat_tag, created_at=NOW()
-		`,
-			entries[i].AgentID, entries[i].Hive, entries[i].KeyPath,
-			entries[i].Name, entries[i].Type, entries[i].Data, entries[i].ThreatTag,
-		)
-		if err == nil {
-			saved++
+	authAgentID, tenantID := agentIDFromContext(c), tenantIDFromContext(c)
+	ctx := c.Request.Context()
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		for i := range entries {
+			entry := &entries[i]
+			entry.AgentID = authAgentID
+			entry.ThreatTag = classifyRegistryEntry(*entry)
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO registry_entries (agent_id, tenant_id, hive, key_path, name, type, data, threat_tag)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+				ON CONFLICT (agent_id, hive, key_path, name)
+				DO UPDATE SET type=EXCLUDED.type, data=EXCLUDED.data,
+				              threat_tag=EXCLUDED.threat_tag, created_at=NOW(), tenant_id=EXCLUDED.tenant_id`,
+				entry.AgentID, tenantID, entry.Hive, entry.KeyPath, entry.Name, entry.Type, entry.Data, entry.ThreatTag); err != nil {
+				return err
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		slog.Error("registry inventory upload failed", "agent_id", authAgentID, "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to save registry inventory"})
+		return
 	}
 
 	// Fire alerts for any newly suspicious entries.
@@ -53,7 +60,7 @@ func ReceiveRegistry(c *gin.Context) {
 		}
 	}
 
-	c.JSON(http.StatusOK, gin.H{"saved": saved})
+	c.JSON(http.StatusOK, gin.H{"saved": len(entries)})
 }
 
 // GetRegistryEntries — GET /api/agents/:id/registry  (user auth)
@@ -63,25 +70,33 @@ func GetRegistryEntries(c *gin.Context) {
 		return
 	}
 
-	rows, err := database.DB.Query(`
-		SELECT id, agent_id, hive, key_path, name, type, data, threat_tag, created_at
-		FROM registry_entries
-		WHERE agent_id = $1
-		ORDER BY created_at DESC
-		LIMIT 1000
-	`, agentID)
+	ctx, tenantID := c.Request.Context(), tenantIDFromContext(c)
+	entries := []models.RegistryEntry{}
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT id, agent_id, hive, key_path, name, COALESCE(type,''), COALESCE(data,''),
+			       COALESCE(threat_tag,''), COALESCE(created_at, 'epoch')
+			FROM registry_entries WHERE agent_id=$1 AND tenant_id=$2
+			ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1000`, agentID, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var e models.RegistryEntry
+			if err := rows.Scan(&e.ID, &e.AgentID, &e.Hive, &e.KeyPath, &e.Name,
+				&e.Type, &e.Data, &e.ThreatTag, &e.CreatedAt); err != nil {
+				return err
+			}
+			entries = append(entries, e)
+		}
+		return rows.Err()
+	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to read registry inventory"})
 		return
 	}
-	defer rows.Close()
 
-	entries := []models.RegistryEntry{}
-	for rows.Next() {
-		var e models.RegistryEntry
-		rows.Scan(&e.ID, &e.AgentID, &e.Hive, &e.KeyPath, &e.Name, &e.Type, &e.Data, &e.ThreatTag, &e.CreatedAt)
-		entries = append(entries, e)
-	}
 	c.JSON(http.StatusOK, entries)
 }
 
@@ -91,7 +106,7 @@ func GetRegistryEntries(c *gin.Context) {
 // T1546.010 — AppInit_DLLs injection
 func classifyRegistryEntry(e models.RegistryEntry) string {
 	data := strings.ToLower(e.Data)
-	key  := strings.ToLower(e.KeyPath)
+	key := strings.ToLower(e.KeyPath)
 	name := strings.ToLower(e.Name)
 
 	// IFEO debugger hijacking (T1546.012)

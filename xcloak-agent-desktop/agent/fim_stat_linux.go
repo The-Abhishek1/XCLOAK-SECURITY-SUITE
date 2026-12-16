@@ -1,5 +1,3 @@
-//go:build !windows
-
 package agent
 
 import (
@@ -7,14 +5,13 @@ import (
 	"syscall"
 )
 
-// fimFillStat populates UID/GID from the file's syscall.Stat_t on Linux/macOS.
-func fimFillStat(entry *fimFileEntry, path string) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return
-	}
+func openFIMFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+}
+
+func fimFileOwner(info os.FileInfo) (int64, int64) {
 	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-		entry.UID = int(stat.Uid)
-		entry.GID = int(stat.Gid)
+		return int64(stat.Uid), int64(stat.Gid)
 	}
+	return 0, 0
 }

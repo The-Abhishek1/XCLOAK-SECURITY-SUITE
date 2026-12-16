@@ -1,11 +1,14 @@
 package api
 
 import (
+	"net/http"
 	"net/url"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"xcloak-platform/auth"
+	"xcloak-platform/repositories"
 	"xcloak-platform/services"
 )
 
@@ -40,7 +43,7 @@ func StartOIDCLoginHandler(c *gin.Context) {
 // The frontend exchanges the code via the Next.js proxy (same origin), and the
 // backend sets the cookie on that proxied response.
 func OIDCCallbackHandler(c *gin.Context) {
-	code  := c.Query("code")
+	code := c.Query("code")
 	state := c.Query("state")
 
 	token, err := services.CompleteOIDCLogin(c.Request.Context(), code, state)
@@ -63,6 +66,7 @@ func OIDCCallbackHandler(c *gin.Context) {
 // session cookie. Runs through the Next.js proxy so Set-Cookie is on the
 // frontend's origin.
 func OIDCTokenExchange(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	var body struct {
 		Code string `json:"code"`
 	}
@@ -77,6 +81,35 @@ func OIDCTokenExchange(c *gin.Context) {
 		return
 	}
 
-	setAuthCookie(c, token)
-	c.JSON(200, gin.H{"ok": true})
+	claims, err := auth.ParseUserToken(token)
+	if err != nil || claims.Type != "oidc_exchange" || !claims.OIDC {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired SSO result"})
+		return
+	}
+	user, err := repositories.GetActiveUserSession(c.Request.Context(), claims.UserID, claims.TenantID, claims.SessionVersion)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "account unavailable — sign in again"})
+		return
+	}
+	if user.MFARequired && user.TotpEnabled {
+		challenge, err := auth.GenerateOIDCChallenge(claims)
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "failed to start authenticator challenge"})
+			return
+		}
+		clearAuthCookies(c)
+		setMFAChallengeCookie(c, challenge)
+		c.JSON(http.StatusOK, gin.H{"needs_2fa": true})
+		return
+	}
+	if _, err := beginUserSession(c, user, false, false); err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "failed to start session"})
+		return
+	}
+	if user.MFARequired {
+		services.LogEvent("LOGIN_MFA_ENROLLMENT_REQUIRED", "SSO sign-in requires authenticator enrollment", user.Username)
+	} else {
+		services.LogEvent("LOGIN_SSO", "SSO session started", user.Username)
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "mfa_setup_required": user.MFARequired})
 }

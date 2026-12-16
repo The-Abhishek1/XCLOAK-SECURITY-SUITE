@@ -40,6 +40,20 @@ jobs:
         # masking failures.
         run: go test -count=1 -race -timeout 60s ./...
 
+  windows-tests:
+    name: Native Windows agent tests
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: xcloak-agent-desktop/go.mod
+          cache-dependency-path: xcloak-agent-desktop/go.sum
+      - run: go test -count=1 -timeout 60s ./agent -run 'Test(RemovableDiskPolicy|WindowsPolicyRegistry|WindowsSecurity|WindowsEventLog)'
+      - run: go build ./...
+
   # ── Cross-compile check ────────────────────────────────────────────────────
   # Validates that the agent compiles for every supported platform without
   # running tests (cgo cross-compilers for all targets are not available on

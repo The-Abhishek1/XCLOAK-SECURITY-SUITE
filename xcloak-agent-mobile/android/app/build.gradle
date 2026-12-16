@@ -5,6 +5,14 @@ plugins {
     id "dev.flutter.flutter-gradle-plugin"
 }
 
+def releaseSigning = [
+    storeFile: System.getenv("XCLOAK_ANDROID_KEYSTORE"),
+    storePassword: System.getenv("XCLOAK_ANDROID_STORE_PASSWORD"),
+    keyAlias: System.getenv("XCLOAK_ANDROID_KEY_ALIAS"),
+    keyPassword: System.getenv("XCLOAK_ANDROID_KEY_PASSWORD"),
+]
+def hasReleaseSigning = releaseSigning.values().every { it }
+
 android {
     namespace = "com.xcloak.agent"
     compileSdk = 36
@@ -30,11 +38,22 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile = file(releaseSigning.storeFile)
+                storePassword = releaseSigning.storePassword
+                keyAlias = releaseSigning.keyAlias
+                keyPassword = releaseSigning.keyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.debug
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.release
+            }
         }
     }
 }

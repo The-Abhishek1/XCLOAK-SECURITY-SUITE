@@ -151,9 +151,8 @@ func StartOIDCLogin(ctx context.Context, tenantSlug string) (string, error) {
 
 // CompleteOIDCLogin verifies the callback (state + authorization code),
 // exchanges the code, verifies the ID token, matches the email against an
-// existing active user in that tenant (no auto-provisioning), and mints a
-// normal session JWT — indistinguishable from a password-login token to
-// every downstream consumer.
+// existing or provisioned active user in that tenant and mints a scoped
+// credential for the one-time session exchange.
 func CompleteOIDCLogin(ctx context.Context, code, stateStr string) (string, error) {
 	var claims oidcStateClaims
 	_, err := jwt.ParseWithClaims(stateStr, &claims, func(t *jwt.Token) (interface{}, error) {
@@ -257,14 +256,24 @@ func CompleteOIDCLogin(ctx context.Context, code, stateStr string) (string, erro
 		return "", errors.New("your account in this organization has been deactivated")
 	}
 
-	token, err := auth.GenerateJWT(user.ID, user.Username, user.Role, user.TenantID, user.IsPlatformAdmin)
+	token, err := auth.GenerateOIDCExchangeToken(user.ID, user.Username, user.Role, user.TenantID, user.SessionVersion)
 	if err != nil {
 		return "", err
 	}
 
-	database.DB.Exec(`UPDATE users SET last_login=NOW() WHERE id=$1`, user.ID)
-	LogEvent("LOGIN_SSO", "SSO login via OIDC", user.Username)
-
+	updated, err := database.DB.ExecContext(ctx, `
+		UPDATE users SET invitation_pending=FALSE,
+			password_reset_token=CASE WHEN invitation_pending THEN NULL ELSE password_reset_token END,
+			password_reset_expiry=CASE WHEN invitation_pending THEN NULL ELSE password_reset_expiry END
+		WHERE id=$1 AND tenant_id=$2 AND is_active AND session_version=$3
+	`, user.ID, user.TenantID, user.SessionVersion)
+	if err != nil {
+		return "", fmt.Errorf("record SSO sign-in: %w", err)
+	}
+	count, err := updated.RowsAffected()
+	if err != nil || count != 1 {
+		return "", errors.New("unable to complete SSO sign-in for this account")
+	}
 	return token, nil
 }
 

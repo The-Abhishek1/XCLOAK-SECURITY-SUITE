@@ -1,0 +1,3 @@
+DROP POLICY IF EXISTS tenant_isolation ON mdm_commands;
+ALTER TABLE mdm_commands NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE mdm_commands DISABLE ROW LEVEL SECURITY;

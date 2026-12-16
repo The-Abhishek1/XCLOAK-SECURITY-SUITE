@@ -931,14 +931,14 @@ func PostYaraMatchResponse(c *gin.Context) {
 	task := models.AgentTask{AgentID: agentID, TaskType: "quarantine_file", Payload: payload}
 
 	if services.IsDestructiveTask("quarantine_file") {
-		if err := repositories.CreateTaskPendingApproval(task); err != nil {
+		if err := repositories.CreateTaskPendingApproval(task, tid); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("quarantine_file queued for agent %d, pending approval", agentID)})
 		return
 	}
-	if err := repositories.CreateTask(task); err != nil {
+	if err := repositories.CreateTask(task, tid); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

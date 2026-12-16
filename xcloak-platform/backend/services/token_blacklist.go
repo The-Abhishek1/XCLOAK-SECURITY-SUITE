@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"time"
 )
 
@@ -44,9 +45,11 @@ func RevokeTokenHash(hash string, expiry time.Time) {
 // IsHashRevoked returns true if the given token hash has been blacklisted.
 // Fails open on a Redis error, same rationale as IsRevoked.
 func IsHashRevoked(hash string) bool {
+	revoked, _ := CheckHashRevoked(ctx, hash)
+	return revoked
+}
+
+func CheckHashRevoked(ctx context.Context, hash string) (bool, error) {
 	n, err := RDB.Exists(ctx, revokedHashKeyPrefix+hash).Result()
-	if err != nil {
-		return false
-	}
-	return n > 0
+	return n > 0, err
 }

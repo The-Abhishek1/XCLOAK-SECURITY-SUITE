@@ -5,18 +5,24 @@ import (
 	"os"
 
 	"github.com/gin-gonic/gin"
+
+	"xcloak-platform/auth"
 )
 
 func authCookieSecure() bool {
-	return os.Getenv("TLS_CERT_FILE") != ""
+	return os.Getenv("TLS_CERT_FILE") != "" || SelfHostedSetupEnabled() || os.Getenv("XCLOAK_SECURE_AUTH_COOKIES") == "true"
 }
 
 // setAuthCookie writes two cookies:
 //   - token (httpOnly) — the JWT; never readable by JavaScript
 //   - logged_in (not httpOnly) — a presence flag so JS can detect auth state
 //     without ever touching the actual JWT
-func setAuthCookie(c *gin.Context, token string) {
+func setAuthCookie(c *gin.Context, token string, canRefresh bool) {
 	secure := authCookieSecure()
+	presenceMaxAge := 8 * 60 * 60
+	if canRefresh {
+		presenceMaxAge = 7 * 24 * 60 * 60
+	}
 	//nolint:gosec // G124: Secure is set conditionally on TLS_CERT_FILE; SameSite and HttpOnly are explicitly set
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     "token",
@@ -32,7 +38,7 @@ func setAuthCookie(c *gin.Context, token string) {
 		Name:     "logged_in",
 		Value:    "1",
 		Path:     "/",
-		MaxAge:   8 * 60 * 60,
+		MaxAge:   presenceMaxAge,
 		HttpOnly: false,
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
@@ -57,9 +63,8 @@ func setRefreshCookie(c *gin.Context, refreshToken string) {
 	})
 }
 
-// clearAuthCookies expires all three auth cookies so the browser discards them.
+// clearAuthCookies expires the auth cookies so the browser discards them.
 func clearAuthCookies(c *gin.Context) {
-	secure := authCookieSecure()
 	cookieDefs := []struct {
 		name     string
 		path     string
@@ -67,18 +72,37 @@ func clearAuthCookies(c *gin.Context) {
 	}{
 		{"token", "/", true},
 		{"logged_in", "/", false},
+		{"demo_mode", "/", false},
 		{"refresh_token", "/api/auth/refresh", true},
+		{"mfa_challenge", "/api/auth/login/2fa", true},
 	}
 	for _, cd := range cookieDefs {
-		//nolint:gosec // G124: expiry cookie — MaxAge: -1 is correct for deletion
-		http.SetCookie(c.Writer, &http.Cookie{
-			Name:     cd.name,
-			Value:    "",
-			Path:     cd.path,
-			MaxAge:   -1,
-			HttpOnly: cd.httpOnly,
-			Secure:   secure,
-			SameSite: http.SameSiteLaxMode,
-		})
+		expireAuthCookie(c, cd.name, cd.path, cd.httpOnly)
 	}
+}
+
+func setMFAChallengeCookie(c *gin.Context, token string) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name: "mfa_challenge", Value: token, Path: "/api/auth/login/2fa",
+		MaxAge: 5 * 60, Secure: authCookieSecure(), HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func clearMFAChallengeCookie(c *gin.Context) {
+	expireAuthCookie(c, "mfa_challenge", "/api/auth/login/2fa", true)
+}
+
+func readMFAChallenge(c *gin.Context, token string) (auth.UserClaims, error) {
+	if token == "" {
+		token, _ = c.Cookie("mfa_challenge")
+	}
+	return auth.ValidateTempToken(token)
+}
+
+func expireAuthCookie(c *gin.Context, name, path string, httpOnly bool) {
+	//nolint:gosec // G124: expiry cookie — MaxAge: -1 is correct for deletion
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name: name, Path: path, MaxAge: -1, HttpOnly: httpOnly,
+		Secure: authCookieSecure(), SameSite: http.SameSiteLaxMode,
+	})
 }

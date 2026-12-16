@@ -23,9 +23,9 @@ func TestCompareVersions_Basic(t *testing.T) {
 		{"7.4", "7.4.0", 0},
 	}
 	for _, tc := range cases {
-		got := compareVersions(tc.a, tc.b)
-		if got != tc.want {
-			t.Errorf("compareVersions(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		got, valid := CompareMDMOSVersions(tc.a, tc.b)
+		if !valid || got != tc.want {
+			t.Errorf("CompareMDMOSVersions(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
 		}
 	}
 }
@@ -94,7 +94,7 @@ func TestEvaluateRule_PasscodeRequired_Fail(t *testing.T) {
 
 func TestEvaluateRule_JailbreakNotAllowed_Pass(t *testing.T) {
 	d := makeDevice("ios")
-	d.IsJailbroken = false
+	d.IsJailbroken = boolPtr(false)
 	status, _ := evaluateRule(d, MDMPolicyRule{RuleType: "jailbreak_not_allowed"})
 	if status != "pass" {
 		t.Errorf("expected pass, got %s", status)
@@ -103,7 +103,7 @@ func TestEvaluateRule_JailbreakNotAllowed_Pass(t *testing.T) {
 
 func TestEvaluateRule_JailbreakNotAllowed_Fail(t *testing.T) {
 	d := makeDevice("ios")
-	d.IsJailbroken = true
+	d.IsJailbroken = boolPtr(true)
 	status, actual := evaluateRule(d, MDMPolicyRule{RuleType: "jailbreak_not_allowed"})
 	if status != "fail" {
 		t.Errorf("expected fail, got %s", status)
@@ -115,7 +115,7 @@ func TestEvaluateRule_JailbreakNotAllowed_Fail(t *testing.T) {
 
 func TestEvaluateRule_DeveloperModeOff_Pass(t *testing.T) {
 	d := makeDevice("android")
-	d.DeveloperModeOn = false
+	d.DeveloperModeOn = boolPtr(false)
 	status, _ := evaluateRule(d, MDMPolicyRule{RuleType: "developer_mode_off"})
 	if status != "pass" {
 		t.Errorf("expected pass, got %s", status)
@@ -124,7 +124,7 @@ func TestEvaluateRule_DeveloperModeOff_Pass(t *testing.T) {
 
 func TestEvaluateRule_DeveloperModeOff_Fail(t *testing.T) {
 	d := makeDevice("android")
-	d.DeveloperModeOn = true
+	d.DeveloperModeOn = boolPtr(true)
 	status, _ := evaluateRule(d, MDMPolicyRule{RuleType: "developer_mode_off"})
 	if status != "fail" {
 		t.Errorf("expected fail, got %s", status)

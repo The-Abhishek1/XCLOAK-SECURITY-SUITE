@@ -25,17 +25,17 @@ import (
 
 type AuditEvent struct {
 	AgentID   int    `json:"agent_id"`
-	EventID   string `json:"event_id"`    // audit event sequence number
-	Timestamp string `json:"timestamp"`   // e.g. "1718000000.123"
+	EventID   string `json:"event_id"`  // audit event sequence number
+	Timestamp string `json:"timestamp"` // e.g. "1718000000.123"
 	PID       int    `json:"pid"`
 	PPID      int    `json:"ppid"`
 	UID       int    `json:"uid"`
 	EUID      int    `json:"euid"`
-	Username  string `json:"username"`    // resolved from UID if available
-	Comm      string `json:"comm"`        // truncated name (from SYSCALL)
-	Exe       string `json:"exe"`         // full binary path (from SYSCALL)
-	Cmdline   string `json:"cmdline"`     // full argv joined (from EXECVE)
-	Success   string `json:"success"`     // "yes" | "no"
+	Username  string `json:"username"` // resolved from UID if available
+	Comm      string `json:"comm"`     // truncated name (from SYSCALL)
+	Exe       string `json:"exe"`      // full binary path (from SYSCALL)
+	Cmdline   string `json:"cmdline"`  // full argv joined (from EXECVE)
+	Success   string `json:"success"`  // "yes" | "no"
 	// Detection fields added server-side:
 	ThreatTag string `json:"threat_tag,omitempty"` // e.g. "reverse_shell"
 }
@@ -100,7 +100,7 @@ func CollectAuditEvents(agentID int) {
 
 	// ── Read and parse new lines ─────────────────────────────────
 	lines, bytesRead := readNewLines(f, maxEventsPerCycle*5) // ~5 lines per event
-	if len(lines) == 0 {
+	if bytesRead == 0 {
 		return
 	}
 
@@ -120,6 +120,10 @@ func CollectAuditEvents(agentID int) {
 		return // don't advance offset — retry same lines next cycle
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		fmt.Printf("[collector] auditd: server rejected batch with HTTP %d; will retry\n", resp.StatusCode)
+		return
+	}
 
 	// ── Advance offset ──────────────────────────────────────────
 	auditLogState.mu.Lock()

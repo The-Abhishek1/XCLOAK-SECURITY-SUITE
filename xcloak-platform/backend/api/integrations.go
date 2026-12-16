@@ -2,7 +2,13 @@ package api
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -21,22 +27,24 @@ func GetIntegrations(c *gin.Context) {
 		result = []map[string]any{}
 	}
 
-	// OIDC's client_secret is more dangerous than this endpoint's other
-	// already-unredacted secrets (webhook URLs, Slack URLs) — combined with
-	// the issuer/client_id (also in this same response) it lets an attacker
-	// impersonate the relying-party application to the IdP. Redact it here
-	// rather than leave a fresh, more severe leak on top of the existing one.
 	for _, row := range result {
-		if row["name"] != "oidc" {
+		cfg, ok := row["config"].(map[string]any)
+		if !ok {
 			continue
 		}
-		if cfg, ok := row["config"].(map[string]any); ok {
+		switch row["name"] {
+		case "oidc":
 			if _, has := cfg["client_secret"]; has {
 				cfg["client_secret"] = "••••••••"
 			}
+		case "splunk":
+			row["audit_stream_configured"] = services.IsKafkaEnabled()
+			if token, _ := cfg["token"].(string); token != "" {
+				cfg["token"] = services.SplunkTokenMask
+			}
 		}
 	}
-
+	c.Header("Cache-Control", "private, no-store")
 	c.JSON(200, result)
 }
 
@@ -55,14 +63,15 @@ func SaveIntegration(c *gin.Context) {
 	// switch) send no config at all — without this, that request would
 	// wipe out the integration's existing config on every toggle.
 	if body.Config == nil {
-		if existing, err := services.GetIntegrations(tenantIDFromContext(c)); err == nil {
-			for _, row := range existing {
-				if row["name"] != name {
-					continue
-				}
-				if cfg, ok := row["config"].(map[string]any); ok {
-					body.Config = cfg
-				}
+		existing, err := services.GetIntegrations(tenantIDFromContext(c))
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to read integration settings"})
+			return
+		}
+		for _, row := range existing {
+			if row["name"] == name {
+				body.Config, _ = row["config"].(map[string]any)
+				break
 			}
 		}
 		if body.Config == nil {
@@ -88,24 +97,50 @@ func SaveIntegration(c *gin.Context) {
 		}
 	}
 
-	username, _ := c.Get("username")
-	if err := services.SaveIntegration(name, body.Enabled, body.Config, username.(string), tenantIDFromContext(c)); err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	tenantID := tenantIDFromContext(c)
+	actor := usernameFromContext(c)
+	err := services.SaveIntegration(name, body.Enabled, body.Config, actor, tenantID)
+	if errors.Is(err, services.ErrSplunkConfig) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(200, gin.H{"message": "saved"})
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to save integration"})
+		return
+	}
+	services.LogTenantEvent(tenantID, "INTEGRATION_SAVE", fmt.Sprintf("%s enabled=%t", name, body.Enabled), actor)
+	c.JSON(http.StatusOK, gin.H{"message": "saved"})
 }
 
 // TestIntegration — POST /api/integrations/:name/test
 func TestIntegration(c *gin.Context) {
-	name := c.Param("name")
-	go services.FireTestWebhook(name, tenantIDFromContext(c))
-	c.JSON(200, gin.H{"message": "test event fired for " + name})
+	name, tenantID := c.Param("name"), tenantIDFromContext(c)
+	if name == "splunk" {
+		result, err := services.TestSplunkDelivery(c.Request.Context(), tenantID)
+		switch {
+		case errors.Is(err, services.ErrSplunkDisabled):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		case errors.Is(err, services.ErrSplunkConfig):
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		case err != nil:
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to load Splunk integration"})
+		default:
+			c.JSON(http.StatusOK, result)
+		}
+		return
+	}
+	switch name {
+	case "webhook", "slack", "pagerduty", "teams", "jira", "servicenow", "opsgenie", "datadog":
+		go services.FireTestWebhook(name, tenantID)
+		c.JSON(http.StatusOK, gin.H{"message": "test event queued for " + name})
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "this integration has no connection test"})
+	}
 }
 
 // GetWebhookDeliveries — GET /api/integrations/deliveries
 func GetWebhookDeliveries(c *gin.Context) {
-	result, err := services.GetWebhookDeliveries(tenantIDFromContext(c))
+	result, err := services.GetWebhookDeliveries(tenantIDFromContext(c), c.Query("integration"))
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
@@ -121,27 +156,72 @@ func GenerateInstallToken(c *gin.Context) {
 	var body struct {
 		Label string `json:"label"`
 	}
-	c.ShouldBindJSON(&body)
-
-	token := randomHex(32)
-	username, _ := c.Get("username")
-	tenantID := tenantIDFromContext(c)
-
-	_, err := database.DB.Exec(`
-		INSERT INTO agent_install_tokens (token, label, created_by, tenant_id)
-		VALUES ($1,$2,$3,$4)
-	`, token, body.Label, username.(string), tenantID)
-
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(400, gin.H{"error": "invalid install token request"})
 		return
 	}
-
-	c.JSON(200, gin.H{
-		"token":      token,
-		"expires_in": "24 hours",
-		"label":      body.Label,
+	token := randomHex(32)
+	tenantID := tenantIDFromContext(c)
+	ctx := c.Request.Context()
+	var id int
+	var expiresAt time.Time
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `
+      INSERT INTO agent_install_tokens (token, label, created_by, tenant_id)
+      VALUES ($1,$2,$3,$4) RETURNING id, expires_at`,
+			token, body.Label, c.GetString("username"), tenantID).Scan(&id, &expiresAt)
 	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": "unable to generate install token"})
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(200, gin.H{"id": id, "token": token, "expires_at": expiresAt, "expires_in": "24 hours", "label": body.Label})
+}
+
+// GetInstallTokenStatus reports only enrollment metadata for one install token.
+func GetInstallTokenStatus(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id < 1 {
+		c.JSON(400, gin.H{"error": "invalid install token ID"})
+		return
+	}
+	tenantID := tenantIDFromContext(c)
+	ctx := c.Request.Context()
+	var expiresAt sql.NullTime
+	var agentID sql.NullInt64
+	var hostname, platform sql.NullString
+	var lastSeen sql.NullTime
+	var rotatedAt *time.Time
+	var used, heartbeat, processes bool
+	err = database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `
+       SELECT t.used, t.expires_at, a.id, a.hostname, a.last_seen AT TIME ZONE 'UTC', a.platform_category, a.credential_rotated_at,
+              COALESCE(a.version, '') <> '',
+              EXISTS (SELECT 1 FROM endpoint_processes p WHERE p.agent_id = a.id AND p.tenant_id = t.tenant_id)
+       FROM agent_install_tokens t
+       LEFT JOIN agents a ON a.id=t.used_by_agent_id AND a.tenant_id=t.tenant_id
+       WHERE t.id=$1 AND t.tenant_id=$2`, id, tenantID).Scan(
+			&used, &expiresAt, &agentID, &hostname, &lastSeen, &platform, &rotatedAt, &heartbeat, &processes)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(404, gin.H{"error": "install token not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": "unable to check enrollment"})
+		return
+	}
+	result := gin.H{"used": used, "expired": !used && expiresAt.Valid && time.Now().After(expiresAt.Time)}
+	if agentID.Valid {
+		result["agent_id"] = agentID.Int64
+		result["hostname"] = hostname.String
+		result["heartbeat_state"] = services.AgentHeartbeatState(time.Now(), lastSeen.Time, platform.String, rotatedAt)
+		result["heartbeat_received"] = heartbeat
+		result["process_inventory_received"] = processes
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(200, result)
 }
 
 // GetInstallTokens — GET /api/integrations/install-tokens

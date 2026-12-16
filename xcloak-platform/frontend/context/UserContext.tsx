@@ -15,8 +15,10 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
 
   const reload = () => {
-    api.get('/auth/profile')
-      .then(r => setProfile(r.data))
+    api.get<UserProfile>('/auth/profile')
+      .then(({ data }) => setProfile(
+        typeof data?.username === 'string' && typeof data.role === 'string' ? data : null,
+      ))
       .catch(() => setProfile(null));
   };
 

@@ -41,8 +41,8 @@ func createTestAgent(t *testing.T) int {
 
 	var agentID int
 	err := database.DB.QueryRow(`
-		INSERT INTO agents (hostname, os, status, machine_id, token)
-		VALUES ('test-agent-task-dispatch', 'linux', 'online', $1, $2)
+		INSERT INTO agents (hostname, os, status, machine_id, token_digest)
+		VALUES ('test-agent-task-dispatch', 'linux', 'online', $1, sha256(convert_to($2, 'UTF8')))
 		RETURNING id
 	`, unique, unique).Scan(&agentID)
 	if err != nil {
@@ -69,11 +69,13 @@ func TestCreateTask_AndGetPendingTasks(t *testing.T) {
 	agentID := createTestAgent(t)
 
 	payload, _ := json.Marshal(map[string]string{"shell": "bash", "script": "echo hi"})
+	// createTestAgent doesn't set tenant_id explicitly, so the row lands in
+	// the default tenant (id=1, see 000004_multi_tenancy.up.sql).
 	err := CreateTask(models.AgentTask{
 		AgentID:  agentID,
 		TaskType: "execute_script",
 		Payload:  payload,
-	})
+	}, 1)
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
@@ -102,7 +104,7 @@ func TestCreateTask_DefaultsEmptyPayload(t *testing.T) {
 	err := CreateTask(models.AgentTask{
 		AgentID:  agentID,
 		TaskType: "kill_process",
-	})
+	}, 1)
 	if err != nil {
 		t.Fatalf("CreateTask with empty payload: %v", err)
 	}

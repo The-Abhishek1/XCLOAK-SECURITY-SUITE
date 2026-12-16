@@ -1,4 +1,6 @@
+import 'package:android_posture/android_posture.dart';
 import 'package:device_info_plus/device_info_plus.dart';
+import 'package:flutter_background_service/flutter_background_service.dart';
 
 import 'api_client.dart';
 import 'posture_collector.dart';
@@ -19,7 +21,10 @@ class EnrollmentService {
     final baseUrl = serverUrl.replaceAll(RegExp(r'/+$'), '');
     final client  = ApiClient(baseUrl: baseUrl);
 
-    final udid       = await PostureCollector.deviceUDID();
+    final identity = await AndroidPosture.deviceIdentity();
+    if (identity == null) {
+      throw StateError('Android could not provide a device identity. Reopen the app and try again.');
+    }
     final name       = await PostureCollector.deviceName();
     final model      = await PostureCollector.model();
     final posture    = await PostureCollector.collect();
@@ -27,29 +32,12 @@ class EnrollmentService {
 
     final body = {
       'enroll_token':        enrollToken,
-      'udid':                udid,
+      'device_identity':     identity,
       'device_name':         name,
       'model':               model,
-      'os_version':          posture.osVersion,
-      'build_version':       posture.buildVersion,
-      'security_patch_level': posture.securityPatchLevel,
-      'android_sdk_version': posture.androidSdkVersion,
-      'manufacturer':        posture.manufacturer,
-      'hardware':            posture.hardware,
+      ...posture.toJson(),
       if (ownerEmail != null && ownerEmail.isNotEmpty) 'owner_email': ownerEmail,
       if (fcmToken != null && fcmToken.isNotEmpty) 'push_token': fcmToken,
-      // Posture snapshot at enrollment time
-      'is_encrypted':        posture.isEncrypted,
-      'has_passcode':        posture.hasPasscode,
-      'is_rooted':           posture.isRooted,
-      'developer_mode_on':   posture.developerModeOn,
-      'usb_debugging_enabled': posture.usbDebuggingEnabled,
-      'unknown_sources_enabled': posture.unknownSourcesEnabled,
-      'battery_level':       posture.batteryLevel,
-      'network_type':        posture.networkType,
-      'storage_total_gb':    posture.storageTotalGb,
-      'storage_free_gb':     posture.storageFreeGb,
-      'ram_total_mb':        posture.ramTotalMb,
       // Build fingerprint for forensic tracing
       'build_fingerprint':   androidInfo.fingerprint,
     };
@@ -65,5 +53,17 @@ class EnrollmentService {
     );
   }
 
-  static Future<void> unenroll() => SecureStore.clear();
+  static Future<void> unenroll() async {
+    final client = await ApiClient.fromStorage();
+    final deviceId = await SecureStore.deviceId();
+    if (client.baseUrl.isEmpty || client.agentToken?.isNotEmpty != true || deviceId == null) {
+      throw StateError('Enrollment details are missing.');
+    }
+    final result = await client.post('/api/mdm/devices/$deviceId/unenroll', {});
+    if (result is! Map || result['status'] != 'unenrolled') {
+      throw StateError('The server did not confirm unenrollment.');
+    }
+    await SecureStore.clearEnrollment();
+    FlutterBackgroundService().invoke('stop');
+  }
 }

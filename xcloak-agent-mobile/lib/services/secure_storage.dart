@@ -84,7 +84,15 @@ class SecureStore {
     ]);
   }
 
-  static Future<void> clear() => _storage.deleteAll();
+  static Future<void> clearEnrollment() async {
+    await _storage.delete(key: _keyEnrolled);
+    await Future.wait([
+      _storage.delete(key: _keyAgentToken),
+      _storage.delete(key: _keyDeviceId),
+      _storage.delete(key: _keyAgentId),
+      _storage.delete(key: _keyPendingMessage),
+    ]);
+  }
 
   static Future<void> saveApiKey(String key) => _storage.write(key: _keyApiKey, value: key);
   static Future<void> removeApiKey() => _storage.delete(key: _keyApiKey);

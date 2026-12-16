@@ -1,28 +1,11 @@
 package agent
 
-import (
-	"encoding/json"
-	"fmt"
+import "xcloak-agent-desktop/models"
 
-	"xcloak-agent-desktop/models"
-)
-
-// SendFileHashes submits collected file hashes to the server.
-// Uses authPost (Bearer token) since /api/filehashes requires agent auth.
-func SendFileHashes(hashes []models.FileHash) {
-
+// SendFileHashes waits for the server to acknowledge the recorded hashes.
+func SendFileHashes(hashes []models.FileHash) error {
 	if len(hashes) == 0 {
-		return
+		return errInventoryUnavailable
 	}
-
-	body, _ := json.Marshal(hashes)
-
-	resp, err := authPost("/api/filehashes", body)
-	if err != nil {
-		fmt.Println("Failed sending file hashes:", err)
-		return
-	}
-	defer resp.Body.Close()
-
-	fmt.Printf("File hashes sent: %d\n", len(hashes))
+	return uploadInventory("/api/filehashes", hashes)
 }

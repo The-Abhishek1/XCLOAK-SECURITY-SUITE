@@ -1,7 +1,9 @@
 package api
 
 import (
+	"database/sql"
 	"fmt"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -335,19 +337,11 @@ func GetAgentAuthLogs(c *gin.Context) {
 	if !agentOwnedBy404(c, agentID) {
 		return
 	}
-
-	rows, err := database.DB.Query(`
-		SELECT id, agent_id, log_source, log_message,
-		       collected_at AT TIME ZONE 'UTC'
-		FROM endpoint_logs
-		WHERE agent_id = $1
-		ORDER BY id DESC LIMIT 500
-	`, agentID)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	c.Header("Cache-Control", "private, no-store")
+	if c.GetString("role") == "viewer" {
+		c.JSON(http.StatusForbidden, gin.H{"error": "authentication log messages require analyst access"})
 		return
 	}
-	defer rows.Close()
 
 	type LogEntry struct {
 		ID         int       `json:"id"`
@@ -358,17 +352,29 @@ func GetAgentAuthLogs(c *gin.Context) {
 	}
 
 	logs := []LogEntry{}
-	for rows.Next() {
-		var l LogEntry
-		err := rows.Scan(&l.ID, &l.AgentID, &l.LogSource, &l.LogMessage, &l.CreatedAt)
+	ctx, tenantID := c.Request.Context(), tenantIDFromContext(c)
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT id, agent_id, COALESCE(log_source,''), COALESCE(log_message,''), collected_at AT TIME ZONE 'UTC'
+			FROM endpoint_logs
+			WHERE agent_id = $1 AND tenant_id = $2 AND collected_at IS NOT NULL AND `+agentAuthenticationLog+`
+			ORDER BY id DESC LIMIT 500`, agentID, tenantID)
 		if err != nil {
-			c.JSON(500, gin.H{"error": "scan: " + err.Error()})
-			return
+			return err
 		}
-		logs = append(logs, l)
-	}
-	if logs == nil {
-		logs = []LogEntry{}
+		defer rows.Close()
+		for rows.Next() {
+			var log LogEntry
+			if err := rows.Scan(&log.ID, &log.AgentID, &log.LogSource, &log.LogMessage, &log.CreatedAt); err != nil {
+				return err
+			}
+			logs = append(logs, log)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": "unable to read authentication logs"})
+		return
 	}
 	c.JSON(200, logs)
 }

@@ -7,6 +7,215 @@ import { SHARED_STORAGE_STATE } from './global-setup';
 // instead of each spec file logging in independently.
 test.use({ storageState: SHARED_STORAGE_STATE });
 
+test('Software shows retained package sources and architecture search', async ({ page }) => {
+  const response = await page.request.get('/api/agents');
+  expect(response.ok()).toBe(true);
+  const agents: Array<{ id: number; platform_category: string }> = await response.json();
+  const desktop = agents.find(agent => agent.platform_category === 'linux' || agent.platform_category === 'windows');
+  expect(desktop).toBeDefined();
+  const { id } = desktop!;
+  const receivedAt = '2026-12-16T09:00:01Z';
+  await page.route(url => url.pathname === `/api/agents/${id}/packages` && url.searchParams.get('view') === 'snapshot', route => {
+    const search = new URL(route.request().url()).searchParams.get('q');
+    if (search) expect(search).toBe('x86_64');
+    return route.fulfill({ json: {
+      received_at: receivedAt, status: 'current', total: 51, matched: search ? 1 : 51,
+      page: 1, limit: 50, snapshot: 'package-fixture',
+      sources: { rpm: { state: 'failed', checked_at: receivedAt, last_success_at: receivedAt } },
+      packages: [{ id: 1, agent_id: id, package_name: 'fixture-package', version: '1.2.0',
+        source: 'rpm', architecture: 'x86_64', collected_at: receivedAt }],
+    } });
+  });
+  await page.goto(`/agents/${id}`);
+  await page.getByRole('button', { name: 'Software', exact: true }).click();
+  const packages = page.getByRole('region', { name: 'Installed packages', exact: true });
+  await expect(packages.getByRole('heading', { name: 'Installed Packages (51)' })).toBeVisible();
+  await expect(packages.getByRole('status')).toContainText('rpm could not be refreshed');
+  await packages.getByText('Collection sources', { exact: true }).click();
+  await expect(packages.getByText(/Last successful read/)).toBeVisible();
+  await packages.getByRole('textbox', { name: 'Search packages' }).fill('x86_64');
+  await expect(packages.getByText(/Showing 1–1 of 1 matches/)).toBeVisible();
+  await expect(packages.getByText('fixture-package', { exact: true })).toBeVisible();
+});
+
+test('Processes shows unknown metrics and expands available command details', async ({ page }) => {
+  const response = await page.request.get('/api/agents');
+  expect(response.ok()).toBe(true);
+  const agents: Array<{ id: number; platform_category: string }> = await response.json();
+  const desktop = agents.find(agent => agent.platform_category === 'linux' || agent.platform_category === 'windows');
+  expect(desktop).toBeDefined();
+  const { id } = desktop!;
+  await page.route('**/api/auth/profile', route => route.fulfill({ json: { role: 'analyst' } }));
+  await page.route(url => url.pathname === `/api/agents/${id}/processes` && url.searchParams.get('view') === 'snapshot', route => {
+    const q = new URL(route.request().url()).searchParams.get('q');
+    if (q) expect(q).toBe('fixture-argument');
+    return route.fulfill({ json: {
+      received_at: '2026-12-16T09:00:01Z', status: 'stale', total: 1, matched: 1,
+      page: 1, limit: 50, snapshot: 'process-fixture', metadata_only: false,
+      processes: [{ id: 1, agent_id: id, pid: 31, ppid: 1, process_name: 'fixture-process', username: 'fixture-owner',
+        cpu_percent: '0', mem_percent: '', cmdline: 'fixture "fixture-argument"', exe_path: '/usr/bin/fixture' }],
+    } });
+  });
+  await page.goto(`/agents/${id}`);
+  await page.getByRole('button', { name: 'Processes', exact: true }).click();
+  const region = page.getByRole('region', { name: 'Processes', exact: true });
+  await expect(region.getByText(/Last available snapshot/)).toBeVisible();
+  await expect(region.getByText('0.0', { exact: true })).toBeVisible();
+  await expect(region.getByText('—', { exact: true })).toBeVisible();
+  await region.getByText('View details', { exact: true }).click();
+  await expect(region.getByText('fixture "fixture-argument"', { exact: true })).toBeVisible();
+  await expect(region.getByText('Executable /usr/bin/fixture', { exact: true })).toBeVisible();
+  await region.getByRole('textbox', { name: 'Search processes' }).fill('fixture-argument');
+  await expect(region.getByText(/Showing 1–1 of 1 matches/)).toBeVisible();
+});
+
+test('Network preserves a stale snapshot until a confirmed empty one arrives', async ({ page }) => {
+  const response = await page.request.get('/api/agents');
+  expect(response.ok()).toBe(true);
+  const agents: Array<{ id: number; platform_category: string }> = await response.json();
+  const desktop = agents.find(agent => agent.platform_category === 'linux' || agent.platform_category === 'windows');
+  expect(desktop).toBeDefined();
+  const { id } = desktop!;
+  const receivedAt = '2026-12-16T09:00:01Z';
+  let empty = false;
+  await page.route(url => url.pathname === `/api/agents/${id}/connections` && url.searchParams.get('view') === 'snapshot', route => route.fulfill({
+    json: {
+      received_at: receivedAt,
+      status: empty ? 'current' : 'stale',
+      total: empty ? 0 : 205,
+      connections: empty ? [] : [{
+        id: 1, agent_id: id, protocol: 'tcp', local_address: '192.0.2.1:443', remote_address: '192.0.2.2:40200',
+        state: 'ESTABLISHED', pid: 620, process_name: 'fixture-socket', process_path: '/usr/bin/fixture-socket',
+      }],
+    },
+  }));
+  await page.goto(`/agents/${id}`);
+  await page.getByRole('button', { name: 'Network', exact: true }).click();
+  const network = page.getByRole('region', { name: 'Network', exact: true });
+  await expect(network.getByText(/Last available snapshot/)).toBeVisible();
+  await expect(network.getByText(/205 sockets in the snapshot/)).toBeVisible();
+  await network.getByRole('textbox', { name: 'Filter displayed sockets' }).fill('620');
+  await expect(network.getByText('fixture-socket', { exact: true })).toHaveAttribute('title', '/usr/bin/fixture-socket');
+  empty = true;
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect(network.getByText('No sockets were present in this snapshot.', { exact: true })).toBeVisible();
+  await expect(network.getByText('fixture-socket', { exact: true })).toHaveCount(0);
+});
+
+test('Network searches beyond the first page and restarts when a snapshot is replaced', async ({ page }) => {
+  const response = await page.request.get('/api/agents');
+  expect(response.ok()).toBe(true);
+  const agents: Array<{ id: number; platform_category: string }> = await response.json();
+  const desktop = agents.find(agent => agent.platform_category === 'linux' || agent.platform_category === 'windows');
+  expect(desktop).toBeDefined();
+  const { id } = desktop!;
+  const receivedAt = '2026-12-16T09:00:01Z';
+  let updated = false;
+  const record = (index: number) => ({
+    id: index, agent_id: id, protocol: 'tcp', local_address: `192.0.2.1:${40000 + index}`, remote_address: '192.0.2.2:443',
+    state: 'ESTABLISHED', pid: index, process_name: index === 76 ? 'retained-fixture' : `socket-${index}`,
+  });
+  await page.route(url => url.pathname === `/api/agents/${id}/connections` && url.searchParams.get('view') === 'snapshot', route => {
+    const { searchParams: params } = new URL(route.request().url());
+    const index = Number(params.get('page'));
+    if (index > 1) {
+      expect(params.get('snapshot')).toBe('before-replacement');
+      if (updated) return route.fulfill({ status: 409, json: { code: 'connection_snapshot_changed' } });
+    }
+    const q = params.get('q');
+    const records = updated ? [record(100)] : q === 'retained-fixture' ? [record(76)]
+      : Array.from({ length: index === 1 ? 50 : 26 }, (_, n) => (index - 1) * 50 + n + 1).map(record);
+    return route.fulfill({ json: {
+      received_at: receivedAt, status: 'current', total: updated ? 1 : 76, matched: updated || q ? 1 : 76,
+      page: index, limit: 50, snapshot: updated ? 'after-replacement' : 'before-replacement', connections: records,
+    } });
+  });
+  await page.goto(`/agents/${id}`);
+  await page.getByRole('button', { name: 'Network', exact: true }).click();
+  const pages = page.getByRole('navigation', { name: 'Socket snapshot pages' });
+  await expect(pages.getByText('Showing 1–50 of 76 sockets')).toBeVisible();
+  await pages.getByRole('button', { name: 'Next' }).click();
+  await expect(pages.getByText('Showing 51–76 of 76 sockets')).toBeVisible();
+  const search = page.getByRole('textbox', { name: 'Search sockets' });
+  await search.fill('retained-fixture');
+  await expect(pages.getByText(/Showing 1–1 of 1 matches/)).toBeVisible();
+  await search.clear();
+  await expect(pages.getByText('Showing 1–50 of 76 sockets')).toBeVisible();
+  updated = true;
+  await pages.getByRole('button', { name: 'Next' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'A new socket snapshot arrived. Showing the first page.' })).toBeVisible();
+  await expect(pages.getByText('Showing 1–1 of 1 sockets')).toBeVisible();
+  await expect(page.getByText('socket-100', { exact: true })).toBeVisible();
+});
+
+test('Performance distinguishes scheduled collector failures from stale reports', async ({ page }) => {
+  const response = await page.request.get('/api/agents');
+  expect(response.ok()).toBe(true);
+  const agents: Array<{ id: number; platform_category: string }> = await response.json();
+  const desktop = agents.find(agent => agent.platform_category === 'linux' || agent.platform_category === 'windows');
+  expect(desktop).toBeDefined();
+  const { id } = desktop!;
+  const detail = await page.request.get(`/api/agents/${id}`);
+  expect(detail.ok()).toBe(true);
+  const agent = await detail.json();
+  const checked = '2026-12-16T09:00:01Z';
+  let stale = false;
+  await page.route(`**/api/agents/${id}`, route => route.fulfill({
+    json: {
+      ...agent,
+      heartbeat_state: stale ? 'delayed' : 'current',
+      collector_health: {
+        auth_logs: { status: stale ? 'stale' : 'failed', failure: 'upload_error', interval_seconds: 120, last_success_at: checked },
+        packages: { status: stale ? 'stale' : 'running', interval_seconds: 21600 },
+      },
+    },
+  }));
+  await page.goto(`/agents/${id}`);
+  await page.getByRole('button', { name: 'Performance', exact: true }).click();
+  const table = page.getByRole('table', { name: 'Scheduled collectors' });
+  const auth = table.getByRole('row', { name: /Authentication logs/ });
+  await expect(auth.getByText('Delivery failed', { exact: true })).toBeVisible();
+  await expect(auth.locator('time')).toHaveAttribute('datetime', checked);
+  await expect(table.getByRole('row', { name: /Packages/ }).getByText('Running', { exact: true })).toBeVisible();
+  stale = true;
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect(auth.getByText('Stale report', { exact: true })).toBeVisible();
+  await expect(auth.locator('time')).toHaveAttribute('datetime', checked);
+});
+
+test('Login History distinguishes event and receipt times and labels failures', async ({ page }) => {
+  const response = await page.request.get('/api/agents');
+  expect(response.ok()).toBe(true);
+  const agents: Array<{ id: number }> = await response.json();
+  expect(agents.length).toBeGreaterThan(0);
+  const { id } = agents[0];
+  const eventAt = '2026-12-16T08:00:00.1234567Z';
+  const receivedAt = '2026-12-16T09:00:01Z';
+
+  await page.route(`**/api/agents/${id}/login-history`, route => route.fulfill({
+    json: [
+      { id: 2, username: 'windows-fixture', tty: '', ip: '192.0.2.8', method: '', status: 'failure', event_at: eventAt, timestamp: receivedAt, message: 'Fixture message from Security' },
+      { id: 1, username: 'syslog-fixture', tty: '', ip: '', method: 'ssh', status: 'success', timestamp: receivedAt },
+    ],
+  }));
+  await page.goto(`/agents/${id}`);
+  await page.getByRole('button', { name: 'User Activity' }).click();
+  const history = page.getByRole('table', { name: 'Login History' });
+  await expect(history.getByRole('columnheader', { name: 'Event time (UTC)' })).toBeVisible();
+  await expect(history.getByRole('columnheader', { name: 'Received (UTC)' })).toBeVisible();
+  const windows = history.getByRole('row', { name: /windows-fixture/ });
+  await expect(windows.getByRole('cell', { name: 'Failed', exact: true })).toBeVisible();
+  await expect(windows.locator('time').nth(0)).toHaveAttribute('datetime', eventAt);
+  await expect(windows.locator('time').nth(1)).toHaveAttribute('datetime', receivedAt);
+  const message = windows.getByText('Fixture message from Security');
+  await expect(message).toBeHidden();
+  await windows.getByText('View message', { exact: true }).click();
+  await expect(message).toBeVisible();
+  const syslog = history.getByRole('row', { name: /syslog-fixture/ });
+  await expect(syslog.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();
+  await expect(syslog.locator('time')).toHaveAttribute('datetime', receivedAt);
+});
+
 function agentCard(page: Page, hostname: string) {
   return page.locator('.g-card', { hasText: hostname }).first();
 }

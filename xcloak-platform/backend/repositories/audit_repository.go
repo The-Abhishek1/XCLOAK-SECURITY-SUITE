@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"errors"
 	"fmt"
 
 	"xcloak-platform/database"
@@ -17,6 +18,18 @@ func CreateAuditLog(action, details, username string) error {
 		 VALUES ($1,$2,$3::varchar, COALESCE((SELECT tenant_id FROM users WHERE username=$3::varchar), 1))`,
 		action, details, username,
 	)
+	return err
+}
+
+// CreateTenantAuditLog records an event for the tenant supplied by its producer.
+func CreateTenantAuditLog(tenantID int, action, details, actor string) error {
+	if tenantID <= 0 {
+		return errors.New("audit event has no tenant")
+	}
+	_, err := database.DB.Exec(`
+		INSERT INTO audit_logs (tenant_id, action, details, username)
+		VALUES ($1,$2,$3,left($4, 100))
+	`, tenantID, action, details, actor)
 	return err
 }
 
@@ -51,13 +64,19 @@ type AuditPage struct {
 // GetAuditLogsFiltered — search + date range filter with pagination, scoped
 // to tenantID.
 func GetAuditLogsFiltered(tenantID int, page, perPage int, q, from, to string) (*AuditPage, error) {
-	if page < 1    { page = 1 }
-	if perPage < 1 { perPage = 50 }
-	if perPage > 200 { perPage = 200 }
+	if page < 1 {
+		page = 1
+	}
+	if perPage < 1 {
+		perPage = 50
+	}
+	if perPage > 200 {
+		perPage = 200
+	}
 
 	where := "WHERE tenant_id = $1"
-	args  := []interface{}{tenantID}
-	idx   := 2
+	args := []interface{}{tenantID}
+	idx := 2
 
 	if q != "" {
 		where += fmt.Sprintf(
@@ -87,7 +106,7 @@ func GetAuditLogsFiltered(tenantID int, page, perPage int, q, from, to string) (
 		return nil, err
 	}
 
-	offset   := (page - 1) * perPage
+	offset := (page - 1) * perPage
 	dataArgs := append(args, perPage, offset)
 
 	rows, err := database.DB.Query(fmt.Sprintf(`

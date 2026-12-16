@@ -189,6 +189,8 @@ function AppHeader({
 
         {onRefresh && (
           <button
+            type="button"
+            aria-label="Refresh"
             onClick={onRefresh}
             disabled={refreshing}
             className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors"
@@ -214,6 +216,8 @@ function AppHeader({
         <div className="relative" ref={bellRef}>
           <button
             onClick={() => setBellOpen(p => !p)}
+            aria-label="Notifications"
+            aria-expanded={bellOpen}
             className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors relative"
             style={{
               background: bellOpen ? 'var(--accent-glow)' : 'var(--glass-bg-2)',

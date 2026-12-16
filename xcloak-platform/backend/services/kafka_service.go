@@ -43,9 +43,10 @@ var (
 // Call once from main.go after env is loaded.
 //
 // Production hardening:
-//   KAFKA_BROKERS — comma-separated broker list (3 for HA; single allowed)
-//   KAFKA_REQUIRE_ALL_ACKS=true — use RequireAll (wait for min.insync.replicas)
-//     instead of RequireOne; set alongside min.insync.replicas=2 on the broker
+//
+//	KAFKA_BROKERS — comma-separated broker list (3 for HA; single allowed)
+//	KAFKA_REQUIRE_ALL_ACKS=true — use RequireAll (wait for min.insync.replicas)
+//	  instead of RequireOne; set alongside min.insync.replicas=2 on the broker
 func InitKafka() {
 	if os.Getenv("KAFKA_ENABLED") != "true" {
 		slog.Info("Kafka: disabled (KAFKA_ENABLED != true)")
@@ -177,8 +178,9 @@ func PublishTaskDispatched(task any) {
 }
 
 // PublishTaskCompleted sends a task completion event to xcloak.agent_tasks.
-func PublishTaskCompleted(taskID int, agentID int, taskType, result string) {
+func PublishTaskCompleted(tenantID, taskID, agentID int, taskType, result string) {
 	publish(TopicTasks, "task.completed", map[string]any{
+		"tenant_id": tenantID,
 		"task_id":   taskID,
 		"agent_id":  agentID,
 		"task_type": taskType,
@@ -186,12 +188,21 @@ func PublishTaskCompleted(taskID int, agentID int, taskType, result string) {
 	})
 }
 
+type auditEventPayload struct {
+	TenantID int    `json:"tenant_id,omitempty"`
+	Action   string `json:"action"`
+	Details  string `json:"details"`
+	Username string `json:"username"`
+}
+
 // PublishAuditEvent sends an audit log entry to xcloak.audit.
 func PublishAuditEvent(action, details, username string) {
-	publish(TopicAudit, "audit.logged", map[string]any{
-		"action":   action,
-		"details":  details,
-		"username": username,
+	PublishTenantAuditEvent(0, action, details, username)
+}
+
+func PublishTenantAuditEvent(tenantID int, action, details, username string) {
+	publish(TopicAudit, "audit.logged", auditEventPayload{
+		TenantID: tenantID, Action: action, Details: details, Username: username,
 	})
 }
 

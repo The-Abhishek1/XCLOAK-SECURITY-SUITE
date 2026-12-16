@@ -1,19 +1,5 @@
 package services
 
-// Redis pub/sub broadcaster for real-time WebSocket alerts.
-//
-// Problem: with multiple API replicas, each replica only holds a subset of
-// all connected browser WebSocket clients. An alert created on replica A
-// would only notify clients connected to A; clients on replicas B and C
-// would see nothing until their next poll.
-//
-// Solution: every alert publish goes to a Redis channel. Each replica
-// subscribes to that channel and forwards every message to its local
-// in-process hub. All clients across all replicas receive the alert.
-//
-// The broadcastLocalFn is injected from api/notifications_ws.go to avoid
-// import cycles (services → api is forbidden).
-
 import (
 	"context"
 	"encoding/json"
@@ -23,11 +9,9 @@ import (
 	"xcloak-platform/models"
 )
 
-// wsEvent is the generic typed notification envelope used for non-alert events
-// (incident.created, task.completed, fim.violation, yara.match, etc.).
-// api.BroadcastRaw checks for the "type" field and forwards these directly
-// to the hub without re-wrapping, so all WS clients receive them.
-type wsEvent struct {
+// NotificationEvent is carried unchanged by Redis and the local hub.
+type NotificationEvent struct {
+	TenantID  int       `json:"tenant_id"`
 	Type      string    `json:"type"`
 	ID        int       `json:"id"`
 	Severity  string    `json:"severity"`
@@ -37,73 +21,40 @@ type wsEvent struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// PublishEventBroadcast sends any typed event (incident, task result, FIM
-// violation, YARA match) to all WS clients via the same Redis broadcast
-// channel used by alerts. api.BroadcastRaw detects the "type" field and
-// forwards the payload directly instead of treating it as an alert.
-func PublishEventBroadcast(evtType string, id int, severity, ruleName string, agentID int, msg string) {
-	data, err := json.Marshal(wsEvent{
-		Type:      evtType,
-		ID:        id,
-		Severity:  severity,
-		RuleName:  ruleName,
-		AgentID:   agentID,
-		Message:   msg,
-		Timestamp: time.Now(),
-	})
+const wsBroadcastChannel = "xcloak:ws:alerts"
+
+var broadcastLocalFn func([]byte)
+
+func RegisterLocalBroadcastFn(fn func([]byte)) {
+	broadcastLocalFn = fn
+}
+
+func PublishEventBroadcast(event NotificationEvent) {
+	if event.TenantID <= 0 || event.Type == "" {
+		return
+	}
+	event.Timestamp = time.Now().UTC()
+	data, err := json.Marshal(event)
 	if err != nil {
 		return
 	}
 	if RDB != nil {
-		if err := RDB.Publish(context.Background(), wsBroadcastChannel, data).Err(); err != nil {
-			slog.Warn("ws broadcast: event publish failed, falling back to local", "type", evtType, "err", err)
-			if broadcastLocalFn != nil {
-				broadcastLocalFn(data)
-			}
+		err := RDB.Publish(context.Background(), wsBroadcastChannel, data).Err()
+		if err == nil {
+			return
 		}
-		return
+		slog.Warn("notification publish failed, delivering locally", "type", event.Type, "err", err)
 	}
 	if broadcastLocalFn != nil {
 		broadcastLocalFn(data)
 	}
 }
 
-const wsBroadcastChannel = "xcloak:ws:alerts"
-
-// broadcastLocalFn delivers an already-marshalled payload to all WebSocket
-// clients connected to THIS replica. Injected from api/notifications_ws.go.
-var broadcastLocalFn func([]byte)
-
-// RegisterLocalBroadcastFn is called once from main.go (or api init) to wire
-// the in-process hub's send path into the Redis subscriber loop.
-func RegisterLocalBroadcastFn(fn func([]byte)) {
-	broadcastLocalFn = fn
-}
-
-// PublishAlertBroadcast publishes a new-alert notification to the Redis channel
-// so that ALL replicas forward it to their local WebSocket clients.
-// Called by alert_service.go's broadcastFn (the old RegisterBroadcastFn
-// callback now delegates here instead of calling api.BroadcastAlert directly).
 func PublishAlertBroadcast(alert models.Alert) {
-	if RDB == nil {
-		// Redis not available — fall back to local-only broadcast.
-		if broadcastLocalFn != nil {
-			data, _ := json.Marshal(alert)
-			broadcastLocalFn(data)
-		}
-		return
-	}
-
-	data, err := json.Marshal(alert)
-	if err != nil {
-		return
-	}
-	if err := RDB.Publish(context.Background(), wsBroadcastChannel, data).Err(); err != nil {
-		slog.Warn("ws broadcast: Redis publish failed, falling back to local", "err", err)
-		if broadcastLocalFn != nil {
-			broadcastLocalFn(data)
-		}
-	}
+	PublishEventBroadcast(NotificationEvent{
+		TenantID: alert.TenantID, Type: "alert", ID: alert.ID, Severity: alert.Severity,
+		RuleName: alert.RuleName, AgentID: alert.AgentID, Message: alert.LogMessage,
+	})
 }
 
 // StartWSBroadcastSubscriber subscribes to the Redis alert channel and calls

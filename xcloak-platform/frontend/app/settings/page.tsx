@@ -2,18 +2,22 @@
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { SplunkIntegration } from '@/components/settings/SplunkIntegration';
+import { APIKeyManagement } from '@/components/settings/APIKeyManagement';
+import { RecoveryCodes } from '@/components/auth/RecoveryCodes';
 import {
-  stteAPI, usersAPI, auditAPI, apiKeysAPI, customRolesAPI,
+  stteAPI, usersAPI, auditAPI, customRolesAPI, type SplunkSettings,
   sessionsAPI, securityPolicyAPI, integrationsAPI, notificationsAPI, authAPI,
 } from '@/lib/api';
-import QRCode from 'qrcode';
+import { MFAEnrollment } from '@/components/auth/MFAEnrollment';
 import { useUser } from '@/context/UserContext';
+import type { UserSession } from '@/types';
 import {
   DataTable, EmptyState, SectionCard, TabBar, ActionButton, MetricCard, LoadingSkeleton,
 } from '@/components/design-system';
 import {
   Building2, ShieldCheck, Plug, Sparkles, Server,
-  Send, Plus, UserCheck, UserX, Trash2, KeyRound, Copy, Save,
+  Send, Plus, UserCheck, UserX, Trash2, Copy, Save,
   RefreshCw, Download, CheckCircle2, Zap, RotateCcw, Power, CheckCheck,
 } from 'lucide-react';
 
@@ -23,8 +27,9 @@ const PILL: Record<string, string> = {
   viewer: '#0891b2', manager: '#ea580c', completed: '#16a34a', failed: '#dc2626',
   running: '#d97706', enterprise: '#7c3aed', professional: '#2563eb',
   community: '#6b7280', trial: '#d97706', stable: '#16a34a', beta: '#d97706',
-  enabled: '#16a34a', disabled: '#6b7280', connected: '#16a34a', error: '#dc2626',
+  enabled: '#16a34a', disabled: '#6b7280', connected: '#16a34a', error: '#dc2626', 'invitation pending': '#b45309',
 };
+const BUILTIN_USER_ROLES = ['viewer', 'analyst', 'admin'];
 function pill(label: string, color?: string) {
   const bg = color ?? PILL[label?.toLowerCase()] ?? '#6b7280';
   return (
@@ -36,20 +41,20 @@ function pill(label: string, color?: string) {
   );
 }
 
-function Toggle({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }) {
+function Toggle({ value, onChange, label }: { value: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
-    <div onClick={() => onChange(!value)} style={{
-      width: 44, height: 24, borderRadius: 12, cursor: 'pointer',
+    <button type="button" role="switch" aria-checked={value} aria-label={label} onClick={() => onChange(!value)} style={{
+      width: 44, height: 24, border: 0, borderRadius: 12, cursor: 'pointer',
       background: value ? 'var(--accent)' : 'var(--border)',
       position: 'relative', transition: 'background 0.2s', flexShrink: 0,
     }}>
-      <div style={{
+      <span style={{
         position: 'absolute', top: 2, width: 20, height: 20, borderRadius: '50%',
         background: '#fff', transition: 'left 0.2s',
         left: value ? 22 : 2,
         boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
       }} />
-    </div>
+    </button>
   );
 }
 
@@ -123,11 +128,10 @@ function SettingsEnterpriseInner() {
   const searchParams = useSearchParams();
   const [topTab, setTopTab]   = useState(() => searchParams.get('mfa_setup') === '1' ? 'security' : 'general');
   const [section, setSection] = useState(() => searchParams.get('mfa_setup') === '1' ? 'authentication' : 'organization');
-  const [mfaSetupBanner, setMfaSetupBanner] = useState(() => searchParams.get('mfa_setup') === '1');
   const [data, setData]       = useState<any>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving]   = useState(false);
-  const [msg, setMsg]         = useState('');
+  const [notice, setNotice] = useState<{ message: string; error: boolean } | null>(null);
 
   // form state
   const [org, setOrg]                 = useState<any>({});
@@ -141,11 +145,7 @@ function SettingsEnterpriseInner() {
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole]   = useState('analyst');
   const [inviting, setInviting]       = useState(false);
-
-  // api key form
-  const [keyLabel, setKeyLabel] = useState('');
-  const [keyRole, setKeyRole]   = useState('analyst');
-  const [newKey, setNewKey]     = useState('');
+  const [invitation, setInvitation] = useState<{ link: string; expiresAt: string } | null>(null);
 
   // custom role form
   const [roleName, setRoleName] = useState('');
@@ -158,28 +158,30 @@ function SettingsEnterpriseInner() {
   const [testingIntg, setTestingIntg] = useState('');
 
   const [myMfaEnabled, setMyMfaEnabled] = useState<boolean | null>(null);
-  const [mfaStep, setMfaStep] = useState<'idle' | 'enrolling'>('idle');
-  const [mfaSecret, setMfaSecret] = useState('');
-  const [mfaQr, setMfaQr] = useState('');
-  const [mfaCode, setMfaCode] = useState('');
-  const [mfaDisableCode, setMfaDisableCode] = useState('');
+  const [myMfaRequired, setMyMfaRequired] = useState(false);
+  const [mfaCurrentCode, setMfaCurrentCode] = useState('');
+  const [recoveryRemaining, setRecoveryRemaining] = useState<number | null>(null);
+  const [issuedRecovery, setIssuedRecovery] = useState<{ codes: string[]; signInAgain: boolean } | null>(null);
   const [mfaBusy, setMfaBusy] = useState(false);
 
-  function flash(m: string) { setMsg(m); setTimeout(() => setMsg(''), 3000); }
+  function flash(message: string, error = false) {
+    const currentNotice = { message, error };
+    setNotice(currentNotice);
+    setTimeout(() => setNotice(current => current === currentNotice ? null : current), error ? 7000 : 3000);
+  }
 
   const loadAll = useCallback(async () => {
     setLoading(true);
-    const [orgRes, spRes, agCfgRes, liRes, intgRes, usersRes, rolesRes, keysRes,
+    const [orgRes, spRes, agCfgRes, liRes, intgRes, usersRes, rolesRes,
       sessRes, auditRes, backupRes, updRes, aiRes, notifRes, stteAuditRes, mfaStatusRes] = await Promise.all([
       stteAPI.getOrg(),
       securityPolicyAPI.get().catch(() => ({ data: null })),
       stteAPI.getAgentsConfig(),
       stteAPI.getLicense(),
-      integrationsAPI.getAll(),
+      integrationsAPI.getAll().catch(() => ({ data: null })),
       usersAPI.getAll().catch(() => ({ data: [] })),
       customRolesAPI.getAll().catch(() => ({ data: [] })),
-      apiKeysAPI.getAll().catch(() => ({ data: [] })),
-      sessionsAPI.getAll().catch(() => ({ data: [] })),
+      sessionsAPI.getAll().catch(() => ({ data: null })),
       auditAPI.getPaginated(1, 50).catch(() => ({ data: { logs: [] } })),
       stteAPI.getBackups(),
       stteAPI.getUpdates(),
@@ -188,7 +190,9 @@ function SettingsEnterpriseInner() {
       stteAPI.getAudit(),
       authAPI.get2FAStatus().catch(() => ({ data: null })),
     ]);
-    setMyMfaEnabled(mfaStatusRes?.data?.enabled ?? false);
+    setMyMfaEnabled(mfaStatusRes?.data?.enabled ?? null);
+    setMyMfaRequired(mfaStatusRes?.data?.mfa_required === true);
+    setRecoveryRemaining(mfaStatusRes?.data?.recovery_codes_remaining ?? null);
     const orgData = orgRes?.data ?? {};
     const spData  = spRes?.data ?? {};
     const agData  = agCfgRes?.data ?? {};
@@ -200,11 +204,10 @@ function SettingsEnterpriseInner() {
     setBackupCfg(backupRes?.data?.config ?? {});
     setData({
       license:    liRes?.data ?? null,
-      integrations: Array.isArray(intgRes?.data) ? intgRes.data : [],
+      integrations: Array.isArray(intgRes?.data) ? intgRes.data : null,
       users:      Array.isArray(usersRes?.data) ? usersRes.data : [],
       roles:      Array.isArray(rolesRes?.data) ? rolesRes.data : [],
-      keys:       Array.isArray(keysRes?.data) ? keysRes.data : [],
-      sessions:   Array.isArray(sessRes?.data) ? sessRes.data : [],
+      sessions:   Array.isArray(sessRes.data?.sessions) ? sessRes.data.sessions : null,
       auditLogs:  Array.isArray(auditRes?.data?.logs) ? auditRes.data.logs : (Array.isArray(auditRes?.data) ? auditRes.data : []),
       backups:    backupRes?.data?.jobs ?? [],
       updates:    updRes?.data ?? null,
@@ -224,51 +227,44 @@ function SettingsEnterpriseInner() {
 
   // ── savers ─────────────────────────────────────────────────────────────────
   function fail(err: any, fallback: string) {
-    flash(err?.response?.data?.error || fallback);
-  }
-
-  // ── MFA self-enrollment (this user's own account) ────────────────────────
-  async function startMfaSetup() {
-    setMfaBusy(true);
-    try {
-      const res = await authAPI.setup2FA();
-      const secret = res?.data?.secret ?? '';
-      const qrUrl  = res?.data?.qr_url ?? '';
-      setMfaSecret(secret);
-      setMfaQr(qrUrl ? await QRCode.toDataURL(qrUrl) : '');
-      setMfaCode('');
-      setMfaStep('enrolling');
-    } catch (err: any) { fail(err, 'Failed to start MFA setup.'); }
-    finally { setMfaBusy(false); }
-  }
-
-  async function confirmMfaSetup() {
-    if (mfaCode.trim().length !== 6) { flash('Enter the 6-digit code from your authenticator app.'); return; }
-    setMfaBusy(true);
-    try {
-      await authAPI.verify2FA(mfaCode.trim());
-      setMyMfaEnabled(true);
-      setMfaStep('idle');
-      setMfaSecret(''); setMfaQr(''); setMfaCode('');
-      flash('MFA enabled on your account.');
-    } catch (err: any) { fail(err, 'Invalid code — try again.'); }
-    finally { setMfaBusy(false); }
-  }
-
-  function cancelMfaSetup() {
-    setMfaStep('idle'); setMfaSecret(''); setMfaQr(''); setMfaCode('');
+    flash(err?.response?.data?.error || fallback, true);
   }
 
   async function disableMyMfa() {
-    if (mfaDisableCode.trim().length !== 6) { flash('Enter your current 6-digit code to disable MFA.'); return; }
+    if (mfaCurrentCode.trim().length !== 6) { flash('Enter your current 6-digit code to disable MFA.', true); return; }
     setMfaBusy(true);
     try {
-      await authAPI.disable2FA(mfaDisableCode.trim());
+      const { data } = await authAPI.disable2FA(mfaCurrentCode.trim());
+      if (data?.enabled !== false) throw new Error('MFA is still enabled.');
       setMyMfaEnabled(false);
-      setMfaDisableCode('');
-      flash('MFA disabled on your account.');
+      setMfaCurrentCode('');
+      setRecoveryRemaining(0);
+      if (data.reauthentication_required) {
+        window.location.replace('/login');
+        return;
+      }
+      flash('MFA disabled. Your other sign-ins have ended.');
     } catch (err: any) { fail(err, 'Invalid code — could not disable MFA.'); }
     finally { setMfaBusy(false); }
+  }
+
+  async function rotateMyRecoveryCodes() {
+    if (mfaCurrentCode.length !== 6) {
+      flash('Enter a fresh authenticator code to replace your recovery codes.', true);
+      return;
+    }
+    setMfaBusy(true);
+    try {
+      const { data } = await authAPI.rotateRecoveryCodes(mfaCurrentCode);
+      if (!data?.recovery_codes?.length) throw new Error('Recovery codes were not returned.');
+      setMfaCurrentCode('');
+      setRecoveryRemaining(data.recovery_codes.length);
+      setIssuedRecovery({ codes: data.recovery_codes, signInAgain: data.reauthentication_required });
+    } catch (err: any) {
+      fail(err, 'Could not replace recovery codes.');
+    } finally {
+      setMfaBusy(false);
+    }
   }
 
   async function saveOrg() {
@@ -280,7 +276,14 @@ function SettingsEnterpriseInner() {
 
   async function saveSecPolicy() {
     setSaving(true);
-    try { await securityPolicyAPI.update(secPolicy); flash('Security policy saved.'); }
+    try {
+      const { data: saved } = await securityPolicyAPI.update(secPolicy);
+      if (saved?.mfa_required === true || saved?.mfa_required === false) {
+        setMyMfaRequired(saved.mfa_required);
+        if (saved.mfa_required) await authAPI.get2FAStatus().catch(() => undefined);
+      }
+      flash('Security policy saved.');
+    }
     catch (err: any) { fail(err, 'Failed to save security policy.'); }
     finally { setSaving(false); }
   }
@@ -307,23 +310,20 @@ function SettingsEnterpriseInner() {
   }
 
   async function doInvite() {
-    if (!inviteUser || !inviteEmail) return;
+    if (!inviteUser.trim() || !inviteEmail.trim()) return;
     setInviting(true);
+    setInvitation(null);
     try {
-      await usersAPI.invite(inviteUser, inviteEmail, inviteRole);
+      const { data } = await usersAPI.invite(inviteUser.trim(), inviteEmail.trim(), inviteRole);
       setInviteUser(''); setInviteEmail('');
-      flash('Invitation sent.'); loadAll();
-    } catch (err: any) { fail(err, 'Failed to send invitation.'); }
+      if (data.invite_link) {
+        setInvitation({ link: data.invite_link, expiresAt: data.expires_at });
+      } else {
+        flash(data.message);
+      }
+      loadAll();
+    } catch (err: any) { fail(err, 'Failed to create invitation.'); }
     finally { setInviting(false); }
-  }
-
-  async function createKey() {
-    if (!keyLabel) return;
-    try {
-      const res = await apiKeysAPI.create(keyLabel, keyRole);
-      setNewKey(res?.data?.key ?? res?.data?.raw_key ?? '');
-      setKeyLabel(''); loadAll();
-    } catch (err: any) { fail(err, 'Error creating API key.'); }
   }
 
   async function activateLicense() {
@@ -353,21 +353,27 @@ function SettingsEnterpriseInner() {
 
   async function testIntegration(name: string) {
     setTestingIntg(name);
-    try { await integrationsAPI.test(name); flash(`${name}: connection test passed.`); }
+    try {
+      const { data } = await integrationsAPI.test(name);
+      if (!data?.message) throw new Error('Test could not be queued');
+      flash(data.message);
+    }
     catch { flash(`${name}: connection test failed.`); }
     finally { setTestingIntg(''); }
   }
 
   const d = data;
+  const splunk = (d.integrations ?? []).find((integration: { name: string }) => integration.name === 'splunk') as SplunkSettings | undefined;
+  const userRoles = [...BUILTIN_USER_ROLES, ...(d.roles ?? []).map((role: { name: string }) => role.name)];
   const sidebarItems = SIDEBAR[topTab] ?? [];
 
   return (
     <RootLayout title="Settings" subtitle="Platform configuration and administration" onRefresh={loadAll}>
       <div className="space-y-4">
-        {msg && (
-          <div className="flex items-center gap-2" style={{ background: 'var(--green-bg)', color: 'var(--green)', border: '1px solid var(--green-border)', borderRadius: 'var(--radius-md)', padding: '8px 16px', fontSize: 13 }}>
-            <CheckCheck className="h-3.5 w-3.5" />
-            {msg}
+        {notice && (
+          <div role={notice.error ? 'alert' : 'status'} className="flex items-center gap-2" style={{ background: notice.error ? 'var(--red-bg)' : 'var(--green-bg)', color: notice.error ? 'var(--red)' : 'var(--green)', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)', padding: '8px 16px', fontSize: 13 }}>
+            {!notice.error && <CheckCheck className="h-3.5 w-3.5" />}
+            {notice.message}
           </div>
         )}
 
@@ -449,16 +455,33 @@ function SettingsEnterpriseInner() {
                     <div className="flex gap-2.5 flex-wrap">
                       <input className="g-input" placeholder="Username" value={inviteUser} onChange={e => setInviteUser(e.target.value)} style={{ flex: 1, minWidth: 140 }} />
                       <input className="g-input" type="email" placeholder="Email" value={inviteEmail} onChange={e => setInviteEmail(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
-                      <select className="g-input" value={inviteRole} onChange={e => setInviteRole(e.target.value)} style={{ minWidth: 120 }}>
-                        <option value="viewer">Viewer</option>
-                        <option value="analyst">Analyst</option>
-                        <option value="manager">Manager</option>
-                        <option value="admin">Admin</option>
+                      <select className="g-input" aria-label="Invitation role" value={inviteRole} onChange={e => setInviteRole(e.target.value)} style={{ minWidth: 120 }}>
+                        {userRoles.map(role => <option key={role} value={role}>{role}</option>)}
                       </select>
-                      <ActionButton variant="primary" icon={Send} disabled={inviting || !inviteUser || !inviteEmail} onClick={doInvite}>
-                        {inviting ? 'Inviting…' : 'Send Invite'}
+                      <ActionButton variant="primary" icon={Send} disabled={inviting || !inviteUser.trim() || !inviteEmail.trim()} onClick={doInvite}>
+                        {inviting ? 'Inviting…' : 'Create Invitation'}
                       </ActionButton>
                     </div>
+                    {invitation && (
+                      <div className="mt-4">
+                        <p role="status" className="mb-2 text-sm">
+                          Share this one-time link privately with the invited user.
+                          {invitation.expiresAt && <> It expires {new Date(invitation.expiresAt).toLocaleString()}.</>}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <input className="g-input flex-1" aria-label="Invitation link" readOnly value={invitation.link} onFocus={e => e.currentTarget.select()} />
+                          <ActionButton variant="ghost" icon={Copy} onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(invitation.link);
+                              flash('Invitation link copied.');
+                            } catch {
+                              flash('Select the invitation link and copy it manually.');
+                            }
+                          }}>Copy Link</ActionButton>
+                          <ActionButton variant="ghost" onClick={() => setInvitation(null)}>Dismiss</ActionButton>
+                        </div>
+                      </div>
+                    )}
                   </SectionCard>
 
                   <SectionCard title={`Users (${(d.users ?? []).length})`} className="mb-5" padded={false}>
@@ -470,15 +493,16 @@ function SettingsEnterpriseInner() {
                         { key: 'username', header: 'Username', render: (u: any) => <span style={{ fontWeight: 600 }}>{u.username}</span> },
                         { key: 'email', header: 'Email', render: (u: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{u.email}</span> },
                         { key: 'role', header: 'Role', render: (u: any) => (
-                          <select className="g-input" value={u.role} style={{ fontSize: 12, padding: '2px 6px' }}
+                          <select className="g-input" aria-label={`Role for ${u.username}`} value={u.role} style={{ fontSize: 12, padding: '2px 6px' }}
                             onChange={e => usersAPI.updateRole(u.id, e.target.value).then(loadAll).catch((err: any) => fail(err, 'Failed to update role.'))}>
-                            <option value="viewer">viewer</option>
-                            <option value="analyst">analyst</option>
-                            <option value="manager">manager</option>
-                            <option value="admin">admin</option>
+                            {!userRoles.includes(u.role) && <option value={u.role}>{u.role}</option>}
+                            {userRoles.map(role => <option key={role} value={role}>{role}</option>)}
                           </select>
                         ) },
-                        { key: 'is_active', header: 'Status', render: (u: any) => pill(u.is_active ? 'active' : 'inactive') },
+                        { key: 'is_active', header: 'Status', render: (u: any) => {
+                          const status = u.invitation_pending ? 'invitation pending' : 'active';
+                          return pill(u.is_active ? status : 'inactive');
+                        } },
                         { key: 'actions', header: 'Actions', render: (u: any) => (
                           <div style={{ display: 'flex', gap: 6 }}>
                             <ActionButton variant="ghost" icon={u.is_active ? UserX : UserCheck} style={{ fontSize: 11, padding: '4px 10px' }}
@@ -516,7 +540,7 @@ function SettingsEnterpriseInner() {
                         ) },
                         { key: 'actions', header: 'Actions', render: (r: any) => (
                           <ActionButton variant="danger" icon={Trash2} style={{ fontSize: 11, padding: '4px 10px' }}
-                            onClick={() => { if (window.confirm(`Delete role ${r.name}?`)) customRolesAPI.delete(r.id).then(loadAll).catch((err: any) => fail(err, 'Failed to delete role.')); }}>
+                            onClick={() => { if (window.confirm(`Delete role ${r.name}? API keys assigned to this role will lose access.`)) customRolesAPI.delete(r.id).then(loadAll).catch((err: any) => fail(err, 'Failed to delete role.')); }}>
                             Delete
                           </ActionButton>
                         ) },
@@ -532,24 +556,10 @@ function SettingsEnterpriseInner() {
                   <h2 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-1)', marginBottom: 4 }}>Authentication</h2>
                   <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>Configure MFA, sessions, password policy, and SSO.</p>
 
-                  {mfaSetupBanner && myMfaEnabled === false && (
-                    <div style={{
-                      display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px',
-                      background: 'var(--yellow-bg, #78350f22)', border: '1px solid #d9770655',
-                      borderRadius: 'var(--radius-md)', marginBottom: 'var(--space-5)',
-                    }}>
-                      <ShieldCheck size={16} color="#d97706" />
-                      <span style={{ fontSize: 13, color: 'var(--text-1)' }}>
-                        Your organization requires MFA for all users — set it up below to continue using your account without interruption.
-                      </span>
-                      <button onClick={() => setMfaSetupBanner(false)} style={{ marginLeft: 'auto', background: 'none', border: 'none', color: 'var(--text-3)', cursor: 'pointer', fontSize: 16, lineHeight: 1 }}>×</button>
-                    </div>
-                  )}
-
                   <SectionCard title="MFA & Session" padded={false} className="mb-5">
                     <div className="px-4">
-                      <Field label="Require MFA for All Users" hint="Enforce multi-factor authentication organization-wide">
-                        <Toggle value={org.require_mfa ?? false} onChange={v => setOrg({ ...org, require_mfa: v })} />
+                      <Field label="Require MFA for interactive sign-ins" hint="Applies to password and SSO sign-ins. Users must enroll an authenticator to use the console.">
+                        <Toggle label="Require MFA for interactive sign-ins" value={secPolicy.mfa_required ?? false} onChange={v => setSecPolicy({ ...secPolicy, mfa_required: v })} />
                       </Field>
                       <Field label="Session Timeout (minutes)" hint="Idle sessions are terminated after this duration">
                         <input className="g-input" type="number" min={5} max={1440} value={secPolicy.session_timeout_mins ?? 480} onChange={e => setSecPolicy({ ...secPolicy, session_timeout_mins: parseInt(e.target.value) })} style={{ width: 100 }} />
@@ -562,64 +572,46 @@ function SettingsEnterpriseInner() {
                     </div>
                   </SectionCard>
 
-                  <SectionCard title="Your Account MFA" subtitle="Personal enrollment — separate from the org-wide policy above, which applies once you (or every user) has set this up." padded={false} className="mb-5">
+                  <SectionCard title="Your Account MFA" subtitle="Manage the authenticator used to verify your sign-ins." padded={false} className="mb-5">
                     <div className="px-4" style={{ paddingBottom: 16 }}>
-                      {myMfaEnabled === null ? (
-                        <div style={{ color: 'var(--text-3)', fontSize: 13, padding: '8px 0' }}>Loading…</div>
-                      ) : mfaStep === 'idle' ? (
-                        myMfaEnabled ? (
-                          <div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                              {pill('enabled', '#16a34a')}
-                              <span style={{ fontSize: 13, color: 'var(--text-2)' }}>MFA is active on your account.</span>
-                            </div>
-                            <Field label="Enter current code to disable">
-                              <input className="g-input" placeholder="123456" maxLength={6} style={{ width: 100 }}
-                                value={mfaDisableCode} onChange={e => setMfaDisableCode(e.target.value.replace(/\D/g, ''))} />
-                            </Field>
-                            <ActionButton variant="danger" icon={Power} disabled={mfaBusy} onClick={disableMyMfa} style={{ marginTop: 8 }}>
-                              {mfaBusy ? 'Disabling…' : 'Disable MFA'}
-                            </ActionButton>
-                          </div>
-                        ) : (
-                          <div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                              {pill('disabled', '#6b7280')}
-                              <span style={{ fontSize: 13, color: 'var(--text-2)' }}>MFA is not set up on your account.</span>
-                            </div>
-                            <ActionButton variant="primary" icon={ShieldCheck} disabled={mfaBusy} onClick={startMfaSetup}>
-                              {mfaBusy ? 'Starting…' : 'Set Up MFA'}
-                            </ActionButton>
-                          </div>
-                        )
-                      ) : (
+                      {issuedRecovery ? (
+                        <RecoveryCodes codes={issuedRecovery.codes} doneLabel={issuedRecovery.signInAgain ? 'Return to sign in' : 'Done'}
+                          onDone={() => {
+                            setIssuedRecovery(null);
+                            if (issuedRecovery.signInAgain) window.location.replace('/login');
+                          }} />
+                      ) : myMfaEnabled === null ? (
+                        <div role="status" style={{ color: 'var(--text-3)', fontSize: 13, padding: '8px 0' }}>MFA status is unavailable.</div>
+                      ) : myMfaEnabled ? (
                         <div>
-                          <p style={{ fontSize: 13, color: 'var(--text-2)', marginBottom: 12 }}>
-                            Scan with Google Authenticator, Authy, or any TOTP app — or enter the key manually.
-                          </p>
-                          <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start', flexWrap: 'wrap' }}>
-                            {mfaQr && (
-                              <img src={mfaQr} alt="MFA QR code" width={160} height={160}
-                                style={{ borderRadius: 8, border: '1px solid var(--border)' }} />
-                            )}
-                            <div style={{ flex: 1, minWidth: 220 }}>
-                              <div style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', marginBottom: 4 }}>Manual entry key</div>
-                              <div style={{ fontFamily: 'monospace', fontSize: 13, background: 'var(--bg-2)', padding: '8px 10px', borderRadius: 6, marginBottom: 14, wordBreak: 'break-all' }}>
-                                {mfaSecret}
-                              </div>
-                              <Field label="Enter the 6-digit code to confirm">
-                                <input className="g-input" placeholder="123456" maxLength={6} style={{ width: 100 }}
-                                  value={mfaCode} onChange={e => setMfaCode(e.target.value.replace(/\D/g, ''))} />
-                              </Field>
-                              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                                <ActionButton variant="primary" icon={CheckCircle2} disabled={mfaBusy} onClick={confirmMfaSetup}>
-                                  {mfaBusy ? 'Verifying…' : 'Confirm & Enable'}
-                                </ActionButton>
-                                <ActionButton variant="ghost" onClick={cancelMfaSetup}>Cancel</ActionButton>
-                              </div>
-                            </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+                            {pill('enabled', '#16a34a')}
+                            <span style={{ fontSize: 13, color: 'var(--text-2)' }}>MFA is active on your account.</span>
+                          </div>
+                          {recoveryRemaining !== null && (
+                            <p className="mb-2 text-sm" style={{ color: 'var(--text-2)' }}>Recovery codes remaining: {recoveryRemaining}</p>
+                          )}
+                          <Field label="Current authenticator code" hint={myMfaRequired ? "Enter a fresh code to replace recovery codes." : "Enter a fresh code to replace recovery codes or disable MFA."}>
+                            <input aria-label="Current authenticator code" className="g-input" placeholder="123456" inputMode="numeric" autoComplete="one-time-code" maxLength={6} style={{ width: 100 }}
+                              value={mfaCurrentCode} onChange={e => setMfaCurrentCode(e.target.value.replace(/\D/g, ''))} />
+                          </Field>
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <ActionButton variant="ghost" icon={RotateCcw} disabled={mfaBusy} onClick={rotateMyRecoveryCodes}>Replace recovery codes</ActionButton>
+                            {!myMfaRequired && <ActionButton variant="danger" icon={Power} disabled={mfaBusy} onClick={disableMyMfa}>Disable MFA</ActionButton>}
                           </div>
                         </div>
+                      ) : (
+                        <MFAEnrollment onEnabled={data => {
+                          setMyMfaEnabled(true);
+                          if (data.recovery_codes?.length) {
+                            setIssuedRecovery({ codes: data.recovery_codes, signInAgain: data.reauthentication_required });
+                            setRecoveryRemaining(data.recovery_codes.length);
+                          } else if (data.reauthentication_required) {
+                            window.location.replace('/login');
+                          } else {
+                            flash('MFA enabled. Your other sign-ins have ended.');
+                          }
+                        }} />
                       )}
                     </div>
                   </SectionCard>
@@ -655,17 +647,17 @@ function SettingsEnterpriseInner() {
                     </div>
                   </SectionCard>
 
-                  <SectionCard title={`Active Sessions (${(d.sessions ?? []).length})`} padded={false} className="mb-5">
-                    <DataTable<any>
-                      rows={(d.sessions ?? []).slice(0, 10)}
-                      rowKey={(s: any, i: number) => s.id ?? i}
-                      emptyState={<EmptyState title="No active sessions" />}
+                  <SectionCard title={d.sessions ? `Active Sessions (${d.sessions.length})` : 'Active Sessions'} padded={false} className="mb-5">
+                    <DataTable<UserSession>
+                      rows={d.sessions ?? []}
+                      rowKey={s => s.id}
+                      emptyState={<EmptyState title={d.sessions ? 'No active sessions' : 'Unable to load active sessions'} />}
                       columns={[
-                        { key: 'username', header: 'User', render: (s: any) => <span style={{ fontWeight: 600 }}>{s.username ?? s.user_id}</span> },
-                        { key: 'ip_address', header: 'IP', render: (s: any) => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{s.ip_address}</span> },
-                        { key: 'user_agent', header: 'User Agent', render: (s: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{s.user_agent}</span> },
-                        { key: 'created_at', header: 'Created', render: (s: any) => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{s.created_at ? new Date(s.created_at).toLocaleString() : ''}</span> },
-                        { key: 'actions', header: 'Actions', render: (s: any) => (
+                        { key: 'username', header: 'User', render: s => <span style={{ fontWeight: 600 }}>{s.username ?? s.user_id}</span> },
+                        { key: 'ip_address', header: 'IP', render: s => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{s.ip_address}</span> },
+                        { key: 'user_agent', header: 'User Agent', render: s => <span style={{ fontSize: 11, color: 'var(--text-3)', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{s.user_agent}</span> },
+                        { key: 'created_at', header: 'Created', render: s => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{s.created_at ? new Date(s.created_at).toLocaleString() : ''}</span> },
+                        { key: 'actions', header: 'Actions', render: s => (
                           <ActionButton variant="danger" icon={Trash2} style={{ fontSize: 11, padding: '4px 10px' }}
                             onClick={() => sessionsAPI.revoke(s.id).then(loadAll).catch((err: any) => fail(err, 'Failed to revoke session.'))}>Revoke</ActionButton>
                         ) },
@@ -739,8 +731,19 @@ function SettingsEnterpriseInner() {
                 <div>
                   <h2 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-1)', marginBottom: 4 }}>Integrations</h2>
                   <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>Connect external security tools and data sources.</p>
+                  {d.integrations === null && <p role="alert" className="text-sm">Could not load integration settings.</p>}
+                  {splunk && (
+                    <div className="mb-5">
+                      <SplunkIntegration settings={splunk} canManage={user?.can_manage_integrations === true} onSave={settings => {
+                        setData((previous: any) => ({
+                          ...previous,
+                          integrations: previous.integrations.map((item: { name: string }) => item.name === 'splunk' ? settings : item),
+                        }));
+                      }} />
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {(d.integrations ?? []).map((intg: any, i: number) => (
+                    {(d.integrations ?? []).filter((intg: any) => intg.name !== 'splunk').map((intg: any, i: number) => (
                       <SectionCard key={i} title={intg.name ?? intg.integration_name} subtitle={intg.description ?? intg.integration_type}
                         actions={pill(intg.enabled ? 'enabled' : 'disabled')}>
                         {intg.url && <div style={{ fontSize: 11, color: 'var(--text-3)', marginBottom: 8, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{intg.url}</div>}
@@ -752,14 +755,16 @@ function SettingsEnterpriseInner() {
                             )}
                           </div>
                         )}
-                        <ActionButton variant="ghost" icon={Zap} style={{ fontSize: 12 }}
-                          disabled={testingIntg === (intg.name ?? intg.integration_name)}
-                          onClick={() => testIntegration(intg.name ?? intg.integration_name)}>
-                          {testingIntg === (intg.name ?? intg.integration_name) ? 'Testing…' : 'Test Connection'}
-                        </ActionButton>
+                        {user?.can_manage_integrations && intg.enabled &&
+                          ['slack', 'webhook', 'pagerduty', 'teams', 'jira', 'servicenow', 'opsgenie', 'datadog'].includes(intg.name) && (
+                            <ActionButton variant="ghost" icon={Zap} style={{ fontSize: 12 }}
+                              disabled={testingIntg === intg.name} onClick={() => testIntegration(intg.name)}>
+                              {testingIntg === intg.name ? 'Queuing…' : 'Queue Test Event'}
+                            </ActionButton>
+                          )}
                       </SectionCard>
                     ))}
-                    {!d.integrations?.length && (
+                    {Array.isArray(d.integrations) && d.integrations.length === 0 && (
                       <div className="sm:col-span-2">
                         <EmptyState title="No integrations configured yet" />
                       </div>
@@ -1024,70 +1029,8 @@ function SettingsEnterpriseInner() {
 
               {/* ════════════════════════ API MANAGEMENT ════════════════ */}
               {section === 'api-management' && (
-                <div>
-                  <h2 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-1)', marginBottom: 4 }}>API Management</h2>
-                  <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>Manage API keys, rate limits, and integration access.</p>
-
-                  <SectionCard title="Create API Key" className="mb-5">
-                    <div className="flex gap-2.5 flex-wrap">
-                      <input className="g-input" placeholder="Key label (e.g. SIEM integration)" value={keyLabel} onChange={e => setKeyLabel(e.target.value)} style={{ flex: 1, minWidth: 200 }} />
-                      <select className="g-input" value={keyRole} onChange={e => setKeyRole(e.target.value)} style={{ minWidth: 120 }}>
-                        <option value="viewer">viewer</option>
-                        <option value="analyst">analyst</option>
-                        <option value="admin">admin</option>
-                      </select>
-                      <ActionButton variant="primary" icon={KeyRound} disabled={!keyLabel} onClick={createKey}>Generate Key</ActionButton>
-                    </div>
-                    {newKey && (
-                      <div style={{ marginTop: 14, background: 'var(--bg-2)', borderRadius: 'var(--radius-md)', padding: '12px 16px', border: '1px solid var(--accent-border)' }}>
-                        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent)', marginBottom: 4 }}>API Key (copy now — won&apos;t be shown again):</div>
-                        <div style={{ fontFamily: 'monospace', fontSize: 13, wordBreak: 'break-all', color: 'var(--text-1)' }}>{newKey}</div>
-                        <ActionButton variant="ghost" icon={Copy} style={{ marginTop: 8, fontSize: 11 }} onClick={() => navigator.clipboard.writeText(newKey)}>Copy</ActionButton>
-                      </div>
-                    )}
-                  </SectionCard>
-
-                  <SectionCard title={`API Keys (${(d.keys ?? []).length})`} padded={false} className="mb-5">
-                    <DataTable<any>
-                      rows={d.keys ?? []}
-                      rowKey={(k: any, i: number) => k.id ?? i}
-                      emptyState={<EmptyState title="No API keys yet" />}
-                      columns={[
-                        { key: 'label', header: 'Label', render: (k: any) => <span style={{ fontWeight: 600 }}>{k.label}</span> },
-                        { key: 'role', header: 'Role', render: (k: any) => pill(k.role) },
-                        { key: 'key_prefix', header: 'Key (masked)', render: (k: any) => <span style={{ fontFamily: 'monospace', fontSize: 12, color: 'var(--text-3)' }}>{k.key_prefix ?? k.api_key_prefix}****</span> },
-                        { key: 'last_used_at', header: 'Last Used', render: (k: any) => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{k.last_used_at ? new Date(k.last_used_at).toLocaleString() : 'Never'}</span> },
-                        { key: 'expires_at', header: 'Expires', render: (k: any) => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : 'Never'}</span> },
-                        { key: 'actions', header: 'Actions', render: (k: any) => (
-                          <ActionButton variant="danger" icon={Trash2} style={{ fontSize: 11, padding: '4px 10px' }}
-                            onClick={() => { if (window.confirm('Revoke this API key?')) apiKeysAPI.revoke(k.id).then(loadAll).catch((err: any) => fail(err, 'Failed to revoke API key.')); }}>
-                            Revoke
-                          </ActionButton>
-                        ) },
-                      ]}
-                    />
-                  </SectionCard>
-
-                  <SectionCard title="Rate Limits" subtitle="Example values — only Authentication (10/min) and a single general API tier (120/min) are actually enforced; the per-group breakdown below is illustrative" padded={false}>
-                    <DataTable<any>
-                      rows={[
-                        { group: 'Authentication', limit: 10, burst: 20, auth: false },
-                        { group: 'Alerts & Incidents', limit: 300, burst: 500, auth: true },
-                        { group: 'Search & Query', limit: 100, burst: 200, auth: true },
-                        { group: 'AI Assistant', limit: 60, burst: 100, auth: true },
-                        { group: 'Reports & Export', limit: 20, burst: 30, auth: true },
-                        { group: 'Agent Ingestion', limit: 2000, burst: 5000, auth: false },
-                      ]}
-                      rowKey={(r: any) => r.group}
-                      columns={[
-                        { key: 'group', header: 'Endpoint Group', render: (r: any) => <span style={{ fontWeight: 600 }}>{r.group}</span> },
-                        { key: 'limit', header: 'Limit (req/min)', render: (r: any) => <span>{r.limit}</span> },
-                        { key: 'burst', header: 'Burst', render: (r: any) => <span>{r.burst}</span> },
-                        { key: 'auth', header: 'Auth', render: (r: any) => pill(r.auth ? 'required' : 'none', r.auth ? '#7c3aed' : '#6b7280') },
-                      ]}
-                    />
-                  </SectionCard>
-                </div>
+                <APIKeyManagement canCreate={user?.role === 'admin' && user.id > 0}
+                  roles={userRoles} />
               )}
 
               {/* ════════════════════════ UPDATES ════════════════════════ */}

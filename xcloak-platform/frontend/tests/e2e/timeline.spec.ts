@@ -110,7 +110,7 @@ test.describe('Timeline — regression guard: agent selection no longer drops ot
 });
 
 test.describe('Timeline — Filter by Host context menu', () => {
-  test('right-click "Filter by Host" actually sets the agent selector', async ({ page }) => {
+  test('right-click "Filter by Host" sends an exact hostname filter', async ({ page }) => {
     await page.goto('/timeline');
     await expect(page.getByText(/events$/)).toBeVisible({ timeout: 20_000 });
 
@@ -122,10 +122,15 @@ test.describe('Timeline — Filter by Host context menu', () => {
     if (await filterItem.count() > 0) {
       const label = await filterItem.textContent();
       const hostname = label!.replace('Filter by Host:', '').trim();
+      const response = page.waitForResponse(res =>
+        new URL(res.url()).pathname === '/api/timeline' && new URL(res.url()).searchParams.get('hostname') === hostname);
       await filterItem.click();
-      await expect(page.locator('select').first()).not.toHaveValue('all');
-      const selectedText = await page.locator('select').first().locator('option:checked').textContent();
-      expect(selectedText).toBe(hostname);
+      const filtered = await response;
+      expect(filtered.ok()).toBe(true);
+      const events: Array<{ hostname: string }> = await filtered.json();
+      expect(events.length).toBeGreaterThan(0);
+      expect(events.every(event => event.hostname === hostname)).toBe(true);
+      await expect(page.getByRole('button', { name: `Host ${hostname} ×` })).toBeVisible();
     }
   });
 });
@@ -178,6 +183,21 @@ test.describe('Timeline — bookmarks and live mode', () => {
   });
 });
 
+test('timeline bookmarks distinguish events that share an ID across sources', async ({ page }) => {
+  const timestamp = new Date().toISOString();
+  await page.route(/\/api\/timeline\?/, route => route.fulfill({ json: [
+    { id: 1, event_type: 'alert', message: 'Alert identity fixture', severity: 'high', created_at: timestamp },
+    { id: 1, event_type: 'incident', message: 'Incident identity fixture', severity: 'medium', created_at: timestamp },
+  ] }));
+  await page.goto('/timeline');
+  const alert = page.getByText('Alert identity fixture', { exact: true }).first();
+  await alert.click();
+  await page.getByTitle('Bookmark', { exact: true }).click();
+  await page.getByRole('button', { name: /^Bookmarks/ }).click();
+  await expect(alert).toBeVisible();
+  await expect(page.getByText('Incident identity fixture', { exact: true })).toHaveCount(0);
+});
+
 test.describe('Timeline — stats bar reflects live data', () => {
   test('7d stats bar total matches /api/timeline/stats', async ({ page }) => {
     const stats = await (await page.request.get('/api/timeline/stats')).json();
@@ -185,9 +205,18 @@ test.describe('Timeline — stats bar reflects live data', () => {
     expect(total).toBeGreaterThan(0);
 
     await page.goto('/timeline');
-    await expect(page.getByText('7d stats:')).toBeVisible({ timeout: 20_000 });
+    const statsBar = page.getByText('Organization · past 7 days').locator('..');
+    await expect(statsBar).toBeVisible({ timeout: 20_000 });
+    const labels: Record<string, string> = {
+      alert: 'Alert', incident: 'Incident', process: 'Process', file: 'File',
+      network: 'Network', playbook_action: 'Playbook', fim: 'FIM', login: 'Login',
+      dns: 'DNS', registry: 'Registry', browser: 'Browser', firewall: 'Firewall',
+    };
     for (const [type, count] of Object.entries(stats as Record<string, number>)) {
-      await expect(page.getByText(new RegExp(`${count.toLocaleString()}$`))).toBeTruthy();
+      await expect(statsBar.getByRole('button', {
+        name: `${labels[type] ?? type} ${count.toLocaleString()}`,
+        exact: true,
+      })).toBeVisible();
     }
   });
 });

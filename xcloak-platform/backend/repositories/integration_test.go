@@ -3,6 +3,7 @@
 package repositories
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -27,20 +28,14 @@ func TestCreateAndGetRule(t *testing.T) {
 	testenv.LoadFixtures(t, database.DB)
 
 	rule := models.FirewallRule{
-		Name:      "integration-test-rule",
-		SrcIP:     "10.0.0.1",
-		DstPort:   "443",
-		Proto:     "tcp",
-		Action:    "allow",
-		Direction: "in",
-		Priority:  10,
-		TenantID:  1,
+		Name: "integration-test-rule", SourceIP: "10.0.0.1", Port: 443,
+		Protocol: "tcp", Action: "allow", Direction: "in", Priority: 10,
 	}
 	if err := CreateRule(rule, 1); err != nil {
 		t.Fatalf("CreateRule: %v", err)
 	}
 
-	rules, err := GetRules(1)
+	rules, err := GetRulesForTenant(1)
 	if err != nil {
 		t.Fatalf("GetRules: %v", err)
 	}
@@ -61,22 +56,25 @@ func TestDeleteRule(t *testing.T) {
 
 	rule := models.FirewallRule{
 		Name: "del-test", Action: "deny", Direction: "out",
-		Proto: "tcp", Priority: 5, TenantID: 1,
+		Protocol: "tcp", Priority: 5,
 	}
 	if err := CreateRule(rule, 1); err != nil {
 		t.Fatalf("CreateRule: %v", err)
 	}
-	rules, _ := GetRules(1)
-	var id string
+	rules, err := GetRulesForTenant(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id int
 	for _, r := range rules {
 		if r.Name == "del-test" {
 			id = r.ID
 		}
 	}
-	if id == "" {
-		t.Skip("rule not found after create — fixture state may conflict")
+	if id == 0 {
+		t.Fatal("rule not found after create")
 	}
-	n, err := DeleteRule(id, 1)
+	n, err := DeleteRule(strconv.Itoa(id), 1)
 	if err != nil {
 		t.Fatalf("DeleteRule: %v", err)
 	}
@@ -91,12 +89,13 @@ func TestCreateAndGetAlert(t *testing.T) {
 	setupIntegration(t)
 	testenv.LoadFixtures(t, database.DB)
 
-	err := CreateAlert(models.Alert{
-		TenantID:   1,
-		AgentID:    1,
-		Severity:   "high",
-		RuleName:   "Integration Test Alert",
-		LogMessage: "test message",
+	_, err := CreateAlert(&models.Alert{
+		TenantID:    1,
+		AgentID:     1,
+		Severity:    "high",
+		RuleName:    "Integration Test Alert",
+		LogMessage:  "test message",
+		Fingerprint: "integration-test-alert",
 	})
 	if err != nil {
 		t.Fatalf("CreateAlert: %v", err)
@@ -115,21 +114,20 @@ func TestAlertExists(t *testing.T) {
 	setupIntegration(t)
 	testenv.LoadFixtures(t, database.DB)
 
-	_ = CreateAlert(models.Alert{
+	_, err := CreateAlert(&models.Alert{
 		TenantID: 1, AgentID: 1, Severity: "medium",
-		RuleName: "dedup-rule", LogMessage: "dedupkey",
+		RuleName: "dedup-rule", LogMessage: "dedupkey", Fingerprint: "dedupkey",
 	})
-
-	exists, err := AlertExists(1, 1, "dedup-rule", "dedupkey")
 	if err != nil {
-		t.Fatalf("AlertExists: %v", err)
+		t.Fatal(err)
 	}
-	if !exists {
+	if !AlertExists(1, "dedupkey") {
 		t.Error("AlertExists returned false for just-created alert")
 	}
-
-	notExists, _ := AlertExists(1, 1, "nonexistent-rule", "nope")
-	if notExists {
+	if AlertExists(2, "dedupkey") {
+		t.Error("AlertExists matched an alert from another tenant")
+	}
+	if AlertExists(1, "nope") {
 		t.Error("AlertExists returned true for non-existent alert")
 	}
 }
@@ -178,7 +176,7 @@ func TestGetUserByUsername(t *testing.T) {
 	}
 	_ = CreateUser(user)
 
-	found, err := GetUserByUsername("findme", 1)
+	found, err := GetUserByUsername("findme")
 	if err != nil {
 		t.Fatalf("GetUserByUsername: %v", err)
 	}
@@ -253,16 +251,28 @@ func TestCreateAndDeleteSession(t *testing.T) {
 	setupIntegration(t)
 	testenv.LoadFixtures(t, database.DB)
 
+	var userID int
+	if err := database.DB.QueryRow(`INSERT INTO users (username, email, password_hash, role, tenant_id)
+		VALUES ('session-test', 'session-test@example.test', 'fixture', 'viewer', 1) RETURNING id`).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
 	s := models.Session{
 		TenantID:  1,
-		UserID:    1,
+		UserID:    &userID,
+		Username:  "session-test",
 		TokenHash: "integration-test-session-hash",
 		ExpiresAt: time.Now().Add(time.Hour),
 	}
 	if err := CreateSession(s); err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
+	if active, err := GetActiveSessions(1, userID); err != nil || len(active) != 1 {
+		t.Fatalf("expected the new sign-in to be visible, got %d: %v", len(active), err)
+	}
 	RevokeSessionByHash("integration-test-session-hash")
+	if active, err := GetActiveSessions(1, userID); err != nil || len(active) != 0 {
+		t.Fatalf("expected the revoked sign-in to be hidden, got %d: %v", len(active), err)
+	}
 }
 
 // ── Tenants ───────────────────────────────────────────────────────────────────
@@ -294,8 +304,7 @@ func TestLogSourceCRUD(t *testing.T) {
 	testenv.LoadFixtures(t, database.DB)
 
 	src := &models.LogSource{
-		TenantID: 1, Name: "Integration Source", Format: "syslog",
-		Protocol: "syslog_udp", Port: 55514,
+		TenantID: 1, Name: "Integration Source", Format: "json", SourceType: "http",
 	}
 	id, key, err := CreateLogSource(src)
 	if err != nil {
@@ -323,9 +332,8 @@ func TestCreateAndGetVulnerability(t *testing.T) {
 	testenv.LoadFixtures(t, database.DB)
 
 	vuln := models.Vulnerability{
-		TenantID: 1, AgentID: 1,
-		CVE: "CVE-2025-99999", Severity: "critical",
-		Summary: "Integration test vulnerability",
+		AgentID: 1, CVEID: "CVE-2025-99999",
+		Severity: "critical", Description: "Integration test vulnerability",
 	}
 	if err := CreateVulnerability(vuln); err != nil {
 		t.Fatalf("CreateVulnerability: %v", err)
@@ -349,9 +357,9 @@ func TestCustomRoleCRUD(t *testing.T) {
 		t.Fatalf("CreateCustomRole: %v", err)
 	}
 
-	roles, err := GetCustomRoles(1)
+	roles, err := GetCustomRolesByTenant(1)
 	if err != nil {
-		t.Fatalf("GetCustomRoles: %v", err)
+		t.Fatalf("GetCustomRolesByTenant: %v", err)
 	}
 	_ = roles
 
@@ -384,7 +392,7 @@ func TestAPIKeyCRUD(t *testing.T) {
 	}
 	_ = keys
 
-	if err := RevokeAPIKey(key.ID, 1); err != nil {
+	if err := RevokeAPIKey(key.ID, 1, "admin"); err != nil {
 		t.Fatalf("RevokeAPIKey: %v", err)
 	}
 }

@@ -14,7 +14,7 @@ import (
 	"xcloak-platform/repositories"
 )
 
-// Regex patterns for auth.log event classification
+// Regex patterns for Linux authentication event classification.
 var (
 	reFailedPassword   = regexp.MustCompile(`Failed password for (?:invalid user )?(\S+) from ([\d.a-f:]+)`)
 	reAcceptedPassword = regexp.MustCompile(`Accepted (?:password|publickey) for (\S+) from ([\d.a-f:]+)`)
@@ -25,14 +25,14 @@ var (
 )
 
 type userStats struct {
-	failedLogins    int
-	successLogins   int
-	offHours        int
-	privEsc         int
-	ips             map[string]struct{}
-	lastIP          string
-	lastEvent       time.Time
-	flags           []string
+	failedLogins  int
+	successLogins int
+	offHours      int
+	privEsc       int
+	ips           map[string]struct{}
+	lastIP        string
+	lastEvent     time.Time
+	flags         []string
 }
 
 // analysisWindow is the look-back period for endpoint and audit log analysis.
@@ -45,7 +45,7 @@ func AnalyzeTenant(tenantID int) {
 
 	// Clear the analysis window before re-processing to prevent duplicate events.
 	// Each run is a full recompute of the last 7 days; without this, the same
-	// auth.log lines would be re-inserted every 30 minutes.
+	// authentication records would be re-inserted every 30 minutes.
 	windowStart := time.Now().Add(-analysisWindow)
 	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 		_, err := tx.Exec(
@@ -73,7 +73,7 @@ func analyzeEndpointLogs(tenantID int) []models.UEBAEvent {
 		rows, err := tx.Query(`
 			SELECT l.id, l.agent_id, l.log_message, l.collected_at
 			FROM endpoint_logs l
-			WHERE l.tenant_id=$1 AND l.log_source='auth.log' AND l.collected_at > $2
+			WHERE l.tenant_id=$1 AND l.log_source IN ('auth.log','secure','journal.auth') AND l.collected_at > $2
 			ORDER BY l.collected_at ASC
 			LIMIT 50000`, tenantID, cutoff)
 		if err != nil {
@@ -94,8 +94,15 @@ func analyzeEndpointLogRows(rows *sql.Rows, tenantID int, events *[]models.UEBAE
 		if err := rows.Scan(&id, &agentID, &msg, &ts); err != nil {
 			continue
 		}
-		// Strip syslog prefix if present
 		stripped := reSyslog.ReplaceAllString(msg, "")
+		if fields := rfc5424RE.FindStringSubmatch(msg); fields != nil {
+			switch fields[3] {
+			case "sudo":
+				stripped = fields[3] + ": " + fields[5]
+			default:
+				stripped = fields[3] + "[" + fields[4] + "]: " + fields[5]
+			}
+		}
 
 		agentRef := &agentID
 

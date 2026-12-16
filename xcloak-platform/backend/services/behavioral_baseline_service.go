@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 
 	"xcloak-platform/database"
 	"xcloak-platform/models"
+	"xcloak-platform/repositories"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -41,58 +43,70 @@ type agentWindowMetrics struct {
 }
 
 func runBehavioralScoring() {
-	rows, err := database.DB.Query(`
-		SELECT
-			l.agent_id,
-			a.tenant_id,
-			COUNT(*)                                                                    AS log_count,
-			COUNT(*) FILTER (WHERE l.log_message ILIKE '%failed password%'
-			                    OR  l.log_message ILIKE '%authentication failure%'
-			                    OR  l.log_message ILIKE '%invalid user%')               AS login_fails,
-			COUNT(*) FILTER (WHERE l.log_message ILIKE '%connect%'
-			                    OR  l.log_message ILIKE '%established%')                AS conn_count,
-			COUNT(*) FILTER (WHERE l.parsed_fields->>'event_type' = 'process_create'
-			                    OR  l.log_message ILIKE '%execve%'
-			                    OR  l.log_message ILIKE '%process start%'
-			                    OR  (l.parsed_fields->>'event_id') = '4688')            AS proc_count,
-			COUNT(*) FILTER (WHERE l.log_message ILIKE '%sudo:%'
-			                    OR  l.log_message ILIKE '%: su:%'
-			                    OR  l.log_message ILIKE '%privilege%'
-			                    OR  (l.parsed_fields->>'event_id') IN
-			                        ('4672','4673','4674','4697','7045'))               AS priv_esc
-		FROM logs l
-		JOIN agents a ON a.id = l.agent_id
-		WHERE l.created_at > NOW() - INTERVAL '5 minutes'
-		GROUP BY l.agent_id, a.tenant_id
-	`)
+	tenantIDs, err := repositories.GetActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-
-	metrics := []agentWindowMetrics{}
-	for rows.Next() {
-		var m agentWindowMetrics
-		if err := rows.Scan(&m.AgentID, &m.TenantID,
-			&m.LogCount, &m.LoginFails, &m.ConnCount,
-			&m.ProcCount, &m.PrivEsc); err == nil {
-			metrics = append(metrics, m)
-		}
-	}
-	rows.Close()
 
 	now := time.Now()
 	hourOfWeek := int(now.Weekday())*24 + now.Hour()
 
-	for _, m := range metrics {
-		b := loadBaseline(m.AgentID, hourOfWeek)
-		score, components := computeScore(m, b, now)
+	for _, tid := range tenantIDs {
+		metrics := []agentWindowMetrics{}
+		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			rows, err := tx.Query(`
+				SELECT
+					l.agent_id,
+					a.tenant_id,
+					COUNT(*)                                                                    AS log_count,
+					COUNT(*) FILTER (WHERE l.log_message ILIKE '%failed password%'
+					                    OR  l.log_message ILIKE '%authentication failure%'
+					                    OR  l.log_message ILIKE '%invalid user%')               AS login_fails,
+					COUNT(*) FILTER (WHERE l.log_message ILIKE '%connect%'
+					                    OR  l.log_message ILIKE '%established%')                AS conn_count,
+					COUNT(*) FILTER (WHERE l.parsed_fields->>'event_type' = 'process_create'
+					                    OR  l.log_message ILIKE '%execve%'
+					                    OR  l.log_message ILIKE '%process start%'
+					                    OR  (l.parsed_fields->>'event_id') = '4688')            AS proc_count,
+					COUNT(*) FILTER (WHERE l.log_message ILIKE '%sudo:%'
+					                    OR  l.log_message ILIKE '%: su:%'
+					                    OR  l.log_message ILIKE '%privilege%'
+					                    OR  (l.parsed_fields->>'event_id') IN
+					                        ('4672','4673','4674','4697','7045'))               AS priv_esc
+				FROM endpoint_logs l
+				JOIN agents a ON a.id = l.agent_id
+				WHERE l.collected_at > NOW() - INTERVAL '5 minutes'
+				GROUP BY l.agent_id, a.tenant_id
+			`)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
 
-		storeScore(m.AgentID, m.TenantID, score, components)
-		updateBaseline(m.AgentID, m.TenantID, hourOfWeek, m, b)
+			for rows.Next() {
+				var m agentWindowMetrics
+				if err := rows.Scan(&m.AgentID, &m.TenantID,
+					&m.LogCount, &m.LoginFails, &m.ConnCount,
+					&m.ProcCount, &m.PrivEsc); err == nil {
+					metrics = append(metrics, m)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			continue
+		}
 
-		if score >= 70 {
-			fireBehavioralAlert(m.AgentID, m.TenantID, score, components)
+		for _, m := range metrics {
+			b := loadBaselineForTenant(tid, m.AgentID, hourOfWeek)
+			score, components := computeScore(m, b, now)
+
+			storeScore(m.AgentID, m.TenantID, score, components)
+			updateBaseline(m.AgentID, m.TenantID, hourOfWeek, m, b)
+
+			if score >= 70 {
+				fireBehavioralAlert(m.AgentID, m.TenantID, score, components)
+			}
 		}
 	}
 }
@@ -109,7 +123,7 @@ const ewmaAlpha = 0.15
 func ewmaUpdate(mean, variance, obs float64) (newMean, newVariance float64) {
 	diff := obs - mean
 	newMean = mean + ewmaAlpha*diff
-	newVariance = (1-ewmaAlpha) * (variance + ewmaAlpha*diff*diff)
+	newVariance = (1 - ewmaAlpha) * (variance + ewmaAlpha*diff*diff)
 	return
 }
 
@@ -261,25 +275,28 @@ func clampInt(v, lo, hi int) int {
 // Baseline loading / updating
 // ─────────────────────────────────────────────────────────────────────────────
 
-func loadBaseline(agentID, hourOfWeek int) *models.AgentBaseline {
+// loadBaselineForTenant reads a behavioral baseline within its tenant.
+func loadBaselineForTenant(tenantID, agentID, hourOfWeek int) *models.AgentBaseline {
 	b := &models.AgentBaseline{AgentID: agentID, HourOfWeek: hourOfWeek}
-	database.DB.QueryRow(`
-		SELECT avg_log_count,  var_log_count,
-		       avg_login_fail, var_login_fail,
-		       avg_conn_count, var_conn_count,
-		       avg_proc_count, var_proc_count,
-		       avg_priv_esc,   var_priv_esc,
-		       sample_count
-		FROM agent_behavior_baselines
-		WHERE agent_id = $1 AND hour_of_week = $2
-	`, agentID, hourOfWeek).Scan(
-		&b.AvgLogCount, &b.VarLogCount,
-		&b.AvgLoginFail, &b.VarLoginFail,
-		&b.AvgConnCount, &b.VarConnCount,
-		&b.AvgProcCount, &b.VarProcCount,
-		&b.AvgPrivEsc, &b.VarPrivEsc,
-		&b.SampleCount,
-	)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT avg_log_count,  var_log_count,
+			       avg_login_fail, var_login_fail,
+			       avg_conn_count, var_conn_count,
+			       avg_proc_count, var_proc_count,
+			       avg_priv_esc,   var_priv_esc,
+			       sample_count
+			FROM agent_behavior_baselines
+			WHERE agent_id = $1 AND hour_of_week = $2
+		`, agentID, hourOfWeek).Scan(
+			&b.AvgLogCount, &b.VarLogCount,
+			&b.AvgLoginFail, &b.VarLoginFail,
+			&b.AvgConnCount, &b.VarConnCount,
+			&b.AvgProcCount, &b.VarProcCount,
+			&b.AvgPrivEsc, &b.VarPrivEsc,
+			&b.SampleCount,
+		)
+	})
 	return b
 }
 
@@ -317,31 +334,34 @@ func updateBaseline(agentID, tenantID, hourOfWeek int, m agentWindowMetrics, b *
 		newAvgPriv, newVarPriv = ewmaUpdate(b.AvgPrivEsc, b.VarPrivEsc, obsPriv)
 	}
 
-	database.DB.Exec(`
-		INSERT INTO agent_behavior_baselines
-		    (agent_id, tenant_id, hour_of_week,
-		     avg_log_count,  var_log_count,
-		     avg_login_fail, var_login_fail,
-		     avg_conn_count, var_conn_count,
-		     avg_proc_count, var_proc_count,
-		     avg_priv_esc,   var_priv_esc,
-		     sample_count, updated_at)
-		VALUES ($1,$2,$3, $4,$5, $6,$7, $8,$9, $10,$11, $12,$13, 1, NOW())
-		ON CONFLICT (agent_id, hour_of_week) DO UPDATE SET
-		    avg_log_count  = $4,  var_log_count  = $5,
-		    avg_login_fail = $6,  var_login_fail = $7,
-		    avg_conn_count = $8,  var_conn_count = $9,
-		    avg_proc_count = $10, var_proc_count = $11,
-		    avg_priv_esc   = $12, var_priv_esc   = $13,
-		    sample_count   = agent_behavior_baselines.sample_count + 1,
-		    updated_at     = NOW()
-	`, agentID, tenantID, hourOfWeek,
-		newAvgLogs, newVarLogs,
-		newAvgLogins, newVarLogins,
-		newAvgConns, newVarConns,
-		newAvgProcs, newVarProcs,
-		newAvgPriv, newVarPriv,
-	)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO agent_behavior_baselines
+			    (agent_id, tenant_id, hour_of_week,
+			     avg_log_count,  var_log_count,
+			     avg_login_fail, var_login_fail,
+			     avg_conn_count, var_conn_count,
+			     avg_proc_count, var_proc_count,
+			     avg_priv_esc,   var_priv_esc,
+			     sample_count, updated_at)
+			VALUES ($1,$2,$3, $4,$5, $6,$7, $8,$9, $10,$11, $12,$13, 1, NOW())
+			ON CONFLICT (agent_id, hour_of_week) DO UPDATE SET
+			    avg_log_count  = $4,  var_log_count  = $5,
+			    avg_login_fail = $6,  var_login_fail = $7,
+			    avg_conn_count = $8,  var_conn_count = $9,
+			    avg_proc_count = $10, var_proc_count = $11,
+			    avg_priv_esc   = $12, var_priv_esc   = $13,
+			    sample_count   = agent_behavior_baselines.sample_count + 1,
+			    updated_at     = NOW()
+		`, agentID, tenantID, hourOfWeek,
+			newAvgLogs, newVarLogs,
+			newAvgLogins, newVarLogins,
+			newAvgConns, newVarConns,
+			newAvgProcs, newVarProcs,
+			newAvgPriv, newVarPriv,
+		)
+		return err
+	})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -350,10 +370,13 @@ func updateBaseline(agentID, tenantID, hourOfWeek int, m agentWindowMetrics, b *
 
 func storeScore(agentID, tenantID, score int, c scoreComponents) {
 	data, _ := json.Marshal(c)
-	database.DB.Exec(`
-		INSERT INTO agent_anomaly_scores (agent_id, tenant_id, score, components)
-		VALUES ($1,$2,$3,$4)
-	`, agentID, tenantID, score, data)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO agent_anomaly_scores (agent_id, tenant_id, score, components)
+			VALUES ($1,$2,$3,$4)
+		`, agentID, tenantID, score, data)
+		return err
+	})
 }
 
 func fireBehavioralAlert(agentID, tenantID, score int, c scoreComponents) {
@@ -374,12 +397,15 @@ func fireBehavioralAlert(agentID, tenantID, score int, c scoreComponents) {
 		"components": c,
 	})
 
-	database.DB.Exec(`
-		INSERT INTO anomaly_findings
-		    (agent_id, finding_type, description, severity, score, source, raw_context,
-		     tenant_id, acknowledged)
-		VALUES ($1,'behavioral',$2,$3,$4,'behavioral',$5,$6,false)
-	`, agentID, description, severity, score, ctx, tenantID)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO anomaly_findings
+			    (agent_id, finding_type, description, severity, score, source, raw_context,
+			     tenant_id, acknowledged)
+			VALUES ($1,'behavioral',$2,$3,$4,'behavioral',$5,$6,false)
+		`, agentID, description, severity, score, ctx, tenantID)
+		return err
+	})
 
 	alert := models.Alert{
 		AgentID:     agentID,
@@ -396,46 +422,46 @@ func fireBehavioralAlert(agentID, tenantID, score int, c scoreComponents) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 func GetAnomalyScores(agentID, tenantID int, hours int) ([]models.AgentAnomalyScore, error) {
-	var (
-		rows interface {
-			Next() bool
-			Scan(dest ...interface{}) error
-			Close() error
-			Err() error
-		}
-		err error
-	)
+	scores := []models.AgentAnomalyScore{}
 
-	if agentID > 0 {
-		rows, err = database.DB.Query(`
-			SELECT id, agent_id, tenant_id, score, components, scored_at
-			FROM agent_anomaly_scores
-			WHERE agent_id = $1 AND tenant_id = $2
-			  AND scored_at > NOW() - ($3 * INTERVAL '1 hour')
-			ORDER BY scored_at DESC
-			LIMIT 500
-		`, agentID, tenantID, hours)
-	} else {
-		rows, err = database.DB.Query(`
-			SELECT id, agent_id, tenant_id, score, components, scored_at
-			FROM agent_anomaly_scores
-			WHERE tenant_id = $1
-			  AND scored_at > NOW() - ($2 * INTERVAL '1 hour')
-			ORDER BY scored_at DESC
-			LIMIT 500
-		`, tenantID, hours)
-	}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		var rows *sql.Rows
+		var err error
+
+		if agentID > 0 {
+			rows, err = tx.Query(`
+				SELECT id, agent_id, tenant_id, score, components, scored_at
+				FROM agent_anomaly_scores
+				WHERE agent_id = $1 AND tenant_id = $2
+				  AND scored_at > NOW() - ($3 * INTERVAL '1 hour')
+				ORDER BY scored_at DESC
+				LIMIT 500
+			`, agentID, tenantID, hours)
+		} else {
+			rows, err = tx.Query(`
+				SELECT id, agent_id, tenant_id, score, components, scored_at
+				FROM agent_anomaly_scores
+				WHERE tenant_id = $1
+				  AND scored_at > NOW() - ($2 * INTERVAL '1 hour')
+				ORDER BY scored_at DESC
+				LIMIT 500
+			`, tenantID, hours)
+		}
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var s models.AgentAnomalyScore
+			if err := rows.Scan(&s.ID, &s.AgentID, &s.TenantID, &s.Score, &s.Components, &s.ScoredAt); err == nil {
+				scores = append(scores, s)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-
-	scores := []models.AgentAnomalyScore{}
-	for rows.Next() {
-		var s models.AgentAnomalyScore
-		if err := rows.Scan(&s.ID, &s.AgentID, &s.TenantID, &s.Score, &s.Components, &s.ScoredAt); err == nil {
-			scores = append(scores, s)
-		}
 	}
 	return scores, nil
 }
@@ -445,59 +471,66 @@ func GetAnomalyScores(agentID, tenantID int, hours int) ([]models.AgentAnomalySc
 // summary with the most recently updated bucket per agent, for fleet-level
 // overview screens that don't scope to one agent.
 func GetAgentBaselines(agentID, tenantID int) ([]models.AgentBaseline, error) {
-	var rows *sql.Rows
-	var err error
-	if agentID != 0 {
-		rows, err = database.DB.Query(`
-			SELECT b.agent_id, b.hour_of_week,
-			       b.avg_log_count,  b.var_log_count,
-			       b.avg_login_fail, b.var_login_fail,
-			       b.avg_conn_count, b.var_conn_count,
-			       b.avg_proc_count, b.var_proc_count,
-			       b.avg_priv_esc,   b.var_priv_esc,
-			       b.sample_count, b.updated_at, COALESCE(a.hostname,'')
-			FROM agent_behavior_baselines b
-			LEFT JOIN agents a ON a.id = b.agent_id
-			WHERE b.agent_id = $1
-			  AND b.tenant_id = $2
-			ORDER BY b.hour_of_week
-		`, agentID, tenantID)
-	} else {
-		rows, err = database.DB.Query(`
-			SELECT DISTINCT ON (b.agent_id)
-			       b.agent_id, b.hour_of_week,
-			       b.avg_log_count,  b.var_log_count,
-			       b.avg_login_fail, b.var_login_fail,
-			       b.avg_conn_count, b.var_conn_count,
-			       b.avg_proc_count, b.var_proc_count,
-			       b.avg_priv_esc,   b.var_priv_esc,
-			       b.sample_count, b.updated_at, COALESCE(a.hostname,'')
-			FROM agent_behavior_baselines b
-			LEFT JOIN agents a ON a.id = b.agent_id
-			WHERE b.tenant_id = $1
-			ORDER BY b.agent_id, b.updated_at DESC
-			LIMIT 200
-		`, tenantID)
-	}
+	baselines := []models.AgentBaseline{}
+
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		var rows *sql.Rows
+		var err error
+		if agentID != 0 {
+			rows, err = tx.Query(`
+				SELECT b.agent_id, b.hour_of_week,
+				       b.avg_log_count,  b.var_log_count,
+				       b.avg_login_fail, b.var_login_fail,
+				       b.avg_conn_count, b.var_conn_count,
+				       b.avg_proc_count, b.var_proc_count,
+				       b.avg_priv_esc,   b.var_priv_esc,
+				       b.sample_count, b.updated_at, COALESCE(a.hostname,'')
+				FROM agent_behavior_baselines b
+				LEFT JOIN agents a ON a.id = b.agent_id
+				WHERE b.agent_id = $1
+				  AND b.tenant_id = $2
+				ORDER BY b.hour_of_week
+			`, agentID, tenantID)
+		} else {
+			rows, err = tx.Query(`
+				SELECT DISTINCT ON (b.agent_id)
+				       b.agent_id, b.hour_of_week,
+				       b.avg_log_count,  b.var_log_count,
+				       b.avg_login_fail, b.var_login_fail,
+				       b.avg_conn_count, b.var_conn_count,
+				       b.avg_proc_count, b.var_proc_count,
+				       b.avg_priv_esc,   b.var_priv_esc,
+				       b.sample_count, b.updated_at, COALESCE(a.hostname,'')
+				FROM agent_behavior_baselines b
+				LEFT JOIN agents a ON a.id = b.agent_id
+				WHERE b.tenant_id = $1
+				ORDER BY b.agent_id, b.updated_at DESC
+				LIMIT 200
+			`, tenantID)
+		}
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var b models.AgentBaseline
+			if err := rows.Scan(
+				&b.AgentID, &b.HourOfWeek,
+				&b.AvgLogCount, &b.VarLogCount,
+				&b.AvgLoginFail, &b.VarLoginFail,
+				&b.AvgConnCount, &b.VarConnCount,
+				&b.AvgProcCount, &b.VarProcCount,
+				&b.AvgPrivEsc, &b.VarPrivEsc,
+				&b.SampleCount, &b.UpdatedAt, &b.Hostname,
+			); err == nil {
+				baselines = append(baselines, b)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-
-	baselines := []models.AgentBaseline{}
-	for rows.Next() {
-		var b models.AgentBaseline
-		if err := rows.Scan(
-			&b.AgentID, &b.HourOfWeek,
-			&b.AvgLogCount, &b.VarLogCount,
-			&b.AvgLoginFail, &b.VarLoginFail,
-			&b.AvgConnCount, &b.VarConnCount,
-			&b.AvgProcCount, &b.VarProcCount,
-			&b.AvgPrivEsc, &b.VarPrivEsc,
-			&b.SampleCount, &b.UpdatedAt, &b.Hostname,
-		); err == nil {
-			baselines = append(baselines, b)
-		}
 	}
 	return baselines, nil
 }
@@ -507,33 +540,35 @@ func ScoreAgentNow(agentID, tenantID int) (int, error) {
 	m.AgentID = agentID
 	m.TenantID = tenantID
 
-	err := database.DB.QueryRow(`
-		SELECT
-			COUNT(*),
-			COUNT(*) FILTER (WHERE log_message ILIKE '%failed password%'
-			                    OR  log_message ILIKE '%authentication failure%'
-			                    OR  log_message ILIKE '%invalid user%'),
-			COUNT(*) FILTER (WHERE log_message ILIKE '%connect%'
-			                    OR  log_message ILIKE '%established%'),
-			COUNT(*) FILTER (WHERE parsed_fields->>'event_type' = 'process_create'
-			                    OR  log_message ILIKE '%execve%'
-			                    OR  log_message ILIKE '%process start%'
-			                    OR  (parsed_fields->>'event_id') = '4688'),
-			COUNT(*) FILTER (WHERE log_message ILIKE '%sudo:%'
-			                    OR  log_message ILIKE '%: su:%'
-			                    OR  log_message ILIKE '%privilege%'
-			                    OR  (parsed_fields->>'event_id') IN ('4672','4673','4674','4697','7045'))
-		FROM logs
-		WHERE agent_id = $1
-		  AND created_at > NOW() - INTERVAL '5 minutes'
-	`, agentID).Scan(&m.LogCount, &m.LoginFails, &m.ConnCount, &m.ProcCount, &m.PrivEsc)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT
+				COUNT(*),
+				COUNT(*) FILTER (WHERE log_message ILIKE '%failed password%'
+				                    OR  log_message ILIKE '%authentication failure%'
+				                    OR  log_message ILIKE '%invalid user%'),
+				COUNT(*) FILTER (WHERE log_message ILIKE '%connect%'
+				                    OR  log_message ILIKE '%established%'),
+				COUNT(*) FILTER (WHERE parsed_fields->>'event_type' = 'process_create'
+				                    OR  log_message ILIKE '%execve%'
+				                    OR  log_message ILIKE '%process start%'
+				                    OR  (parsed_fields->>'event_id') = '4688'),
+				COUNT(*) FILTER (WHERE log_message ILIKE '%sudo:%'
+				                    OR  log_message ILIKE '%: su:%'
+				                    OR  log_message ILIKE '%privilege%'
+				                    OR  (parsed_fields->>'event_id') IN ('4672','4673','4674','4697','7045'))
+			FROM endpoint_logs
+			WHERE agent_id = $1
+			  AND collected_at > NOW() - INTERVAL '5 minutes'
+		`, agentID).Scan(&m.LogCount, &m.LoginFails, &m.ConnCount, &m.ProcCount, &m.PrivEsc)
+	})
 	if err != nil {
 		return 0, err
 	}
 
 	now := time.Now()
 	hourOfWeek := int(now.Weekday())*24 + now.Hour()
-	b := loadBaseline(agentID, hourOfWeek)
+	b := loadBaselineForTenant(tenantID, agentID, hourOfWeek)
 	score, components := computeScore(m, b, now)
 
 	storeScore(agentID, tenantID, score, components)
@@ -546,59 +581,74 @@ func ScoreAgentNow(agentID, tenantID int) (int, error) {
 }
 
 func AcknowledgeAnomalyFinding(id, tenantID int) error {
-	tag, err := database.DB.Exec(`
-		UPDATE anomaly_findings
-		SET acknowledged = TRUE
-		WHERE id = $1 AND tenant_id = $2
-	`, id, tenantID)
+	var rowsAffected int64
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		tag, err := tx.Exec(`
+			UPDATE anomaly_findings
+			SET acknowledged = TRUE
+			WHERE id = $1 AND tenant_id = $2
+		`, id, tenantID)
+		if err != nil {
+			return err
+		}
+		rowsAffected, _ = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	if rowsAffected == 0 {
 		return fmt.Errorf("finding not found")
 	}
 	return nil
 }
 
 func GetFleetAnomalySummary(tenantID int) ([]map[string]interface{}, error) {
-	rows, err := database.DB.Query(`
-		SELECT
-			s.agent_id,
-			a.hostname,
-			MAX(s.score)     AS peak_score,
-			AVG(s.score)     AS avg_score,
-			COUNT(*)         AS reading_count,
-			MAX(s.scored_at) AS last_scored
-		FROM agent_anomaly_scores s
-		JOIN agents a ON a.id = s.agent_id
-		WHERE s.tenant_id = $1
-		  AND s.scored_at > NOW() - INTERVAL '24 hours'
-		GROUP BY s.agent_id, a.hostname
-		ORDER BY peak_score DESC
-		LIMIT 50
-	`, tenantID)
+	var out []map[string]interface{}
+
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT
+				s.agent_id,
+				a.hostname,
+				MAX(s.score)     AS peak_score,
+				AVG(s.score)     AS avg_score,
+				COUNT(*)         AS reading_count,
+				MAX(s.scored_at) AS last_scored
+			FROM agent_anomaly_scores s
+			JOIN agents a ON a.id = s.agent_id
+			WHERE s.tenant_id = $1
+			  AND s.scored_at > NOW() - INTERVAL '24 hours'
+			GROUP BY s.agent_id, a.hostname
+			ORDER BY peak_score DESC
+			LIMIT 50
+		`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var agentID int
+			var hostname string
+			var peak, avg float64
+			var count int
+			var lastScored time.Time
+			if err := rows.Scan(&agentID, &hostname, &peak, &avg, &count, &lastScored); err == nil {
+				out = append(out, map[string]interface{}{
+					"agent_id":    agentID,
+					"hostname":    hostname,
+					"peak_score":  int(peak),
+					"avg_score":   math.Round(avg),
+					"readings":    count,
+					"last_scored": lastScored,
+				})
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-
-	var out []map[string]interface{}
-	for rows.Next() {
-		var agentID int
-		var hostname string
-		var peak, avg float64
-		var count int
-		var lastScored time.Time
-		if err := rows.Scan(&agentID, &hostname, &peak, &avg, &count, &lastScored); err == nil {
-			out = append(out, map[string]interface{}{
-				"agent_id":    agentID,
-				"hostname":    hostname,
-				"peak_score":  int(peak),
-				"avg_score":   math.Round(avg),
-				"readings":    count,
-				"last_scored": lastScored,
-			})
-		}
 	}
 	return out, nil
 }

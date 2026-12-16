@@ -1,14 +1,16 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { steAPI } from '@/lib/api';
+import { agentsAPI, steAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
+import { SchedulerReports } from './SchedulerReports';
+import type { Agent } from '@/types';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
   LayoutDashboard, ListTodo, CalendarClock, History, ClipboardCheck, Bell, BarChart3,
   ScrollText, FileBarChart2, Sparkles, X, Plus, Trash2, RefreshCw, Play, Check,
-  AlertTriangle, Download, Clock,
+  AlertTriangle, Clock,
 } from 'lucide-react';
 
 type Tab = 'dashboard' | 'tasks' | 'upcoming' | 'history' | 'approvals' | 'notifications' | 'analytics' | 'audit' | 'reports';
@@ -42,18 +44,26 @@ const ACTION_COLOR: Record<string, string> = {
 const SEVERITY_COLOR: Record<string, string> = {
   info: '#3b82f6', warning: '#f97316', critical: '#ef4444', success: '#22c55e',
 };
-const TASK_TYPES = [
-  { group: 'Script Execution', values: ['powershell', 'bash', 'python', 'cmd', 'go_binary'] },
-  { group: 'Security Operations', values: ['threat_hunt', 'ioc_search', 'vulnerability_scan', 'compliance_scan', 'asset_discovery', 'log_cleanup'] },
-  { group: 'Incident Response', values: ['collect_logs', 'memory_collection', 'endpoint_scan', 'file_collection', 'network_diagnostics'] },
-  { group: 'System Maintenance', values: ['database_cleanup', 'cache_cleanup', 'index_optimization', 'backup', 'health_check'] },
-  { group: 'Reporting', values: ['executive_report', 'compliance_report', 'soc_metrics', 'risk_report', 'vulnerability_report'] },
-  { group: 'Custom', values: ['api_call', 'webhook', 'playbook_execution', 'external_integration'] },
-];
-const SCHEDULE_TYPES = ['one_time', 'hourly', 'daily', 'weekly', 'monthly', 'yearly', 'cron', 'event_based', 'maintenance_window'];
+function taskTypeLabel(type: string) {
+  if (type === 'vulnerability_scan') return 'collect packages';
+  if (type === 'collect_cron_jobs') return 'collect scheduled tasks';
+  if (type === 'collect_kernel_modules') return 'collect drivers';
+  return type.replace(/_/g, ' ');
+}
+function formatScheduledTime(value?: string) {
+  if (!value) return '—';
+  const due = new Date(value);
+  return Number.isNaN(due.getTime()) ? '—' : due.toLocaleString();
+}
+
+const SCHEDULE_TYPES = ['one_time', 'hourly', 'daily', 'weekly', 'monthly', 'yearly', 'cron'];
 const CATEGORIES = ['security_operations', 'incident_response', 'system_maintenance', 'reporting', 'compliance', 'custom'];
-const TARGET_TYPES = ['all', 'single_endpoint', 'multiple_endpoints', 'asset_group', 'department', 'cloud_account', 'kubernetes_cluster'];
-const TRIGGER_CONDITIONS = ['time_schedule', 'alert_created', 'incident_created', 'case_created', 'vulnerability_detected', 'asset_added', 'user_login', 'agent_online', 'custom_event'];
+
+function schedulerError(error: unknown, fallback: string) {
+  const body = (error as { response?: { data?: { error?: string } } })?.response?.data;
+  return typeof body?.error === 'string' ? body.error : fallback;
+}
+
 const CRON_PRESETS = [
   { label: 'Every hour',   value: '0 * * * *' },
   { label: 'Every 6h',    value: '0 */6 * * *' },
@@ -61,7 +71,6 @@ const CRON_PRESETS = [
   { label: 'Weekly Sun',  value: '0 3 * * 0' },
   { label: 'Monthly 1st', value: '0 0 1 * *' },
 ];
-const APPROVAL_POLICIES = ['production_systems', 'critical_infrastructure', 'domain_controllers', 'bulk_operations', 'destructive_tasks', 'custom'];
 
 function pill(label: string, color: string) {
   return (
@@ -109,7 +118,7 @@ function DashboardTab({ dash, onTabChange }: { dash: any; onTabChange: (t: Tab) 
           {(dash.upcoming_executions || []).map((u: any, i: number) => (
             <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
               <span style={{ fontSize: 12, fontWeight: 500 }}>{u.name}</span>
-              <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{timeAgo(u.next_run_at)}</span>
+              <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{formatScheduledTime(u.next_run_at)}</span>
             </div>
           ))}
         </SectionCard>
@@ -131,7 +140,7 @@ function DashboardTab({ dash, onTabChange }: { dash: any; onTabChange: (t: Tab) 
           {[
             ['Active Tasks', dash.active_tasks, dash.total_tasks, '#22c55e'],
             ['Completed Runs', dash.completed_executions, Math.max(dash.total_executions, 1), '#3b82f6'],
-            ['Success Rate', Math.round(dash.total_executions > 0 ? (dash.completed_executions / dash.total_executions) * 100 : 0), 100, '#a855f7'],
+            ['Success Rate', Math.round((dash.completed_executions + dash.failed_executions) > 0 ? (dash.completed_executions / (dash.completed_executions + dash.failed_executions)) * 100 : 0), 100, '#a855f7'],
           ].map(([label, val, max, color]: any) => (
             <div key={label}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4 }}>
@@ -150,7 +159,7 @@ function DashboardTab({ dash, onTabChange }: { dash: any; onTabChange: (t: Tab) 
 }
 
 // ─── Task Library ───────────────────────────────────────────────────────────
-function TasksTab({ tasks, onRefresh, onNew }: { tasks: any[]; onRefresh: () => void; onNew: () => void }) {
+function TasksTab({ tasks, canManage, collectors, onRefresh, onNew }: { tasks: any[]; canManage: boolean; collectors: string[]; onRefresh: () => void; onNew: () => void }) {
   const [search, setSearch] = useState('');
   const [filterCat, setFilterCat] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
@@ -161,7 +170,7 @@ function TasksTab({ tasks, onRefresh, onNew }: { tasks: any[]; onRefresh: () => 
 
   const filtered = useMemo(() => tasks.filter(t => {
     if (filterCat && t.category !== filterCat) return false;
-    if (filterStatus && t.status !== filterStatus) return false;
+    if (filterStatus && (t.enabled ? 'enabled' : 'disabled') !== filterStatus) return false;
     if (filterSched && t.schedule_type !== filterSched) return false;
     if (search) {
       const q = search.toLowerCase();
@@ -170,23 +179,24 @@ function TasksTab({ tasks, onRefresh, onNew }: { tasks: any[]; onRefresh: () => 
     return true;
   }), [tasks, filterCat, filterStatus, filterSched, search]);
 
+  const supported = (kind: string) => collectors.includes(kind) ||
+    ['vulnerability_scan', 'collect_cron_jobs', 'collect_kernel_modules'].includes(kind);
+
   const toggle = async (t: any) => {
     try {
       await steAPI.updateTask(t.id, { enabled: !t.enabled });
       onRefresh();
-    } catch { notify('Failed to update task'); }
+    } catch (error) { notify(schedulerError(error, 'Failed to update task')); }
   };
   const runNow = async (t: any) => {
     setRunning(t.id);
     try {
-      const r = await steAPI.runTask(t.id);
-      if ((r.data as any)?.status === 'pending_approval') {
-        notify('Approval required — request submitted');
-      } else {
-        notify(`Task '${t.name}' started`);
-      }
-      setTimeout(onRefresh, 1000);
-    } catch { notify('Failed to run task'); }
+      const { data } = await steAPI.runTask(t.id);
+      if (data?.status === 'pending_approval') notify('Run is awaiting approval.');
+      else if (data?.status === 'failed') notify(data.reason || 'Run failed to dispatch.');
+      else notify(`Execution ${data.execution_id} queued.`);
+      onRefresh();
+    } catch (error) { notify(schedulerError(error, 'Failed to run task')); }
     finally { setRunning(null); }
   };
   const del = async (t: any) => {
@@ -207,14 +217,14 @@ function TasksTab({ tasks, onRefresh, onNew }: { tasks: any[]; onRefresh: () => 
         </select>
         <select className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Status</option>
-          {['active','disabled','deprecated'].map(s => <option key={s} value={s}>{s}</option>)}
+          {['enabled','disabled'].map(s => <option key={s} value={s}>{s}</option>)}
         </select>
         <select className="g-select" value={filterSched} onChange={e => setFilterSched(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Schedules</option>
           {SCHEDULE_TYPES.map(s => <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>)}
         </select>
         <ActionButton variant="ghost" icon={RefreshCw} onClick={onRefresh} />
-        <ActionButton variant="primary" icon={Plus} style={{ marginLeft: 'auto' }} onClick={onNew}>New Task</ActionButton>
+        {canManage && <ActionButton variant="primary" icon={Plus} style={{ marginLeft: 'auto' }} onClick={onNew}>New Task</ActionButton>}
       </div>
       <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{filtered.length} of {tasks.length} tasks</div>
       <SectionCard padded={false} className="overflow-x-auto">
@@ -239,7 +249,7 @@ function TasksTab({ tasks, onRefresh, onNew }: { tasks: any[]; onRefresh: () => 
               );
             } },
             { key: 'category', header: 'Category', render: (t: any) => <span style={{ fontSize: 11, color: 'var(--text-2)', textTransform: 'capitalize' }}>{(t.category||'').replace(/_/g,' ')}</span> },
-            { key: 'task_type', header: 'Type', render: (t: any) => <span style={{ fontSize: 11, color: 'var(--text-2)', textTransform: 'capitalize' }}>{(t.task_type||'').replace(/_/g,' ')}</span> },
+            { key: 'task_type', header: 'Type', render: (t: any) => <span style={{ fontSize: 11, color: 'var(--text-2)', textTransform: 'capitalize' }}>{taskTypeLabel(t.task_type || '')}</span> },
             { key: 'schedule_type', header: 'Schedule', render: (t: any) => (
               <div>
                 <div style={{ fontSize: 11, color: 'var(--text-2)', textTransform: 'capitalize' }}>{(t.schedule_type||'').replace(/_/g,' ')}</div>
@@ -250,7 +260,7 @@ function TasksTab({ tasks, onRefresh, onNew }: { tasks: any[]; onRefresh: () => 
             { key: 'priority', header: 'Priority', render: (t: any) => pill(t.priority || 'medium', PRIORITY_COLOR[t.priority] || '#6b7280') },
             { key: 'enabled', header: 'Status', render: (t: any) => pill(t.enabled ? 'enabled' : 'disabled', t.enabled ? '#22c55e' : '#6b7280') },
             { key: 'last_run_at', header: 'Last Run', render: (t: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{t.last_run_at ? timeAgo(t.last_run_at) : '—'}</span> },
-            { key: 'next_run_at', header: 'Next Run', render: (t: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{t.next_run_at ? timeAgo(t.next_run_at) : '—'}</span> },
+            { key: 'next_run_at', header: 'Next Run', render: (t: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{formatScheduledTime(t.enabled ? t.next_run_at : undefined)}</span> },
             { key: 'runs', header: 'Runs', render: (t: any) => (
               <span style={{ fontSize: 12, color: 'var(--text-2)' }}>
                 <span style={{ color: '#22c55e' }}>{t.success_count}</span>
@@ -258,10 +268,10 @@ function TasksTab({ tasks, onRefresh, onNew }: { tasks: any[]; onRefresh: () => 
                 <span style={{ color: '#ef4444' }}>{t.failure_count}</span>
               </span>
             ) },
-            { key: 'actions', header: '', render: (t: any) => (
+            { key: 'actions', header: '', render: (t: any) => canManage && (
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                <ActionButton variant="ghost" style={{ fontSize: 10 }} onClick={() => toggle(t)}>{t.enabled ? 'Pause' : 'Enable'}</ActionButton>
-                <ActionButton variant="primary" icon={Play} style={{ fontSize: 10 }} onClick={() => runNow(t)} disabled={running === t.id}>
+                <ActionButton variant="ghost" style={{ fontSize: 10 }} disabled={!t.enabled && !supported(t.task_type)} onClick={() => toggle(t)}>{t.enabled ? 'Pause' : 'Enable'}</ActionButton>
+                <ActionButton variant="primary" icon={Play} style={{ fontSize: 10 }} onClick={() => runNow(t)} disabled={running === t.id || !supported(t.task_type)}>
                   {running === t.id ? '…' : 'Run'}
                 </ActionButton>
                 <ActionButton variant="danger" icon={Trash2} onClick={() => del(t)} />
@@ -287,14 +297,14 @@ function UpcomingTab({ items }: { items: any[] }) {
             <div style={{ fontWeight: 600, fontSize: 13 }}>{u.name}</div>
             <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 2 }}>
               <span style={{ marginRight: 12 }}>Category: {(u.category||'').replace(/_/g,' ')}</span>
-              <span style={{ marginRight: 12 }}>Type: {(u.task_type||'').replace(/_/g,' ')}</span>
+              <span style={{ marginRight: 12 }}>Type: {taskTypeLabel(u.task_type || '')}</span>
               {u.owner && <span>Owner: {u.owner}</span>}
             </div>
             {u.cron_expr && <div style={{ fontSize: 10, fontFamily: 'monospace', color: 'var(--text-3)', marginTop: 3 }}>{u.cron_expr}</div>}
           </div>
           <div style={{ textAlign: 'right' }}>
-            <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent)' }}>{timeAgo(u.next_run_at)}</div>
-            <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{new Date(u.next_run_at).toLocaleString()}</div>
+            <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent)' }}>{formatScheduledTime(u.next_run_at)}</div>
+            {Date.parse(u.next_run_at) <= Date.now() && <div className="text-xs" style={{ color: 'var(--text-3)' }}>Overdue</div>}
           </div>
           {pill(u.priority || 'medium', PRIORITY_COLOR[u.priority] || '#6b7280')}
         </div>
@@ -367,20 +377,20 @@ function HistoryTab({ execs }: { execs: any[] }) {
 }
 
 // ─── Approvals ─────────────────────────────────────────────────────────────
-function ApprovalsTab({ approvals, onRefresh }: { approvals: any[]; onRefresh: () => void }) {
+function ApprovalsTab({ approvals, canManage, onRefresh }: { approvals: any[]; canManage: boolean; onRefresh: () => void }) {
   const [deciding, setDeciding] = useState<number | null>(null);
-  const [note, setNote] = useState('');
+  const [notes, setNotes] = useState<Record<number, string>>({});
   const [toast, setToast] = useState('');
   const notify = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000); };
 
   const decide = async (id: number, decision: string) => {
     setDeciding(id);
     try {
-      await steAPI.decideApproval(id, { decision, note });
-      notify(`Task ${decision}`);
+      const { data } = await steAPI.decideApproval(id, { decision, note: notes[id] ?? '' });
+      notify(data?.status === 'failed' ? data.reason || 'Approved run failed to dispatch.' : `Task ${decision}`);
       onRefresh();
-    } catch { notify('Decision failed'); }
-    finally { setDeciding(null); setNote(''); }
+    } catch (error) { notify(schedulerError(error, 'Decision failed')); }
+    finally { setDeciding(null); }
   };
 
   const pending = approvals.filter(a => a.status === 'pending');
@@ -405,11 +415,11 @@ function ApprovalsTab({ approvals, onRefresh }: { approvals: any[]; onRefresh: (
               {pill('pending', '#f97316')}
             </div>
             {a.reason && <div style={{ fontSize: 12, color: 'var(--text-2)', marginBottom: 10, fontStyle: 'italic' }}>&quot;{a.reason}&quot;</div>}
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <input className="g-input" placeholder="Decision note (optional)…" value={deciding === a.id ? note : ''} onChange={e => setNote(e.target.value)} style={{ fontSize: 11, flex: 1 }} />
+            {canManage && <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input className="g-input" placeholder="Decision note (optional)…" value={notes[a.id] ?? ''} onChange={e => setNotes({ ...notes, [a.id]: e.target.value })} style={{ fontSize: 11, flex: 1 }} />
               <ActionButton variant="primary" icon={Check} style={{ fontSize: 11 }} onClick={() => decide(a.id, 'approved')} disabled={deciding === a.id}>Approve</ActionButton>
               <ActionButton variant="danger" icon={X} style={{ fontSize: 11 }} onClick={() => decide(a.id, 'rejected')} disabled={deciding === a.id}>Reject</ActionButton>
-            </div>
+            </div>}
           </div>
         ))}
       </div>
@@ -434,13 +444,13 @@ function ApprovalsTab({ approvals, onRefresh }: { approvals: any[]; onRefresh: (
 }
 
 // ─── Notifications ─────────────────────────────────────────────────────────
-function NotificationsTab({ notifications, onMarkRead }: { notifications: any[]; onMarkRead: () => void }) {
+function NotificationsTab({ notifications, onMarkRead, markingRead }: { notifications: any[]; onMarkRead?: () => void; markingRead: boolean }) {
   const unread = notifications.filter(n => !n.read).length;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ fontWeight: 600 }}>Notifications {unread > 0 && <span style={{ fontSize: 11, background: '#3b82f622', color: '#3b82f6', borderRadius: 10, padding: '1px 8px', marginLeft: 6 }}>{unread} unread</span>}</div>
-        {unread > 0 && <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={onMarkRead}>Mark all read</ActionButton>}
+        {unread > 0 && onMarkRead && <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={onMarkRead} disabled={markingRead}>Mark all read</ActionButton>}
       </div>
       {notifications.length === 0 && <EmptyState title="No notifications" />}
       {notifications.map(n => (
@@ -471,7 +481,7 @@ function AnalyticsTab({ data }: { data: any }) {
         <MetricCard label="Failed Executions"     value={data.total_failed}                           color="#ef4444" />
         <MetricCard label="Success Rate"          value={`${(data.success_rate||0).toFixed(1)}%`}     color="#a855f7" />
         <MetricCard label="Avg Duration"          value={`${((data.avg_duration_ms||0)/1000).toFixed(1)}s`} color="#f97316" />
-        <MetricCard label="Automation Hours Saved" value={`${(data.automation_hours||0).toFixed(1)}h`} color="#06b6d4" />
+        <MetricCard label="Completed Run Time" value={`${(data.completed_runtime_hours ?? data.automation_hours ?? 0).toFixed(1)}h`} color="#06b6d4" />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
         <SectionCard title="Executions by Category">
@@ -497,7 +507,7 @@ function AnalyticsTab({ data }: { data: any }) {
             <div key={t.task_type} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
               <span style={{ fontSize: 12, color: 'var(--text-2)', textTransform: 'capitalize' }}>
                 <span style={{ fontFamily: 'monospace', fontSize: 10, color: 'var(--text-3)', marginRight: 6 }}>#{i+1}</span>
-                {(t.task_type||'').replace(/_/g,' ')}
+                {taskTypeLabel(t.task_type || '')}
               </span>
               <span style={{ fontWeight: 700, color: 'var(--accent)' }}>{t.executions}</span>
             </div>
@@ -525,79 +535,6 @@ function AuditTab({ items }: { items: any[] }) {
         ]}
       />
     </SectionCard>
-  );
-}
-
-// ─── Reports ───────────────────────────────────────────────────────────────
-function ReportsTab({ onGenerate }: { onGenerate: (type: string) => Promise<any> }) {
-  const [generating, setGenerating] = useState('');
-  const [toast, setToast] = useState('');
-  const [result, setResult] = useState<any>(null);
-  const notify = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000); };
-  const gen = async (type: string) => {
-    setGenerating(type);
-    try {
-      const data = await onGenerate(type);
-      setResult(data);
-      notify(`${type.replace(/_/g,' ')} report generated`);
-    } catch {
-      notify('Failed to generate report');
-    }
-    setGenerating('');
-  };
-  const reports = [
-    { id: 'scheduled_task', label: 'Scheduled Task Report', desc: 'Full inventory of all scheduled tasks with configs and status' },
-    { id: 'execution', label: 'Execution Report', desc: 'Detailed execution history with success/failure breakdown' },
-    { id: 'failure', label: 'Failure Report', desc: 'Failed executions analysis with root cause summary' },
-    { id: 'automation', label: 'Automation Report', desc: 'Automation coverage and time-saved metrics' },
-    { id: 'audit', label: 'Audit Report', desc: 'Complete audit trail for compliance review' },
-    { id: 'compliance', label: 'Compliance Report', desc: 'Compliance-focused task execution evidence' },
-  ];
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {toast && <div className="g-card" style={{ padding: '8px 14px', borderLeft: '3px solid var(--accent)', fontSize: 13 }}>{toast}</div>}
-      <div style={{ fontWeight: 600, fontSize: 14 }}>Generate Reports</div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-        {reports.map(r => (
-          <SectionCard key={r.id}>
-            <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{r.label}</div>
-            <div style={{ fontSize: 12, color: 'var(--text-3)', marginBottom: 12 }}>{r.desc}</div>
-            <ActionButton variant="primary" icon={Download} style={{ fontSize: 11 }} onClick={() => gen(r.id)} disabled={generating === r.id}>
-              {generating === r.id ? 'Generating…' : 'Generate'}
-            </ActionButton>
-          </SectionCard>
-        ))}
-      </div>
-      {result && (
-        <div className="g-card" style={{ padding: 20 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 15 }}>{result.title}</div>
-              <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 2 }}>Generated {new Date(result.generated_at).toLocaleString()} · {result.classification}</div>
-            </div>
-          </div>
-          <div className="g-card" style={{ padding: 12, marginBottom: 16, borderLeft: '3px solid var(--accent)' }}>
-            <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>Executive Summary</div>
-            <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>{result.executive_summary}</div>
-          </div>
-          {result.key_metrics && (
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 16 }}>
-              {Object.entries(result.key_metrics).map(([k, v]) => <MetricCard key={k} label={k.replace(/_/g, ' ')} value={String(v)} />)}
-            </div>
-          )}
-          {result.recommendations?.length > 0 && (
-            <div>
-              <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 8 }}>Recommendations</div>
-              {result.recommendations.map((r: string, i: number) => (
-                <div key={i} style={{ display: 'flex', gap: 8, fontSize: 12, color: 'var(--text-2)', marginBottom: 5 }}>
-                  <span style={{ color: 'var(--accent)', fontWeight: 700 }}>{i + 1}.</span><span>{r}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -650,255 +587,289 @@ function AIPanel({ onClose }: { onClose: () => void }) {
 }
 
 // ─── New Task Modal ─────────────────────────────────────────────────────────
-function NewTaskModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: () => void }) {
+function NewTaskModal({ collectors, onClose, onCreated }: { collectors: string[]; onClose: () => void; onCreated: () => void }) {
   const [form, setForm] = useState({
-    name: '', description: '', category: 'security_operations', task_type: 'threat_hunt',
-    script_language: '', owner: '', priority: 'medium',
-    schedule_type: 'cron', cron_expr: '', target_type: 'all',
-    max_runtime: 3600, retry_attempts: 3, retry_delay: 60, timeout: 300,
-    parallel: false, concurrency_limit: 5,
-    requires_approval: false, approval_policy: '',
-    tags: '', enabled: true,
+    name: '', description: '', task_type: collectors[0] ?? '', schedule_type: 'cron',
+    cron_expr: '0 2 * * *', run_at: '', target_type: 'all', requires_approval: false,
   });
-  const [selectedTriggers, setSelectedTriggers] = useState<string[]>([]);
+  const [agents, setAgents] = useState<Pick<Agent, 'id' | 'hostname' | 'platform_category'>[]>([]);
+  const [targets, setTargets] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
-  const set = (k: string, v: any) => setForm(f => ({ ...f, [k]: v }));
+  const [error, setError] = useState('');
+  const [targetError, setTargetError] = useState(false);
+  const set = <K extends keyof typeof form>(key: K, value: typeof form[K]) => setForm(previous => ({ ...previous, [key]: value }));
+  const requiresTargets = form.target_type !== 'all';
+  useEffect(() => {
+    if (!requiresTargets) return;
+    let active = true;
+    setTargetError(false);
+    agentsAPI.getEnrolled().then(({ data }) => {
+      if (!active) return;
+      setAgents(data.filter(agent => ['linux', 'windows'].includes(agent.platform_category ?? '')));
+    }).catch(() => { if (active) setTargetError(true); });
+    return () => { active = false; };
+  }, [requiresTargets]);
 
-  const save = async () => {
-    if (!form.name) return;
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
     setSaving(true);
+    setError('');
     try {
       await steAPI.createTask({
         ...form,
-        trigger_conditions: JSON.stringify(selectedTriggers),
-        tags: form.tags ? JSON.stringify(form.tags.split(',').map(s => s.trim()).filter(Boolean)) : '[]',
+        run_at: form.schedule_type === 'one_time' ? new Date(form.run_at).toISOString() : undefined,
+        target_ids: JSON.stringify(requiresTargets ? targets : []),
       });
       onCreated();
       onClose();
-    } catch { setSaving(false); }
-  };
-
-  const section = (title: string, children: React.ReactNode) => (
-    <div>
-      <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 10, paddingBottom: 6, borderBottom: '1px solid var(--border)' }}>{title}</div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>{children}</div>
-    </div>
-  );
-  const field = (label: string, children: React.ReactNode) => (
-    <div>
-      <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>{label}</label>
-      {children}
-    </div>
-  );
+    } catch (error) {
+      setError(schedulerError(error, 'Unable to create schedule.'));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
-    <Modal open={open} onClose={onClose} title="New Scheduled Task" maxWidth={680}>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 20, maxHeight: '65vh', overflow: 'auto' }}>
-        {section('Basic Info', <>
-          {field('Task Name *', <input className="g-input w-full" value={form.name} onChange={e => set('name', e.target.value)} placeholder="e.g. Daily Threat Hunt" />)}
-          {field('Description', <textarea className="g-input w-full" value={form.description} onChange={e => set('description', e.target.value)} placeholder="What does this task do?" style={{ minHeight: 56, resize: 'vertical' }} />)}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
-            {field('Category', <select className="g-select w-full" value={form.category} onChange={e => set('category', e.target.value)}>
-              {CATEGORIES.map(c => <option key={c} value={c}>{c.replace(/_/g,' ')}</option>)}
-            </select>)}
-            {field('Priority', <select className="g-select w-full" value={form.priority} onChange={e => set('priority', e.target.value)}>
-              {['critical','high','medium','low'].map(p => <option key={p} value={p}>{p}</option>)}
-            </select>)}
-            {field('Owner', <input className="g-input w-full" value={form.owner} onChange={e => set('owner', e.target.value)} placeholder="analyst@corp.com" />)}
-          </div>
-        </>)}
-
-        {section('Task Type', <>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            {field('Task Type', <select className="g-select w-full" value={form.task_type} onChange={e => set('task_type', e.target.value)}>
-              {TASK_TYPES.map(g => (
-                <optgroup key={g.group} label={g.group}>
-                  {g.values.map(v => <option key={v} value={v}>{v.replace(/_/g,' ')}</option>)}
-                </optgroup>
-              ))}
-            </select>)}
-            {['powershell','bash','python','cmd','go_binary'].includes(form.task_type) && field('Script Language', <select className="g-select w-full" value={form.script_language} onChange={e => set('script_language', e.target.value)}>
-              <option value="">Select language</option>
-              {['powershell','bash','python','cmd','go'].map(l => <option key={l} value={l}>{l}</option>)}
-            </select>)}
-          </div>
-        </>)}
-
-        {section('Schedule', <>
-          {field('Schedule Type', <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {SCHEDULE_TYPES.map(s => (
-              <button key={s} type="button" onClick={() => set('schedule_type', s)} style={{ fontSize: 10, padding: '3px 10px', borderRadius: 8, background: form.schedule_type === s ? 'var(--accent-glow)' : 'var(--glass-bg)', border: `1px solid ${form.schedule_type === s ? 'var(--accent-border)' : 'var(--border)'}`, color: form.schedule_type === s ? 'var(--accent)' : 'var(--text-2)' }}>
-                {s.replace(/_/g,' ')}
-              </button>
-            ))}
-          </div>)}
-          {form.schedule_type === 'cron' && field('Cron Expression', <>
-            <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
-              {CRON_PRESETS.map(p => (
-                <button key={p.value} type="button" onClick={() => set('cron_expr', p.value)} style={{ fontSize: 10, padding: '3px 10px', borderRadius: 8, background: form.cron_expr === p.value ? 'var(--accent-glow)' : 'var(--glass-bg)', border: `1px solid ${form.cron_expr === p.value ? 'var(--accent-border)' : 'var(--border)'}`, color: form.cron_expr === p.value ? 'var(--accent)' : 'var(--text-2)' }}>
-                  {p.label}
-                </button>
-              ))}
-            </div>
-            <input className="g-input w-full" style={{ fontFamily: 'monospace', fontSize: 12 }} value={form.cron_expr} onChange={e => set('cron_expr', e.target.value)} placeholder="0 2 * * *" />
-          </>)}
-        </>)}
-
-        {section('Execution Target', <>
-          {field('Target Type', <select className="g-select w-full" value={form.target_type} onChange={e => set('target_type', e.target.value)}>
-            {TARGET_TYPES.map(t => <option key={t} value={t}>{t.replace(/_/g,' ')}</option>)}
-          </select>)}
-        </>)}
-
-        {section('Trigger Conditions', <>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {TRIGGER_CONDITIONS.map(t => {
-              const active = selectedTriggers.includes(t);
-              return (
-                <button key={t} type="button" onClick={() => setSelectedTriggers(prev => active ? prev.filter(x => x !== t) : [...prev, t])} style={{ fontSize: 10, padding: '3px 10px', borderRadius: 8, background: active ? 'var(--accent-glow)' : 'var(--glass-bg)', border: `1px solid ${active ? 'var(--accent-border)' : 'var(--border)'}`, color: active ? 'var(--accent)' : 'var(--text-2)' }}>
-                  {t.replace(/_/g,' ')}
-                </button>
-              );
-            })}
-          </div>
-        </>)}
-
-        {section('Execution Controls', <>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 10 }}>
-            {field('Max Runtime (s)', <input className="g-input w-full" type="number" value={form.max_runtime} onChange={e => set('max_runtime', +e.target.value)} />)}
-            {field('Retry Attempts', <input className="g-input w-full" type="number" value={form.retry_attempts} onChange={e => set('retry_attempts', +e.target.value)} />)}
-            {field('Retry Delay (s)', <input className="g-input w-full" type="number" value={form.retry_delay} onChange={e => set('retry_delay', +e.target.value)} />)}
-            {field('Timeout (s)', <input className="g-input w-full" type="number" value={form.timeout} onChange={e => set('timeout', +e.target.value)} />)}
-          </div>
-          <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
-              <input type="checkbox" checked={form.parallel} onChange={e => set('parallel', e.target.checked)} />
-              Parallel Execution
-            </label>
-            {form.parallel && field('Concurrency Limit', <input className="g-input" type="number" value={form.concurrency_limit} onChange={e => set('concurrency_limit', +e.target.value)} style={{ width: 80 }} />)}
-          </div>
-        </>)}
-
-        {section('Approval Workflow', <>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
-            <input type="checkbox" checked={form.requires_approval} onChange={e => set('requires_approval', e.target.checked)} />
-            Require Approval Before Execution
+    <Modal open onClose={onClose} title="New Scheduled Task" maxWidth={560}>
+      <form className="space-y-4" onSubmit={save}>
+        <label className="block text-xs">Name
+          <input className="g-input w-full mt-1" value={form.name} onChange={e => set('name', e.target.value)} required maxLength={255} />
+        </label>
+        <label className="block text-xs">Description
+          <textarea className="g-input w-full mt-1" value={form.description} onChange={e => set('description', e.target.value)} />
+        </label>
+        <label className="block text-xs">Inventory collector
+          <select className="g-select w-full mt-1" value={form.task_type} onChange={e => set('task_type', e.target.value)} required>
+            {collectors.map(kind => <option key={kind} value={kind}>{taskTypeLabel(kind)}</option>)}
+          </select>
+        </label>
+        <label className="block text-xs">Schedule
+          <select className="g-select w-full mt-1" value={form.schedule_type} onChange={e => set('schedule_type', e.target.value)}>
+            {SCHEDULE_TYPES.map(kind => <option key={kind} value={kind}>{kind.replace(/_/g, ' ')}</option>)}
+          </select>
+        </label>
+        {form.schedule_type === 'cron' && <div>
+          <label className="block text-xs">Cron expression (UTC)
+            <input className="g-input w-full mt-1 mono" value={form.cron_expr} onChange={e => set('cron_expr', e.target.value)} required />
           </label>
-          {form.requires_approval && field('Approval Policy', <select className="g-select w-full" value={form.approval_policy} onChange={e => set('approval_policy', e.target.value)}>
-            <option value="">Select policy</option>
-            {APPROVAL_POLICIES.map(p => <option key={p} value={p}>{p.replace(/_/g,' ')}</option>)}
-          </select>)}
-        </>)}
-
-        {section('Tags', <>
-          {field('Tags (comma-separated)', <input className="g-input w-full" value={form.tags} onChange={e => set('tags', e.target.value)} placeholder="threat-hunt, critical, daily" />)}
-        </>)}
-      </div>
-      <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 16 }}>
-        <ActionButton variant="ghost" icon={X} onClick={onClose}>Cancel</ActionButton>
-        <ActionButton variant="primary" icon={Check} onClick={save} disabled={saving || !form.name}>
-          {saving ? 'Creating…' : 'Create Task'}
-        </ActionButton>
-      </div>
+          <div className="flex flex-wrap gap-2 mt-1">
+            {CRON_PRESETS.map(preset => <button type="button" key={preset.value} className="g-btn g-btn-ghost text-xs" onClick={() => set('cron_expr', preset.value)}>{preset.label}</button>)}
+          </div>
+        </div>}
+        {form.schedule_type === 'one_time' && <label className="block text-xs">Run at (local time)
+          <input type="datetime-local" className="g-input w-full mt-1" value={form.run_at} onChange={e => set('run_at', e.target.value)} required />
+        </label>}
+        <label className="block text-xs">Target
+          <select className="g-select w-full mt-1" aria-label="Target" value={form.target_type} onChange={e => { set('target_type', e.target.value); setTargets([]); }}>
+            <option value="all">All enrolled desktop endpoints</option>
+            <option value="single_endpoint">One endpoint</option>
+            <option value="multiple_endpoints">Selected endpoints</option>
+          </select>
+        </label>
+        {requiresTargets && <label className="block text-xs">Endpoints
+          <select className="g-select w-full mt-1" aria-label="Endpoints" value={form.target_type === 'multiple_endpoints' ? targets.map(String) : String(targets[0] ?? '')}
+            onChange={e => setTargets(Array.from(e.target.selectedOptions, option => Number(option.value)).filter(id => id > 0))}
+            multiple={form.target_type === 'multiple_endpoints'} required>
+            {form.target_type === 'single_endpoint' && <option value="">Select an endpoint</option>}
+            {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.hostname} ({agent.platform_category}, #{agent.id})</option>)}
+          </select>
+        </label>}
+        {targetError && requiresTargets && <p className="text-xs" role="alert">Could not load eligible endpoints.</p>}
+        <label className="flex gap-2 text-xs"><input type="checkbox" checked={form.requires_approval}
+          onChange={e => set('requires_approval', e.target.checked)} /> Require approval before each run</label>
+        {error && <p className="text-xs" role="alert">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="g-btn g-btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="submit" className="g-btn g-btn-primary" disabled={saving || !form.task_type || (requiresTargets && targets.length === 0)}>
+            {saving ? 'Creating…' : 'Create Task'}
+          </button>
+        </div>
+      </form>
     </Modal>
   );
 }
 
-// ─── Page ───────────────────────────────────────────────────────────────────
+const schedulerReads = {
+  dashboard: steAPI.getDashboard,
+  tasks: steAPI.getTasks,
+  upcoming: steAPI.getUpcoming,
+  history: steAPI.getExecutions,
+  approvals: steAPI.getApprovals,
+  notifications: steAPI.getNotifications,
+  analytics: steAPI.getAnalytics,
+  audit: steAPI.getAudit,
+  options: steAPI.getOptions,
+};
+type SchedulerRead = keyof typeof schedulerReads;
+type SchedulerRecord = Record<string, unknown>;
+type SchedulerSnapshot = { data?: SchedulerRecord | SchedulerRecord[]; loading: boolean; failed: boolean };
+
+function isSchedulerRecord(value: unknown): value is SchedulerRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function schedulerData(key: SchedulerRead, value: unknown) {
+  if (key === 'options') {
+    if (isSchedulerRecord(value) && typeof value.can_manage === 'boolean' && Array.isArray(value.collectors) &&
+      value.collectors.every(collector => typeof collector === 'string')) return value;
+  } else if (key === 'dashboard' || key === 'analytics') {
+    if (isSchedulerRecord(value) && typeof value[key === 'dashboard' ? 'total_tasks' : 'total_completed'] === 'number') return value;
+  } else if (Array.isArray(value) && value.every(isSchedulerRecord)) {
+    return value;
+  }
+  throw new Error('Invalid scheduler response');
+}
+
 export default function ScheduledTasksPage() {
   const [tab, setTab] = useState<Tab>('dashboard');
-  const [dash, setDash] = useState<any>(null);
-  const [tasks, setTasks] = useState<any[]>([]);
-  const [execs, setExecs] = useState<any[]>([]);
-  const [upcoming, setUpcoming] = useState<any[]>([]);
-  const [approvals, setApprovals] = useState<any[]>([]);
-  const [notifications, setNotifications] = useState<any[]>([]);
-  const [analytics, setAnalytics] = useState<any>(null);
-  const [audit, setAudit] = useState<any[]>([]);
-  const [refreshing, setRefreshing] = useState(false);
+  const [snapshots, setSnapshots] = useState<Partial<Record<SchedulerRead, SchedulerSnapshot>>>({});
+  const pending = useRef(new Map<SchedulerRead, AbortController>());
   const [showNew, setShowNew] = useState(false);
   const [showAI, setShowAI] = useState(false);
   const [toast, setToast] = useState('');
-  const notify = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000); };
+  const [markingRead, setMarkingRead] = useState(false);
+  const notify = (message: string) => setToast(message);
 
-  const loadAll = useCallback(async (spin = false) => {
-    if (spin) setRefreshing(true);
+  const load = useCallback(async (key: SchedulerRead, replace = false) => {
+    const requests = pending.current;
+    if (requests.has(key) && !replace) return;
+    requests.get(key)?.abort();
+    const controller = new AbortController();
+    requests.set(key, controller);
+    setSnapshots(previous => ({ ...previous, [key]: { data: previous[key]?.data, loading: true, failed: false } }));
     try {
-      const [d, t, e, u, a, n, an, au] = await Promise.all([
-        steAPI.getDashboard(),
-        steAPI.getTasks(),
-        steAPI.getExecutions(),
-        steAPI.getUpcoming(),
-        steAPI.getApprovals(),
-        steAPI.getNotifications(),
-        steAPI.getAnalytics(),
-        steAPI.getAudit(),
-      ]);
-      setDash(d.data);
-      setTasks((t.data as any) || []);
-      setExecs((e.data as any) || []);
-      setUpcoming((u.data as any) || []);
-      setApprovals((a.data as any) || []);
-      setNotifications((n.data as any) || []);
-      setAnalytics(an.data);
-      setAudit((au.data as any) || []);
-    } finally { setRefreshing(false); }
+      const { data } = await schedulerReads[key](controller.signal);
+      if (controller.signal.aborted) return;
+      const value = schedulerData(key, data);
+      setSnapshots(previous => ({ ...previous, [key]: { data: value, loading: false, failed: false } }));
+    } catch {
+      if (controller.signal.aborted) return;
+      setSnapshots(previous => ({
+        ...previous, [key]: { data: key === 'options' ? undefined : previous[key]?.data, loading: false, failed: true },
+      }));
+    } finally {
+      if (requests.get(key) === controller) requests.delete(key);
+    }
   }, []);
 
-  useEffect(() => { loadAll(); }, [loadAll]);
+  useEffect(() => {
+    const requests = pending.current;
+    void load('options');
+    return () => {
+      for (const request of requests.values()) request.abort();
+      requests.clear();
+    };
+  }, [load]);
 
+  useEffect(() => {
+    if (tab !== 'reports') void load(tab);
+  }, [tab, load]);
+
+  const rows = (key: SchedulerRead) => {
+    const data = snapshots[key]?.data;
+    return Array.isArray(data) ? data : [];
+  };
+  const dashboard = snapshots.dashboard?.data;
+  const historyRunning = rows('history').some(run => run.status === 'running');
+  useEffect(() => {
+    if (tab !== 'history' || !historyRunning) return;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load('history');
+    }, 15000);
+    return () => window.clearInterval(interval);
+  }, [tab, historyRunning, load]);
+
+  const capabilities = snapshots.options?.data;
+  const canManage = isSchedulerRecord(capabilities) && capabilities.can_manage === true;
+  const collectors: string[] = isSchedulerRecord(capabilities) && Array.isArray(capabilities.collectors) ? capabilities.collectors : [];
+  const section = tab === 'reports' ? undefined : snapshots[tab];
+  const sectionLabel = TABS.find(item => item.key === tab)?.label.toLowerCase();
+  const refreshActive = () => {
+    void load('options', true);
+    if (tab !== 'reports') void load(tab, true);
+  };
   const markRead = async () => {
+    setMarkingRead(true);
     try {
       await steAPI.markNotificationsRead();
-      setNotifications(prev => prev.map(n => ({ ...n, read: true })));
-    } catch { /* non-critical, next load will reflect real state */ }
+      void load('notifications', true);
+      void load('dashboard', true);
+    } catch (error) {
+      notify(schedulerError(error, 'Could not mark scheduler notifications as read.'));
+    } finally {
+      setMarkingRead(false);
+    }
   };
-
-  const genReport = async (type: string) => {
-    const r = await steAPI.report({ report_type: type });
-    return r.data;
-  };
-
-  const unreadCount = notifications.filter(n => !n.read).length;
-  const pendingApprovals = approvals.filter(a => a.status === 'pending').length;
-
-  const tabsWithCount = TABS.map(t => {
-    if (t.key === 'approvals') return { ...t, count: pendingApprovals || undefined };
-    if (t.key === 'notifications') return { ...t, count: unreadCount || undefined };
-    return t;
+  const tabsWithCount = TABS.map(item => {
+    if (item.key !== 'approvals' && item.key !== 'notifications') return item;
+    const snapshot = snapshots[item.key];
+    const latest =
+      item.key === 'approvals' ? rows('approvals').filter(a => a.status === 'pending').length
+        : rows('notifications').filter(n => n.read === false).length;
+    const field = item.key === 'approvals' ? 'pending_approvals' : 'unread_notifications';
+    const summary = isSchedulerRecord(dashboard) ? dashboard[field] : undefined;
+    const count = snapshot?.failed ? undefined :
+      (snapshot?.data ? latest : !snapshots.dashboard?.failed && typeof summary === 'number' ? summary : undefined);
+    return { ...item, count: count || undefined };
   });
 
   return (
     <RootLayout
       title="Scheduled Tasks"
-      subtitle="Enterprise automation scheduling & orchestration platform"
-      onRefresh={() => loadAll(true)}
-      refreshing={refreshing}
+      subtitle="Manage automation schedules configured in XCloak"
+      onRefresh={refreshActive}
+      refreshing={!!section?.loading}
       actions={
         <div style={{ display: 'flex', gap: 8 }}>
           <ActionButton variant="ghost" icon={Sparkles} style={{ fontSize: 11 }} onClick={() => setShowAI(v => !v)}>AI Assistant</ActionButton>
-          <ActionButton variant="primary" icon={Plus} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>New Task</ActionButton>
+          {canManage && <ActionButton variant="primary" icon={Plus} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>New Task</ActionButton>}
         </div>
       }
     >
-      {toast && <div className="fixed bottom-5 right-5 z-50 g-panel px-4 py-3 text-sm" style={{ color: 'var(--text-1)' }}>{toast}</div>}
+      {snapshots.options?.failed && <div className="mb-3 flex items-center gap-2 text-xs" role="alert">
+        <span>Could not load scheduler permissions.</span>
+        <ActionButton onClick={() => void load('options', true)}>Retry permissions</ActionButton>
+      </div>}
+      {toast && <div className="fixed bottom-5 right-5 z-50 g-panel px-4 py-3 text-sm flex items-center gap-2" role="status">
+        {toast}<button className="g-btn g-btn-ghost" aria-label="Dismiss message" onClick={() => setToast('')}><X className="h-4 w-4" /></button>
+      </div>}
 
-      {/* Tab bar */}
-      <div style={{ borderBottom: '1px solid var(--border)', paddingBottom: 2, marginBottom: 20, overflowX: 'auto' }}>
-        <TabBar tabs={tabsWithCount} active={tab} onChange={k => setTab(k as Tab)} />
+      <div className="mb-5 border-b pb-2" style={{ borderColor: 'var(--border)' }}>
+        <TabBar tabs={tabsWithCount} active={tab} onChange={key => setTab(key as Tab)} />
       </div>
 
-      {tab === 'dashboard'     && <DashboardTab dash={dash} onTabChange={setTab} />}
-      {tab === 'tasks'         && <TasksTab tasks={tasks} onRefresh={() => loadAll()} onNew={() => setShowNew(true)} />}
-      {tab === 'upcoming'      && <UpcomingTab items={upcoming} />}
-      {tab === 'history'       && <HistoryTab execs={execs} />}
-      {tab === 'approvals'     && <ApprovalsTab approvals={approvals} onRefresh={() => loadAll()} />}
-      {tab === 'notifications' && <NotificationsTab notifications={notifications} onMarkRead={markRead} />}
-      {tab === 'analytics'     && <AnalyticsTab data={analytics} />}
-      {tab === 'audit'         && <AuditTab items={audit} />}
-      {tab === 'reports'       && <ReportsTab onGenerate={genReport} />}
+      {tab !== 'reports' && section?.failed && <div className="mb-3 flex items-center gap-2 text-xs" role="alert">
+        <span>Could not load {sectionLabel}.{section.data && ' Showing the last successful response.'}</span>
+        <ActionButton onClick={() => void load(tab, true)}>Retry {sectionLabel}</ActionButton>
+      </div>}
+      {tab !== 'reports' && !section?.data && !section?.failed && <p className="text-xs" role="status">Loading {sectionLabel}…</p>}
+      {section?.data && <>
+        {tab === 'dashboard' && <DashboardTab dash={section.data} onTabChange={setTab} />}
+        {tab === 'tasks' && <TasksTab tasks={rows('tasks')} collectors={collectors} canManage={canManage && !section.failed} onRefresh={() => {
+          void load('tasks', true);
+          void load('dashboard', true);
+        }} onNew={() => setShowNew(true)} />}
+        {tab === 'upcoming' && <UpcomingTab items={rows('upcoming')} />}
+        {tab === 'history' && <HistoryTab execs={rows('history')} />}
+        {tab === 'approvals' && <ApprovalsTab approvals={rows('approvals')} canManage={canManage && !section.failed} onRefresh={() => {
+          void load('approvals', true);
+          void load('dashboard', true);
+        }} />}
+        {tab === 'notifications' && <NotificationsTab notifications={rows('notifications')} onMarkRead={canManage && !section.failed ? markRead : undefined} markingRead={markingRead} />}
+        {tab === 'analytics' && <AnalyticsTab data={section.data} />}
+        {tab === 'audit' && <AuditTab items={rows('audit')} />}
+      </>}
+      {tab === 'reports' && (
+        isSchedulerRecord(capabilities) && capabilities.can_generate_reports === false
+          ? <EmptyState title="Scheduler reports require a connected tenant" />
+          : <SchedulerReports canExportAudit={isSchedulerRecord(capabilities) && capabilities.can_export_audit === true} />
+      )}
 
-      <NewTaskModal open={showNew} onClose={() => setShowNew(false)} onCreated={() => { loadAll(); notify('Task created'); }} />
+      {showNew && canManage && <NewTaskModal collectors={collectors} onClose={() => setShowNew(false)} onCreated={() => {
+        void load('tasks', true);
+        void load('dashboard', true);
+        notify('Task created');
+      }} />}
       {showAI && <AIPanel onClose={() => setShowAI(false)} />}
     </RootLayout>
   );

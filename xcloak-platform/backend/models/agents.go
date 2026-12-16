@@ -3,16 +3,22 @@ package models
 import "time"
 
 type Agent struct {
-	ID        int       `json:"id"`
-	MachineID string    `json:"machine_id"` // stable hardware fingerprint
-	Hostname  string    `json:"hostname"`
-	OS        string    `json:"os"`
-	IPAddress string    `json:"ip_address"`
-	Status    string    `json:"status"`
-	Token     string    `json:"token,omitempty"` // only sent on first registration
-	TenantID  int       `json:"tenant_id"`
-	LastSeen  time.Time `json:"last_seen"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                  int                        `json:"id"`
+	MachineID           string                     `json:"machine_id"` // stable hardware fingerprint
+	Hostname            string                     `json:"hostname"`
+	OS                  string                     `json:"os"`
+	IPAddress           string                     `json:"ip_address"`
+	Status              string                     `json:"status"`
+	CredentialDigest    []byte                     `json:"-"`
+	DeviceBlocked       bool                       `json:"-"`
+	MDMOffline          bool                       `json:"-"`
+	TenantID            int                        `json:"tenant_id"`
+	LastSeen            time.Time                  `json:"last_seen"`
+	CreatedAt           time.Time                  `json:"created_at"`
+	CredentialRotatedAt *time.Time                 `json:"credential_rotated_at,omitempty"`
+	HeartbeatState      string                     `json:"heartbeat_state,omitempty"`
+	CollectorReports    map[string]CollectorReport `json:"-"`
+	CollectorHealth     map[string]CollectorStatus `json:"collector_health,omitempty"`
 
 	// Self-reported on every heartbeat — absent/zero for older agent binaries.
 	Version       string `json:"version"`
@@ -42,7 +48,9 @@ type Agent struct {
 	SecurityPatch   *string  `json:"security_patch,omitempty"`
 
 	// Server-computed fields — populated in list endpoints, never sent by agents.
-	OpenAlertCount int  `json:"open_alert_count,omitempty"`
-	RiskScore      *int `json:"risk_score,omitempty"`
-	IsIsolated     bool `json:"is_isolated,omitempty"`
+	OpenAlertCount      int    `json:"open_alert_count,omitempty"`
+	RiskScore           *int   `json:"risk_score,omitempty"`
+	IsIsolated          bool   `json:"is_isolated,omitempty"`
+	IsolationAction     string `json:"isolation_action,omitempty"`
+	IsolationTaskStatus string `json:"isolation_task_status,omitempty"`
 }

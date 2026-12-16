@@ -12,16 +12,18 @@ import (
 // Route: POST /api/filehashes  (requires agent auth)
 func SaveFileHashes(c *gin.Context) {
 
-	hashes := []models.FileHash{}
-
-	if err := c.ShouldBindJSON(&hashes); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+	hashes, ok := readInventoryUpload[models.FileHash](c, "file hash")
+	if !ok {
 		return
 	}
 
 	if len(hashes) == 0 {
 		c.JSON(400, gin.H{"error": "empty hash batch"})
 		return
+	}
+
+	for i := range hashes {
+		hashes[i].AgentID = agentIDFromContext(c)
 	}
 
 	if err := services.SaveFileHashes(hashes); err != nil {

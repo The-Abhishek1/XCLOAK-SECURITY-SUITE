@@ -1,7 +1,9 @@
 'use client';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { casesAPI } from '@/lib/api';
+import { Pagination } from '@/components/ui/Pagination';
+import { LinkedAlerts } from '@/components/cases/LinkedAlerts';
+import { casesAPI, authAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import { MetricCard, DataTable, SectionCard, TabBar, ActionButton } from '@/components/design-system';
 import {
@@ -67,7 +69,7 @@ function OverviewTab({ dash }: { dash: any }) {
     { label: 'Closed',            value: dash.closed,           color: '#22c55e' },
     { label: 'SLA Breach',        value: dash.sla_breach,       color: '#ef4444' },
     { label: 'SLA Warning',       value: dash.sla_warning,      color: '#eab308' },
-    { label: 'Avg Resolution',    value: `${dash.avg_resolution_h}h`, color: '#6366f1' },
+    { label: 'Avg Resolution',    value: dash.resolution_samples > 0 ? `${dash.avg_resolution_h}h` : '—', color: '#6366f1' },
   ];
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
@@ -103,8 +105,21 @@ function OverviewTab({ dash }: { dash: any }) {
 }
 
 // ── Cases List ─────────────────────────────────────────────────────────────────
-function CasesTab({ selectedId, onSelect, onRefresh }: { selectedId: number | null; onSelect: (c: any) => void; onRefresh: () => void }) {
+function CasesTab({ selectedCase, onSelect, onUpdated, onRefresh, canWrite, refreshKey }: {
+  selectedCase: any; onSelect: (c: any) => void; onUpdated: (c: any) => void; onRefresh: () => void; canWrite: boolean; refreshKey: number;
+}) {
+  const selectedId = selectedCase?.id ?? null;
   const [cases, setCases] = useState<any[]>([]);
+  const [loadError, setLoadError] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ page: 1, per_page: 25, total: 0, pages: 0 });
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [savingStatus, setSavingStatus] = useState(false);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [statusError, setStatusError] = useState('');
+  const request = useRef(0);
   const [templates, setTemplates] = useState<any[]>([]);
   const [filter, setFilter] = useState('');
   const [sevFilter, setSevFilter] = useState('');
@@ -113,22 +128,57 @@ function CasesTab({ selectedId, onSelect, onRefresh }: { selectedId: number | nu
   const [form, setForm] = useState({ title: '', description: '', severity: 'high', owner: '', tags: '', template: '' });
   const [creating, setCreating] = useState(false);
 
-  const load = useCallback(() => {
-    const params: any = {};
-    if (filter) params.status = filter;
-    if (sevFilter) params.severity = sevFilter;
-    casesAPI.getCases(params).then(r => setCases(r.data || []));
-  }, [filter, sevFilter]);
+  const load = useCallback(async () => {
+    const version = ++request.current;
+    setLoading(true);
+    setLoadError(false);
+    try {
+      const { data } = await casesAPI.getPage({ page, limit: 25, status: filter, severity: sevFilter, q: query });
+      if (version === request.current) {
+        setCases(data.data);
+        setPagination(data);
+      }
+    } catch {
+      if (version === request.current) {
+        setCases([]);
+        setLoadError(true);
+      }
+    } finally {
+      if (version === request.current) setLoading(false);
+    }
+  }, [filter, sevFilter, page, query]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { void load(); }, [load, refreshKey]);
   useEffect(() => { casesAPI.getTemplates().then(r => setTemplates(r.data || [])); }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setQuery(search.trim()); setPage(1); }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+  useEffect(() => { setStatusMessage(''); setStatusError(''); }, [selectedId]);
+
+  const updateStatus = async (status: string) => {
+    if (!selectedCase || !canWrite || savingStatus) return;
+    setSavingStatus(true);
+    setStatusMessage('');
+    setStatusError('');
+    try {
+      await casesAPI.updateCase(selectedId, { status });
+      onUpdated({ ...selectedCase, status });
+      setStatusMessage(`Case moved to ${STATUS_LABEL[status]}.`);
+      onRefresh();
+    } catch {
+      setStatusError('The case status could not be saved.');
+    } finally {
+      setSavingStatus(false);
+    }
+  };
 
   const create = async () => {
-    if (!form.title) return;
+    if (!canWrite || !form.title.trim()) return;
     setCreating(true);
     try {
       const r = await casesAPI.createCase(form);
-      if (r.data?.ok) { setShowCreate(false); setForm({ title: '', description: '', severity: 'high', owner: '', tags: '', template: '' }); load(); onRefresh(); }
+      if (r.data?.ok) { setShowCreate(false); setForm({ title: '', description: '', severity: 'high', owner: '', tags: '', template: '' }); onRefresh(); }
     } catch (err: any) {
       alert(err?.response?.data?.error || 'Failed to create case');
     }
@@ -147,16 +197,18 @@ function CasesTab({ selectedId, onSelect, onRefresh }: { selectedId: number | nu
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-        <select className="g-select" value={filter} onChange={e => setFilter(e.target.value)} style={{ fontSize: '0.82rem', width: 170 }}>
+        <input className="g-input text-xs" aria-label="Search cases" placeholder="Title, description or owner" maxLength={160}
+          value={search} onChange={e => setSearch(e.target.value)} />
+        <select aria-label="Filter case status" className="g-select" value={filter} onChange={e => { setFilter(e.target.value); setPage(1); }} style={{ fontSize: '0.82rem', width: 170 }}>
           {STATUSES.map(s => <option key={s} value={s}>{s ? STATUS_LABEL[s] : 'All Statuses'}</option>)}
         </select>
-        <select className="g-select" value={sevFilter} onChange={e => setSevFilter(e.target.value)} style={{ fontSize: '0.82rem', width: 150 }}>
+        <select aria-label="Filter case severity" className="g-select" value={sevFilter} onChange={e => { setSevFilter(e.target.value); setPage(1); }} style={{ fontSize: '0.82rem', width: 150 }}>
           {SEVS.map(s => <option key={s} value={s}>{s ? s.charAt(0).toUpperCase() + s.slice(1) : 'All Severities'}</option>)}
         </select>
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem' }}>
+        {canWrite && <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem' }}>
           <ActionButton variant="ghost" onClick={() => setShowTemplates(!showTemplates)}>Templates</ActionButton>
           <ActionButton variant="primary" onClick={() => setShowCreate(!showCreate)}>+ New Case</ActionButton>
-        </div>
+        </div>}
       </div>
 
       {showTemplates && (
@@ -205,6 +257,26 @@ function CasesTab({ selectedId, onSelect, onRefresh }: { selectedId: number | nu
         </div>
       )}
 
+      {loadError && <p role="alert" className="text-xs">Cases could not be loaded.</p>}
+      {selectedId && (
+        <section className="space-y-3" aria-label="Selected case">
+          <div className="g-card flex flex-wrap items-center gap-3 p-3">
+            <h2 className="text-sm font-semibold">{selectedCase.title}</h2>
+            <span className="text-xs">{selectedCase.case_id}</span>
+            {canWrite ? (
+              <select className="g-select" aria-label="Selected case status" value={selectedCase.status}
+                disabled={savingStatus} onChange={e => void updateStatus(e.target.value)}>
+                {STATUSES.filter(Boolean).map(status => <option key={status} value={status}>{STATUS_LABEL[status]}</option>)}
+              </select>
+            ) : <span className="text-xs">{STATUS_LABEL[selectedCase.status] ?? selectedCase.status}</span>}
+            {statusMessage && <p role="status" className="text-xs">{statusMessage}</p>}
+            {statusError && <p role="alert" className="text-xs">{statusError}</p>}
+          </div>
+          <LinkedAlerts key={selectedId} caseId={selectedId} canWrite={canWrite} />
+        </section>
+      )}
+      {(loading || search.trim() !== query) ? <p role="status" className="text-xs">Loading cases…</p> : !loadError && <>
+
       <DataTable<any>
         onRowClick={c => onSelect(c)}
         rowStyle={c => selectedId === c.id ? { background: 'rgba(99,102,241,0.1)' } : undefined}
@@ -231,7 +303,7 @@ function CasesTab({ selectedId, onSelect, onRefresh }: { selectedId: number | nu
           { key: 'owner', header: 'Owner', render: (c: any) => <span style={{ fontSize: '0.82rem', fontFamily: 'monospace' }}>{c.owner}</span> },
           { key: 'sla', header: 'SLA', render: (c: any) => (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '0.75rem', fontWeight: 600, color: c.sla_status === 'breach' ? '#ef4444' : c.sla_status === 'warning' ? '#eab308' : '#22c55e' }}>
-              {c.sla_status === 'breach' ? <><AlertTriangle style={{ width: 11, height: 11 }} /> BREACH</> : c.sla_status === 'warning' ? <><Zap style={{ width: 11, height: 11 }} /> Warning</> : <><Check style={{ width: 11, height: 11 }} /> OK</>}
+              {c.sla_status === 'unset' || c.sla_status === 'ended' ? '—' : c.sla_status === 'breach' ? <><AlertTriangle style={{ width: 11, height: 11 }} /> BREACH</> : c.sla_status === 'warning' ? <><Zap style={{ width: 11, height: 11 }} /> Warning</> : <><Check style={{ width: 11, height: 11 }} /> OK</>}
             </span>
           ) },
           { key: 'due', header: 'Due', render: (c: any) => (
@@ -242,12 +314,15 @@ function CasesTab({ selectedId, onSelect, onRefresh }: { selectedId: number | nu
           { key: 'updated', header: 'Updated', render: (c: any) => <span style={{ fontSize: '0.78rem', color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{timeAgo(c.updated_at)}</span> },
         ]}
       />
+      <Pagination page={pagination.page} total={pagination.total} perPage={pagination.per_page}
+        totalPages={pagination.pages} onPage={setPage} />
+      </>}
     </div>
   );
 }
 
 // ── Tasks ─────────────────────────────────────────────────────────────────────
-function TasksTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: string }) {
+function TasksTab({ caseId, caseTitle, canWrite }: { caseId: number | null; caseTitle: string; canWrite: boolean }) {
   const [tasks, setTasks] = useState<any[]>([]);
   const [showAdd, setShowAdd] = useState(false);
   const [newTask, setNewTask] = useState({ title: '', priority: 'medium', assignee: '' });
@@ -260,7 +335,7 @@ function TasksTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: str
   useEffect(() => { load(); }, [load]);
 
   const addTask = async () => {
-    if (!caseId || !newTask.title) return;
+    if (!canWrite || !caseId || !newTask.title.trim()) return;
     try {
       await casesAPI.createTask(caseId, newTask);
       setNewTask({ title: '', priority: 'medium', assignee: '' });
@@ -299,7 +374,7 @@ function TasksTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: str
           <div style={{ fontWeight: 600 }}>{caseTitle}</div>
           <div style={{ fontSize: '0.78rem', color: 'var(--text-3)' }}>{done}/{tasks.length} tasks completed</div>
         </div>
-        <ActionButton variant="primary" onClick={() => setShowAdd(!showAdd)}>+ Add Task</ActionButton>
+        {canWrite && <ActionButton variant="primary" onClick={() => setShowAdd(!showAdd)}>+ Add Task</ActionButton>}
       </div>
 
       {tasks.length > 0 && (
@@ -329,7 +404,7 @@ function TasksTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: str
             <div key={t.id} className="g-card" style={{ padding: '1rem', borderLeft: `3px solid ${TASK_STATUS_COLOR[t.status] || '#666'}`, opacity: t.status === 'done' ? 0.7 : 1 }}>
               <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
                 <button
-                  onClick={() => toggleStatus(t)}
+                  aria-label={`Change status of ${t.title}`} disabled={!canWrite} onClick={() => toggleStatus(t)}
                   style={{
                     width: '20px', height: '20px', borderRadius: '50%', flexShrink: 0, marginTop: '2px',
                     background: t.status === 'done' ? '#22c55e' : 'transparent',
@@ -375,7 +450,7 @@ function TasksTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: str
 }
 
 // ── Evidence ──────────────────────────────────────────────────────────────────
-function EvidenceTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: string }) {
+function EvidenceTab({ caseId, caseTitle, canWrite }: { caseId: number | null; caseTitle: string; canWrite: boolean }) {
   const [items, setItems] = useState<any[]>([]);
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({ title: '', evidence_type: 'log', file_hash: '', collector: '', notes: '' });
@@ -389,7 +464,7 @@ function EvidenceTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: 
   useEffect(() => { load(); }, [load]);
 
   const add = async () => {
-    if (!caseId || !form.title) return;
+    if (!canWrite || !caseId || !form.title.trim()) return;
     try {
       await casesAPI.addEvidence(caseId, form);
       setShowAdd(false);
@@ -415,7 +490,7 @@ function EvidenceTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: 
           <div style={{ fontWeight: 600 }}>{caseTitle}</div>
           <div style={{ fontSize: '0.78rem', color: 'var(--text-3)' }}>{items.length} evidence items · Chain of Custody Tracking</div>
         </div>
-        <ActionButton variant="primary" onClick={() => setShowAdd(!showAdd)}>+ Add Evidence</ActionButton>
+        {canWrite && <ActionButton variant="primary" onClick={() => setShowAdd(!showAdd)}>+ Add Evidence</ActionButton>}
       </div>
 
       {showAdd && (
@@ -511,7 +586,7 @@ function EvidenceTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: 
 }
 
 // ── Notebook ──────────────────────────────────────────────────────────────────
-function NotebookTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: string }) {
+function NotebookTab({ caseId, caseTitle, canWrite }: { caseId: number | null; caseTitle: string; canWrite: boolean }) {
   const [notes, setNotes] = useState<any[]>([]);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
@@ -524,10 +599,10 @@ function NotebookTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: 
   useEffect(() => { load(); }, [load]);
 
   const save = async () => {
-    if (!caseId || !draft.trim()) return;
+    if (!canWrite || !caseId || !draft.trim()) return;
     setSaving(true);
     try {
-      await casesAPI.addNote(caseId, { content: draft, author: 'analyst', note_type: 'markdown' });
+      await casesAPI.addNote(caseId, { content: draft, note_type: 'markdown' });
       setDraft('');
       load();
     } catch (err: any) {
@@ -546,9 +621,9 @@ function NotebookTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: 
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <div style={{ fontWeight: 600 }}>{caseTitle} — Investigation Notebook</div>
 
-      <div className="g-card" style={{ padding: '1rem' }}>
-        <div style={{ fontSize: '0.78rem', color: 'var(--text-3)', marginBottom: '0.5rem' }}>New Note (Markdown supported)</div>
-        <textarea
+      {canWrite && <div className="g-card" style={{ padding: '1rem' }}>
+        <div style={{ fontSize: '0.78rem', color: 'var(--text-3)', marginBottom: '0.5rem' }}>New Note</div>
+        <textarea aria-label="Case note"
           className="g-input"
           style={{ width: '100%', height: '160px', resize: 'vertical', fontFamily: 'monospace', fontSize: '0.82rem' }}
           placeholder={`## Finding\n\nDescribe what you found…\n\n### IOCs\n- IP: \n- Hash: \n\n### Next Steps\n1. `}
@@ -569,7 +644,7 @@ function NotebookTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: 
             {saving ? 'Saving…' : 'Save Note'}
           </ActionButton>
         </div>
-      </div>
+      </div>}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
         {notes.map((n: any) => (
@@ -649,14 +724,15 @@ function TimelineTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: 
 // ── Analytics ─────────────────────────────────────────────────────────────────
 function AnalyticsTab() {
   const [data, setData] = useState<any>(null);
-  useEffect(() => { casesAPI.getAnalytics().then(r => setData(r.data)); }, []);
-  if (!data) return <div style={{ color: 'var(--text-3)', padding: '2rem' }}>Loading…</div>;
+  const [loading, setLoading] = useState(true);
+  useEffect(() => { casesAPI.getAnalytics().then(r => setData(r.data)).finally(() => setLoading(false)); }, []);
+  if (!data) return <p role={loading ? 'status' : 'alert'}>{loading ? 'Loading case analytics…' : 'Case analytics could not be loaded.'}</p>;
 
   const maxTrend = Math.max(...(data.case_trend?.map((p: any) => p.count) || [1]), 1);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      <SectionCard title="Case Volume Trend (8d)">
+      <SectionCard title="Cumulative Cases (14 days)">
         <div style={{ display: 'flex', alignItems: 'flex-end', gap: '4px', height: '100px' }}>
           {data.case_trend?.map((p: any, i: number) => (
             <div key={i} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
@@ -721,7 +797,7 @@ function AnalyticsTab() {
 }
 
 // ── Response & AI ─────────────────────────────────────────────────────────────
-function ResponseTab({ selectedCase }: { selectedCase: any }) {
+function ResponseTab({ selectedCase, canWrite }: { selectedCase: any; canWrite: boolean }) {
   const [comments, setComments] = useState<any[]>([]);
   const [comment, setComment] = useState('');
   const [aiMode, setAiMode] = useState<'summarize' | 'next_steps' | 'root_cause' | 'ask'>('summarize');
@@ -731,6 +807,8 @@ function ResponseTab({ selectedCase }: { selectedCase: any }) {
   const [reportType, setReportType] = useState('executive');
   const [report, setReport] = useState<any>(null);
   const [reportLoading, setReportLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
+  const [reportError, setReportError] = useState('');
 
   const caseId = selectedCase?.id;
 
@@ -740,7 +818,7 @@ function ResponseTab({ selectedCase }: { selectedCase: any }) {
   }, [caseId]);
 
   const addComment = async () => {
-    if (!caseId || !comment.trim()) return;
+    if (!canWrite || !caseId || !comment.trim()) return;
     try {
       await casesAPI.addComment(caseId, { content: comment });
       setComment('');
@@ -751,7 +829,10 @@ function ResponseTab({ selectedCase }: { selectedCase: any }) {
   };
 
   const runAI = async () => {
+    if (!caseId) return;
     setAiLoading(true);
+    setAiError('');
+    setAiResult(null);
     const payload: any = {
       mode: aiMode,
       case_id: selectedCase?.case_id || '',
@@ -760,17 +841,22 @@ function ResponseTab({ selectedCase }: { selectedCase: any }) {
     if (aiMode === 'ask') payload.content = askQuery;
     const r = await casesAPI.analyzeAI(payload);
     setAiResult(r.data);
+    if (!r.data) setAiError('AI analysis could not be loaded.');
     setAiLoading(false);
   };
 
   const genReport = async () => {
+    if (!caseId) return;
     setReportLoading(true);
+    setReportError('');
+    setReport(null);
     const r = await casesAPI.generateReport({
       report_type: reportType,
       case_id: selectedCase?.case_id || '',
       context: selectedCase ? `${selectedCase.title}\nSeverity: ${selectedCase.severity}\nTags: ${selectedCase.tags}` : '',
     });
     setReport(r.data);
+    if (!r.data) setReportError('The report could not be generated.');
     setReportLoading(false);
   };
 
@@ -785,6 +871,7 @@ function ResponseTab({ selectedCase }: { selectedCase: any }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
       {/* AI Investigation Assistant */}
       <SectionCard title="AI Investigation Assistant">
+        {aiError && <p role="alert" className="text-xs mb-2">{aiError}</p>}
         {!selectedCase && <div style={{ fontSize: '0.82rem', color: 'var(--text-3)', marginBottom: '0.75rem' }}>Select a case from the <strong>Cases</strong> tab for case-specific analysis.</div>}
         <div style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.75rem' }}>
           {AI_MODES.map(m => (
@@ -797,7 +884,7 @@ function ResponseTab({ selectedCase }: { selectedCase: any }) {
             value={askQuery} onChange={e => setAskQuery(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') runAI(); }} />
         )}
-        <ActionButton variant="primary" icon={Sparkles} onClick={runAI} disabled={aiLoading || (aiMode === 'ask' && !askQuery.trim())}>
+        <ActionButton variant="primary" icon={Sparkles} onClick={runAI} disabled={!caseId || aiLoading || (aiMode === 'ask' && !askQuery.trim())}>
           {aiLoading ? 'Analyzing…' : 'Analyze'}
         </ActionButton>
 
@@ -874,12 +961,13 @@ function ResponseTab({ selectedCase }: { selectedCase: any }) {
                 <option key={t} value={t}>{t.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}</option>
               ))}
             </select>
-            <ActionButton variant="primary" onClick={genReport} disabled={reportLoading}>
+            <ActionButton variant="primary" onClick={genReport} disabled={reportLoading || !caseId}>
               {reportLoading ? 'Generating…' : 'Generate'}
             </ActionButton>
           </div>
         }
       >
+        {reportError && <p role="alert" className="text-xs mb-2">{reportError}</p>}
         {report && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
@@ -944,9 +1032,9 @@ function ResponseTab({ selectedCase }: { selectedCase: any }) {
               </div>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 <textarea className="g-input" style={{ flex: 1, height: '60px', resize: 'none' }}
-                  placeholder="Add an internal comment…"
+                  aria-label="Case comment" disabled={!canWrite} placeholder="Add an internal comment…"
                   value={comment} onChange={e => setComment(e.target.value)} />
-                <ActionButton variant="primary" onClick={addComment} disabled={!comment.trim()} style={{ alignSelf: 'flex-end' }}>Post</ActionButton>
+                <ActionButton variant="primary" onClick={addComment} disabled={!canWrite || !comment.trim()} style={{ alignSelf: 'flex-end' }}>Post</ActionButton>
               </div>
             </>
           )}
@@ -961,21 +1049,28 @@ export default function CasesPage() {
   const [dash, setDash] = useState<any>(null);
   const [selectedCase, setSelectedCase] = useState<any>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [canWrite, setCanWrite] = useState(false);
+  const [loadingDash, setLoadingDash] = useState(true);
   const loaded = useRef<Record<string, boolean>>({});
 
-  useEffect(() => { casesAPI.getDashboard().then(r => setDash(r.data)); }, [refreshKey]);
+  useEffect(() => {
+    setLoadingDash(true);
+    casesAPI.getDashboard().then(r => setDash(r.data)).finally(() => setLoadingDash(false));
+  }, [refreshKey]);
+  useEffect(() => {
+    authAPI.getProfile().then(({ data }) => setCanWrite(typeof data.role === 'string' && data.role !== 'viewer')).catch(() => {});
+  }, []);
 
   if (!loaded.current[tab]) loaded.current[tab] = true;
 
   const handleSelectCase = (c: any) => {
     setSelectedCase(c);
-    setTab('tasks');
   };
 
   const tabs = Object.keys(TAB_LABELS) as Tab[];
 
   return (
-    <RootLayout title="Case Management"
+    <RootLayout title="Case Management" onRefresh={() => setRefreshKey(n => n + 1)} refreshing={loadingDash}
       subtitle="Incident investigation, evidence tracking, chain of custody, and DFIR reporting"
       actions={selectedCase ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', background: 'rgba(99,102,241,0.1)', border: '1px solid rgba(99,102,241,0.3)', padding: '0.5rem 1rem', borderRadius: '6px' }}>
@@ -984,11 +1079,11 @@ export default function CasesPage() {
             <div style={{ fontWeight: 600, fontSize: '0.85rem', color: 'var(--accent)' }}>{selectedCase.case_id}</div>
           </div>
           <span style={{ background: `${SEV_COLOR[selectedCase.severity]}18`, color: SEV_COLOR[selectedCase.severity], padding: '2px 7px', borderRadius: '3px', fontSize: '0.75rem', fontWeight: 600 }}>{selectedCase.severity.toUpperCase()}</span>
-          <ActionButton variant="ghost" icon={X} onClick={() => setSelectedCase(null)} style={{ padding: '3px 6px' }} />
+          <ActionButton aria-label="Clear selected case" variant="ghost" icon={X} onClick={() => setSelectedCase(null)} style={{ padding: '3px 6px' }} />
         </div>
       ) : undefined}>
       <div style={{ padding: '1.5rem', maxWidth: '1400px', margin: '0 auto' }}>
-        <div style={{ marginBottom: '1.5rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
+        <div role="group" aria-label="Case views" style={{ marginBottom: '1.5rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
           <TabBar
             tabs={tabs.map(t => ({ key: t, label: TAB_LABELS[t], icon: TAB_ICONS[t] }))}
             active={tab}
@@ -997,28 +1092,30 @@ export default function CasesPage() {
         </div>
 
         <div style={{ display: loaded.current['overview'] && tab === 'overview' ? 'block' : 'none' }}>
-          {loaded.current['overview'] && <OverviewTab dash={dash} />}
+          {loaded.current['overview'] && (loadingDash ? <p role="status">Loading case metrics…</p> : dash ? <OverviewTab dash={dash} /> : <p role="alert">Case metrics could not be loaded.</p>)}
         </div>
         <div style={{ display: loaded.current['cases'] && tab === 'cases' ? 'block' : 'none' }}>
-          {loaded.current['cases'] && <CasesTab selectedId={selectedCase?.id ?? null} onSelect={handleSelectCase} onRefresh={() => setRefreshKey(k => k + 1)} />}
+          {loaded.current['cases'] && <CasesTab selectedCase={selectedCase} onSelect={handleSelectCase} canWrite={canWrite} refreshKey={refreshKey}
+            onUpdated={saved => setSelectedCase((current: any) => current?.id === saved.id ? saved : current)}
+            onRefresh={() => setRefreshKey(k => k + 1)} />}
         </div>
         <div style={{ display: loaded.current['tasks'] && tab === 'tasks' ? 'block' : 'none' }}>
-          {loaded.current['tasks'] && <TasksTab caseId={selectedCase?.id ?? null} caseTitle={selectedCase?.title || ''} />}
+          {loaded.current['tasks'] && <TasksTab key={selectedCase?.id ?? 'none'} canWrite={canWrite} caseId={selectedCase?.id ?? null} caseTitle={selectedCase?.title || ''} />}
         </div>
         <div style={{ display: loaded.current['evidence'] && tab === 'evidence' ? 'block' : 'none' }}>
-          {loaded.current['evidence'] && <EvidenceTab caseId={selectedCase?.id ?? null} caseTitle={selectedCase?.title || ''} />}
+          {loaded.current['evidence'] && <EvidenceTab key={selectedCase?.id ?? 'none'} canWrite={canWrite} caseId={selectedCase?.id ?? null} caseTitle={selectedCase?.title || ''} />}
         </div>
         <div style={{ display: loaded.current['notebook'] && tab === 'notebook' ? 'block' : 'none' }}>
-          {loaded.current['notebook'] && <NotebookTab caseId={selectedCase?.id ?? null} caseTitle={selectedCase?.title || ''} />}
+          {loaded.current['notebook'] && <NotebookTab key={selectedCase?.id ?? 'none'} canWrite={canWrite} caseId={selectedCase?.id ?? null} caseTitle={selectedCase?.title || ''} />}
         </div>
         <div style={{ display: loaded.current['timeline'] && tab === 'timeline' ? 'block' : 'none' }}>
-          {loaded.current['timeline'] && <TimelineTab caseId={selectedCase?.id ?? null} caseTitle={selectedCase?.title || ''} />}
+          {loaded.current['timeline'] && <TimelineTab key={selectedCase?.id ?? 'none'} caseId={selectedCase?.id ?? null} caseTitle={selectedCase?.title || ''} />}
         </div>
         <div style={{ display: loaded.current['analytics'] && tab === 'analytics' ? 'block' : 'none' }}>
           {loaded.current['analytics'] && <AnalyticsTab />}
         </div>
         <div style={{ display: loaded.current['response'] && tab === 'response' ? 'block' : 'none' }}>
-          {loaded.current['response'] && <ResponseTab selectedCase={selectedCase} />}
+          {loaded.current['response'] && <ResponseTab key={selectedCase?.id ?? 'none'} canWrite={canWrite} selectedCase={selectedCase} />}
         </div>
       </div>
     </RootLayout>

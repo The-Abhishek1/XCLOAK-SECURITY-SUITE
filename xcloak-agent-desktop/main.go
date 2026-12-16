@@ -2,12 +2,18 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"math/rand"
 	"os"
+	"strconv"
 	"time"
 
 	"xcloak-agent-desktop/agent"
+	"xcloak-agent-desktop/config"
+
+	"golang.org/x/term"
 )
 
 const (
@@ -21,6 +27,13 @@ const (
 var Version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "replace-token" {
+		if err := replaceToken(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	agent.InitLogger()
 
 	agent.CurrentVersion = Version
@@ -30,14 +43,23 @@ func main() {
 	var agentID int
 
 	if existingToken := agent.LoadToken(); existingToken != "" {
-		id, err := agent.ResumeSession()
-		if err == nil {
-			agentID = id
-			slog.Info("resumed session", "agent_id", agentID)
-			goto startLoops
+		for attempt := 1; attempt <= registerMaxRetry; attempt++ {
+			id, err := agent.ResumeSession()
+			if err == nil {
+				agentID = id
+				slog.Info("resumed session", "agent_id", agentID)
+				goto startLoops
+			}
+			if errors.Is(err, agent.ErrSavedTokenRejected) {
+				slog.Warn("saved token rejected — re-registering", "err", err)
+				break
+			}
+			slog.Warn("unable to resume agent session", "attempt", attempt, "err", err)
+			if attempt == registerMaxRetry {
+				os.Exit(1)
+			}
+			time.Sleep(registerRetryWait)
 		}
-		slog.Warn("saved token invalid — re-registering", "err", err)
-		agent.ClearToken()
 	}
 
 	for attempt := 1; attempt <= registerMaxRetry; attempt++ {
@@ -77,8 +99,13 @@ startLoops:
 	}()
 
 	agent.StartCollectors(agentID)
-	agent.StartSelfUpdateChecker()
+	agent.StartDesktopPolicyMonitor()
 	agent.StartFirewallStatsCollector()
+	if config.MonitorOnly() {
+		slog.Info("monitor-only mode: remote tasks and self-updates disabled")
+		select {}
+	}
+	agent.StartSelfUpdateChecker()
 
 	consecutiveErrors := 0
 
@@ -100,4 +127,32 @@ startLoops:
 		}
 		time.Sleep(pollInterval)
 	}
+}
+
+// replaceToken reads the credential from a terminal or standard input so it
+// does not appear in the command arguments or shell history.
+func replaceToken(args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: xcloak-agent-desktop replace-token AGENT_ID")
+	}
+	id, err := strconv.Atoi(args[0])
+	if err != nil || id <= 0 {
+		return fmt.Errorf("enter a valid agent ID")
+	}
+	var token []byte
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprint(os.Stderr, "Replacement token: ")
+		token, err = term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+	} else {
+		token, err = io.ReadAll(io.LimitReader(os.Stdin, 256))
+	}
+	if err != nil {
+		return fmt.Errorf("read replacement token: %w", err)
+	}
+	if err := agent.ReplaceToken(string(token), id); err != nil {
+		return err
+	}
+	fmt.Printf("Saved the replacement token for agent #%d. Restart the agent service.\n", id)
+	return nil
 }

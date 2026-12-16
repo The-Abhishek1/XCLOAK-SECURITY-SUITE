@@ -891,7 +891,7 @@ function ActionsTab({ node, onToast }: { node: NetworkMapNode; onToast: (m: stri
   };
   const agentActions = [
     { label: 'Isolate Endpoint',    icon: Shield,   color: 'var(--red)',    action: () => dispatchTask('isolate_host', 'Isolation') },
-    { label: 'Vulnerability Scan',  icon: Bug,      color: 'var(--orange)', action: () => dispatchTask('vulnerability_scan', 'Vulnerability scan') },
+    { label: 'Collect Package Inventory',  icon: Bug,      color: 'var(--orange)', action: () => dispatchTask('collect_packages', 'Package inventory') },
     { label: 'Collect Processes',   icon: Activity, color: 'var(--accent)', action: () => dispatchTask('collect_processes', 'Process collection') },
     { label: 'Collect Auth Logs',   icon: FileText, color: 'var(--accent)', action: () => dispatchTask('collect_auth_logs', 'Auth log collection') },
     {

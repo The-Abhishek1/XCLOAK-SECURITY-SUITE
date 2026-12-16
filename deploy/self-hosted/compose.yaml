@@ -1,0 +1,114 @@
+services:
+  postgres:
+    image: ${XCLOAK_POSTGRES_IMAGE:?}
+    restart: unless-stopped
+    shm_size: 128m
+    environment:
+      POSTGRES_USER: xcloak
+      POSTGRES_DB: ngfw
+      POSTGRES_PASSWORD: ${XCLOAK_DB_PASSWORD:?}
+    volumes:
+      - postgres:/home/postgres/pgdata/data
+      - ./init-role.sh:/docker-entrypoint-initdb.d/01-xcloak-role.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "xcloak", "-d", "ngfw"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    networks: [data]
+
+  redis:
+    image: ${XCLOAK_REDIS_IMAGE:?}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [data]
+
+  backend:
+    image: ${XCLOAK_BACKEND_IMAGE:?}
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      GIN_MODE: release
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: xcloak
+      DB_NAME: ngfw
+      DB_PASSWORD: ${XCLOAK_DB_PASSWORD:?}
+      REDIS_ADDR: redis:6379
+      JWT_SECRET: ${XCLOAK_JWT_SECRET:?}
+      METRICS_TOKEN: ${XCLOAK_METRICS_TOKEN:?}
+      XCLOAK_SELF_HOSTED: "true"
+      XCLOAK_SETUP_CODE_SHA256: ${XCLOAK_SETUP_CODE_SHA256:?}
+      XCLOAK_RELEASE_VERSION: ${XCLOAK_RELEASE_VERSION:?}
+      XCLOAK_RELEASE_URL: ${XCLOAK_RELEASE_URL:?}
+      APP_URL: ${XCLOAK_URL:?}
+      CORS_ALLOWED_ORIGINS: ${XCLOAK_URL:?}
+      KAFKA_ENABLED: "false"
+      BACKEND_MEMORY_LIMIT_MB: "768"
+      XCLOAK_REDACT_LOG_IDENTIFIERS: "true"
+      RPE_REPORT_DELIVERY_ENABLED: ${XCLOAK_REPORT_DELIVERY_ENABLED:-true}
+      SMTP_HOST: ${XCLOAK_SMTP_HOST:-}
+      SMTP_PORT: ${XCLOAK_SMTP_PORT:-587}
+      SMTP_USER: ${XCLOAK_SMTP_USER:-}
+      SMTP_PASS: ${XCLOAK_SMTP_PASS:-}
+      SMTP_FROM: ${XCLOAK_SMTP_FROM:-}
+      SMTP_TLS: ${XCLOAK_SMTP_TLS:-true}
+      LLM_PROVIDER: ${XCLOAK_AI_PROVIDER:-anthropic}
+      OLLAMA_URL: ${XCLOAK_OLLAMA_URL:-}
+      OLLAMA_MODEL: ${XCLOAK_OLLAMA_MODEL:-}
+      ANTHROPIC_API_KEY: ${XCLOAK_ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${XCLOAK_ANTHROPIC_MODEL:-}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 5s
+      timeout: 3s
+      start_period: 20s
+      retries: 30
+    networks: [web, data]
+
+  frontend:
+    image: ${XCLOAK_FRONTEND_IMAGE:?}
+    restart: unless-stopped
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8080
+      HOSTNAME: "0.0.0.0"
+    depends_on:
+      backend: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/login"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [web]
+
+  gateway:
+    image: ${XCLOAK_CADDY_IMAGE:?}
+    restart: unless-stopped
+    environment:
+      XCLOAK_HOST: ${XCLOAK_HOST:?}
+      XCLOAK_HTTP_PORT: ${XCLOAK_HTTP_PORT:?}
+      XCLOAK_HTTPS_PORT: ${XCLOAK_HTTPS_PORT:?}
+      XCLOAK_CADDY_OPTIONS: ${XCLOAK_CADDY_OPTIONS:-}
+      XCLOAK_URL: ${XCLOAK_URL:?}
+    ports:
+      - "${XCLOAK_BIND:?}:${XCLOAK_HTTP_PORT}:${XCLOAK_HTTP_PORT}"
+      - "${XCLOAK_BIND:?}:${XCLOAK_HTTPS_PORT}:${XCLOAK_HTTPS_PORT}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - gateway:/data
+    networks: [web]
+
+networks:
+  web:
+  data:
+    internal: true
+
+volumes:
+  postgres:
+  gateway:

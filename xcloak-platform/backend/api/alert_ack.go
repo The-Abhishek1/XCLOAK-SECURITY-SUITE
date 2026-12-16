@@ -1,335 +1,318 @@
 package api
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 
 	"xcloak-platform/database"
-	"xcloak-platform/services"
+	"xcloak-platform/models"
 )
 
-// AcknowledgeAlert — POST /api/alerts/:id/acknowledge
-// Marks an alert as acknowledged by the current user with an optional note.
-func AcknowledgeAlert(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		c.JSON(400, gin.H{"error": "invalid alert id"})
-		return
-	}
-
-	var body struct {
-		Note string `json:"note"`
-	}
-	c.ShouldBindJSON(&body)
-
-	username, _ := c.Get("username")
-	user := fmt.Sprintf("%v", username)
-	now := time.Now()
-
-	tag, err := database.DB.Exec(`
-		UPDATE alerts
-		SET status = 'acknowledged',
-		    acknowledged_by = $1,
-		    acknowledged_at = $2,
-		    note = CASE WHEN $3 = '' THEN note ELSE $3 END
-		WHERE id = $4 AND tenant_id = $5
-	`, user, now, body.Note, id, tenantIDFromContext(c))
-
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	if n, _ := tag.RowsAffected(); n == 0 {
-		c.JSON(404, gin.H{"error": "alert not found"})
-		return
-	}
-
-	services.LogEvent("ALERT_ACK",
-		fmt.Sprintf("Alert #%d acknowledged by %s: %s", id, user, body.Note),
-		user)
-
-	c.JSON(200, gin.H{
-		"message":         "alert acknowledged",
-		"acknowledged_by": user,
-		"acknowledged_at": now,
-	})
+type alertTransition struct {
+	status string
+	action string
+	count  string
+	update string
 }
 
-// ResolveAlert — POST /api/alerts/:id/resolve
-func ResolveAlert(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		c.JSON(400, gin.H{"error": "invalid alert id"})
-		return
-	}
-
-	var body struct {
-		Note string `json:"note"`
-	}
-	c.ShouldBindJSON(&body)
-
-	username, _ := c.Get("username")
-	user := fmt.Sprintf("%v", username)
-
-	tag, err := database.DB.Exec(`
-		UPDATE alerts
-		SET status = 'resolved',
-		    acknowledged_by = $1,
-		    acknowledged_at = NOW(),
-		    note = CASE WHEN $2 = '' THEN note ELSE $2 END
-		WHERE id = $3 AND tenant_id = $4
-	`, user, body.Note, id, tenantIDFromContext(c))
-
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	if n, _ := tag.RowsAffected(); n == 0 {
-		c.JSON(404, gin.H{"error": "alert not found"})
-		return
-	}
-
-	services.LogEvent("ALERT_RESOLVE",
-		fmt.Sprintf("Alert #%d resolved by %s", id, user), user)
-
-	c.JSON(200, gin.H{"message": "alert resolved"})
+var acknowledgeAlert = alertTransition{
+	status: "acknowledged", action: "ALERT_ACK", count: "acknowledged",
+	update: `UPDATE alerts SET status = 'acknowledged', acknowledged_by = $1,
+		acknowledged_at = $2, note = COALESCE(NULLIF($3, ''), note)
+		WHERE tenant_id = $4 AND id = ANY($5) AND COALESCE(status, 'open') = 'open'`,
 }
 
-// BulkAcknowledgeAlerts — POST /api/alerts/bulk-acknowledge
-func BulkAcknowledgeAlerts(c *gin.Context) {
+var resolveAlert = alertTransition{
+	status: "resolved", action: "ALERT_RESOLVE", count: "resolved",
+	update: `UPDATE alerts SET status = 'resolved', resolved_by = $1,
+		resolved_at = $2, note = COALESCE(NULLIF($3, ''), note)
+		WHERE tenant_id = $4 AND id = ANY($5) AND COALESCE(status, 'open') IN ('open', 'acknowledged')`,
+}
+
+func AcknowledgeAlert(c *gin.Context)      { changeAlertStatus(c, acknowledgeAlert, false) }
+func ResolveAlert(c *gin.Context)          { changeAlertStatus(c, resolveAlert, false) }
+func BulkAcknowledgeAlerts(c *gin.Context) { changeAlertStatus(c, acknowledgeAlert, true) }
+func BulkResolveAlerts(c *gin.Context)     { changeAlertStatus(c, resolveAlert, true) }
+
+func changeAlertStatus(c *gin.Context, transition alertTransition, bulk bool) {
 	var body struct {
 		IDs  []int  `json:"ids"`
 		Note string `json:"note"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || len(body.IDs) == 0 {
-		c.JSON(400, gin.H{"error": "ids required"})
+	if err := c.ShouldBindJSON(&body); err != nil && (err != io.EOF || bulk) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid alert action"})
 		return
 	}
 
-	username, _ := c.Get("username")
-	user := fmt.Sprintf("%v", username)
-
-	// Build $1,$2,... placeholder
-	args := []interface{}{user, time.Now(), body.Note, tenantIDFromContext(c)}
-	placeholders := ""
-	for i, id := range body.IDs {
-		if i > 0 {
-			placeholders += ","
+	if !bulk {
+		id, err := strconv.Atoi(c.Param("id"))
+		if err != nil || id < 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid alert id"})
+			return
 		}
-		args = append(args, id)
-		placeholders += fmt.Sprintf("$%d", len(args))
+		body.IDs = []int{id}
 	}
-
-	_, err := database.DB.Exec(fmt.Sprintf(`
-		UPDATE alerts
-		SET status = 'acknowledged',
-		    acknowledged_by = $1,
-		    acknowledged_at = $2,
-		    note = CASE WHEN $3 = '' THEN note ELSE $3 END
-		WHERE id IN (%s) AND status = 'open' AND tenant_id = $4
-	`, placeholders), args...)
-
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	if len(body.IDs) == 0 || len(body.IDs) > 200 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide between 1 and 200 alert ids"})
 		return
 	}
+	for _, id := range body.IDs {
+		if id < 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid alert id"})
+			return
+		}
+	}
 
-	services.LogEvent("BULK_ACK",
-		fmt.Sprintf("%d alerts bulk-acknowledged by %s", len(body.IDs), user), user)
-
-	c.JSON(200, gin.H{"acknowledged": len(body.IDs)})
+	tenantID := tenantIDFromContext(c)
+	actor := usernameFromContext(c)
+	now := time.Now().UTC()
+	var count int64
+	err := database.WithTenantTx(c.Request.Context(), tenantID, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(c.Request.Context(), transition.update, actor, now, body.Note, tenantID, pq.Array(body.IDs))
+		if err != nil {
+			return err
+		}
+		count, err = result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 && !bulk {
+			var status string
+			if err := tx.QueryRowContext(c.Request.Context(),
+				`SELECT COALESCE(status, 'open') FROM alerts WHERE tenant_id = $1 AND id = $2`,
+				tenantID, body.IDs[0]).Scan(&status); err != nil {
+				return err
+			}
+			if status != transition.status {
+				return errInvalidAlertState
+			}
+			return nil
+		}
+		if count == 0 {
+			return nil
+		}
+		details := fmt.Sprintf("%d alerts %s", count, transition.status)
+		if !bulk {
+			details = fmt.Sprintf("Alert #%d %s", body.IDs[0], transition.status)
+		}
+		return recordTenantAudit(c, tx, tenantID, transition.action, details)
+	})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		c.JSON(http.StatusNotFound, gin.H{"error": "alert not found"})
+	case errors.Is(err, errInvalidAlertState):
+		c.JSON(http.StatusConflict, gin.H{"error": "alert is not eligible for this action"})
+	case err != nil:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not update alerts"})
+	case bulk:
+		c.JSON(http.StatusOK, gin.H{transition.count: count})
+	default:
+		response := gin.H{"message": "alert " + transition.status, "changed": count == 1}
+		if count == 1 && transition.status == "acknowledged" {
+			response["acknowledged_by"] = actor
+			response["acknowledged_at"] = now
+		}
+		c.JSON(http.StatusOK, response)
+	}
 }
 
-// GetAlertsPaginated — GET /api/alerts/paginated
-// Query: page, per_page, severity, status, agent_id, q
+var errInvalidAlertState = errors.New("invalid alert state")
+
+// GetAlertsPaginated applies the same tenant and filters to the count and rows.
 func GetAlertsPaginated(c *gin.Context) {
-	page, _    := strconv.Atoi(c.DefaultQuery("page", "1"))
+	requestedPage, _ := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 32)
 	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "50"))
-	severity   := c.Query("severity")
-	status     := c.Query("status")  // open | acknowledged | resolved | all
-	agentID    := c.Query("agent_id")
-	q          := c.Query("q")
-
-	if page < 1    { page = 1 }
-	if perPage > 200 { perPage = 200 }
-
-	where := "WHERE alerts.tenant_id=$1"
-	args  := []interface{}{tenantIDFromContext(c)}
-	idx   := 2
-
-	if severity != "" && severity != "all" {
-		where += fmt.Sprintf(" AND alerts.severity=$%d", idx)
-		args = append(args, severity); idx++
+	page := max(int(requestedPage), 1)
+	if perPage < 1 {
+		perPage = 50
 	}
-	if status != "" && status != "all" {
-		where += fmt.Sprintf(" AND alerts.status=$%d", idx)
-		args = append(args, status); idx++
-		if status == "open" {
-			where += " AND (alerts.suppressed_until IS NULL OR alerts.suppressed_until < NOW())"
-		}
-	} else if status == "" {
-		where += " AND alerts.status='open' AND (alerts.suppressed_until IS NULL OR alerts.suppressed_until < NOW())"
+	perPage = min(perPage, 200)
+	tenantID := tenantIDFromContext(c)
+	where := "WHERE alerts.tenant_id = $1"
+	args := []any{tenantID}
+	severity, status, agentID, query := c.Query("severity"), c.Query("status"), c.Query("agent_id"), c.Query("q")
+	query = strings.TrimSpace(query)
+	if utf8.RuneCountInString(query) > 160 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "search must be 160 characters or fewer"})
+		return
+	}
+	from, err := parseAlertDate(c.Query("from"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "from must be a UTC date in YYYY-MM-DD format"})
+		return
+	}
+	to, err := parseAlertDate(c.Query("to"))
+	if err != nil || (!from.IsZero() && !to.IsZero() && to.Before(from)) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "to must be a UTC date on or after from"})
+		return
+	}
+	if !from.IsZero() {
+		args = append(args, from)
+		where += fmt.Sprintf(" AND alerts.created_at >= $%d::timestamp", len(args))
+	}
+	if !to.IsZero() {
+		args = append(args, to.AddDate(0, 0, 1))
+		where += fmt.Sprintf(" AND alerts.created_at < $%d::timestamp", len(args))
+	}
+
+	if severity == "other" {
+		where += " AND COALESCE(alerts.severity, '') NOT IN ('critical', 'high', 'medium', 'low')"
+	} else if severity != "" && severity != "all" {
+		args = append(args, severity)
+		where += fmt.Sprintf(" AND alerts.severity = $%d", len(args))
+	}
+	if status == "" || status == "open" {
+		where += " AND COALESCE(alerts.status, 'open') = 'open' AND (alerts.suppressed_until IS NULL OR alerts.suppressed_until <= NOW())"
+	} else if status == "snoozed" {
+		where += " AND COALESCE(alerts.status, 'open') = 'open' AND alerts.suppressed_until > NOW()"
+	} else if status != "all" {
+		args = append(args, status)
+		where += fmt.Sprintf(" AND alerts.status = $%d", len(args))
 	}
 	if agentID != "" {
-		where += fmt.Sprintf(" AND alerts.agent_id=$%d", idx)
-		args = append(args, agentID); idx++
+		id, err := strconv.Atoi(agentID)
+		if err != nil || id < 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid agent id"})
+			return
+		}
+		args = append(args, id)
+		where += fmt.Sprintf(" AND alerts.agent_id = $%d", len(args))
 	}
-	if q != "" {
+	if query != "" {
+		literal := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(query)
+		args = append(args, "%"+literal+"%")
+		idx := len(args)
 		where += fmt.Sprintf(" AND (alerts.rule_name ILIKE $%d OR alerts.log_message ILIKE $%d OR alerts.mitre_technique ILIKE $%d)", idx, idx, idx)
-		args = append(args, "%"+q+"%"); idx++
 	}
 
 	var total int
-	database.DB.QueryRow("SELECT COUNT(*) FROM alerts LEFT JOIN agents ON agents.id=alerts.agent_id "+where, args...).Scan(&total)
-
-	dataArgs := append(args, perPage, (page-1)*perPage)
-	rows, err := database.DB.Query(fmt.Sprintf(`
-		SELECT alerts.id, COALESCE(alerts.agent_id,0), COALESCE(agents.hostname,'')::text,
-		       COALESCE(alerts.severity,''), COALESCE(alerts.rule_name,''), COALESCE(alerts.fingerprint,''),
-		       COALESCE(alerts.mitre_tactic,''), COALESCE(alerts.mitre_technique,''), COALESCE(alerts.mitre_name,''),
-		       COALESCE(alerts.log_message,''), alerts.created_at,
-		       COALESCE(alerts.status,'open'),
-		       COALESCE(alerts.acknowledged_by,''),
-		       COALESCE(alerts.note,'')
-		FROM alerts
-		LEFT JOIN agents ON agents.id = alerts.agent_id
-		%s
-		ORDER BY alerts.created_at DESC
-		LIMIT $%d OFFSET $%d
-	`, where, idx, idx+1), dataArgs...)
-
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
-	type AlertRow struct {
-		ID             int    `json:"id"`
-		AgentID        int    `json:"agent_id"`
-		Hostname       string `json:"hostname"`
-		Severity       string `json:"severity"`
-		RuleName       string `json:"rule_name"`
-		Fingerprint    string `json:"fingerprint"`
-		MitreTactic    string `json:"mitre_tactic"`
-		MitreTechnique string `json:"mitre_technique"`
-		MitreName      string `json:"mitre_name"`
-		LogMessage     string `json:"log_message"`
-		CreatedAt      string `json:"created_at"`
-		Status         string `json:"status"`
-		AcknowledgedBy string `json:"acknowledged_by"`
-		Note           string `json:"note"`
-	}
-
-	alerts := []AlertRow{}
-	for rows.Next() {
-		var a AlertRow
-		if err := rows.Scan(
-			&a.ID, &a.AgentID, &a.Hostname, &a.Severity, &a.RuleName, &a.Fingerprint,
-			&a.MitreTactic, &a.MitreTechnique, &a.MitreName,
-			&a.LogMessage, &a.CreatedAt,
-			&a.Status, &a.AcknowledgedBy, &a.Note,
-		); err == nil {
+	alerts := []models.Alert{}
+	err = database.WithTenantTx(c.Request.Context(), tenantID, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(c.Request.Context(), `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(c.Request.Context(), "SELECT COUNT(*) FROM alerts "+where, args...).Scan(&total); err != nil {
+			return err
+		}
+		page = min(page, max((total+perPage-1)/perPage, 1))
+		dataArgs := append(args, perPage, int64(page-1)*int64(perPage))
+		rows, err := tx.QueryContext(c.Request.Context(), fmt.Sprintf(`
+			SELECT alerts.id, COALESCE(alerts.agent_id, 0), COALESCE(agents.hostname, ''),
+			       COALESCE(alerts.severity, ''), COALESCE(alerts.rule_name, ''), COALESCE(alerts.fingerprint, ''),
+			       COALESCE(alerts.mitre_tactic, ''), COALESCE(alerts.mitre_technique, ''), COALESCE(alerts.mitre_name, ''),
+			       COALESCE(alerts.log_message, ''), alerts.created_at AT TIME ZONE 'UTC',
+			       COALESCE(alerts.status, 'open'), COALESCE(alerts.acknowledged_by, ''), alerts.acknowledged_at,
+			       COALESCE(alerts.resolved_by, ''), alerts.resolved_at, COALESCE(alerts.note, ''), alerts.suppressed_until,
+			       COALESCE(alerts.ai_summary, ''), COALESCE(alerts.ai_action, ''), alerts.ai_triaged_at
+			FROM alerts LEFT JOIN agents ON agents.id = alerts.agent_id AND agents.tenant_id = alerts.tenant_id
+			%s ORDER BY alerts.created_at DESC, alerts.id DESC LIMIT $%d OFFSET $%d
+		`, where, len(args)+1, len(args)+2), dataArgs...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			a := models.Alert{TenantID: tenantID}
+			if err := rows.Scan(
+				&a.ID, &a.AgentID, &a.Hostname, &a.Severity, &a.RuleName, &a.Fingerprint,
+				&a.MitreTactic, &a.MitreTechnique, &a.MitreName, &a.LogMessage, &a.CreatedAt,
+				&a.Status, &a.AcknowledgedBy, &a.AcknowledgedAt, &a.ResolvedBy, &a.ResolvedAt, &a.Note, &a.SuppressedUntil,
+				&a.AISummary, &a.AIAction, &a.AITriagedAt,
+			); err != nil {
+				return err
+			}
 			alerts = append(alerts, a)
 		}
+		return rows.Err()
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load alerts"})
+		return
 	}
-	if alerts == nil { alerts = []AlertRow{} }
-
-	pages := total / perPage
-	if total%perPage != 0 { pages++ }
-
-	c.JSON(200, gin.H{
-		"alerts":   alerts,
-		"total":    total,
-		"page":     page,
-		"per_page": perPage,
-		"pages":    pages,
+	c.JSON(http.StatusOK, gin.H{
+		"alerts": alerts, "total": total, "page": page,
+		"per_page": perPage, "pages": (total + perPage - 1) / perPage,
 	})
 }
 
-// SnoozeAlert — PATCH /api/alerts/:id/snooze
-// Sets suppressed_until on a specific alert instance, hiding it from the
-// default open-alert views until the window expires. Unlike suppression rules
-// (which pattern-match future events by rule name), this silences one alert
-// that the analyst has already seen and plans to revisit later.
-func SnoozeAlert(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		c.JSON(400, gin.H{"error": "invalid alert id"})
-		return
+func parseAlertDate(value string) (time.Time, error) {
+	if value == "" {
+		return time.Time{}, nil
 	}
+	return time.Parse(time.DateOnly, value)
+}
 
+func SnoozeAlert(c *gin.Context) {
 	var body struct {
 		Minutes int `json:"minutes"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+	if err := c.ShouldBindJSON(&body); err != nil || body.Minutes < 1 || body.Minutes > 20160 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "minutes must be between 1 and 20160"})
 		return
 	}
-	if body.Minutes < 1 || body.Minutes > 20160 { // 1 min – 2 weeks
-		c.JSON(400, gin.H{"error": "minutes must be between 1 and 20160"})
-		return
+	until := time.Now().UTC().Add(time.Duration(body.Minutes) * time.Minute)
+	if updateAlertField(c, "ALERT_SNOOZE", "snoozed",
+		`UPDATE alerts SET suppressed_until = $1 WHERE id = $2 AND tenant_id = $3 AND COALESCE(status, 'open') = 'open'`, until) {
+		c.JSON(http.StatusOK, gin.H{"message": "alert snoozed", "suppressed_until": until})
 	}
-
-	until := time.Now().Add(time.Duration(body.Minutes) * time.Minute)
-
-	tag, err := database.DB.Exec(`
-		UPDATE alerts SET suppressed_until = $1 WHERE id = $2 AND tenant_id = $3
-	`, until, id, tenantIDFromContext(c))
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	if n, _ := tag.RowsAffected(); n == 0 {
-		c.JSON(404, gin.H{"error": "alert not found"})
-		return
-	}
-
-	username, _ := c.Get("username")
-	services.LogEvent("ALERT_SNOOZE",
-		fmt.Sprintf("Alert #%d snoozed for %d minutes by %s (until %s)",
-			id, body.Minutes, username, until.Format(time.RFC3339)),
-		fmt.Sprintf("%v", username))
-
-	c.JSON(200, gin.H{"message": "alert snoozed", "suppressed_until": until})
 }
 
-// UpdateAlertNote — PATCH /api/alerts/:id/note
-// Sets or replaces the analyst note on an alert without changing its status.
-// Called by the detail drawer's "Save Note" button in the frontend.
-func UpdateAlertNote(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		c.JSON(400, gin.H{"error": "invalid alert id"})
-		return
+func ResumeAlert(c *gin.Context) {
+	if updateAlertField(c, "ALERT_RESUME", "resumed",
+		`UPDATE alerts SET suppressed_until = $1 WHERE id = $2 AND tenant_id = $3 AND COALESCE(status, 'open') = 'open'`, nil) {
+		c.JSON(http.StatusOK, gin.H{"message": "alert returned to the open queue"})
 	}
+}
 
+func UpdateAlertNote(c *gin.Context) {
 	var body struct {
 		Note string `json:"note"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid note"})
 		return
 	}
-
-	tag, err := database.DB.Exec(`
-		UPDATE alerts SET note = $1 WHERE id = $2 AND tenant_id = $3
-	`, body.Note, id, tenantIDFromContext(c))
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
+	if updateAlertField(c, "ALERT_NOTE_UPDATE", "note updated",
+		`UPDATE alerts SET note = $1 WHERE id = $2 AND tenant_id = $3`, body.Note) {
+		c.JSON(http.StatusOK, gin.H{"message": "note saved"})
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
-		c.JSON(404, gin.H{"error": "alert not found"})
-		return
+}
+
+func updateAlertField(c *gin.Context, action, detail, query string, value any) bool {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid alert id"})
+		return false
 	}
-
-	username, _ := c.Get("username")
-	services.LogEvent("ALERT_NOTE_UPDATE",
-		fmt.Sprintf("Alert #%d note updated by %s", id, username), fmt.Sprintf("%v", username))
-
-	c.JSON(200, gin.H{"message": "note saved"})
+	tenantID := tenantIDFromContext(c)
+	err = database.WithTenantTx(c.Request.Context(), tenantID, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(c.Request.Context(), query, value, id, tenantID)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return sql.ErrNoRows
+		}
+		return recordTenantAudit(c, tx, tenantID, action, fmt.Sprintf("Alert #%d %s", id, detail))
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "alert not found"})
+	} else if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not update alert"})
+	}
+	return err == nil
 }

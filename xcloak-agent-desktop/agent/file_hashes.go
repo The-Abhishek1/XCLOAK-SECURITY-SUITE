@@ -41,7 +41,7 @@ func CollectFileHashes(agentID int) []models.FileHash {
 					return nil
 				}
 
-				if info.IsDir() {
+				if !info.Mode().IsRegular() {
 					return nil
 				}
 

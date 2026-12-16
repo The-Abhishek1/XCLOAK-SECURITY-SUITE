@@ -121,9 +121,7 @@ func main() {
 		panic(err)
 	}
 
-	api.InitRPETables()
 	api.InitFWETables()
-	api.InitSTETables()
 	api.InitQETables()
 	api.InitSRTables()
 	api.InitFCETables()
@@ -184,7 +182,7 @@ func main() {
 	go services.StartHealthScheduler()
 	go services.StartKEVRefreshScheduler()
 	go services.StartSLAChecker()
-	go services.StartScheduledReportRunner()
+	go services.StartRPEReportRunner()
 	services.StartUEBAAnalyzer()
 	services.StartVulnPriorityScheduler()
 	services.StartRiskPostureScheduler()
@@ -278,9 +276,6 @@ func main() {
 	// OT / ICS Security Detector (Modbus, DNP3, SCADA, PLC)
 	services.StartOTICSScheduler()
 
-	// ── MDM compliance + command delivery ─────────────────────────
-	services.StartMDMScheduler()
-
 	// ── IOC auto-expiry (daily, disables never-fired / past-expiry IOCs) ──
 	go services.StartIOCExpiryScheduler()
 
@@ -306,6 +301,11 @@ func main() {
 	loadAllowedOrigins()
 
 	router := gin.Default()
+	if api.SelfHostedSetupEnabled() {
+		// Only the deployment gateway accepts external traffic. Caddy replaces
+		// X-Forwarded-For with the client address before forwarding requests.
+		router.RemoteIPHeaders = []string{"X-Forwarded-For"}
+	}
 	// Global multipart memory threshold: parts up to 8 MiB are buffered in RAM;
 	// larger parts spill to temp files. Per-handler io.LimitReader caps still
 	// enforce the real per-file size policy; this is a secondary backstop.
@@ -335,24 +335,28 @@ func main() {
 
 	routes.SetupRoutes(router)
 
-	// Real-time notification WebSocket — auth via ?ticket= (see IssueWSTicket).
-	router.GET("/api/notifications/stream", api.NotificationsWS)
-
 	// Prometheus metrics scrape endpoint — static bearer token (METRICS_TOKEN).
 	router.GET("/metrics", middleware.RequireMetricsAuth(), api.MetricsHandler())
 
 	certFile := os.Getenv("TLS_CERT_FILE")
 	keyFile := os.Getenv("TLS_KEY_FILE")
+	listenAddr := os.Getenv("BACKEND_LISTEN_ADDR")
 	if certFile != "" && keyFile != "" {
-		slog.Info("XCloak API running", "tls", true, "addr", ":8443")
-		if err := router.RunTLS(":8443", certFile, keyFile); err != nil {
+		if listenAddr == "" {
+			listenAddr = ":8443"
+		}
+		slog.Info("XCloak API running", "tls", true, "addr", listenAddr)
+		if err := router.RunTLS(listenAddr, certFile, keyFile); err != nil {
 			log.Fatal("server exited: ", err)
 		}
 		return
 	}
 
-	slog.Info("XCloak API running", "addr", ":8080")
-	if err := router.Run(":8080"); err != nil {
+	if listenAddr == "" {
+		listenAddr = ":8080"
+	}
+	slog.Info("XCloak API running", "addr", listenAddr)
+	if err := router.Run(listenAddr); err != nil {
 		log.Fatal("server exited: ", err)
 	}
 }

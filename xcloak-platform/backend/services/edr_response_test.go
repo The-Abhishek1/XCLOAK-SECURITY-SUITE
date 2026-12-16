@@ -2,6 +2,7 @@ package services
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -132,16 +133,12 @@ func waitForTaskWithTimeout(taskID int, timeoutNanos int) bool {
 
 // ── defaultArtifactTypes includes new types ───────────────────────────────────
 
-func TestDefaultArtifactTypes_ContainsProcessSnapshot(t *testing.T) {
-	found := false
-	for _, at := range defaultArtifactTypes {
-		if at == "process_snapshot" {
-			found = true
-			break
-		}
+func TestDefaultArtifactTypes_UsesSupportedProcessCollector(t *testing.T) {
+	if !slices.Contains(defaultArtifactTypes, "collect_processes") {
+		t.Error("default collection must include the supported process collector")
 	}
-	if !found {
-		t.Error("defaultArtifactTypes must include process_snapshot")
+	if slices.Contains(defaultArtifactTypes, "process_snapshot") {
+		t.Error("default collection must exclude the unsupported rich snapshot task")
 	}
 }
 

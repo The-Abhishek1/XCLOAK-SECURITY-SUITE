@@ -211,48 +211,6 @@ func seedScheduledTasksEnterprise(db *sql.DB) {
 	}
 	now := time.Now()
 
-	mustExec(db, `CREATE TABLE IF NOT EXISTS ste_tasks (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL, task_id TEXT NOT NULL,
-		name TEXT NOT NULL, description TEXT, category TEXT NOT NULL DEFAULT 'security_operations',
-		task_type TEXT NOT NULL DEFAULT 'script_execution', script_language TEXT,
-		status TEXT NOT NULL DEFAULT 'active', owner TEXT, priority TEXT NOT NULL DEFAULT 'medium',
-		schedule_type TEXT NOT NULL DEFAULT 'cron', cron_expr TEXT, schedule_config TEXT DEFAULT '{}',
-		target_type TEXT NOT NULL DEFAULT 'all', target_ids TEXT DEFAULT '[]',
-		trigger_conditions TEXT DEFAULT '[]', max_runtime INTEGER DEFAULT 3600,
-		retry_attempts INTEGER DEFAULT 3, retry_delay INTEGER DEFAULT 60,
-		timeout INTEGER DEFAULT 300, parallel BOOLEAN DEFAULT FALSE, concurrency_limit INTEGER DEFAULT 5,
-		dependencies TEXT DEFAULT '[]', requires_approval BOOLEAN DEFAULT FALSE, approval_policy TEXT,
-		tags TEXT DEFAULT '[]', enabled BOOLEAN DEFAULT TRUE,
-		last_run_at TIMESTAMP, next_run_at TIMESTAMP, run_count INTEGER DEFAULT 0,
-		success_count INTEGER DEFAULT 0, failure_count INTEGER DEFAULT 0, avg_duration INTEGER DEFAULT 0,
-		created_by TEXT NOT NULL DEFAULT 'system', created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW()
-	)`)
-	mustExec(db, `CREATE TABLE IF NOT EXISTS ste_executions (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL, execution_id TEXT NOT NULL,
-		task_id TEXT NOT NULL, task_name TEXT NOT NULL,
-		start_time TIMESTAMP DEFAULT NOW(), end_time TIMESTAMP, duration INTEGER,
-		status TEXT NOT NULL DEFAULT 'running', trigger TEXT NOT NULL DEFAULT 'scheduled',
-		executed_by TEXT NOT NULL DEFAULT 'system', target_count INTEGER DEFAULT 0,
-		success_count INTEGER DEFAULT 0, failure_count INTEGER DEFAULT 0,
-		output_logs TEXT, error_message TEXT, exit_code INTEGER, created_at TIMESTAMP DEFAULT NOW()
-	)`)
-	mustExec(db, `CREATE TABLE IF NOT EXISTS ste_approvals (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL, task_id TEXT NOT NULL,
-		task_name TEXT NOT NULL, execution_id TEXT, requester TEXT NOT NULL, approver TEXT,
-		status TEXT NOT NULL DEFAULT 'pending', reason TEXT, decision_note TEXT,
-		policy TEXT NOT NULL DEFAULT 'manual', decided_at TIMESTAMP, expires_at TIMESTAMP,
-		created_at TIMESTAMP DEFAULT NOW()
-	)`)
-	mustExec(db, `CREATE TABLE IF NOT EXISTS ste_notifications (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL, task_id TEXT, task_name TEXT,
-		event_type TEXT NOT NULL, message TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'info',
-		read BOOLEAN DEFAULT FALSE, created_at TIMESTAMP DEFAULT NOW()
-	)`)
-	mustExec(db, `CREATE TABLE IF NOT EXISTS ste_audit (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL, task_id TEXT, task_name TEXT,
-		action TEXT NOT NULL, actor TEXT NOT NULL, details TEXT, created_at TIMESTAMP DEFAULT NOW()
-	)`)
-
 	type task struct {
 		taskID, name, desc, category, taskType, scriptLang, owner, priority string
 		scheduleType, cronExpr, targetType                                  string
@@ -481,13 +439,14 @@ func seedAgents(db *sql.DB) []int {
 	for _, a := range agents {
 		var id int
 		err := db.QueryRow(`
-			INSERT INTO agents (hostname, os, ip_address, status, last_seen, machine_id, token, tenant_id)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,9999)
+			INSERT INTO agents (hostname, os, ip_address, status, last_seen, machine_id, tenant_id)
+			VALUES ($1,$2,$3,$4,$5,$6,9999)
 			ON CONFLICT (machine_id) DO UPDATE
-				SET status=EXCLUDED.status, last_seen=EXCLUDED.last_seen, tenant_id=9999
+				SET status=EXCLUDED.status, last_seen=EXCLUDED.last_seen
+				WHERE agents.tenant_id=9999
 			RETURNING id`,
 			a.hostname, a.os, a.ip, a.status,
-			time.Now().Add(-2*time.Minute), a.machineID, "demo-tok-"+a.machineID,
+			time.Now().Add(-2*time.Minute), a.machineID,
 		).Scan(&id)
 		if err != nil {
 			log.Printf("agent %s: %v", a.hostname, err)
@@ -4488,114 +4447,7 @@ func seedReportsEnterprise(db *sql.DB) {
 	if existing > 0 {
 		return
 	}
-	now := time.Now()
-
-	// ── tables ──────────────────────────────────────────────────────────────
-	mustExec(db, `CREATE TABLE IF NOT EXISTS rpe_reports (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-		report_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT,
-		category TEXT NOT NULL DEFAULT 'security',
-		report_type TEXT NOT NULL DEFAULT 'custom',
-		template_id TEXT, data_sources TEXT DEFAULT '[]',
-		filters TEXT DEFAULT '{}', sections TEXT DEFAULT '[]',
-		owner TEXT NOT NULL DEFAULT 'system',
-		status TEXT NOT NULL DEFAULT 'active',
-		tags TEXT DEFAULT '[]',
-		last_generated_at TIMESTAMP, last_generated_by TEXT,
-		generation_count INTEGER DEFAULT 0, schedule_id TEXT,
-		created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW(),
-		UNIQUE(tenant_id, report_id)
-	)`)
-	mustExec(db, `CREATE TABLE IF NOT EXISTS rpe_templates (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-		template_id TEXT NOT NULL, name TEXT NOT NULL,
-		description TEXT, category TEXT NOT NULL DEFAULT 'security',
-		is_builtin BOOLEAN DEFAULT FALSE,
-		sections TEXT DEFAULT '[]',
-		default_data_sources TEXT DEFAULT '[]',
-		default_filters TEXT DEFAULT '{}',
-		thumbnail TEXT, owner TEXT,
-		use_count INTEGER DEFAULT 0,
-		created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW(),
-		UNIQUE(tenant_id, template_id)
-	)`)
-	mustExec(db, `CREATE TABLE IF NOT EXISTS rpe_schedules (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-		schedule_id TEXT NOT NULL, report_id TEXT NOT NULL,
-		report_name TEXT NOT NULL,
-		frequency TEXT NOT NULL DEFAULT 'weekly',
-		cron_expr TEXT,
-		delivery_method TEXT NOT NULL DEFAULT 'email',
-		recipients TEXT DEFAULT '[]',
-		webhook_url TEXT, cloud_bucket TEXT,
-		export_format TEXT NOT NULL DEFAULT 'pdf',
-		status TEXT NOT NULL DEFAULT 'active',
-		last_run_at TIMESTAMP, next_run_at TIMESTAMP,
-		run_count INTEGER DEFAULT 0,
-		success_count INTEGER DEFAULT 0, failure_count INTEGER DEFAULT 0,
-		created_by TEXT NOT NULL DEFAULT 'system',
-		created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW(),
-		UNIQUE(tenant_id, schedule_id)
-	)`)
-	mustExec(db, `CREATE TABLE IF NOT EXISTS rpe_executions (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-		execution_id TEXT NOT NULL,
-		report_id TEXT NOT NULL, report_name TEXT NOT NULL,
-		schedule_id TEXT,
-		started_at TIMESTAMP DEFAULT NOW(), completed_at TIMESTAMP,
-		duration_ms INTEGER,
-		status TEXT NOT NULL DEFAULT 'running',
-		export_format TEXT DEFAULT 'pdf',
-		triggered_by TEXT NOT NULL DEFAULT 'manual',
-		executed_by TEXT NOT NULL DEFAULT 'system',
-		file_size_bytes BIGINT DEFAULT 0,
-		error_message TEXT, download_url TEXT,
-		created_at TIMESTAMP DEFAULT NOW()
-	)`)
-	mustExec(db, `CREATE TABLE IF NOT EXISTS rpe_exports (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-		export_id TEXT NOT NULL,
-		report_id TEXT NOT NULL, report_name TEXT NOT NULL,
-		execution_id TEXT,
-		format TEXT NOT NULL DEFAULT 'pdf',
-		file_size_bytes BIGINT DEFAULT 0,
-		exported_by TEXT NOT NULL,
-		download_url TEXT, expires_at TIMESTAMP,
-		created_at TIMESTAMP DEFAULT NOW()
-	)`)
-	mustExec(db, `CREATE TABLE IF NOT EXISTS rpe_versions (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-		report_id TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
-		author TEXT NOT NULL, changes TEXT,
-		snapshot TEXT DEFAULT '{}', generated_at TIMESTAMP,
-		created_at TIMESTAMP DEFAULT NOW()
-	)`)
-	mustExec(db, `CREATE TABLE IF NOT EXISTS rpe_shared (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-		share_id TEXT NOT NULL UNIQUE,
-		report_id TEXT NOT NULL, report_name TEXT NOT NULL,
-		execution_id TEXT, shared_by TEXT NOT NULL,
-		share_type TEXT NOT NULL DEFAULT 'internal',
-		password_hash TEXT, allowed_roles TEXT DEFAULT '[]',
-		view_count INTEGER DEFAULT 0, expires_at TIMESTAMP,
-		created_at TIMESTAMP DEFAULT NOW()
-	)`)
-	mustExec(db, `CREATE TABLE IF NOT EXISTS rpe_notifications (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-		event_type TEXT NOT NULL,
-		title TEXT NOT NULL, message TEXT NOT NULL,
-		report_id TEXT, report_name TEXT,
-		severity TEXT NOT NULL DEFAULT 'info',
-		read BOOLEAN DEFAULT FALSE,
-		created_at TIMESTAMP DEFAULT NOW()
-	)`)
-	mustExec(db, `CREATE TABLE IF NOT EXISTS rpe_audit (
-		id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL,
-		action TEXT NOT NULL, object_type TEXT NOT NULL,
-		object_id TEXT, object_name TEXT,
-		actor TEXT NOT NULL, details TEXT,
-		created_at TIMESTAMP DEFAULT NOW()
-	)`)
+	now := time.Now().UTC()
 
 	// ── built-in templates ──────────────────────────────────────────────────
 	type rpeTemplate struct {
@@ -4690,14 +4542,14 @@ func seedReportsEnterprise(db *sql.DB) {
 		status                                           string
 	}
 	schedules := []rpeSchedule{
-		{"SCH-001", "RPT-014", "Daily SOC Report — 2025-07-17", "daily", "email", "pdf", `["soc-team@corp.com","alice.zhang@corp.com"]`, 183, 180, 3, 1, 20, "active"},
-		{"SCH-002", "RPT-001", "Weekly SOC Report — W28 2025", "weekly", "email", "pdf", `["leadership@corp.com","soc-team@corp.com"]`, 52, 50, 2, 7, 144, "active"},
-		{"SCH-003", "RPT-002", "Executive Security Briefing — July 2025", "monthly", "email", "pdf", `["ciso@corp.com","board@corp.com"]`, 12, 12, 0, 30, 720, "active"},
-		{"SCH-004", "RPT-004", "Vulnerability Assessment — Production", "weekly", "download_portal", "xlsx", `[]`, 26, 25, 1, 7, 120, "active"},
-		{"SCH-005", "RPT-005", "Threat Intelligence Report — July", "monthly", "webhook", "json", `[]`, 6, 6, 0, 30, 600, "active"},
-		{"SCH-006", "RPT-013", "Asset Inventory Report", "monthly", "cloud_storage", "csv", `[]`, 3, 3, 0, 30, 480, "active"},
-		{"SCH-007", "RPT-017", "Patch Status Report — July 2025", "weekly", "email", "pdf", `["devops@corp.com","security@corp.com"]`, 8, 7, 1, 3, 96, "active"},
-		{"SCH-008", "RPT-007", "MITRE ATT&CK Coverage Analysis", "quarterly", "email", "pdf", `["ciso@corp.com"]`, 2, 2, 0, 90, 2160, "paused"},
+		{"SCH-001", "RPT-014", "Daily SOC Report — 2025-07-17", "daily", "email", "pdf", `["soc-team@example.test","alice@example.test"]`, 183, 180, 3, 1, 20, "paused"},
+		{"SCH-002", "RPT-001", "Weekly SOC Report — W28 2025", "weekly", "download_portal", "pdf", `[]`, 52, 50, 2, 7, 144, "active"},
+		{"SCH-003", "RPT-002", "Executive Security Briefing — July 2025", "monthly", "email", "pdf", `["ciso@example.test","board@example.test"]`, 12, 12, 0, 30, 720, "paused"},
+		{"SCH-004", "RPT-004", "Vulnerability Assessment — Production", "weekly", "download_portal", "csv", `[]`, 26, 25, 1, 7, 120, "active"},
+		{"SCH-005", "RPT-005", "Threat Intelligence Report — July", "monthly", "download_portal", "json", `[]`, 6, 6, 0, 30, 600, "active"},
+		{"SCH-006", "RPT-013", "Asset Inventory Report", "monthly", "download_portal", "csv", `[]`, 3, 3, 0, 30, 480, "active"},
+		{"SCH-007", "RPT-017", "Patch Status Report — July 2025", "weekly", "email", "pdf", `["devops@example.test","security@example.test"]`, 8, 7, 1, 3, 96, "paused"},
+		{"SCH-008", "RPT-007", "MITRE ATT&CK Coverage Analysis", "quarterly", "email", "pdf", `["ciso@example.test"]`, 2, 2, 0, 90, 2160, "paused"},
 	}
 	for _, s := range schedules {
 		lastRun := now.Add(-time.Duration(s.daysAgoLastRun) * 24 * time.Hour)
@@ -6609,6 +6461,21 @@ func seedAssetsCMDBEnterprise(db *sql.DB) {
 
 // ── MDM Enterprise Seeder ─────────────────────────────────────────────────────
 
+func seedExtendedMDMRows(db *sql.DB, tenantID string, write func(*sql.Tx) error) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`SELECT set_config('app.tenant_id', $1, true)`, tenantID); err != nil {
+		return err
+	}
+	if err := write(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func seedMDMEnterprise(db *sql.DB) {
 	const tid = "9999"
 	now := time.Now()
@@ -6661,12 +6528,6 @@ func seedMDMEnterprise(db *sql.DB) {
 			require_complex_password BOOLEAN DEFAULT TRUE, max_failed_attempts INTEGER DEFAULT 10,
 			devices_applied INTEGER DEFAULT 0, created_by TEXT NOT NULL,
 			created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW())`,
-		`CREATE TABLE IF NOT EXISTS mdme_threats (
-			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL, threat_id TEXT NOT NULL UNIQUE,
-			device_id TEXT NOT NULL, device_name TEXT, threat_type TEXT NOT NULL,
-			title TEXT NOT NULL, description TEXT, severity TEXT NOT NULL DEFAULT 'medium',
-			status TEXT NOT NULL DEFAULT 'open', detected_at TIMESTAMP DEFAULT NOW(),
-			resolved_at TIMESTAMP, resolved_by TEXT)`,
 		`CREATE TABLE IF NOT EXISTS mdme_remote_actions (
 			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL, action_id TEXT NOT NULL UNIQUE,
 			device_id TEXT NOT NULL, device_name TEXT, action_type TEXT NOT NULL,
@@ -6685,10 +6546,6 @@ func seedMDMEnterprise(db *sql.DB) {
 			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL, event_type TEXT NOT NULL,
 			title TEXT NOT NULL, message TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'info',
 			device_id TEXT, read BOOLEAN DEFAULT FALSE, created_at TIMESTAMP DEFAULT NOW())`,
-		`CREATE TABLE IF NOT EXISTS mdme_audit (
-			id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL, action TEXT NOT NULL,
-			object_type TEXT NOT NULL, object_id TEXT, object_name TEXT,
-			actor TEXT NOT NULL, ip_address TEXT, details TEXT, created_at TIMESTAMP DEFAULT NOW())`,
 	} {
 		db.Exec(s)
 	}
@@ -7000,18 +6857,25 @@ func seedMDMEnterprise(db *sql.DB) {
 		{"MDME-THR-008", "MDME-IOS-002", "iPhone-FIN-047", "phishing_attempt", "Suspicious Link Clicked: Finance Phishing",
 			"Zscaler detected click on known phishing URL targeting financial credentials. Request was blocked. User alerted.", "high", "resolved", 4320},
 	}
-	for _, t := range threats {
-		det := now.Add(-time.Duration(t.minsAgo) * time.Minute)
-		var resAt interface{} = nil
-		var resBy interface{} = nil
-		if t.status == "resolved" {
-			rt := det.Add(2 * time.Hour)
-			resAt = rt
-			resBy = "alice.zhang"
+	if err := seedExtendedMDMRows(db, tid, func(tx *sql.Tx) error {
+		for _, t := range threats {
+			det := now.Add(-time.Duration(t.minsAgo) * time.Minute)
+			var resAt interface{} = nil
+			var resBy interface{} = nil
+			if t.status == "resolved" {
+				rt := det.Add(2 * time.Hour)
+				resAt = rt
+				resBy = "alice.zhang"
+			}
+			if _, err := tx.Exec(`INSERT INTO mdme_threats (tenant_id,threat_id,device_id,device_name,threat_type,title,description,severity,status,detected_at,resolved_at,resolved_by)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (threat_id) DO NOTHING`,
+				tid, t.id, t.devID, t.dname, t.ttype, t.title, t.desc, t.severity, t.status, det, resAt, resBy); err != nil {
+				return err
+			}
 		}
-		db.Exec(`INSERT INTO mdme_threats (tenant_id,threat_id,device_id,device_name,threat_type,title,description,severity,status,detected_at,resolved_at,resolved_by)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (threat_id) DO NOTHING`,
-			tid, t.id, t.devID, t.dname, t.ttype, t.title, t.desc, t.severity, t.status, det, resAt, resBy)
+		return nil
+	}); err != nil {
+		log.Printf("MDME seed threats: %v", err)
 	}
 
 	// ── Remote Actions ────────────────────────────────────────────────────────
@@ -7140,11 +7004,18 @@ func seedMDMEnterprise(db *sql.DB) {
 		{"compliance_triggered", "tenant", "", "All Devices", "system", "10.0.0.1", "Scheduled compliance run — 427 devices evaluated, 24 non-compliant", 1440},
 		{"device_unenrolled", "device", "MDME-OLD-001", "Android-Retired-Device", "carol.kim", "10.0.1.45", "Device decommissioned and removed from fleet", 30 * 24 * 60},
 	}
-	for _, a := range audits {
-		t := now.Add(-time.Duration(a.minsAgo) * time.Minute)
-		db.Exec(`INSERT INTO mdme_audit (tenant_id,action,object_type,object_id,object_name,actor,ip_address,details,created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-			tid, a.action, a.otype, exeNullStrSeed(a.oid), exeNullStrSeed(a.oname), a.actor, a.ip, a.details, t)
+	if err := seedExtendedMDMRows(db, tid, func(tx *sql.Tx) error {
+		for _, a := range audits {
+			t := now.Add(-time.Duration(a.minsAgo) * time.Minute)
+			if _, err := tx.Exec(`INSERT INTO mdme_audit (tenant_id,action,object_type,object_id,object_name,actor,ip_address,details,created_at)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+				tid, a.action, a.otype, exeNullStrSeed(a.oid), exeNullStrSeed(a.oname), a.actor, a.ip, a.details, t); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		log.Printf("MDME seed audits: %v", err)
 	}
 
 	log.Printf("MDME seed: %d devices, %d apps, %d policies, %d threats, %d actions, %d timeline, %d reports, %d notifications, %d audit",

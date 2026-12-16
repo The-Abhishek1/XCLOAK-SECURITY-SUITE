@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -16,6 +18,7 @@ type TimelineFilter struct {
 	Severity   string
 	AgentID    int
 	Search     string
+	Hostname   string
 	From       time.Time
 	To         time.Time
 	Limit      int
@@ -25,19 +28,8 @@ type TimelineFilter struct {
 // timelineUnionSQL is the UNION ALL pulling from all event sources for a tenant.
 // $1 = tenantID.  All other filter params are appended by GetTenantTimeline.
 //
-// The alert/incident branches must COALESCE every nullable column they scan
-// (agent_id, severity, rule_name/title) — models.TimelineEvent's fields are
-// plain non-nullable Go types, and scanRows() below silently `continue`s on
-// any row that fails to Scan(). Combined with `ORDER BY created_at DESC
-// LIMIT N`, a single recent alert with a NULL agent_id (a legitimate real
-// case — e.g. a tenant-wide alert not tied to one host) sitting anywhere in
-// the requested page can make that ENTIRE row vanish, and because it's one
-// of the most *recent* rows, it silently eats into the LIMIT window meant
-// for real results — small enough limits can return a fully empty page even
-// though the underlying tenant has plenty of real events (confirmed live:
-// this tenant's accumulated test-generated NULL-agent_id alerts made
-// `?limit=10` return zero rows while `/timeline/stats`, which counts rather
-// than scans, correctly reported hundreds of real events).
+// Legacy sources store UTC without an offset. Normalize those values before
+// unioning them with time zone-aware telemetry.
 const timelineUnionSQL = `
 SELECT id, agent_id, event_type, message, severity, created_at,
        hostname, username, process_name, mitre_technique, mitre_name, source, details_json
@@ -47,7 +39,7 @@ FROM (
            'alert'            AS event_type,
            COALESCE(a.rule_name,'')  AS message,
            COALESCE(a.severity,'')   AS severity,
-           a.created_at,
+           a.created_at AT TIME ZONE 'UTC' AS created_at,
            COALESCE(ag.hostname,'')      AS hostname,
            ''                            AS username,
            ''                            AS process_name,
@@ -61,7 +53,7 @@ FROM (
                'fingerprint', a.fingerprint
            )::text AS details_json
     FROM alerts a
-    LEFT JOIN agents ag ON ag.id = a.agent_id
+    LEFT JOIN agents ag ON ag.id = a.agent_id AND ag.tenant_id = a.tenant_id
     WHERE a.tenant_id = $1
 
     UNION ALL
@@ -71,14 +63,14 @@ FROM (
            'incident' AS event_type,
            COALESCE(inc.title,'')    AS message,
            COALESCE(inc.severity,'') AS severity,
-           inc.created_at,
+           inc.created_at AT TIME ZONE 'UTC',
            COALESCE(ag.hostname,'') AS hostname,
            '' AS username, '' AS process_name,
            '' AS mitre_technique, '' AS mitre_name,
            'incident_engine' AS source,
            json_build_object('status', inc.status)::text AS details_json
     FROM incidents inc
-    LEFT JOIN agents ag ON ag.id = inc.agent_id
+    LEFT JOIN agents ag ON ag.id = inc.agent_id AND ag.tenant_id = inc.tenant_id
     WHERE inc.tenant_id = $1
 
     UNION ALL
@@ -91,15 +83,15 @@ FROM (
                 ELSE COALESCE(pe.action_type,'')
            END AS message,
            '' AS severity,
-           pe.created_at,
+           pe.created_at AT TIME ZONE 'UTC',
            COALESCE(ag.hostname,'') AS hostname,
            '' AS username, '' AS process_name,
            '' AS mitre_technique, '' AS mitre_name,
            'playbook_engine' AS source,
            json_build_object('action_type', pe.action_type, 'alert_rule', pe.alert_rule)::text AS details_json
     FROM playbook_executions pe
-    JOIN agents ag ON ag.id = pe.agent_id
-    WHERE ag.tenant_id = $1
+    JOIN agents ag ON ag.id = pe.agent_id AND ag.tenant_id = pe.tenant_id
+    WHERE pe.tenant_id = $1
 
     UNION ALL
 
@@ -124,15 +116,15 @@ FROM (
                'username', ae.username
            )::text AS details_json
     FROM audit_events ae
-    JOIN agents ag ON ag.id = ae.agent_id
-    WHERE ag.tenant_id = $1
+    JOIN agents ag ON ag.id = ae.agent_id AND ag.tenant_id = ae.tenant_id
+    WHERE ae.tenant_id = $1
 
     UNION ALL
 
     -- File integrity (FIM) events
     SELECT fa.id, fa.agent_id,
            'file' AS event_type,
-           fa.change_type || ': ' || fa.file_path AS message,
+           concat_ws(': ', NULLIF(fa.change_type, ''), NULLIF(fa.file_path, '')) AS message,
            'medium' AS severity,
            fa.created_at,
            COALESCE(ag.hostname,'') AS hostname,
@@ -148,15 +140,15 @@ FROM (
                'old_mode', fa.old_mode
            )::text AS details_json
     FROM fim_alerts fa
-    JOIN agents ag ON ag.id = fa.agent_id
-    WHERE ag.tenant_id = $1
+    JOIN agents ag ON ag.id = fa.agent_id AND ag.tenant_id = fa.tenant_id
+    WHERE fa.tenant_id = $1
 
     UNION ALL
 
     -- Network connection events
     SELECT ce.id, ce.agent_id,
            'network' AS event_type,
-           COALESCE(ce.comm,'') || ' ' || ce.protocol || ' → ' || ce.remote_address AS message,
+           concat_ws(' ', NULLIF(ce.comm, ''), NULLIF(ce.protocol, ''), '→', NULLIF(ce.remote_address, '')) AS message,
            'info' AS severity,
            ce.created_at,
            COALESCE(ag.hostname,'') AS hostname,
@@ -173,16 +165,12 @@ FROM (
                'comm', ce.comm
            )::text AS details_json
     FROM network_connect_events ce
-    JOIN agents ag ON ag.id = ce.agent_id
-    WHERE ag.tenant_id = $1
+    JOIN agents ag ON ag.id = ce.agent_id AND ag.tenant_id = ce.tenant_id
+    WHERE ce.tenant_id = $1
 ) t
 `
 
-func scanRows(rows interface {
-	Next() bool
-	Scan(...any) error
-	Close() error
-}) ([]models.TimelineEvent, error) {
+func scanRows(rows *sql.Rows) ([]models.TimelineEvent, error) {
 	defer rows.Close()
 	out := []models.TimelineEvent{}
 	for rows.Next() {
@@ -193,18 +181,19 @@ func scanRows(rows interface {
 			&e.Hostname, &e.Username, &e.ProcessName,
 			&e.MitreTechnique, &e.MitreName, &e.Source, &detailsJSON,
 		); err != nil {
-			continue
+			return nil, err
 		}
+		e.CreatedAt = e.CreatedAt.UTC()
 		if detailsJSON != "" && detailsJSON != "{}" {
 			e.Details = json.RawMessage(detailsJSON)
 		}
 		out = append(out, e)
 	}
-	return out, rows.Close()
+	return out, rows.Err()
 }
 
 // GetTenantTimeline returns filtered timeline events across all agents for a tenant.
-func GetTenantTimeline(tenantID int, f TimelineFilter) ([]models.TimelineEvent, error) {
+func GetTenantTimeline(ctx context.Context, tenantID int, f TimelineFilter) ([]models.TimelineEvent, error) {
 	if f.Limit <= 0 {
 		f.Limit = 200
 	}
@@ -213,7 +202,7 @@ func GetTenantTimeline(tenantID int, f TimelineFilter) ([]models.TimelineEvent, 
 	}
 
 	args := []any{tenantID}
-	where := []string{}
+	where := []string{"created_at IS NOT NULL"}
 	n := 2
 
 	if len(f.EventTypes) > 0 {
@@ -228,7 +217,7 @@ func GetTenantTimeline(tenantID int, f TimelineFilter) ([]models.TimelineEvent, 
 
 	if f.Severity != "" {
 		args = append(args, f.Severity)
-		where = append(where, fmt.Sprintf("severity = $%d", n))
+		where = append(where, fmt.Sprintf("LOWER(severity) = LOWER($%d)", n))
 		n++
 	}
 
@@ -250,113 +239,56 @@ func GetTenantTimeline(tenantID int, f TimelineFilter) ([]models.TimelineEvent, 
 		n++
 	}
 
+	if f.Hostname != "" {
+		args = append(args, f.Hostname)
+		where = append(where, fmt.Sprintf("LOWER(hostname) = LOWER($%d)", n))
+		n++
+	}
 	if f.Search != "" {
-		args = append(args, "%"+f.Search+"%")
-		// $n used 4 times — PostgreSQL reuses the same binding
+		args = append(args, literalLogSearchPattern(f.Search))
 		where = append(where, fmt.Sprintf(
-			"(message ILIKE $%d OR hostname ILIKE $%d OR username ILIKE $%d OR process_name ILIKE $%d)",
-			n, n, n, n,
+			"(message ILIKE $%[1]d ESCAPE chr(92) OR hostname ILIKE $%[1]d ESCAPE chr(92) OR username ILIKE $%[1]d ESCAPE chr(92) OR process_name ILIKE $%[1]d ESCAPE chr(92))", n,
 		))
 		n++
 	}
 
-	q := timelineUnionSQL
-	if len(where) > 0 {
-		q += " WHERE " + strings.Join(where, " AND ")
-	}
+	q := timelineUnionSQL + " WHERE " + strings.Join(where, " AND ")
 	args = append(args, f.Limit, f.Offset)
-	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d OFFSET $%d", n, n+1)
+	q += fmt.Sprintf(" ORDER BY created_at DESC, event_type, id DESC LIMIT $%d OFFSET $%d", n, n+1)
 
-	rows, err := database.DB.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	return scanRows(rows)
+	var events []models.TimelineEvent
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, q, args...)
+		if err != nil {
+			return err
+		}
+		events, err = scanRows(rows)
+		return err
+	})
+	return events, err
 }
 
-// GetTenantTimelineStats returns event counts per type over the last 7 days.
-func GetTenantTimelineStats(tenantID int) (map[string]int, error) {
+// GetTenantTimelineStats returns organization-wide event counts for the past seven days.
+func GetTenantTimelineStats(ctx context.Context, tenantID int) (map[string]int, error) {
 	q := `SELECT event_type, COUNT(*) FROM (` + timelineUnionSQL +
 		`) s WHERE created_at >= NOW() - INTERVAL '7 days' GROUP BY event_type`
 
-	rows, err := database.DB.Query(q, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	counts := map[string]int{}
-	for rows.Next() {
-		var et string
-		var cnt int
-		if err := rows.Scan(&et, &cnt); err == nil {
-			counts[et] = cnt
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, q, tenantID)
+		if err != nil {
+			return err
 		}
-	}
-	return counts, nil
-}
-
-// GetAgentTimeline returns timeline events for a single agent (up to 500).
-func GetAgentTimeline(agentID int) ([]models.TimelineEvent, error) {
-	q := `
-SELECT id, agent_id, event_type, message, severity, created_at,
-       hostname, username, process_name, mitre_technique, mitre_name, source, details_json
-FROM (
-    SELECT a.id, a.agent_id, 'alert' AS event_type, COALESCE(a.rule_name,'') AS message, COALESCE(a.severity,'') AS severity, a.created_at,
-           COALESCE(ag.hostname,'') AS hostname, '' AS username, '' AS process_name,
-           COALESCE(a.mitre_technique,'') AS mitre_technique, COALESCE(a.mitre_name,'') AS mitre_name,
-           'detection_engine' AS source,
-           json_build_object('log_message', a.log_message, 'status', a.status)::text AS details_json
-    FROM alerts a LEFT JOIN agents ag ON ag.id = a.agent_id WHERE a.agent_id = $1
-
-    UNION ALL
-
-    SELECT inc.id, inc.agent_id, 'incident', COALESCE(inc.title,''), COALESCE(inc.severity,''), inc.created_at,
-           COALESCE(ag.hostname,''), '', '', '', '', 'incident_engine',
-           json_build_object('status', inc.status)::text
-    FROM incidents inc LEFT JOIN agents ag ON ag.id = inc.agent_id WHERE inc.agent_id = $1
-
-    UNION ALL
-
-    SELECT pe.id, pe.agent_id, 'playbook_action',
-           CASE WHEN COALESCE(pe.alert_rule,'') <> '' THEN pe.alert_rule || ' → ' || COALESCE(pe.action_type,'') ELSE COALESCE(pe.action_type,'') END,
-           '', pe.created_at, COALESCE(ag.hostname,''), '', '', '', '', 'playbook_engine',
-           json_build_object('action_type', pe.action_type)::text
-    FROM playbook_executions pe JOIN agents ag ON ag.id = pe.agent_id WHERE pe.agent_id = $1
-
-    UNION ALL
-
-    SELECT ae.id, ae.agent_id, 'process',
-           COALESCE(ae.comm,'') || CASE WHEN COALESCE(ae.cmdline,'') <> '' THEN ': ' || ae.cmdline ELSE '' END,
-           CASE WHEN COALESCE(ae.threat_tag,'') <> '' THEN 'high' ELSE 'info' END,
-           ae.created_at, COALESCE(ag.hostname,''), COALESCE(ae.username,''), COALESCE(ae.comm,''),
-           '', '', 'edr_agent',
-           json_build_object('exe', ae.exe, 'cmdline', ae.cmdline, 'pid', ae.pid, 'ppid', ae.ppid, 'threat_tag', ae.threat_tag)::text
-    FROM audit_events ae JOIN agents ag ON ag.id = ae.agent_id WHERE ae.agent_id = $1
-
-    UNION ALL
-
-    SELECT fa.id, fa.agent_id, 'file',
-           fa.change_type || ': ' || fa.file_path,
-           'medium', fa.created_at, COALESCE(ag.hostname,''), '', '',
-           '', '', 'fim',
-           json_build_object('file_path', fa.file_path, 'change_type', fa.change_type, 'new_hash', fa.new_hash)::text
-    FROM fim_alerts fa JOIN agents ag ON ag.id = fa.agent_id WHERE fa.agent_id = $1
-
-    UNION ALL
-
-    SELECT ce.id, ce.agent_id, 'network',
-           COALESCE(ce.comm,'') || ' ' || ce.protocol || ' → ' || ce.remote_address,
-           'info', ce.created_at, COALESCE(ag.hostname,''), '', COALESCE(ce.comm,''),
-           '', '', 'edr_agent',
-           json_build_object('protocol', ce.protocol, 'remote_address', ce.remote_address, 'local_address', ce.local_address, 'state', ce.state)::text
-    FROM network_connect_events ce JOIN agents ag ON ag.id = ce.agent_id WHERE ce.agent_id = $1
-) t
-ORDER BY created_at DESC LIMIT 500
-`
-	rows, err := database.DB.Query(q, agentID)
-	if err != nil {
-		return nil, err
-	}
-	return scanRows(rows)
+		defer rows.Close()
+		for rows.Next() {
+			var eventType string
+			var count int
+			if err := rows.Scan(&eventType, &count); err != nil {
+				return err
+			}
+			counts[eventType] = count
+		}
+		return rows.Err()
+	})
+	return counts, err
 }

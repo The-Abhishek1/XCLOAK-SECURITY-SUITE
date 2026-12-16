@@ -26,6 +26,8 @@ package services
 // MITRE: T1078 (Valid Accounts), T1530 (Data from Cloud Storage Object)
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -33,6 +35,7 @@ import (
 
 	"xcloak-platform/database"
 	"xcloak-platform/models"
+	"xcloak-platform/repositories"
 )
 
 func StartInsiderThreatScheduler() {
@@ -47,44 +50,48 @@ func StartInsiderThreatScheduler() {
 }
 
 func runInsiderThreatScoring() {
-	rows, err := database.DB.Query(`SELECT id FROM tenants WHERE is_active = true`)
+	tenantIDs, err := repositories.GetActiveTenantIDs()
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		if rows.Scan(&tid) == nil {
-			scoreInsiderThreatsForTenant(tid)
-		}
+	for _, tid := range tenantIDs {
+		scoreInsiderThreatsForTenant(tid)
+		// Prune old scores > 90 days for this tenant
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`DELETE FROM insider_threat_scores WHERE tenant_id = $1 AND score_date < CURRENT_DATE - 90`, tid)
+			return err
+		})
 	}
-	// Prune old scores > 90 days
-	database.DB.Exec(`DELETE FROM insider_threat_scores WHERE score_date < CURRENT_DATE - 90`)
 }
 
 func scoreInsiderThreatsForTenant(tenantID int) {
 	// Collect all active usernames seen in the last 24 hours for this tenant
-	rows, err := database.DB.Query(`
-		SELECT DISTINCT el.parsed_fields->>'user' AS username
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.parsed_fields->>'user' IS NOT NULL
-		  AND el.parsed_fields->>'user' != ''
-		  AND el.collected_at > NOW() - INTERVAL '24 hours'
-	`, tenantID)
+	users := []string{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT DISTINCT el.parsed_fields->>'user' AS username
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
+			WHERE el.parsed_fields->>'user' IS NOT NULL
+			  AND el.parsed_fields->>'user' != ''
+			  AND el.collected_at > NOW() - INTERVAL '24 hours'
+		`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var u string
+			if rows.Scan(&u) == nil && u != "" {
+				users = append(users, u)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-
-	users := []string{}
-	for rows.Next() {
-		var u string
-		if rows.Scan(&u) == nil && u != "" {
-			users = append(users, u)
-		}
-	}
-	rows.Close()
 
 	for _, username := range users {
 		score, contributors := computeInsiderScore(tenantID, username)
@@ -107,119 +114,123 @@ type insiderContributors struct {
 func computeInsiderScore(tenantID int, username string) (int, insiderContributors) {
 	var c insiderContributors
 
-	// ── Signal 1: Off-hours authentication (max 20) ───────────────────────
-	var offHoursCount int
-	database.DB.QueryRow(`
-		SELECT COUNT(*)
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.parsed_fields->>'user' = $2
-		  AND el.parsed_fields->>'auth_result' = 'success'
-		  AND (EXTRACT(HOUR FROM el.collected_at AT TIME ZONE 'UTC') < 6
-		    OR EXTRACT(HOUR FROM el.collected_at AT TIME ZONE 'UTC') >= 22)
-		  AND el.collected_at > NOW() - INTERVAL '24 hours'
-	`, tenantID, username).Scan(&offHoursCount)
-	if offHoursCount >= 3 {
-		c.OffHoursAuth = 20
-	} else if offHoursCount >= 1 {
-		c.OffHoursAuth = 10
-	}
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		// ── Signal 1: Off-hours authentication (max 20) ───────────────────
+		var offHoursCount int
+		tx.QueryRow(`
+			SELECT COUNT(*)
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
+			WHERE el.parsed_fields->>'user' = $2
+			  AND el.parsed_fields->>'auth_result' = 'success'
+			  AND (EXTRACT(HOUR FROM el.collected_at AT TIME ZONE 'UTC') < 6
+			    OR EXTRACT(HOUR FROM el.collected_at AT TIME ZONE 'UTC') >= 22)
+			  AND el.collected_at > NOW() - INTERVAL '24 hours'
+		`, tenantID, username).Scan(&offHoursCount)
+		if offHoursCount >= 3 {
+			c.OffHoursAuth = 20
+		} else if offHoursCount >= 1 {
+			c.OffHoursAuth = 10
+		}
 
-	// ── Signal 2: Repeated auth failures (max 15) ─────────────────────────
-	var failedAuthCount int
-	database.DB.QueryRow(`
-		SELECT COUNT(*)
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.parsed_fields->>'user' = $2
-		  AND el.parsed_fields->>'auth_result' = 'failure'
-		  AND el.collected_at > NOW() - INTERVAL '24 hours'
-	`, tenantID, username).Scan(&failedAuthCount)
-	if failedAuthCount >= 20 {
-		c.FailedAuth = 15
-	} else if failedAuthCount >= 10 {
-		c.FailedAuth = 10
-	} else if failedAuthCount >= 5 {
-		c.FailedAuth = 5
-	}
+		// ── Signal 2: Repeated auth failures (max 15) ─────────────────────
+		var failedAuthCount int
+		tx.QueryRow(`
+			SELECT COUNT(*)
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
+			WHERE el.parsed_fields->>'user' = $2
+			  AND el.parsed_fields->>'auth_result' = 'failure'
+			  AND el.collected_at > NOW() - INTERVAL '24 hours'
+		`, tenantID, username).Scan(&failedAuthCount)
+		if failedAuthCount >= 20 {
+			c.FailedAuth = 15
+		} else if failedAuthCount >= 10 {
+			c.FailedAuth = 10
+		} else if failedAuthCount >= 5 {
+			c.FailedAuth = 5
+		}
 
-	// ── Signal 3: Data exfiltration indicators (max 25) ───────────────────
-	var totalBytesSent int64
-	database.DB.QueryRow(`
-		SELECT COALESCE(SUM((el.parsed_fields->>'bytes_sent')::bigint), 0)
-		FROM endpoint_logs el
-		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.parsed_fields->>'user' = $2
-		  AND el.parsed_fields->>'bytes_sent' IS NOT NULL
-		  AND el.collected_at > NOW() - INTERVAL '24 hours'
-	`, tenantID, username).Scan(&totalBytesSent)
-	const (
-		exfilMedium   = 50 * 1024 * 1024   // 50 MB
-		exfilHigh     = 200 * 1024 * 1024  // 200 MB
-		exfilCritical = 500 * 1024 * 1024  // 500 MB
-	)
-	if totalBytesSent >= exfilCritical {
-		c.DataExfil = 25
-	} else if totalBytesSent >= exfilHigh {
-		c.DataExfil = 15
-	} else if totalBytesSent >= exfilMedium {
-		c.DataExfil = 8
-	}
+		// ── Signal 3: Data exfiltration indicators (max 25) ───────────────
+		var totalBytesSent int64
+		tx.QueryRow(`
+			SELECT COALESCE(SUM((el.parsed_fields->>'bytes_sent')::bigint), 0)
+			FROM endpoint_logs el
+			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
+			WHERE el.parsed_fields->>'user' = $2
+			  AND el.parsed_fields->>'bytes_sent' IS NOT NULL
+			  AND el.collected_at > NOW() - INTERVAL '24 hours'
+		`, tenantID, username).Scan(&totalBytesSent)
+		const (
+			exfilMedium   = 50 * 1024 * 1024  // 50 MB
+			exfilHigh     = 200 * 1024 * 1024 // 200 MB
+			exfilCritical = 500 * 1024 * 1024 // 500 MB
+		)
+		if totalBytesSent >= exfilCritical {
+			c.DataExfil = 25
+		} else if totalBytesSent >= exfilHigh {
+			c.DataExfil = 15
+		} else if totalBytesSent >= exfilMedium {
+			c.DataExfil = 8
+		}
 
-	// ── Signal 4: Sensitive path/file access (max 15) ─────────────────────
-	var sensitiveCount int
-	database.DB.QueryRow(`
-		SELECT COUNT(*)
-		FROM fim_alerts fa
-		JOIN agents a ON a.id = fa.agent_id AND a.tenant_id = $1
-		WHERE fa.created_at > NOW() - INTERVAL '24 hours'
-		  AND (lower(fa.file_path) LIKE '%/etc/passwd%'
-		    OR lower(fa.file_path) LIKE '%/etc/shadow%'
-		    OR lower(fa.file_path) LIKE '%/.ssh/%'
-		    OR lower(fa.file_path) LIKE '%id_rsa%'
-		    OR lower(fa.file_path) LIKE '%credentials%'
-		    OR lower(fa.file_path) LIKE '%secret%'
-		    OR lower(fa.file_path) LIKE '%.pem'
-		    OR lower(fa.file_path) LIKE '%.key')
-	`, tenantID).Scan(&sensitiveCount)
-	// Note: can't easily tie FIM to username without additional context,
-	// so this is a tenant-wide signal weighted to users with high other scores.
-	if sensitiveCount >= 5 {
-		c.SensitiveAccess = 15
-	} else if sensitiveCount >= 1 {
-		c.SensitiveAccess = 8
-	}
+		// ── Signal 4: Sensitive path/file access (max 15) ─────────────────
+		var sensitiveCount int
+		tx.QueryRow(`
+			SELECT COUNT(*)
+			FROM fim_alerts fa
+			JOIN agents a ON a.id = fa.agent_id AND a.tenant_id = $1
+			WHERE fa.created_at > NOW() - INTERVAL '24 hours'
+			  AND (lower(fa.file_path) LIKE '%/etc/passwd%'
+			    OR lower(fa.file_path) LIKE '%/etc/shadow%'
+			    OR lower(fa.file_path) LIKE '%/.ssh/%'
+			    OR lower(fa.file_path) LIKE '%id_rsa%'
+			    OR lower(fa.file_path) LIKE '%credentials%'
+			    OR lower(fa.file_path) LIKE '%secret%'
+			    OR lower(fa.file_path) LIKE '%.pem'
+			    OR lower(fa.file_path) LIKE '%.key')
+		`, tenantID).Scan(&sensitiveCount)
+		// Note: can't easily tie FIM to username without additional context,
+		// so this is a tenant-wide signal weighted to users with high other scores.
+		if sensitiveCount >= 5 {
+			c.SensitiveAccess = 15
+		} else if sensitiveCount >= 1 {
+			c.SensitiveAccess = 8
+		}
 
-	// ── Signal 5: Privilege escalation alerts (max 15) ────────────────────
-	var privescCount int
-	database.DB.QueryRow(`
-		SELECT COUNT(*)
-		FROM alerts al
-		JOIN agents a ON a.id = al.agent_id AND a.tenant_id = $1
-		WHERE lower(al.log_message) LIKE '%' || lower($2) || '%'
-		  AND al.mitre_technique IN ('T1098','T1136.001','T1548','T1548.003','T1134')
-		  AND al.created_at > NOW() - INTERVAL '24 hours'
-	`, tenantID, username).Scan(&privescCount)
-	if privescCount >= 2 {
-		c.PrivescAttempt = 15
-	} else if privescCount >= 1 {
-		c.PrivescAttempt = 8
-	}
+		// ── Signal 5: Privilege escalation alerts (max 15) ────────────────
+		var privescCount int
+		tx.QueryRow(`
+			SELECT COUNT(*)
+			FROM alerts al
+			JOIN agents a ON a.id = al.agent_id AND a.tenant_id = $1
+			WHERE lower(al.log_message) LIKE '%' || lower($2) || '%'
+			  AND al.mitre_technique IN ('T1098','T1136.001','T1548','T1548.003','T1134')
+			  AND al.created_at > NOW() - INTERVAL '24 hours'
+		`, tenantID, username).Scan(&privescCount)
+		if privescCount >= 2 {
+			c.PrivescAttempt = 15
+		} else if privescCount >= 1 {
+			c.PrivescAttempt = 8
+		}
 
-	// ── Signal 6: Anomalous location / impossible travel (max 10) ────────
-	var travelCount int
-	database.DB.QueryRow(`
-		SELECT COUNT(*)
-		FROM alerts al
-		JOIN agents a ON a.id = al.agent_id AND a.tenant_id = $1
-		WHERE lower(al.log_message) LIKE '%' || lower($2) || '%'
-		  AND al.mitre_technique = 'T1078'
-		  AND lower(al.rule_name) LIKE '%travel%'
-		  AND al.created_at > NOW() - INTERVAL '24 hours'
-	`, tenantID, username).Scan(&travelCount)
-	if travelCount >= 1 {
-		c.AnomalousLocation = 10
-	}
+		// ── Signal 6: Anomalous location / impossible travel (max 10) ─────
+		var travelCount int
+		tx.QueryRow(`
+			SELECT COUNT(*)
+			FROM alerts al
+			JOIN agents a ON a.id = al.agent_id AND a.tenant_id = $1
+			WHERE lower(al.log_message) LIKE '%' || lower($2) || '%'
+			  AND al.mitre_technique = 'T1078'
+			  AND lower(al.rule_name) LIKE '%travel%'
+			  AND al.created_at > NOW() - INTERVAL '24 hours'
+		`, tenantID, username).Scan(&travelCount)
+		if travelCount >= 1 {
+			c.AnomalousLocation = 10
+		}
+
+		return nil
+	})
 
 	total := c.OffHoursAuth + c.FailedAuth + c.DataExfil +
 		c.SensitiveAccess + c.PrivescAttempt + c.AnomalousLocation
@@ -240,16 +251,43 @@ func saveInsiderScore(tenantID int, username string, score int, c insiderContrib
 
 	contribJSON, _ := json.Marshal(c)
 
-	_, err := database.DB.Exec(`
-		INSERT INTO insider_threat_scores
-		  (tenant_id, username, score_date, score, risk_level, contributors, updated_at)
-		VALUES ($1, $2, CURRENT_DATE, $3, $4, $5, NOW())
-		ON CONFLICT (tenant_id, username, score_date) DO UPDATE SET
-		  score        = EXCLUDED.score,
-		  risk_level   = EXCLUDED.risk_level,
-		  contributors = EXCLUDED.contributors,
-		  updated_at   = NOW()
-	`, tenantID, username, score, riskLevel, contribJSON)
+	var alreadyFired bool
+	var agentID int
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO insider_threat_scores
+			  (tenant_id, username, score_date, score, risk_level, contributors, updated_at)
+			VALUES ($1, $2, CURRENT_DATE, $3, $4, $5, NOW())
+			ON CONFLICT (tenant_id, username, score_date) DO UPDATE SET
+			  score        = EXCLUDED.score,
+			  risk_level   = EXCLUDED.risk_level,
+			  contributors = EXCLUDED.contributors,
+			  updated_at   = NOW()
+		`, tenantID, username, score, riskLevel, contribJSON)
+		if err != nil {
+			return err
+		}
+
+		// Fire alert for high/critical users who haven't been alerted today
+		if score < 60 {
+			return nil
+		}
+
+		tx.QueryRow(`
+			SELECT alert_fired FROM insider_threat_scores
+			WHERE tenant_id=$1 AND username=$2 AND score_date=CURRENT_DATE
+		`, tenantID, username).Scan(&alreadyFired)
+		if alreadyFired {
+			return nil
+		}
+
+		// Resolve any agent for this tenant to attach the alert
+		tx.QueryRow(`
+			SELECT id FROM agents WHERE tenant_id=$1 LIMIT 1
+		`, tenantID).Scan(&agentID)
+
+		return nil
+	})
 	if err != nil {
 		log.Printf("[InsiderThreat] save failed tenant=%d user=%s: %v", tenantID, username, err)
 		return
@@ -259,21 +297,9 @@ func saveInsiderScore(tenantID int, username string, score int, c insiderContrib
 	if score < 60 {
 		return
 	}
-
-	var alreadyFired bool
-	database.DB.QueryRow(`
-		SELECT alert_fired FROM insider_threat_scores
-		WHERE tenant_id=$1 AND username=$2 AND score_date=CURRENT_DATE
-	`, tenantID, username).Scan(&alreadyFired)
 	if alreadyFired {
 		return
 	}
-
-	// Resolve any agent for this tenant to attach the alert
-	var agentID int
-	database.DB.QueryRow(`
-		SELECT id FROM agents WHERE tenant_id=$1 LIMIT 1
-	`, tenantID).Scan(&agentID)
 
 	msg := fmt.Sprintf(
 		"Insider threat risk: user '%s' scored %d/100 (%s). Contributors: off-hours=%d, failed-auth=%d, data-exfil=%d, sensitive-access=%d, privesc=%d, anomalous-location=%d",
@@ -298,8 +324,11 @@ func saveInsiderScore(tenantID int, username string, score int, c insiderContrib
 		Fingerprint:    fmt.Sprintf("insider-%s-%s", username, time.Now().Format("2006-01-02")),
 	})
 
-	database.DB.Exec(`
-		UPDATE insider_threat_scores SET alert_fired=true
-		WHERE tenant_id=$1 AND username=$2 AND score_date=CURRENT_DATE
-	`, tenantID, username)
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			UPDATE insider_threat_scores SET alert_fired=true
+			WHERE tenant_id=$1 AND username=$2 AND score_date=CURRENT_DATE
+		`, tenantID, username)
+		return err
+	})
 }

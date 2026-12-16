@@ -1,6 +1,7 @@
 name: backend-ci
 
 on:
+  workflow_call:
   push:
     paths:
       - 'xcloak-platform/backend/**'
@@ -72,3 +73,17 @@ jobs:
 
       - name: go test
         run: go test -race -count=1 -timeout 120s ./...
+
+      - name: API integration tests
+        env:
+          TEST_DB_URL: postgres://xcloak:xcloak_ci_password@localhost:5432/xcloak_api_test?sslmode=disable
+        run: |
+          PGPASSWORD="$DB_PASSWORD" createdb -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" xcloak_api_test
+          go test -tags integration -race -count=1 -timeout 180s ./api
+
+      - name: Operator workflow integration tests
+        env:
+          TEST_DB_URL: postgres://xcloak:xcloak_ci_password@localhost:5432/xcloak_operator_test?sslmode=disable
+        run: |
+          PGPASSWORD="$DB_PASSWORD" createdb -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" xcloak_operator_test
+          go test -tags integration -race -count=1 -timeout 180s ./routes

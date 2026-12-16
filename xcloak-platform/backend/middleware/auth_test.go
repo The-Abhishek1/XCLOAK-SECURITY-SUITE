@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"xcloak-platform/auth"
+	"xcloak-platform/models"
 	"xcloak-platform/repositories"
 	"xcloak-platform/services"
 )
@@ -27,10 +29,14 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func activeFixtureSession(_ context.Context, userID, tenantID int, version int64, _, _ string) (models.User, error) {
+	return models.User{ID: userID, TenantID: tenantID, SessionVersion: version}, nil
+}
+
 func runRequireAuth(authHeader string) *httptest.ResponseRecorder {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	router.GET("/protected", RequireAuth(), func(c *gin.Context) {
+	router.GET("/protected", requireAuth(activeFixtureSession), func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})
 
@@ -58,7 +64,7 @@ func TestRequireAuth_RejectsGarbageToken(t *testing.T) {
 }
 
 func TestRequireAuth_RejectsRefreshTokenAsAccessToken(t *testing.T) {
-	tokenStr, err := auth.GenerateRefreshToken(1, "alice", "admin", 1)
+	tokenStr, err := auth.GenerateRefreshToken(1, "alice", "admin", 1, 0)
 	if err != nil {
 		t.Fatalf("GenerateRefreshToken: %v", err)
 	}
@@ -70,7 +76,7 @@ func TestRequireAuth_RejectsRefreshTokenAsAccessToken(t *testing.T) {
 }
 
 func TestRequireAuth_AcceptsValidAccessToken(t *testing.T) {
-	tokenStr, err := auth.GenerateJWT(1, "alice", "admin", 1, false)
+	tokenStr, err := auth.GenerateJWT(1, "alice", "admin", 1, false, 0)
 	if err != nil {
 		t.Fatalf("GenerateJWT: %v", err)
 	}
@@ -86,7 +92,7 @@ func TestRequireAuth_AcceptsValidAccessToken(t *testing.T) {
 func runRequireAuthWithCookie(cookieValue string) *httptest.ResponseRecorder {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	router.GET("/protected", RequireAuth(), func(c *gin.Context) {
+	router.GET("/protected", requireAuth(activeFixtureSession), func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})
 
@@ -100,7 +106,7 @@ func runRequireAuthWithCookie(cookieValue string) *httptest.ResponseRecorder {
 }
 
 func TestRequireAuth_AcceptsValidTokenCookie(t *testing.T) {
-	tokenStr, err := auth.GenerateJWT(2, "bob", "analyst", 1, false)
+	tokenStr, err := auth.GenerateJWT(2, "bob", "analyst", 1, false, 0)
 	if err != nil {
 		t.Fatalf("GenerateJWT: %v", err)
 	}
@@ -121,14 +127,14 @@ func TestRequireAuth_RejectsInvalidTokenCookie(t *testing.T) {
 func TestRequireAuth_RejectsQueryParamToken(t *testing.T) {
 	// ?token= query param must no longer be accepted — callers must use
 	// Authorization header or httpOnly cookie.
-	validToken, err := auth.GenerateJWT(5, "eve", "analyst", 1, false)
+	validToken, err := auth.GenerateJWT(5, "eve", "analyst", 1, false, 0)
 	if err != nil {
 		t.Fatalf("GenerateJWT: %v", err)
 	}
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	router.GET("/protected", RequireAuth(), func(c *gin.Context) {
+	router.GET("/protected", requireAuth(activeFixtureSession), func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})
 
@@ -150,7 +156,7 @@ func TestRequireAuth_RejectsQueryParamToken(t *testing.T) {
 // before revocation and rejected immediately after — without needing the
 // token to expire naturally.
 func TestRequireAuth_RejectsHashRevokedSession(t *testing.T) {
-	tokenStr, err := auth.GenerateJWT(4, "dana", "analyst", 1, false)
+	tokenStr, err := auth.GenerateJWT(4, "dana", "analyst", 1, false, 0)
 	if err != nil {
 		t.Fatalf("GenerateJWT: %v", err)
 	}
@@ -171,14 +177,14 @@ func TestRequireAuth_RejectsHashRevokedSession(t *testing.T) {
 func TestRequireAuth_AuthHeaderWinsCookieLoses(t *testing.T) {
 	// Authorization header is checked before the cookie — a valid header token
 	// plus an invalid cookie must still succeed (header wins, cookie never tried).
-	validToken, err := auth.GenerateJWT(3, "charlie", "admin", 1, false)
+	validToken, err := auth.GenerateJWT(3, "charlie", "admin", 1, false, 0)
 	if err != nil {
 		t.Fatalf("GenerateJWT: %v", err)
 	}
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	router.GET("/protected", RequireAuth(), func(c *gin.Context) {
+	router.GET("/protected", requireAuth(activeFixtureSession), func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})
 

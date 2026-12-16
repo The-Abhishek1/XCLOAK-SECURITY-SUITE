@@ -10,14 +10,113 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 
 	"xcloak-platform/database"
+	"xcloak-platform/services"
 )
 
 func liveLogsRouter() *gin.Engine {
 	r := gin.New()
 	r.GET("/api/agents/:id/logs/stream", LiveLogsWS)
 	return r
+}
+
+func TestLiveLogsWSReadOnlyAndResume(t *testing.T) {
+	setupIntegration(t)
+	agentID := insertTestAgent(t)
+	server := httptest.NewServer(liveLogsRouter())
+	t.Cleanup(server.Close)
+
+	newTicket := func(tenantID int, role string) string {
+		t.Helper()
+		ticket := uuid.NewString()
+		var userID int
+		username := "ws-test-" + ticket
+		err := database.DB.QueryRow(`INSERT INTO users (username, email, password_hash, tenant_id, role)
+			VALUES ($1, $2, 'test', $3, $4) RETURNING id`, username, username+"@example.test", tenantID, role).Scan(&userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.DB.Exec("DELETE FROM users WHERE id=$1", userID) })
+		if err := services.StoreWSTicket(ticket, services.WSTicketClaims{
+			UserID: userID, TenantID: tenantID, LegacyHash: ticket, ExpiresAt: time.Now().Add(time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return ticket
+	}
+	connect := func(ticket string, cursor int, wantStatus int) *websocket.Conn {
+		t.Helper()
+		path := fmt.Sprintf("ws%s/api/agents/%d/logs/stream?ticket=%s&after_id=%d",
+			server.URL[len("http"):], agentID, ticket, cursor)
+		conn, response, err := websocket.DefaultDialer.Dial(path, nil)
+		if wantStatus != http.StatusSwitchingProtocols {
+			if conn != nil {
+				conn.Close()
+				t.Fatal("unexpected upgrade")
+			}
+			if response == nil || response.StatusCode != wantStatus {
+				t.Fatalf("want status %d, got response %v (%v)", wantStatus, response, err)
+			}
+			response.Body.Close()
+			return nil
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var confirmation struct{ Type string }
+		if err := conn.ReadJSON(&confirmation); err != nil || confirmation.Type != "connected" {
+			t.Fatalf("connection confirmation = %+v (%v)", confirmation, err)
+		}
+		return conn
+	}
+	insert := func(message string) int {
+		t.Helper()
+		var id int
+		if err := database.DB.QueryRow(`
+			INSERT INTO endpoint_logs (tenant_id, agent_id, log_source, log_message, parsed_fields)
+			VALUES (1, $1, 'auth', $2, '{"severity":"info","extra":{"token":"fixture"},"password":"fixture"}')
+			RETURNING id`, agentID, message).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.DB.Exec("DELETE FROM endpoint_logs WHERE id = $1 AND agent_id = $2", id, agentID) })
+		return id
+	}
+
+	ticket := newTicket(1, "admin")
+	conn := connect(ticket, 0, http.StatusSwitchingProtocols)
+	var info struct{ Type string }
+	if err := conn.ReadJSON(&info); err != nil || info.Type != "info" {
+		t.Fatalf("initial frame = %+v (%v)", info, err)
+	}
+	var tasks int
+	if err := database.DB.QueryRow("SELECT COUNT(*) FROM agent_tasks WHERE agent_id = $1", agentID).Scan(&tasks); err != nil || tasks != 0 {
+		t.Fatalf("opening the stream queued %d tasks (%v)", tasks, err)
+	}
+	firstID := insert("first log")
+	var first wsLogEntry
+	if err := conn.ReadJSON(&first); err != nil || first.ID != firstID || first.Message != "first log" {
+		t.Fatalf("first frame = %+v (%v)", first, err)
+	}
+	conn.Close()
+	connect(ticket, firstID, http.StatusUnauthorized)
+	connect(newTicket(2, "admin"), firstID, http.StatusNotFound)
+
+	secondID := insert("second log with raw fields")
+	resumed := connect(newTicket(1, "viewer"), firstID, http.StatusSwitchingProtocols)
+	var second wsLogEntry
+	if err := resumed.ReadJSON(&second); err != nil || second.ID != secondID {
+		t.Fatalf("resumed frame = %+v (%v)", second, err)
+	}
+	if second.Message != "Raw message is restricted for viewer accounts." || second.ParsedFields != `{"severity":"info"}` {
+		t.Fatalf("viewer received unexpected fields: %+v", second)
+	}
 }
 
 // TestLiveLogsWS_MissingTicket verifies that a WS connection attempt without a
@@ -89,7 +188,7 @@ func TestLiveLogsWS_LogTimestampUsesCollectedAt(t *testing.T) {
 	// Read it back with the same query the WS handler uses.
 	var ts time.Time
 	err = database.DB.QueryRow(`
-		SELECT COALESCE(collected_at, NOW())
+		SELECT COALESCE(collected_at AT TIME ZONE 'UTC', NOW())
 		FROM endpoint_logs WHERE id = $1
 	`, logID).Scan(&ts)
 	if err != nil {

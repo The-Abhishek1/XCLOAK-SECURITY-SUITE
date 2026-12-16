@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"log"
 	"time"
 
@@ -8,6 +10,7 @@ import (
 
 	"xcloak-platform/database"
 	"xcloak-platform/models"
+	"xcloak-platform/repositories"
 )
 
 // ── Seed built-in actors ──────────────────────────────────────────────────
@@ -59,24 +62,26 @@ var builtinActors = []models.ThreatActor{
 
 // SeedBuiltinActors inserts well-known threat actors for a tenant if none exist yet.
 func SeedBuiltinActors(tenantID int) error {
-	var count int
-	database.DB.QueryRow(`SELECT COUNT(*) FROM threat_actors WHERE tenant_id=$1 AND is_builtin=true`, tenantID).Scan(&count)
-	if count > 0 {
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		var count int
+		tx.QueryRow(`SELECT COUNT(*) FROM threat_actors WHERE tenant_id=$1 AND is_builtin=true`, tenantID).Scan(&count)
+		if count > 0 {
+			return nil
+		}
+		for _, a := range builtinActors {
+			tx.Exec(`
+				INSERT INTO threat_actors
+				  (tenant_id, name, aliases, origin_country, motivation, sophistication,
+				   description, targeted_sectors, mitre_techniques, is_builtin)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true)
+				ON CONFLICT DO NOTHING`,
+				tenantID, a.Name,
+				pq.Array(a.Aliases), a.OriginCountry, a.Motivation, a.Sophistication,
+				a.Description, pq.Array(a.TargetedSectors), pq.Array(a.MitreTechniques),
+			)
+		}
 		return nil
-	}
-	for _, a := range builtinActors {
-		database.DB.Exec(`
-			INSERT INTO threat_actors
-			  (tenant_id, name, aliases, origin_country, motivation, sophistication,
-			   description, targeted_sectors, mitre_techniques, is_builtin)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true)
-			ON CONFLICT DO NOTHING`,
-			tenantID, a.Name,
-			pq.Array(a.Aliases), a.OriginCountry, a.Motivation, a.Sophistication,
-			a.Description, pq.Array(a.TargetedSectors), pq.Array(a.MitreTechniques),
-		)
-	}
-	return nil
+	})
 }
 
 // ── CRUD ──────────────────────────────────────────────────────────────────
@@ -85,31 +90,37 @@ func GetThreatActors(tenantID int) ([]models.ThreatActor, error) {
 	// Ensure builtin actors exist
 	SeedBuiltinActors(tenantID)
 
-	rows, err := database.DB.Query(`
-		SELECT ta.id, ta.tenant_id, ta.name, ta.aliases, ta.origin_country,
-		       ta.motivation, ta.sophistication, ta.description,
-		       ta.targeted_sectors, ta.mitre_techniques, ta.is_builtin,
-		       ta.created_at, ta.updated_at,
-		       COUNT(DISTINCT aat.alert_id) FILTER (
-		           WHERE aat.tagged_at > NOW()-INTERVAL '30 days'
-		       ) AS recent_alert_count
-		FROM threat_actors ta
-		LEFT JOIN actor_alert_tags aat ON aat.actor_id=ta.id
-		WHERE ta.tenant_id=$1
-		GROUP BY ta.id ORDER BY recent_alert_count DESC, ta.name`, tenantID)
+	out := []models.ThreatActor{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT ta.id, ta.tenant_id, ta.name, ta.aliases, ta.origin_country,
+			       ta.motivation, ta.sophistication, ta.description,
+			       ta.targeted_sectors, ta.mitre_techniques, ta.is_builtin,
+			       ta.created_at, ta.updated_at,
+			       COUNT(DISTINCT aat.alert_id) FILTER (
+			           WHERE aat.tagged_at > NOW()-INTERVAL '30 days'
+			       ) AS recent_alert_count
+			FROM threat_actors ta
+			LEFT JOIN actor_alert_tags aat ON aat.actor_id=ta.id
+			WHERE ta.tenant_id=$1
+			GROUP BY ta.id ORDER BY recent_alert_count DESC, ta.name`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a models.ThreatActor
+			rows.Scan(&a.ID, &a.TenantID, &a.Name,
+				pq.Array(&a.Aliases), &a.OriginCountry, &a.Motivation,
+				&a.Sophistication, &a.Description,
+				pq.Array(&a.TargetedSectors), pq.Array(&a.MitreTechniques),
+				&a.IsBuiltin, &a.CreatedAt, &a.UpdatedAt, &a.RecentAlertCount)
+			out = append(out, a)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	out := []models.ThreatActor{}
-	for rows.Next() {
-		var a models.ThreatActor
-		rows.Scan(&a.ID, &a.TenantID, &a.Name,
-			pq.Array(&a.Aliases), &a.OriginCountry, &a.Motivation,
-			&a.Sophistication, &a.Description,
-			pq.Array(&a.TargetedSectors), pq.Array(&a.MitreTechniques),
-			&a.IsBuiltin, &a.CreatedAt, &a.UpdatedAt, &a.RecentAlertCount)
-		out = append(out, a)
 	}
 	return out, nil
 }
@@ -129,22 +140,26 @@ func CreateThreatActor(a models.ThreatActor) (models.ThreatActor, error) {
 	if a.MitreTechniques == nil {
 		a.MitreTechniques = []string{}
 	}
-	err := database.DB.QueryRow(`
-		INSERT INTO threat_actors
-		  (tenant_id, name, aliases, origin_country, motivation, sophistication,
-		   description, targeted_sectors, mitre_techniques)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		RETURNING id, created_at, updated_at`,
-		a.TenantID, a.Name,
-		pq.Array(a.Aliases), a.OriginCountry, a.Motivation, a.Sophistication,
-		a.Description, pq.Array(a.TargetedSectors), pq.Array(a.MitreTechniques),
-	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
+	err := database.WithTenantTx(context.Background(), a.TenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO threat_actors
+			  (tenant_id, name, aliases, origin_country, motivation, sophistication,
+			   description, targeted_sectors, mitre_techniques)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+			RETURNING id, created_at, updated_at`,
+			a.TenantID, a.Name,
+			pq.Array(a.Aliases), a.OriginCountry, a.Motivation, a.Sophistication,
+			a.Description, pq.Array(a.TargetedSectors), pq.Array(a.MitreTechniques),
+		).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
+	})
 	return a, err
 }
 
 func DeleteThreatActor(id, tenantID int) error {
-	_, err := database.DB.Exec(`DELETE FROM threat_actors WHERE id=$1 AND tenant_id=$2 AND is_builtin=false`, id, tenantID)
-	return err
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM threat_actors WHERE id=$1 AND tenant_id=$2 AND is_builtin=false`, id, tenantID)
+		return err
+	})
 }
 
 // ── Auto-tagging ──────────────────────────────────────────────────────────
@@ -160,74 +175,89 @@ func TagAlertWithActors(alertID, tenantID int, mitreTechnique string) {
 	// sub-technique ("T1566.001") forms, so an exact ANY() match silently
 	// missed ~2/3 of real actor/alert correlations in this tenant's data
 	// (54 exact matches vs. 174 once sub-technique suffixes are ignored).
-	rows, err := database.DB.Query(`
-		SELECT DISTINCT ta.id, ta.name FROM threat_actors ta, unnest(ta.mitre_techniques) t
-		WHERE ta.tenant_id=$1 AND split_part(t,'.',1)=split_part($2::text,'.',1)`, tenantID, mitreTechnique)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var actorID int
-		var actorName string
-		rows.Scan(&actorID, &actorName)
-		confidence := 60 // base confidence for technique match
-		database.DB.Exec(`
-			INSERT INTO actor_alert_tags (actor_id, alert_id, tenant_id, confidence, matched_technique)
-			VALUES ($1,$2,$3,$4,$5) ON CONFLICT (actor_id, alert_id) DO NOTHING`,
-			actorID, alertID, tenantID, confidence, mitreTechnique)
-		log.Printf("[ThreatActor] Alert #%d tagged with %s (technique %s, conf %d%%)", alertID, actorName, mitreTechnique, confidence)
-	}
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT DISTINCT ta.id, ta.name FROM threat_actors ta, unnest(ta.mitre_techniques) t
+			WHERE ta.tenant_id=$1 AND split_part(t,'.',1)=split_part($2::text,'.',1)`, tenantID, mitreTechnique)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var actorID int
+			var actorName string
+			rows.Scan(&actorID, &actorName)
+			confidence := 60 // base confidence for technique match
+			tx.Exec(`
+				INSERT INTO actor_alert_tags (actor_id, alert_id, tenant_id, confidence, matched_technique)
+				VALUES ($1,$2,$3,$4,$5) ON CONFLICT (actor_id, alert_id) DO NOTHING`,
+				actorID, alertID, tenantID, confidence, mitreTechnique)
+			log.Printf("[ThreatActor] Alert #%d tagged with %s (technique %s, conf %d%%)", alertID, actorName, mitreTechnique, confidence)
+		}
+		return nil
+	})
 }
 
 // GetActorTagsForAlert returns actors tagged on a given alert.
 func GetActorTagsForAlert(alertID, tenantID int) ([]models.ActorAlertTag, error) {
-	rows, err := database.DB.Query(`
-		SELECT aat.id, aat.actor_id, ta.name, aat.alert_id, aat.tenant_id,
-		       aat.confidence, aat.matched_technique, aat.tagged_at
-		FROM actor_alert_tags aat
-		JOIN threat_actors ta ON ta.id=aat.actor_id
-		WHERE aat.alert_id=$1 AND aat.tenant_id=$2
-		ORDER BY aat.confidence DESC`, alertID, tenantID)
+	out := []models.ActorAlertTag{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT aat.id, aat.actor_id, ta.name, aat.alert_id, aat.tenant_id,
+			       aat.confidence, aat.matched_technique, aat.tagged_at
+			FROM actor_alert_tags aat
+			JOIN threat_actors ta ON ta.id=aat.actor_id
+			WHERE aat.alert_id=$1 AND aat.tenant_id=$2
+			ORDER BY aat.confidence DESC`, alertID, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t models.ActorAlertTag
+			rows.Scan(&t.ID, &t.ActorID, &t.ActorName, &t.AlertID, &t.TenantID,
+				&t.Confidence, &t.MatchedTechnique, &t.TaggedAt)
+			out = append(out, t)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	out := []models.ActorAlertTag{}
-	for rows.Next() {
-		var t models.ActorAlertTag
-		rows.Scan(&t.ID, &t.ActorID, &t.ActorName, &t.AlertID, &t.TenantID,
-			&t.Confidence, &t.MatchedTechnique, &t.TaggedAt)
-		out = append(out, t)
 	}
 	return out, nil
 }
 
 // GetRecentActorAlerts returns recently tagged alerts for a given actor.
 func GetRecentActorAlerts(actorID, tenantID, limit int) ([]map[string]any, error) {
-	rows, err := database.DB.Query(`
-		SELECT a.id, a.rule_name, a.severity, a.status,
-		       COALESCE(ag.hostname,'') AS hostname, a.created_at,
-		       aat.confidence, aat.matched_technique
-		FROM actor_alert_tags aat
-		JOIN alerts a ON a.id=aat.alert_id
-		LEFT JOIN agents ag ON ag.id=a.agent_id
-		WHERE aat.actor_id=$1 AND aat.tenant_id=$2
-		ORDER BY a.created_at DESC LIMIT $3`, actorID, tenantID, limit)
+	out := []map[string]any{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT a.id, a.rule_name, a.severity, a.status,
+			       COALESCE(ag.hostname,'') AS hostname, a.created_at,
+			       aat.confidence, aat.matched_technique
+			FROM actor_alert_tags aat
+			JOIN alerts a ON a.id=aat.alert_id
+			LEFT JOIN agents ag ON ag.id=a.agent_id
+			WHERE aat.actor_id=$1 AND aat.tenant_id=$2
+			ORDER BY a.created_at DESC LIMIT $3`, actorID, tenantID, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, conf int
+			var ruleName, severity, status, hostname, technique string
+			var createdAt time.Time
+			rows.Scan(&id, &ruleName, &severity, &status, &hostname, &createdAt, &conf, &technique)
+			out = append(out, map[string]any{
+				"id": id, "rule_name": ruleName, "severity": severity, "status": status,
+				"hostname": hostname, "created_at": createdAt, "confidence": conf, "matched_technique": technique,
+			})
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	out := []map[string]any{}
-	for rows.Next() {
-		var id, conf int
-		var ruleName, severity, status, hostname, technique string
-		var createdAt time.Time
-		rows.Scan(&id, &ruleName, &severity, &status, &hostname, &createdAt, &conf, &technique)
-		out = append(out, map[string]any{
-			"id": id, "rule_name": ruleName, "severity": severity, "status": status,
-			"hostname": hostname, "created_at": createdAt, "confidence": conf, "matched_technique": technique,
-		})
 	}
 	return out, nil
 }
@@ -236,23 +266,33 @@ func GetRecentActorAlerts(actorID, tenantID, limit int) ([]map[string]any, error
 func StartActorTaggingWorker() {
 	go func() {
 		for {
-			rows, err := database.DB.Query(`
-				SELECT DISTINCT a.id, a.tenant_id, a.mitre_technique
-				FROM alerts a
-				WHERE a.mitre_technique != '' AND a.mitre_technique IS NOT NULL
-				  AND a.created_at > NOW()-INTERVAL '7 days'
-				  AND NOT EXISTS (
-				      SELECT 1 FROM actor_alert_tags WHERE alert_id=a.id
-				  )
-				LIMIT 200`)
+			tenantIDs, err := repositories.GetActiveTenantIDs()
 			if err == nil {
-				for rows.Next() {
-					var id, tid int
-					var tech string
-					rows.Scan(&id, &tid, &tech)
-					TagAlertWithActors(id, tid, tech)
+				for _, tid := range tenantIDs {
+					database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+						rows, err := tx.Query(`
+							SELECT DISTINCT a.id, a.tenant_id, a.mitre_technique
+							FROM alerts a
+							WHERE a.tenant_id=$1
+							  AND a.mitre_technique != '' AND a.mitre_technique IS NOT NULL
+							  AND a.created_at > NOW()-INTERVAL '7 days'
+							  AND NOT EXISTS (
+							      SELECT 1 FROM actor_alert_tags WHERE alert_id=a.id
+							  )
+							LIMIT 200`, tid)
+						if err != nil {
+							return err
+						}
+						defer rows.Close()
+						for rows.Next() {
+							var id, rowTid int
+							var tech string
+							rows.Scan(&id, &rowTid, &tech)
+							TagAlertWithActors(id, rowTid, tech)
+						}
+						return nil
+					})
 				}
-				rows.Close()
 			}
 			time.Sleep(15 * time.Minute)
 		}

@@ -1,7 +1,11 @@
+//go:build linux
+
 package agent
 
 import (
+	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -66,9 +70,64 @@ func TestHexToAddr_IPv6(t *testing.T) {
 func TestHexToAddr_MalformedInput(t *testing.T) {
 	inputs := []string{"", "nocolon", "GGGGGGGG:0050", ":0080"}
 	for _, in := range inputs {
-		// Must not panic.
-		_ = hexToAddr(in)
+		if got := hexToAddr(in); got != "" {
+			t.Errorf("invalid input %q decoded as %q", in, got)
+		}
 	}
+}
+
+func TestCollectProcConnectionsDistinguishesEmptyFromPartialScan(t *testing.T) {
+	dir := t.TempDir()
+	const header = "sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n"
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("tcp", header)
+	write("udp", header)
+	collect := func() ([]models.Connection, error) {
+		return collectConnectionsWithProc(7, dir, nil, nil)
+	}
+	if rows, err := collect(); err != nil || len(rows) != 0 {
+		t.Fatalf("complete empty collection got %d rows, error %v", len(rows), err)
+	}
+	write("udp", header+"0: 00000000:0035 00000000:0000 07 0 0 0 0 0 99\n")
+	if rows, err := collect(); err != nil || len(rows) != 1 || rows[0].State != "UNCONNECTED" {
+		t.Fatalf("unconnected UDP row: %+v, %v", rows, err)
+	}
+	for _, damaged := range []string{header + "0: truncated\n", header + strings.Repeat("x", 70<<10)} {
+		write("tcp", damaged)
+		if rows, err := collect(); err == nil || len(rows) != 0 {
+			t.Fatalf("a partial scan could replace the prior snapshot: %d rows, %v", len(rows), err)
+		}
+	}
+	write("tcp", header)
+	if err := os.Remove(filepath.Join(dir, "udp")); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := collect(); err == nil || len(rows) != 0 {
+		t.Fatalf("missing required IPv4 socket table: %d rows, %v", len(rows), err)
+	}
+}
+
+func TestCollectProcConnectionsReadsNativeLoopbackListener(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	rows, err := collectConnectionsWithProc(7, "/proc/net", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.LocalAddress == listener.Addr().String() && row.State == "LISTEN" && row.Protocol == "tcp" {
+			return
+		}
+	}
+	t.Fatal("live loopback listener missing from the Linux socket snapshot")
 }
 
 // TestParseProcNetFile_PopulatesProcessName verifies that parseProcNetFile

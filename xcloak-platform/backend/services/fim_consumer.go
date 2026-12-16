@@ -8,6 +8,7 @@ import (
 
 	"github.com/segmentio/kafka-go"
 
+	"xcloak-platform/database"
 	"xcloak-platform/models"
 	"xcloak-platform/repositories"
 )
@@ -95,19 +96,30 @@ func processFIMEvent(raw []byte) {
 // shipped deployment mode (quickstart/demo/HA-default), and this response
 // action must not silently depend on an optional message bus.
 func queueFIMQuarantineIfCritical(agentID int, path, changeType string) {
-	if changeType == "created" || !isCriticalFIMPath(path) {
+	if (changeType != "modified" && changeType != "permission_change") || !isCriticalFIMPath(path) {
 		return
 	}
 
 	slog.Info("FIM critical path violation — queuing quarantine task",
 		"agent_id", agentID, "path", path, "change_type", changeType)
 
+	// The caller (Kafka envelope or direct call) carries no tenant context,
+	// only agent_id — resolve the owning tenant from the agents table
+	// (agents is the source of truth for which tenant a task's target agent
+	// belongs to).
+	var tenantID int
+	if err := database.DB.QueryRow(`SELECT resolve_agent_tenant($1)`, agentID).Scan(&tenantID); err != nil {
+		slog.Error("FIM: could not resolve tenant for agent",
+			"agent_id", agentID, "err", err)
+		return
+	}
+
 	taskPayload, _ := json.Marshal(map[string]any{"path": path})
 	if err := repositories.CreateTaskPendingApproval(models.AgentTask{
 		AgentID:  agentID,
 		TaskType: "quarantine_file",
 		Payload:  taskPayload,
-	}); err != nil {
+	}, tenantID); err != nil {
 		slog.Error("FIM: failed to create quarantine task",
 			"agent_id", agentID, "path", path, "err", err)
 	}
@@ -115,7 +127,7 @@ func queueFIMQuarantineIfCritical(agentID int, path, changeType string) {
 
 func isCriticalFIMPath(path string) bool {
 	for _, prefix := range criticalFIMPaths {
-		if strings.HasPrefix(path, prefix) || path == prefix {
+		if path == prefix || (strings.HasSuffix(prefix, "/") && strings.HasPrefix(path, prefix)) {
 			return true
 		}
 	}

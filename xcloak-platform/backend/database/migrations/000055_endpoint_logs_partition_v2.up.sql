@@ -122,6 +122,7 @@ BEGIN
         WHERE inhparent = 'endpoint_logs'::regclass
           AND inhrelid  = 'endpoint_logs_legacy'::regclass
     ) THEN
+        ALTER TABLE endpoint_logs_legacy DROP CONSTRAINT IF EXISTS endpoint_logs_pkey;
         ALTER TABLE endpoint_logs ATTACH PARTITION endpoint_logs_legacy DEFAULT;
     END IF;
 END;
@@ -142,6 +143,9 @@ BEGIN
         IF NOT EXISTS (
             SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relname = part_name AND n.nspname = 'public'
+        ) AND NOT EXISTS (
+            SELECT 1 FROM endpoint_logs_legacy
+            WHERE collected_at >= month_start AND collected_at < month_end
         ) THEN
             EXECUTE format(
                 'CREATE TABLE %I PARTITION OF endpoint_logs

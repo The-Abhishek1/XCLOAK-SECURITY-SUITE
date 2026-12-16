@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"xcloak-platform/database"
+	"xcloak-platform/repositories"
 	"xcloak-platform/services"
 )
 
@@ -205,34 +206,38 @@ func GetSTTEOrg(c *gin.Context) {
 	db := database.DB
 	tid := tenantIDFromContext(c)
 	tidStr := fmt.Sprintf("%d", tid)
+	policy, err := repositories.GetSecurityPolicy(tid)
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to read organization security policy"})
+		return
+	}
 
 	row := db.QueryRow(`SELECT org_name,display_name,logo_url,domain,timezone,locale,date_format,
-		contact_email,support_email,max_agents,data_retention_days,require_mfa,maintenance_mode,updated_at
+		contact_email,support_email,max_agents,data_retention_days,maintenance_mode,updated_at
 		FROM stte_org WHERE tenant_id=$1`, tidStr)
 
-	var name, tz, locale, fmt2, retention string
+	var name, tz, locale, fmt2 string
 	var disp, logo, domain, contact, support, updatedAt *string
 	var maxAgents, retDays int
-	var reqMFA, maint bool
+	var maint bool
 
 	if err := row.Scan(&name, &disp, &logo, &domain, &tz, &locale, &fmt2,
-		&contact, &support, &maxAgents, &retDays, &reqMFA, &maint, &updatedAt); err != nil {
+		&contact, &support, &maxAgents, &retDays, &maint, &updatedAt); err != nil {
 		// return defaults
 		c.JSON(http.StatusOK, gin.H{
 			"org_name": "XCloak Security", "display_name": "XCloak Security Suite",
 			"timezone": "UTC", "locale": "en-US", "date_format": "YYYY-MM-DD",
 			"max_agents": 1000, "data_retention_days": 365,
-			"require_mfa": false, "maintenance_mode": false,
+			"require_mfa": policy.MFARequired, "maintenance_mode": false,
 		})
 		return
 	}
-	_ = retention
 	c.JSON(http.StatusOK, gin.H{
 		"org_name": name, "display_name": disp, "logo_url": logo, "domain": domain,
 		"timezone": tz, "locale": locale, "date_format": fmt2,
 		"contact_email": contact, "support_email": support,
 		"max_agents": maxAgents, "data_retention_days": retDays,
-		"require_mfa": reqMFA, "maintenance_mode": maint, "updated_at": updatedAt,
+		"require_mfa": policy.MFARequired, "maintenance_mode": maint, "updated_at": updatedAt,
 	})
 }
 
@@ -258,7 +263,9 @@ func PatchSTTEOrg(c *gin.Context) {
 	stringFields := []string{"org_name", "display_name", "logo_url", "domain", "timezone", "locale",
 		"date_format", "contact_email", "support_email", "custom_css"}
 	intFields := []string{"max_agents", "data_retention_days"}
-	boolFields := []string{"require_mfa", "maintenance_mode"}
+	// Keep the legacy require_mfa response field for older readers. Only
+	// Security Policy can update it, so stale general settings cannot change MFA.
+	boolFields := []string{"maintenance_mode"}
 
 	for _, f := range stringFields {
 		if v, ok := body[f]; ok {

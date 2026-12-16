@@ -1,13 +1,16 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { isAxiosError } from 'axios';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { rpeAPI, exportAPI } from '@/lib/api';
+import { rpeAPI, exportAPI, type ReportAnalytics, type ReportAuditEvent, type ReportDeliveryAttempt, type ReportExecution, type ReportNotification } from '@/lib/api';
+import { ReportBuilder, reportError, reportTags, type ReportTemplate, type SavedReport } from './ReportBuilder';
 import { timeAgo } from '@/lib/utils';
+import { reportDeliveryIssue, type ReportSMTPStatus } from '@/lib/reportDelivery';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
   LayoutDashboard, Library, Wand2, CalendarClock, History, BarChart3, ScrollText, Bell,
-  Sparkles, X, Plus, Play, Trash2, Save, Download, Pause, ChevronUp, ChevronDown,
+  Sparkles, X, Plus, Play, Trash2, Save, Download, Pause,
   FileText, AlertTriangle, TrendingUp, CheckCircle2, Briefcase, ListChecks,
 } from 'lucide-react';
 
@@ -24,28 +27,37 @@ const TABS: { key: Tab; label: string; icon: any; count?: number }[] = [
 ];
 
 // ── constants ──────────────────────────────────────────────────────────────
-const CATEGORIES: Record<string, { label: string; color: string; reports: string[] }> = {
-  security: { label: 'Security Reports', color: '#ef4444', reports: ['Executive Security Summary','Daily SOC Report','Weekly SOC Report','Monthly Security Report','Threat Intelligence Report','Incident Summary','Alert Summary'] },
-  incident_response: { label: 'Incident Response', color: '#f97316', reports: ['Incident Report','Case Report','DFIR Report','Root Cause Analysis','Lessons Learned'] },
-  detection: { label: 'Detection & Monitoring', color: '#eab308', reports: ['Alert Analytics','Detection Coverage','MITRE ATT&CK Coverage','Sigma Rule Effectiveness','YARA Rule Effectiveness','False Positive Report','Suppression Report'] },
-  vulnerability: { label: 'Vulnerability Management', color: '#a855f7', reports: ['Vulnerability Assessment','Risk Prioritization','Patch Status','Remediation Progress','Vulnerability SLA','Asset Exposure'] },
-  endpoint_network: { label: 'Endpoint & Network', color: '#3b82f6', reports: ['Endpoint Health','Agent Status','Firewall Activity','Network Traffic Summary','Quarantine Activity'] },
-  compliance: { label: 'Compliance', color: '#22c55e', reports: ['ISO 27001','NIST CSF','NIST 800-53','CIS Controls','PCI DSS','HIPAA','SOC 2','GDPR','Custom Frameworks'] },
-  asset: { label: 'Asset Management', color: '#06b6d4', reports: ['Asset Inventory','Software Inventory','Hardware Inventory','CMDB Report','Mobile Device Report'] },
-  executive: { label: 'Executive', color: '#8b5cf6', reports: ['Security Posture','Risk Score','Business Impact','KPI Dashboard','SLA Summary','Executive Briefing'] },
+const CATEGORIES: Record<string, { label: string; color: string }> = {
+  security: { label: 'Security Reports', color: '#ef4444' },
+  incident_response: { label: 'Incident Response', color: '#f97316' },
+  detection: { label: 'Detection & Monitoring', color: '#eab308' },
+  vulnerability: { label: 'Vulnerability Management', color: '#a855f7' },
+  endpoint_network: { label: 'Endpoint & Network', color: '#3b82f6' },
+  compliance: { label: 'Compliance', color: '#22c55e' },
+  asset: { label: 'Asset Management', color: '#06b6d4' },
+  executive: { label: 'Executive', color: '#8b5cf6' },
 };
-const DATA_SOURCES = ['SIEM','EDR','SOAR','Threat Intelligence','Vulnerability Management','CMDB','Firewall','Email Security','Cloud Security','Active Directory','Kubernetes','Audit Logs','External APIs'];
 const FREQUENCIES = ['one_time','hourly','daily','weekly','monthly','quarterly','yearly','cron'];
-const DELIVERY_METHODS = ['email','download_portal','api','webhook','cloud_storage'];
-const EXPORT_FORMATS = ['pdf','csv','xlsx','json','html','docx'];
-const BUILDER_SECTIONS = ['Executive Summary','Key Metrics KPIs','Charts & Visualizations','Threat Analysis','Alert Summary','Incident Timeline','Vulnerability Table','Compliance Scores','MITRE Heatmap','Asset Inventory','Recommendations','Appendix','Company Branding','Custom Markdown'];
+const DELIVERY_METHODS = { email: 'Email', download_portal: 'Download portal' };
+const DELIVERY_STATUS: Record<string, { label: string; color: string }> = {
+  running: { label: 'Running', color: '#3b82f6' },
+  available: { label: 'Available', color: '#22c55e' },
+  smtp_accepted: { label: 'SMTP accepted', color: '#22c55e' },
+  failed: { label: 'Failed', color: '#ef4444' },
+  unconfirmed: { label: 'Unconfirmed', color: '#eab308' },
+};
+const EXPORT_FORMATS = ['pdf','csv','json','txt'];
 const STATUS_COLOR: Record<string, string> = { active: '#22c55e', inactive: '#6b7280', completed: '#22c55e', failed: '#ef4444', running: '#3b82f6', scheduled: '#f97316', pending: '#eab308' };
 const AUDIT_COLOR: Record<string, string> = { report_created: '#22c55e', report_modified: '#eab308', report_deleted: '#ef4444', report_generated: '#3b82f6', report_scheduled: '#f97316', report_exported: '#06b6d4', report_shared: '#a855f7', template_created: '#22c55e', schedule_modified: '#eab308', schedule_deleted: '#ef4444' };
-const NOTIF_ICON: Record<string, string> = { report_generated: '✅', report_failed: '❌', scheduled_completed: '⏰', report_shared: '🔗', export_completed: '⬇', report_scheduled: '📅' };
+const NOTIF_ICON: Record<string, string> = { report_generated: '✅', report_failed: '❌', report_unconfirmed: '⚠️', scheduled_completed: '⏰', report_shared: '🔗', export_completed: '⬇', report_scheduled: '📅' };
 
 function pill(label: string, color: string) {
   return <span style={{ fontSize: 10, fontWeight: 600, padding: '2px 8px', borderRadius: 10, background: color + '22', color, border: `1px solid ${color}44`, textTransform: 'capitalize', whiteSpace: 'nowrap' }}>{label}</span>;
 }
+function scheduleDate(value: string) {
+  return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
 function bytes(n: number) {
   if (n > 1e9) return `${(n / 1e9).toFixed(1)} GB`;
   if (n > 1e6) return `${(n / 1e6).toFixed(1)} MB`;
@@ -109,7 +121,7 @@ function DashboardTab({ dash }: { dash: any }) {
               <div style={{ fontSize: 12, fontWeight: 500 }}>{s.report_name}</div>
               <div style={{ fontSize: 10, color: 'var(--text-3)', marginTop: 2 }}>
                 <span style={{ color: '#f97316', marginRight: 6 }}>{s.frequency}</span>
-                {s.next_run_at ? `Next: ${timeAgo(s.next_run_at)}` : 'Not scheduled'}
+                {s.next_run_at ? `Next: ${scheduleDate(s.next_run_at)}` : 'Not scheduled'}
               </div>
             </div>
           ))}
@@ -136,16 +148,24 @@ function DashboardTab({ dash }: { dash: any }) {
 }
 
 // ── Report Library ─────────────────────────────────────────────────────────
-function LibraryTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => void }) {
+function LibraryTab({ reports, canManage, loaded, loadError, onRefresh, onEdit }: {
+  reports: SavedReport[];
+  canManage: boolean;
+  loaded: boolean;
+  loadError: string;
+  onRefresh: () => Promise<void>;
+  onEdit: (report: SavedReport | null) => void;
+}) {
   const [search, setSearch] = useState('');
   const [filterCat, setFilterCat] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
-  const [showNew, setShowNew] = useState(false);
   const [generating, setGenerating] = useState<string | null>(null);
-  const [toast, setToast] = useState('');
-  const [form, setForm] = useState({ name: '', description: '', category: 'security', report_type: '', owner: '', tags: '', data_sources: '[]', template_id: '' });
-  const [saving, setSaving] = useState(false);
-  const notify = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000); };
+  const [removing, setRemoving] = useState<SavedReport | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [artifact, setArtifact] = useState<{ name: string; url: string } | null>(null);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [format, setFormat] = useState('pdf');
 
   const filtered = useMemo(() => reports.filter(r => {
     if (filterCat && r.category !== filterCat) return false;
@@ -157,27 +177,43 @@ function LibraryTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
     return true;
   }), [reports, filterCat, filterStatus, search]);
 
-  const create = async () => {
-    if (!form.name) return;
-    setSaving(true);
-    try { await rpeAPI.createReport(form); onRefresh(); setShowNew(false); notify('Report created'); }
-    catch { notify('Failed'); } finally { setSaving(false); }
-  };
-
   const gen = async (reportId: string, name: string) => {
+    setError('');
+    setArtifact(null);
     setGenerating(reportId);
-    try { await rpeAPI.generate(reportId, { format: 'pdf' }); onRefresh(); notify(`'${name}' generated`); }
-    catch { notify('Generation failed'); } finally { setGenerating(null); }
+    try {
+      const { data } = await rpeAPI.generate(reportId, { format });
+      setArtifact({ name, url: data.download_url });
+      await onRefresh();
+    } catch (err) {
+      setError(reportError(err, 'Generation failed.'));
+    } finally {
+      setGenerating(null);
+    }
   };
 
-  const del = async (id: number, name: string) => {
-    try { await rpeAPI.deleteReport(id); onRefresh(); notify(`'${name}' deleted`); }
-    catch { notify('Failed to delete report'); }
+  const del = async () => {
+    if (!removing) return;
+    setDeleting(true);
+    setError('');
+    try {
+      await rpeAPI.deleteReport(removing.id);
+      setMessage(`Deleted ${removing.name}.`);
+      setRemoving(null);
+      await onRefresh();
+    } catch (err) {
+      setError(reportError(err, 'Could not delete the report.'));
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {toast && <div className="g-card" style={{ padding: '8px 14px', borderLeft: '3px solid var(--accent)', fontSize: 13 }}>{toast}</div>}
+      {loadError && <div role="alert" className="g-card p-3 text-sm">{loadError} {loaded && 'Showing the last successful response.'} <button className="g-btn g-btn-ghost" onClick={onRefresh}>Retry</button></div>}
+      {error && !removing && <div role="alert" className="g-card p-3 text-sm">{error}</div>}
+      {message && <div role="status" className="g-card p-3 text-sm">{message}</div>}
+      {artifact && <div role="status" className="g-card p-3 text-sm"><a className="g-btn g-btn-ghost" href={artifact.url}>Download {artifact.name}</a></div>}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <input className="g-input" placeholder="Search reports…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, width: 220 }} />
         <select className="g-select" value={filterCat} onChange={e => setFilterCat(e.target.value)} style={{ fontSize: 11 }}>
@@ -188,380 +224,318 @@ function LibraryTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
           <option value="">All Status</option>
           {['active','inactive'].map(s => <option key={s} value={s}>{s}</option>)}
         </select>
-        <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{filtered.length} of {reports.length}</span>
-        <ActionButton variant="primary" icon={Plus} style={{ fontSize: 11, marginLeft: 'auto' }} onClick={() => setShowNew(true)}>New Report</ActionButton>
+        <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{loaded ? `${filtered.length} of ${reports.length}` : loadError ? 'Reports unavailable' : 'Loading reports…'}</span>
+        {canManage && <div className="flex items-center gap-2 text-xs">
+          <label htmlFor="report-run-format">Run format</label>
+          <select id="report-run-format" className="g-select" value={format} onChange={event => setFormat(event.target.value)}>
+            {EXPORT_FORMATS.map(value => <option key={value} value={value}>{value.toUpperCase()}</option>)}
+          </select>
+        </div>}
+        {canManage && <ActionButton variant="primary" icon={Plus} onClick={() => onEdit(null)}>New Report</ActionButton>}
       </div>
 
-      <DataTable<any>
+      {loaded && <DataTable<SavedReport>
         rows={filtered}
-        rowKey={(r: any) => r.id}
+        rowKey={(r: SavedReport) => r.id}
         emptyState={<EmptyState title="No reports" message="Create one to get started." />}
         columns={[
-          { key: 'report_id', header: 'Report ID', render: (r: any) => <span style={{ fontSize: 10, fontFamily: 'monospace', color: 'var(--accent)' }}>{r.report_id}</span> },
-          { key: 'name', header: 'Name', render: (r: any) => (
+          { key: 'report_id', header: 'Report ID', render: (r: SavedReport) => <span style={{ fontSize: 10, fontFamily: 'monospace', color: 'var(--accent)' }}>{r.report_id}</span> },
+          { key: 'name', header: 'Name', render: (r: SavedReport) => (
             <div style={{ maxWidth: 200 }}>
               <div style={{ fontWeight: 600, fontSize: 13 }}>{r.name}</div>
               {r.description && <div style={{ fontSize: 11, color: 'var(--text-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 180 }}>{r.description}</div>}
             </div>
           ) },
-          { key: 'category', header: 'Category', render: (r: any) => { const cat = CATEGORIES[r.category]; return cat ? pill(cat.label, cat.color) : pill(r.category, '#6b7280'); } },
-          { key: 'report_type', header: 'Type', render: (r: any) => <span style={{ fontSize: 11, color: 'var(--text-2)' }}>{r.report_type || '—'}</span> },
-          { key: 'owner', header: 'Owner', render: (r: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{r.owner || '—'}</span> },
-          { key: 'last_generated_at', header: 'Last Generated', render: (r: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{r.last_generated_at ? timeAgo(r.last_generated_at) : 'Never'}</span> },
-          { key: 'generation_count', header: 'Generations', render: (r: any) => <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent)' }}>{r.generation_count}</span> },
-          { key: 'status', header: 'Status', render: (r: any) => pill(r.status, STATUS_COLOR[r.status] || '#6b7280') },
-          { key: 'tags', header: 'Tags', render: (r: any) => {
-            let tags: string[] = [];
-            try { tags = JSON.parse(r.tags || '[]'); } catch {}
+          { key: 'category', header: 'Category', render: (r: SavedReport) => { const cat = CATEGORIES[r.category]; return cat ? pill(cat.label, cat.color) : pill(r.category, '#6b7280'); } },
+          { key: 'report_type', header: 'Type', render: (r: SavedReport) => <span style={{ fontSize: 11, color: 'var(--text-2)' }}>{r.report_type || '—'}</span> },
+          { key: 'owner', header: 'Owner', render: (r: SavedReport) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{r.owner || '—'}</span> },
+          { key: 'last_generated_at', header: 'Last Generated', render: (r: SavedReport) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{r.last_generated_at ? timeAgo(r.last_generated_at) : 'Never'}</span> },
+          { key: 'generation_count', header: 'Generations', render: (r: SavedReport) => <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent)' }}>{r.generation_count}</span> },
+          { key: 'status', header: 'Status', render: (r: SavedReport) => pill(r.status, STATUS_COLOR[r.status] || '#6b7280') },
+          { key: 'tags', header: 'Tags', render: (r: SavedReport) => {
+            const tags = reportTags(r.tags);
             return (
               <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap' }}>
                 {tags.slice(0, 2).map((t: string) => <span key={t} style={{ fontSize: 9, padding: '1px 5px', borderRadius: 3, background: 'var(--border)', color: 'var(--text-3)' }}>{t}</span>)}
               </div>
             );
           } },
-          { key: 'actions', header: '', render: (r: any) => (
+          ...(canManage ? [{ key: 'actions', header: 'Actions', render: (r: SavedReport) => (
             <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-              <ActionButton variant="ghost" icon={Play} style={{ fontSize: 10 }} onClick={() => gen(r.report_id, r.name)} disabled={generating === r.report_id}>
+              <ActionButton variant="ghost" icon={Play} style={{ fontSize: 10 }} onClick={() => gen(r.report_id, r.name)} disabled={!!generating}>
                 {generating === r.report_id ? '…' : 'Run'}
               </ActionButton>
-              <ActionButton variant="danger" icon={Trash2} onClick={() => del(r.id, r.name)} />
+              <ActionButton variant="ghost" onClick={() => onEdit(r)}>Edit</ActionButton>
+              <ActionButton variant="danger" icon={Trash2} onClick={() => { setError(''); setRemoving(r); }}>Delete</ActionButton>
             </div>
-          ) },
+          ) }] : []),
         ]}
-      />
+      />}
 
-      <Modal open={showNew} onClose={() => setShowNew(false)} title="New Report" maxWidth={560}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxHeight: '60vh', overflow: 'auto' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Report Name *</label>
-              <input className="g-input w-full" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Weekly SOC Report" />
-            </div>
-            <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Category</label>
-              <select className="g-select w-full" value={form.category} onChange={e => setForm(f => ({ ...f, category: e.target.value }))}>
-                {Object.entries(CATEGORIES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-              </select>
-            </div>
-            <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Report Type</label>
-              <select className="g-select w-full" value={form.report_type} onChange={e => setForm(f => ({ ...f, report_type: e.target.value }))}>
-                <option value="">Select type…</option>
-                {CATEGORIES[form.category]?.reports.map(r => <option key={r} value={r}>{r}</option>)}
-              </select>
-            </div>
-            <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Owner</label>
-              <input className="g-input w-full" value={form.owner} onChange={e => setForm(f => ({ ...f, owner: e.target.value }))} placeholder="alice@corp.com" />
-            </div>
-            <div style={{ gridColumn: '1 / -1' }}>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Description</label>
-              <input className="g-input w-full" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
-            </div>
-            <div style={{ gridColumn: '1 / -1' }}>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Tags (comma-separated)</label>
-              <input className="g-input w-full" value={form.tags} onChange={e => setForm(f => ({ ...f, tags: e.target.value }))} placeholder="soc, weekly, security" />
-            </div>
-            <div style={{ gridColumn: '1 / -1' }}>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Data Sources</label>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {DATA_SOURCES.map(ds => {
-                  let selected: string[] = [];
-                  try { selected = JSON.parse(form.data_sources || '[]'); } catch {}
-                  const active = selected.includes(ds);
-                  return (
-                    <button key={ds} type="button" onClick={() => {
-                      const cur = selected.includes(ds) ? selected.filter(s => s !== ds) : [...selected, ds];
-                      setForm(f => ({ ...f, data_sources: JSON.stringify(cur) }));
-                    }} style={{ fontSize: 10, padding: '3px 8px', borderRadius: 8, background: active ? 'var(--accent)22' : 'var(--border)', color: active ? 'var(--accent)' : 'var(--text-3)', border: `1px solid ${active ? 'var(--accent)' : 'transparent'}` }}>
-                      {ds}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 16 }}>
-          <ActionButton variant="ghost" icon={X} onClick={() => setShowNew(false)}>Cancel</ActionButton>
-          <ActionButton variant="primary" icon={Save} onClick={create} disabled={saving || !form.name}>{saving ? 'Creating…' : 'Create Report'}</ActionButton>
+      <Modal open={!!removing} onClose={() => { if (!deleting) setRemoving(null); }} title="Delete Report">
+        {error && <p role="alert" className="mb-2 text-sm text-red-400">{error}</p>}
+        <p className="text-sm">Delete {removing?.name}? Active schedules for this report will pause. Existing exports stay in History.</p>
+        <div className="mt-3 flex justify-end gap-2">
+          <ActionButton disabled={deleting} onClick={() => setRemoving(null)}>Cancel</ActionButton>
+          <ActionButton variant="danger" disabled={deleting} onClick={del}>Delete Report</ActionButton>
         </div>
       </Modal>
     </div>
   );
 }
 
-// ── Builder ────────────────────────────────────────────────────────────────
-function BuilderTab({ templates, onRefresh }: { templates: any[]; onRefresh: () => void }) {
-  const [sections, setSections] = useState<string[]>(['Executive Summary', 'Key Metrics KPIs', 'Threat Analysis', 'Recommendations']);
-  const [branding, setBranding] = useState({ company: 'Acme Corp', logo: '', primary_color: '#6366f1' });
-  const [selectedSources, setSelectedSources] = useState<string[]>(['SIEM', 'EDR']);
-  const [showSaveTemplate, setShowSaveTemplate] = useState(false);
-  const [tplForm, setTplForm] = useState({ name: '', description: '', category: 'security' });
-  const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState('');
-  const notify = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000); };
+// ── Scheduled ─────────────────────────────────────────────────────────────
+type ReportSchedule = {
+  id: number;
+  report_id: string;
+  report_name: string;
+  frequency: string;
+  cron_expr: string | null;
+  delivery_method: string;
+  recipients: string;
+  export_format: string;
+  status: string;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_delivery_status: string | null;
+  last_delivery_error: string | null;
+  last_execution_id: string | null;
+  last_delivery_started_at?: string;
+  last_delivery_finished_at?: string;
+  last_smtp_message_id?: string;
+  success_count: number;
+  failure_count: number;
+};
 
-  const toggleSection = (s: string) => setSections(prev => prev.includes(s) ? prev.filter(x => x !== s) : [...prev, s]);
-  const moveUp = (i: number) => { if (i === 0) return; const a = [...sections]; [a[i-1], a[i]] = [a[i], a[i-1]]; setSections(a); };
-  const moveDown = (i: number) => { if (i >= sections.length - 1) return; const a = [...sections]; [a[i], a[i+1]] = [a[i+1], a[i]]; setSections(a); };
+const EMPTY_SCHEDULE = {
+  report_id: '', frequency: 'weekly', cron_expr: '', delivery_method: 'email',
+  recipients: '', export_format: 'pdf', run_at: '',
+};
 
-  const saveTemplate = async () => {
-    if (!tplForm.name) return;
-    setSaving(true);
+function ScheduledTab({ schedules, reports, canManage, workerEnabled, smtpStatus, loaded, loadError, onRefresh }: {
+  schedules: ReportSchedule[];
+  reports: { report_id: string; name: string }[];
+  canManage: boolean;
+  workerEnabled: boolean | null;
+  smtpStatus: ReportSMTPStatus | null;
+  loaded: boolean;
+  loadError: string;
+  onRefresh: () => Promise<void>;
+}) {
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState<ReportSchedule | null>(null);
+  const [removing, setRemoving] = useState<ReportSchedule | null>(null);
+  const [form, setForm] = useState(EMPTY_SCHEDULE);
+  const [enableOverride, setEnableOverride] = useState<boolean | null>(null);
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const emailDelivery = form.delivery_method === 'email';
+  const enableOnCreate = enableOverride ?? (workerEnabled === true && (!emailDelivery || smtpStatus === 'configured'));
+  const deliveryIssue = reportDeliveryIssue(workerEnabled, smtpStatus, emailDelivery);
+  const scheduleIssue = reportDeliveryIssue(workerEnabled, smtpStatus, true);
+
+  const openForm = (schedule?: ReportSchedule) => {
+    setEditing(schedule ?? null);
+    setEnableOverride(null);
+    let addresses = '';
+    if (schedule) {
+      try {
+        const parsed = JSON.parse(schedule.recipients);
+        if (Array.isArray(parsed)) addresses = parsed.filter(value => typeof value === 'string').join(', ');
+      } catch {
+        // A legacy recipient list can be fixed by entering the addresses again.
+      }
+    }
+    setForm(schedule ? {
+      report_id: schedule.report_id,
+      frequency: schedule.frequency,
+      cron_expr: schedule.cron_expr ?? '',
+      delivery_method: schedule.delivery_method,
+      recipients: addresses,
+      export_format: schedule.export_format,
+      run_at: '',
+    } : EMPTY_SCHEDULE);
+    setError('');
+    setShowForm(true);
+  };
+
+  const runAction = async (action: () => Promise<unknown>, success: string, close?: () => void) => {
+    setPending(true);
+    setError('');
+    setMessage('');
     try {
-      await rpeAPI.createTemplate({ ...tplForm, sections: JSON.stringify(sections), default_data_sources: JSON.stringify(selectedSources) });
-      onRefresh(); setShowSaveTemplate(false); notify('Template saved');
-    } catch { notify('Failed'); } finally { setSaving(false); }
+      await action();
+      close?.();
+      setMessage(success);
+      await onRefresh();
+    } catch (err) {
+      setError(reportError(err, 'Could not save the schedule change.'));
+      if (isAxiosError(err) && err.response?.status === 409) await onRefresh();
+    } finally {
+      setPending(false);
+    }
   };
 
-  const delTemplate = async (id: number, name: string) => {
-    try { await rpeAPI.deleteTemplate(id); onRefresh(); notify(`Template '${name}' deleted`); }
-    catch { notify('Failed to delete template'); }
+  const save = () => {
+    const { run_at, ...settings } = form;
+    const payload = {
+      ...settings,
+      recipients: JSON.stringify(settings.delivery_method === 'email' ? settings.recipients.split(',').map(value => value.trim()).filter(Boolean) : []),
+      ...(form.frequency === 'one_time' && run_at ? { run_at: new Date(run_at).toISOString() } : {}),
+    };
+    if (editing) {
+      const patch: Partial<typeof payload> = {};
+      if (payload.frequency !== editing.frequency) patch.frequency = payload.frequency;
+      if (payload.cron_expr !== (editing.cron_expr ?? '')) patch.cron_expr = payload.cron_expr;
+      if (payload.run_at) patch.run_at = payload.run_at;
+      patch.delivery_method = payload.delivery_method;
+      patch.recipients = payload.recipients;
+      patch.export_format = payload.export_format;
+      return runAction(() => rpeAPI.updateSchedule(editing.id, patch), 'Schedule updated.', () => setShowForm(false));
+    }
+    return runAction(() => rpeAPI.createSchedule({ ...payload, status: enableOnCreate ? 'active' : 'paused' }),
+      enableOnCreate ? 'Schedule created.' : 'Schedule created and paused.', () => setShowForm(false));
   };
 
-  return (
-    <div style={{ display: 'flex', gap: 20 }}>
-      {/* Builder panel */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {toast && <div className="g-card" style={{ padding: '8px 14px', borderLeft: '3px solid var(--accent)', fontSize: 13 }}>{toast}</div>}
-
-        <SectionCard title="Report Sections">
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
-            {BUILDER_SECTIONS.map(s => (
-              <button key={s} type="button" onClick={() => toggleSection(s)} style={{ fontSize: 10, padding: '3px 8px', borderRadius: 8, background: sections.includes(s) ? 'var(--accent)22' : 'var(--border)', color: sections.includes(s) ? 'var(--accent)' : 'var(--text-3)', border: `1px solid ${sections.includes(s) ? 'var(--accent)44' : 'transparent'}` }}>
-                {sections.includes(s) ? '✓ ' : '+ '}{s}
-              </button>
-            ))}
-          </div>
-          <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 8, color: 'var(--text-2)' }}>Section Order (drag to rearrange)</div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {sections.map((s, i) => (
-              <div key={s} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', background: 'var(--border)', borderRadius: 8 }}>
-                <span style={{ fontSize: 11, color: 'var(--text-3)', width: 20 }}>{i + 1}.</span>
-                <span style={{ flex: 1, fontSize: 12, fontWeight: 500 }}>{s}</span>
-                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-                  <button style={{ color: 'var(--text-3)', padding: '0 2px', display: 'flex' }} onClick={() => moveUp(i)}><ChevronUp className="h-3.5 w-3.5" /></button>
-                  <button style={{ color: 'var(--text-3)', padding: '0 2px', display: 'flex' }} onClick={() => moveDown(i)}><ChevronDown className="h-3.5 w-3.5" /></button>
-                  <button style={{ color: '#ef4444', padding: '0 2px', display: 'flex' }} onClick={() => toggleSection(s)}><X className="h-3.5 w-3.5" /></button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </SectionCard>
-
-        <SectionCard title="Data Sources">
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {DATA_SOURCES.map(ds => (
-              <button key={ds} type="button" onClick={() => setSelectedSources(prev => prev.includes(ds) ? prev.filter(x => x !== ds) : [...prev, ds])} style={{ fontSize: 10, padding: '4px 10px', borderRadius: 8, background: selectedSources.includes(ds) ? '#22c55e22' : 'var(--border)', color: selectedSources.includes(ds) ? '#22c55e' : 'var(--text-3)', border: `1px solid ${selectedSources.includes(ds) ? '#22c55e44' : 'transparent'}` }}>
-                {selectedSources.includes(ds) ? '✓ ' : ''}{ds}
-              </button>
-            ))}
-          </div>
-        </SectionCard>
-
-        <SectionCard title="Company Branding">
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Company Name</label>
-              <input className="g-input w-full" value={branding.company} onChange={e => setBranding(b => ({ ...b, company: e.target.value }))} />
-            </div>
-            <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Primary Color</label>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <input type="color" value={branding.primary_color} onChange={e => setBranding(b => ({ ...b, primary_color: e.target.value }))} style={{ width: 36, height: 32, borderRadius: 6, border: '1px solid var(--border)', cursor: 'pointer' }} />
-                <input className="g-input" value={branding.primary_color} onChange={e => setBranding(b => ({ ...b, primary_color: e.target.value }))} style={{ flex: 1, fontSize: 11, fontFamily: 'monospace' }} />
-              </div>
-            </div>
-          </div>
-        </SectionCard>
-
-        <div style={{ display: 'flex', gap: 10 }}>
-          <ActionButton variant="primary" icon={Save} style={{ fontSize: 11 }} onClick={() => setShowSaveTemplate(true)}>Save as Template</ActionButton>
-        </div>
-      </div>
-
-      {/* Preview panel */}
-      <div style={{ width: 320, flexShrink: 0 }}>
-        <div style={{ position: 'sticky', top: 20 }}>
-          <SectionCard title="Preview">
-            <div style={{ background: '#fff', borderRadius: 8, padding: 16, minHeight: 400, border: '1px solid var(--border)' }}>
-              <div style={{ borderBottom: `3px solid ${branding.primary_color}`, marginBottom: 12, paddingBottom: 8 }}>
-                <div style={{ fontWeight: 700, fontSize: 13, color: '#111' }}>{branding.company}</div>
-                <div style={{ fontSize: 10, color: '#666' }}>Security Report — {new Date().toLocaleDateString()}</div>
-              </div>
-              {sections.map((s, i) => (
-                <div key={s} style={{ marginBottom: 10 }}>
-                  <div style={{ fontSize: 10, fontWeight: 700, color: branding.primary_color, textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 4 }}>{i + 1}. {s}</div>
-                  <div style={{ height: s === 'Key Metrics KPIs' ? 36 : s === 'Charts & Visualizations' ? 48 : 18, background: '#f3f4f6', borderRadius: 4 }} />
-                </div>
-              ))}
-              <div style={{ borderTop: '1px solid #e5e7eb', marginTop: 12, paddingTop: 8, fontSize: 9, color: '#9ca3af', textAlign: 'center' }}>
-                {selectedSources.slice(0, 3).join(' · ')}{selectedSources.length > 3 ? ` +${selectedSources.length - 3}` : ''}
-              </div>
-            </div>
-          </SectionCard>
-
-          {/* Templates */}
-          <SectionCard title={`Saved Templates (${templates.length})`} className="mt-4">
-            {templates.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No templates yet</div>}
-            {templates.map(t => (
-              <div key={t.id} style={{ padding: '8px 0', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div>
-                  <div style={{ fontSize: 12, fontWeight: 600 }}>{t.name}</div>
-                  <div style={{ fontSize: 10, color: 'var(--text-3)' }}>{t.is_builtin ? 'Built-in' : `Used ${t.use_count}×`}</div>
-                </div>
-                {!t.is_builtin && <ActionButton variant="danger" icon={Trash2} onClick={() => delTemplate(t.id, t.name)} />}
-              </div>
-            ))}
-          </SectionCard>
-        </div>
-      </div>
-
-      <Modal open={showSaveTemplate} onClose={() => setShowSaveTemplate(false)} title="Save Template" maxWidth={420}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Template Name *</label>
-            <input className="g-input w-full" value={tplForm.name} onChange={e => setTplForm(f => ({ ...f, name: e.target.value }))} placeholder="My Security Template" />
-          </div>
-          <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Description</label>
-            <input className="g-input w-full" value={tplForm.description} onChange={e => setTplForm(f => ({ ...f, description: e.target.value }))} />
-          </div>
-          <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Category</label>
-            <select className="g-select w-full" value={tplForm.category} onChange={e => setTplForm(f => ({ ...f, category: e.target.value }))}>
-              {Object.entries(CATEGORIES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-            </select>
-          </div>
-          <div style={{ fontSize: 12, color: 'var(--text-3)', padding: '8px 12px', background: 'var(--border)', borderRadius: 8 }}>
-            Saving {sections.length} sections · {selectedSources.length} data sources
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 16 }}>
-          <ActionButton variant="ghost" icon={X} onClick={() => setShowSaveTemplate(false)}>Cancel</ActionButton>
-          <ActionButton variant="primary" icon={Save} onClick={saveTemplate} disabled={saving || !tplForm.name}>{saving ? 'Saving…' : 'Save Template'}</ActionButton>
-        </div>
-      </Modal>
-    </div>
-  );
-}
-
-// ── Scheduled ──────────────────────────────────────────────────────────────
-function ScheduledTab({ schedules, reports, onRefresh }: { schedules: any[]; reports: any[]; onRefresh: () => void }) {
-  const [showNew, setShowNew] = useState(false);
-  const [form, setForm] = useState({ report_id: '', report_name: '', frequency: 'weekly', cron_expr: '', delivery_method: 'email', recipients: '', export_format: 'pdf', webhook_url: '' });
-  const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState('');
-  const notify = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000); };
-
-  const save = async () => {
-    if (!form.report_id) return;
-    setSaving(true);
-    const rpt = reports.find(r => r.report_id === form.report_id);
-    try {
-      await rpeAPI.createSchedule({ ...form, report_name: rpt?.name || form.report_name, recipients: form.recipients ? JSON.stringify(form.recipients.split(',').map(s => s.trim())) : '[]' });
-      onRefresh(); setShowNew(false); notify('Schedule created');
-    } catch { notify('Failed'); } finally { setSaving(false); }
+  const toggle = (schedule: ReportSchedule) => {
+    const active = schedule.status === 'active';
+    return runAction(() => rpeAPI.updateSchedule(schedule.id, { status: active ? 'paused' : 'active' }),
+      active ? 'Schedule paused.' : 'Schedule resumed.');
   };
 
-  const toggle = async (id: number, current: string) => {
-    try { await rpeAPI.updateSchedule(id, { status: current === 'active' ? 'paused' : 'active' }); onRefresh(); }
-    catch { notify('Failed to update schedule'); }
-  };
-  const del = async (id: number) => {
-    try { await rpeAPI.deleteSchedule(id); onRefresh(); notify('Schedule deleted'); }
-    catch { notify('Failed to delete schedule'); }
+  const skipOverdue = (schedule: ReportSchedule) => {
+    const due = schedule.next_run_at;
+    if (!due || pending) return;
+    const outcome = schedule.frequency === 'one_time'
+      ? 'This one-time schedule will close as skipped.'
+      : 'The schedule will advance to its next future occurrence.';
+    if (!window.confirm(`Skip "${schedule.report_name}" scheduled for ${scheduleDate(due)}? ${outcome}`)) return;
+    void runAction(() => rpeAPI.skipOverdueSchedule(schedule.id, due), 'Overdue run skipped.');
   };
 
-  const FREQ_COLOR: Record<string, string> = { one_time: '#6b7280', hourly: '#3b82f6', daily: '#22c55e', weekly: '#a855f7', monthly: '#f97316', quarterly: '#eab308', yearly: '#06b6d4', cron: '#ef4444' };
+  const deliveryLabel = (value: string) => DELIVERY_METHODS[value as keyof typeof DELIVERY_METHODS] ?? value.replace(/_/g, ' ');
+  const valid = !!form.report_id && !!DELIVERY_METHODS[form.delivery_method as keyof typeof DELIVERY_METHODS] &&
+    EXPORT_FORMATS.includes(form.export_format) && (form.frequency !== 'cron' || !!form.cron_expr.trim()) &&
+    (form.frequency !== 'one_time' || !!form.run_at || (editing?.frequency === 'one_time' && !!editing.next_run_at)) &&
+    (form.delivery_method !== 'email' || !!form.recipients.split(',').find(value => value.trim()));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {toast && <div className="g-card" style={{ padding: '8px 14px', borderLeft: '3px solid var(--accent)', fontSize: 13 }}>{toast}</div>}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div style={{ fontSize: 13, color: 'var(--text-3)' }}>{schedules.length} scheduled reports</div>
-        <ActionButton variant="primary" icon={Plus} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>New Schedule</ActionButton>
+      {loadError && <div role="alert" className="g-card p-3 text-sm">{loadError} {loaded && 'Showing the last successful response.'} <button className="g-btn g-btn-ghost" onClick={onRefresh}>Retry</button></div>}
+      {error && !showForm && !removing && <div role="alert" className="g-card p-3 text-sm">{error}</div>}
+      {message && <div role="status" className="g-card p-3 text-sm">{message}</div>}
+      {scheduleIssue && <div role="status" className="g-card p-3 text-sm">{scheduleIssue}</div>}
+      <div className="flex items-center justify-between gap-3">
+        <div className="text-sm text-[var(--text-3)]">{loaded ? `${schedules.length} scheduled reports` : loadError ? 'Schedules unavailable' : 'Loading schedules…'}</div>
+        {canManage && <ActionButton variant="primary" icon={Plus} onClick={() => openForm()}>New Schedule</ActionButton>}
       </div>
-      <DataTable<any>
+      {loaded && <DataTable<ReportSchedule>
         rows={schedules}
-        rowKey={(s: any) => s.id}
-        rowStyle={(s: any) => s.status === 'paused' ? { opacity: 0.6 } : undefined}
+        rowKey={schedule => schedule.id}
         emptyState={<EmptyState title="No schedules configured" />}
         columns={[
-          { key: 'schedule_id', header: 'Schedule ID', render: (s: any) => <span style={{ fontSize: 10, fontFamily: 'monospace', color: 'var(--accent)' }}>{s.schedule_id}</span> },
-          { key: 'report_name', header: 'Report', render: (s: any) => <span style={{ fontWeight: 600, fontSize: 12, maxWidth: 180, display: 'block' }}>{s.report_name}</span> },
-          { key: 'frequency', header: 'Frequency', render: (s: any) => pill(s.frequency, FREQ_COLOR[s.frequency] || '#6b7280') },
-          { key: 'delivery_method', header: 'Delivery', render: (s: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{s.delivery_method}</span> },
-          { key: 'export_format', header: 'Format', render: (s: any) => <span style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--text-3)' }}>{s.export_format}</span> },
-          { key: 'last_run_at', header: 'Last Run', render: (s: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{s.last_run_at ? timeAgo(s.last_run_at) : '—'}</span> },
-          { key: 'next_run_at', header: 'Next Run', render: (s: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{s.next_run_at ? timeAgo(s.next_run_at) : '—'}</span> },
-          { key: 'runs', header: 'Runs', render: (s: any) => (
-            <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
-              <span style={{ color: '#22c55e' }}>✓{s.success_count}</span> / <span style={{ color: '#ef4444' }}>✗{s.failure_count}</span>
-            </span>
-          ) },
-          { key: 'status', header: 'Status', render: (s: any) => pill(s.status, STATUS_COLOR[s.status] || '#6b7280') },
-          { key: 'actions', header: '', render: (s: any) => (
-            <div style={{ display: 'flex', gap: 6 }}>
-              <ActionButton variant="ghost" icon={s.status === 'active' ? Pause : Play} style={{ fontSize: 10 }} onClick={() => toggle(s.id, s.status)}>{s.status === 'active' ? 'Pause' : 'Resume'}</ActionButton>
-              <ActionButton variant="danger" icon={Trash2} onClick={() => del(s.id)} />
+          { key: 'report_name', header: 'Report', render: s => <span className="text-xs font-semibold">{s.report_name}</span> },
+          { key: 'frequency', header: 'Frequency', render: s => s.frequency.replace(/_/g, ' ') },
+          { key: 'delivery_method', header: 'Delivery', render: s => deliveryLabel(s.delivery_method) },
+          { key: 'export_format', header: 'Format', render: s => s.export_format.toUpperCase() },
+          { key: 'next_run_at', header: workerEnabled === false ? 'Scheduled Time' : 'Next Run', render: s => s.status === 'active' && s.next_run_at ? (
+            <div>
+              <time dateTime={s.next_run_at}>{scheduleDate(s.next_run_at)}</time>
+              {Date.parse(s.next_run_at) <= Date.now() && <small className="block">Overdue</small>}
             </div>
-          ) },
+          ) : '—' },
+          { key: 'last_run_at', header: 'Latest Run', render: s => {
+            const state = s.last_delivery_status ? DELIVERY_STATUS[s.last_delivery_status] : undefined;
+            return <div className="flex flex-col items-start gap-1">
+              {state ? pill(state.label, state.color) : s.last_run_at ? 'Legacy run' : '—'}
+              {s.last_delivery_finished_at ? (
+                <small>Finished <time dateTime={s.last_delivery_finished_at}>{scheduleDate(s.last_delivery_finished_at)}</time></small>
+              ) : s.last_delivery_started_at ? (
+                <small>Started <time dateTime={s.last_delivery_started_at}>{scheduleDate(s.last_delivery_started_at)}</time></small>
+              ) : s.last_run_at && <time dateTime={s.last_run_at}>{scheduleDate(s.last_run_at)}</time>}
+              {s.last_delivery_error && <span>{s.last_delivery_error}</span>}
+              {s.last_smtp_message_id && <small className="break-all">Message ID <code>{s.last_smtp_message_id}</code></small>}
+              {s.last_execution_id && <a className="g-btn g-btn-ghost" href={`/api/rpe/download/${encodeURIComponent(s.last_execution_id)}`}>Download</a>}
+            </div>;
+          } },
+          { key: 'runs', header: 'Run Results', render: s => `${s.success_count} successful, ${s.failure_count} unsuccessful` },
+          { key: 'status', header: 'Status', render: s => pill(s.status, STATUS_COLOR[s.status] || '#6b7280') },
+          ...(canManage ? [{ key: 'actions', header: 'Actions', render: (s: ReportSchedule) => (
+            <div className="flex flex-wrap gap-1">
+              {s.status !== 'completed' && s.status !== 'skipped' && <>
+                <ActionButton variant="ghost" disabled={pending} onClick={() => openForm(s)}>Edit</ActionButton>
+                <ActionButton variant="ghost" icon={s.status === 'active' ? Pause : Play} disabled={pending} onClick={() => toggle(s)}>
+                  {s.status === 'active' ? 'Pause' : 'Resume'}
+                </ActionButton>
+              </>}
+              {s.status === 'active' && s.next_run_at && Date.parse(s.next_run_at) <= Date.now() &&
+                <ActionButton variant="ghost" disabled={pending} onClick={() => skipOverdue(s)}>Skip overdue run</ActionButton>}
+              <ActionButton variant="danger" icon={Trash2} disabled={pending} onClick={() => { setError(''); setRemoving(s); }}>Delete</ActionButton>
+            </div>
+          ) }] : []),
         ]}
-      />
+      />}
 
-      <Modal open={showNew} onClose={() => setShowNew(false)} title="New Schedule" maxWidth={520}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Report *</label>
-            <select className="g-select w-full" value={form.report_id} onChange={e => setForm(f => ({ ...f, report_id: e.target.value }))}>
-              <option value="">Select report…</option>
-              {reports.map(r => <option key={r.report_id} value={r.report_id}>{r.name}</option>)}
-            </select>
+      <Modal open={showForm} onClose={() => { if (!pending) setShowForm(false); }} title={editing ? 'Edit Schedule' : 'New Schedule'} maxWidth={520}>
+        <div className="flex flex-col gap-3">
+          {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+          {deliveryIssue && <p className="text-sm">{deliveryIssue}</p>}
+          {editing ? <p className="text-sm">{editing.report_name}</p> :
+            <label className="flex flex-col gap-1 text-xs">Report
+              <select className="g-select" value={form.report_id} onChange={e => setForm(f => ({ ...f, report_id: e.target.value }))}>
+                <option value="">Select report…</option>
+                {reports.map(report => <option key={report.report_id} value={report.report_id}>{report.name}</option>)}
+              </select>
+            </label>}
+          <div className="grid grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1 text-xs">Frequency
+              <select className="g-select" value={form.frequency} onChange={e => setForm(f => ({ ...f, frequency: e.target.value }))}>
+                {!FREQUENCIES.includes(form.frequency) && <option value={form.frequency} disabled>{form.frequency} (unsupported)</option>}
+                {FREQUENCIES.map(value => <option key={value} value={value}>{value.replace(/_/g, ' ')}</option>)}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs">Export Format
+              <select className="g-select" value={form.export_format} onChange={e => setForm(f => ({ ...f, export_format: e.target.value }))}>
+                {!EXPORT_FORMATS.includes(form.export_format) && <option value={form.export_format} disabled>{form.export_format} (unsupported)</option>}
+                {EXPORT_FORMATS.map(value => <option key={value} value={value}>{value.toUpperCase()}</option>)}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs">Delivery Method
+              <select className="g-select" value={form.delivery_method} onChange={e => setForm(f => ({ ...f, delivery_method: e.target.value }))}>
+                {!DELIVERY_METHODS[form.delivery_method as keyof typeof DELIVERY_METHODS] && <option value={form.delivery_method} disabled>{deliveryLabel(form.delivery_method)} (unsupported)</option>}
+                {Object.entries(DELIVERY_METHODS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+            {form.frequency === 'cron' && <label className="flex flex-col gap-1 text-xs">Cron Expression (UTC)
+              <input className="g-input" value={form.cron_expr} onChange={e => setForm(f => ({ ...f, cron_expr: e.target.value }))} placeholder="0 8 * * 1" />
+            </label>}
+            {form.frequency === 'one_time' && <label className="flex flex-col gap-1 text-xs">Run At (local time)
+              <input className="g-input" type="datetime-local" value={form.run_at} onChange={e => setForm(f => ({ ...f, run_at: e.target.value }))} />
+              {editing?.next_run_at && editing.frequency === 'one_time' && <small>Currently {scheduleDate(editing.next_run_at)}</small>}
+            </label>}
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Frequency</label>
-              <select className="g-select w-full" value={form.frequency} onChange={e => setForm(f => ({ ...f, frequency: e.target.value }))}>
-                {FREQUENCIES.map(f => <option key={f} value={f}>{f}</option>)}
-              </select>
-            </div>
-            <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Export Format</label>
-              <select className="g-select w-full" value={form.export_format} onChange={e => setForm(f => ({ ...f, export_format: e.target.value }))}>
-                {EXPORT_FORMATS.map(f => <option key={f} value={f}>{f.toUpperCase()}</option>)}
-              </select>
-            </div>
-            <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Delivery Method</label>
-              <select className="g-select w-full" value={form.delivery_method} onChange={e => setForm(f => ({ ...f, delivery_method: e.target.value }))}>
-                {DELIVERY_METHODS.map(m => <option key={m} value={m}>{m.replace(/_/g, ' ')}</option>)}
-              </select>
-            </div>
-            {form.frequency === 'cron' && (
-              <div>
-                <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Cron Expression</label>
-                <input className="g-input w-full" value={form.cron_expr} onChange={e => setForm(f => ({ ...f, cron_expr: e.target.value }))} placeholder="0 8 * * 1" />
-              </div>
-            )}
-          </div>
-          {form.delivery_method === 'email' && (
-            <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Recipients (comma-separated)</label>
-              <input className="g-input w-full" value={form.recipients} onChange={e => setForm(f => ({ ...f, recipients: e.target.value }))} placeholder="ciso@corp.com, team@corp.com" />
-            </div>
-          )}
-          {form.delivery_method === 'webhook' && (
-            <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Webhook URL</label>
-              <input className="g-input w-full" value={form.webhook_url} onChange={e => setForm(f => ({ ...f, webhook_url: e.target.value }))} placeholder="https://hooks.example.com/…" />
-            </div>
-          )}
+          {form.delivery_method === 'email' && <label className="flex flex-col gap-1 text-xs">Recipients (comma-separated)
+            <input className="g-input" value={form.recipients} onChange={e => setForm(f => ({ ...f, recipients: e.target.value }))} placeholder="team@example.com" />
+          </label>}
+          {!editing && <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={enableOnCreate} onChange={e => setEnableOverride(e.target.checked)} /> Enabled
+          </label>}
         </div>
-        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 16 }}>
-          <ActionButton variant="ghost" icon={X} onClick={() => setShowNew(false)}>Cancel</ActionButton>
-          <ActionButton variant="primary" icon={Save} onClick={save} disabled={saving || !form.report_id}>{saving ? 'Saving…' : 'Create Schedule'}</ActionButton>
+        <div className="mt-4 flex justify-end gap-2">
+          <ActionButton variant="ghost" icon={X} disabled={pending} onClick={() => setShowForm(false)}>Cancel</ActionButton>
+          <ActionButton variant="primary" icon={Save} onClick={save} disabled={pending || !valid}>{editing ? 'Save Changes' : 'Create Schedule'}</ActionButton>
+        </div>
+      </Modal>
+
+      <Modal open={!!removing} onClose={() => { if (!pending) setRemoving(null); }} title="Delete Schedule" maxWidth={420}>
+        {error && <p role="alert" className="mb-2 text-sm text-red-400">{error}</p>}
+        <p className="text-sm">Stop future runs of {removing?.report_name}? Existing exports remain in History.</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <ActionButton variant="ghost" disabled={pending} onClick={() => setRemoving(null)}>Cancel</ActionButton>
+          <ActionButton variant="danger" disabled={pending} onClick={() => removing && runAction(
+            () => rpeAPI.deleteSchedule(removing.id), 'Schedule deleted.', () => setRemoving(null),
+          )}>Delete Schedule</ActionButton>
         </div>
       </Modal>
     </div>
@@ -569,73 +543,203 @@ function ScheduledTab({ schedules, reports, onRefresh }: { schedules: any[]; rep
 }
 
 // ── History ────────────────────────────────────────────────────────────────
-function HistoryTab({ executions }: { executions: any[] }) {
+function DeliveryHistory({ refresh, attemptId }: { refresh: number; attemptId?: string }) {
+  const [cursors, setCursors] = useState(['']);
+  const [revision, setRevision] = useState(0);
+  const [page, setPage] = useState<{ attempts: ReportDeliveryAttempt[]; next_before_id: string }>();
+  const [error, setError] = useState('');
+  const cursor = cursors[cursors.length - 1];
+
+  useEffect(() => {
+    let current = true;
+    setPage(undefined);
+    setError('');
+    rpeAPI.getDeliveryHistory(cursor, attemptId).then(({ data }) => {
+      if (current) setPage(data);
+    }).catch(err => {
+      if (current) setError(reportError(err, 'Could not load report delivery history.'));
+    });
+    return () => { current = false; };
+  }, [cursor, attemptId, refresh, revision]);
+
+  return <div className="space-y-3">
+    {error ? (
+      <div role="alert" className="flex flex-wrap items-center gap-2">
+        {error} <ActionButton onClick={() => setRevision(value => value + 1)}>Retry</ActionButton>
+      </div>
+    ) : (
+      <DataTable<ReportDeliveryAttempt> rows={page?.attempts ?? []} rowKey={row => row.id} loading={!page}
+        emptyState={<EmptyState title="No delivery attempts on this page" />}
+        columns={[
+          { key: 'report', header: 'Report', render: row => <div>{row.report_name}<small className="block">{row.schedule_id}</small></div> },
+          { key: 'due', header: 'Scheduled', render: row => <time dateTime={row.due_at}>{scheduleDate(row.due_at)}</time> },
+          { key: 'delivery', header: 'Delivery', render: row => {
+            const state = DELIVERY_STATUS[row.status];
+            return <div className="space-y-1">
+              {pill(state?.label ?? row.status, state?.color ?? '#6b7280')}
+              {row.delivery_method && <small className="block">{DELIVERY_METHODS[row.delivery_method as keyof typeof DELIVERY_METHODS] ?? row.delivery_method}</small>}
+              {row.error_message && <small className="block">{row.error_message}</small>}
+            </div>;
+          } },
+          { key: 'time', header: 'Attempt Time', render: row => row.finished_at
+            ? <time dateTime={row.finished_at}>Finished {scheduleDate(row.finished_at)}</time>
+            : <time dateTime={row.started_at}>Started {scheduleDate(row.started_at)}</time> },
+          { key: 'message_id', header: 'Message ID', render: row => row.smtp_message_id ? <code className="break-all">{row.smtp_message_id}</code> : '—' },
+          { key: 'export', header: 'Export', render: row => row.export_execution_id
+            ? <a className="g-btn g-btn-ghost" href={`/api/rpe/download/${encodeURIComponent(row.export_execution_id)}`}>Download</a>
+            : '—' },
+        ]} />
+    )}
+    {!attemptId && (cursors.length > 1 || page?.next_before_id) && (
+      <div className="flex flex-wrap gap-2">
+        <ActionButton disabled={cursors.length === 1} onClick={() => setCursors(previous => previous.slice(0, -1))}>Previous</ActionButton>
+        <ActionButton disabled={!page?.next_before_id} onClick={() => {
+          if (page?.next_before_id) setCursors(previous => [...previous, page.next_before_id]);
+        }}>Next</ActionButton>
+      </div>
+    )}
+  </div>;
+}
+
+function ExportHistory({ refresh }: { refresh: number }) {
+  const [executions, setExecutions] = useState<ReportExecution[]>();
+  const [revision, setRevision] = useState(0);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let current = true;
+    setError('');
+    rpeAPI.getExecutions().then(({ data }) => {
+      if (current) setExecutions(data);
+    }).catch(err => {
+      if (current) setError(reportError(err, 'Could not load report exports.'));
+    });
+    return () => { current = false; };
+  }, [refresh, revision]);
+
+  return <div className="space-y-3">
+    {error && (
+      <div role="alert" className="flex flex-wrap items-center gap-2">
+        {error} {executions?.length ? 'Showing the last loaded exports.' : ''}
+        <ActionButton onClick={() => setRevision(value => value + 1)}>Retry</ActionButton>
+      </div>
+    )}
+    {(!error || !!executions?.length) && (
+      <DataTable<ReportExecution>
+        rows={executions ?? []}
+        rowKey={row => row.id}
+        loading={!executions}
+        emptyState={<EmptyState title="No execution history" />}
+        columns={[
+          { key: 'execution_id', header: 'Execution ID', render: row => <code>{row.execution_id}</code> },
+          { key: 'report_name', header: 'Report', render: row => row.report_name },
+          { key: 'status', header: 'Status', render: row => (
+            <div className="space-y-1">
+              {pill(row.status, STATUS_COLOR[row.status] || '#6b7280')}
+              {row.error_message && <small className="block">{row.error_message}</small>}
+            </div>
+          ) },
+          { key: 'export_format', header: 'Format', render: row => row.export_format.toUpperCase() || '—' },
+          { key: 'triggered_by', header: 'Triggered By', render: row => row.triggered_by || '—' },
+          { key: 'executed_by', header: 'Executed By', render: row => row.executed_by || '—' },
+          { key: 'duration_ms', header: 'Duration', render: row => row.duration_ms === null ? '—' : `${(row.duration_ms / 1000).toFixed(1)}s` },
+          { key: 'file_size_bytes', header: 'Size', render: row => row.file_size_bytes > 0 ? bytes(row.file_size_bytes) : '—' },
+          { key: 'started_at', header: 'Started', render: row => row.started_at
+            ? <time dateTime={row.started_at} title={scheduleDate(row.started_at)}>{timeAgo(row.started_at)}</time>
+            : '—' },
+          { key: 'download_url', header: 'Export', render: row => row.download_url
+            ? <a href={row.download_url} className="g-btn g-btn-ghost"><Download className="h-3 w-3" /> Download</a>
+            : '—' },
+        ]}
+      />
+    )}
+  </div>;
+}
+
+function HistoryTab({ refresh, attemptId, onClearAttempt }: {
+  refresh: number;
+  attemptId?: string;
+  onClearAttempt: () => void;
+}) {
+  const [selectedView, setView] = useState('exports');
+  const view = attemptId ? 'deliveries' : selectedView;
   return (
-    <DataTable<any>
-      rows={executions}
-      rowKey={(e: any) => e.id}
-      emptyState={<EmptyState title="No execution history" />}
-      columns={[
-        { key: 'execution_id', header: 'Execution ID', render: (e: any) => <span style={{ fontSize: 10, fontFamily: 'monospace', color: 'var(--accent)' }}>{e.execution_id}</span> },
-        { key: 'report_name', header: 'Report', render: (e: any) => <span style={{ fontWeight: 600, fontSize: 12, maxWidth: 180, display: 'block' }}>{e.report_name}</span> },
-        { key: 'status', header: 'Status', render: (e: any) => pill(e.status, STATUS_COLOR[e.status] || '#6b7280') },
-        { key: 'export_format', header: 'Format', render: (e: any) => <span style={{ fontSize: 11, color: 'var(--text-2)', textTransform: 'uppercase' }}>{e.export_format}</span> },
-        { key: 'triggered_by', header: 'Triggered By', render: (e: any) => <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{e.triggered_by}</span> },
-        { key: 'executed_by', header: 'Executed By', render: (e: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{e.executed_by}</span> },
-        { key: 'duration_ms', header: 'Duration', render: (e: any) => <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{e.duration_ms ? `${(e.duration_ms / 1000).toFixed(1)}s` : '—'}</span> },
-        { key: 'file_size_bytes', header: 'Size', render: (e: any) => <span style={{ fontSize: 11, color: 'var(--text-2)' }}>{bytes(e.file_size_bytes || 0)}</span> },
-        { key: 'started_at', header: 'Started', render: (e: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{timeAgo(e.started_at)}</span> },
-        { key: 'download_url', header: '', render: (e: any) => (
-          e.download_url ? (
-            <a href={e.download_url} className="g-btn g-btn-ghost" style={{ fontSize: 10, padding: '2px 8px' }}>
-              <Download className="h-3 w-3" /> Download
-            </a>
-          ) : null
-        ) },
-      ]}
-    />
+    <div className="space-y-3">
+      <TabBar tabs={[{ key: 'exports', label: 'Exports' }, { key: 'deliveries', label: 'Delivery attempts' }]}
+        active={view} onChange={key => {
+          setView(key);
+          if (key !== 'deliveries' && attemptId) onClearAttempt();
+        }} />
+      {attemptId && <ActionButton onClick={() => { setView('deliveries'); onClearAttempt(); }}>Back to all delivery attempts</ActionButton>}
+      {view === 'deliveries' ? <DeliveryHistory key={attemptId ?? 'all'} refresh={refresh} attemptId={attemptId} /> : <ExportHistory refresh={refresh} />}
+    </div>
   );
 }
 
 // ── Analytics ──────────────────────────────────────────────────────────────
-function AnalyticsTab({ data }: { data: any }) {
-  if (!data) return <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-3)' }}>No analytics data</div>;
+function AnalyticsTab({ refresh }: { refresh: number }) {
+  const [data, setData] = useState<ReportAnalytics>();
+  const [revision, setRevision] = useState(0);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let current = true;
+    setError('');
+    rpeAPI.getAnalytics().then(({ data: result }) => {
+      if (current) setData(result);
+    }).catch(err => {
+      if (current) setError(reportError(err, 'Could not load report analytics.'));
+    });
+    return () => { current = false; };
+  }, [refresh, revision]);
+
+  const loadError = error && (
+    <div role="alert">
+      {error} {data && 'Showing the last loaded analytics.'} <ActionButton onClick={() => setRevision(value => value + 1)}>Retry</ActionButton>
+    </div>
+  );
+  if (!data) return loadError || <p role="status">Loading report analytics…</p>;
   const FORMAT_COLOR: Record<string, string> = { pdf: '#ef4444', csv: '#22c55e', xlsx: '#3b82f6', json: '#eab308', html: '#f97316', docx: '#a855f7' };
-  const successRate = parseFloat(data.success_rate || '0');
+  const successRate = data.success_rate == null ? null : Number(data.success_rate);
+  const maxReportCount = Math.max(...data.most_generated.map(report => report.count), 1);
+  const maxFormatCount = Math.max(...data.by_export_format.map(format => format.count), 1);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {loadError}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-        <MetricCard label="Total Executions"  value={data.total_executions || 0}  color="var(--accent)" />
-        <MetricCard label="Successful"        value={data.success_executions || 0} color="#22c55e" />
-        <MetricCard label="Failed"            value={data.failed_executions || 0}  color="#ef4444" />
-        <MetricCard label="Success Rate"      value={`${data.success_rate || 0}%`} color={successRate >= 90 ? '#22c55e' : successRate >= 70 ? '#eab308' : '#ef4444'} />
-        <MetricCard label="Avg Duration"      value={data.avg_duration_ms ? `${(data.avg_duration_ms / 1000).toFixed(1)}s` : '—'} color="#3b82f6" />
-        <MetricCard label="Storage Used"      value={bytes(data.storage_bytes || 0)} color="#a855f7" />
+        <MetricCard label="Report Runs" value={data.total_executions} color="var(--accent)" />
+        <MetricCard label="Completed" value={data.success_executions} color="#22c55e" />
+        <MetricCard label="Failed" value={data.failed_executions} color="#ef4444" />
+        {data.other_executions > 0 && <MetricCard label="Other Runs" value={data.other_executions} />}
+        <MetricCard label="Generation Success Rate" value={successRate === null ? '—' : `${data.success_rate}%`}
+          color={successRate === null ? 'var(--text-3)' : successRate >= 90 ? '#22c55e' : successRate >= 70 ? '#eab308' : '#ef4444'} />
+        <MetricCard label="Average Completed Run" value={data.avg_duration_ms == null ? '—' : `${(data.avg_duration_ms / 1000).toFixed(1)}s`} color="#3b82f6" />
+        <MetricCard label="Retained Exports" value={data.retained_exports} color="#a855f7" />
+        <MetricCard label="Export Payload Size" value={bytes(data.storage_bytes)} color="#a855f7" />
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
         <SectionCard title="Most Generated Reports">
-          {(!data.most_generated || data.most_generated.length === 0) && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No data</div>}
-          {(data.most_generated || []).map((r: any, i: number) => (
-            <div key={r.report_name} style={{ marginBottom: 8 }}>
+          {data.most_generated.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No completed report runs</div>}
+          {data.most_generated.map(r => (
+            <div key={r.report_id} style={{ marginBottom: 8 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 3 }}>
                 <span style={{ color: 'var(--text-2)', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  <span style={{ color: 'var(--text-3)', marginRight: 6 }}>#{i + 1}</span>{r.report_name}
+                  {r.report_name} <small className="text-[var(--text-3)]">{r.report_id}</small>
                 </span>
                 <span style={{ fontWeight: 700, color: 'var(--accent)' }}>{r.count}</span>
               </div>
               <div style={{ background: 'var(--border)', borderRadius: 3, height: 4 }}>
-                <div style={{ background: 'var(--accent)', borderRadius: 3, height: 4, width: `${Math.min(100, (r.count / Math.max(...(data.most_generated || []).map((x: any) => x.count), 1)) * 100)}%` }} />
+                <div style={{ background: 'var(--accent)', borderRadius: 3, height: 4, width: `${r.count / maxReportCount * 100}%` }} />
               </div>
             </div>
           ))}
         </SectionCard>
 
-        <SectionCard title="Exports by Format">
-          {(!data.by_export_format || data.by_export_format.length === 0) && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No data</div>}
-          {(data.by_export_format || []).map((f: any) => {
+        <SectionCard title="Retained Exports by Format">
+          {data.by_export_format.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No retained exports</div>}
+          {data.by_export_format.map(f => {
             const color = FORMAT_COLOR[f.format] || '#6b7280';
-            const max = Math.max(...(data.by_export_format || []).map((x: any) => x.count), 1);
             return (
               <div key={f.format} style={{ marginBottom: 8 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 3 }}>
@@ -643,7 +747,7 @@ function AnalyticsTab({ data }: { data: any }) {
                   <span style={{ fontWeight: 700, color }}>{f.count}</span>
                 </div>
                 <div style={{ background: 'var(--border)', borderRadius: 3, height: 4 }}>
-                  <div style={{ background: color, borderRadius: 3, height: 4, width: `${(f.count / max) * 100}%` }} />
+                  <div style={{ background: color, borderRadius: 3, height: 4, width: `${(f.count / maxFormatCount) * 100}%` }} />
                 </div>
               </div>
             );
@@ -655,38 +759,101 @@ function AnalyticsTab({ data }: { data: any }) {
 }
 
 // ── Audit Trail ────────────────────────────────────────────────────────────
-function AuditTab({ items }: { items: any[] }) {
+function AuditTab({ refresh }: { refresh: number }) {
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [cursors, setCursors] = useState(['']);
+  const [revision, setRevision] = useState(0);
+  const [result, setResult] = useState<{ items: ReportAuditEvent[]; next: string }>();
+  const [error, setError] = useState('');
+  const cursor = cursors[cursors.length - 1];
+
+  useEffect(() => {
+    let current = true;
+    setResult(undefined);
+    setError('');
+    rpeAPI.getAudit(query, cursor).then(({ data, headers }) => {
+      if (current) setResult({ items: data, next: String(headers['x-next-audit-id'] ?? '') });
+    }).catch(err => {
+      if (current) setError(reportError(err, 'Could not load the report audit trail.'));
+    });
+    return () => { current = false; };
+  }, [query, cursor, refresh, revision]);
+
   return (
-    <SectionCard padded={false}>
-      <DataTable<any>
-        rows={items}
-        rowKey={(a: any) => a.id}
-        emptyState={<EmptyState title="No audit events" />}
+    <div className="space-y-3">
+      <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+        event.preventDefault();
+        setQuery(search.trim());
+        setCursors(['']);
+        setRevision(value => value + 1);
+      }}>
+        <label className="flex flex-col gap-1 text-xs">
+          Search audit events
+          <input className="g-input" value={search} maxLength={200} onChange={event => setSearch(event.target.value)}
+            placeholder="Action, report, schedule ID, or actor" />
+        </label>
+        <ActionButton type="submit">Search</ActionButton>
+        {query && <ActionButton type="button" onClick={() => { setSearch(''); setQuery(''); setCursors(['']); }}>Clear search</ActionButton>}
+      </form>
+      {error ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2">
+          {error} <ActionButton onClick={() => setRevision(value => value + 1)}>Retry</ActionButton>
+        </div>
+      ) : <DataTable<ReportAuditEvent>
+        rows={result?.items ?? []}
+        rowKey={row => row.id}
+        loading={!result}
+        emptyState={<EmptyState title={query ? 'No matching audit events' : 'No audit events'} />}
         columns={[
-          { key: 'created_at', header: 'Time', render: (a: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{timeAgo(a.created_at)}</span> },
-          { key: 'action', header: 'Action', render: (a: any) => pill(a.action, AUDIT_COLOR[a.action] || '#6b7280') },
-          { key: 'object_type', header: 'Object Type', render: (a: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'capitalize' }}>{(a.object_type || '').replace(/_/g, ' ')}</span> },
-          { key: 'object_name', header: 'Object Name', render: (a: any) => <span style={{ fontSize: 12, fontWeight: 500 }}>{a.object_name || a.object_id || '—'}</span> },
-          { key: 'actor', header: 'Actor', render: (a: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{a.actor}</span> },
-          { key: 'details', header: 'Details', render: (a: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', fontStyle: 'italic', maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{a.details || '—'}</span> },
+          { key: 'created_at', header: 'Time', render: row => row.created_at
+            ? <time dateTime={row.created_at} className="whitespace-nowrap">{new Date(row.created_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'long' })}</time>
+            : '—' },
+          { key: 'action', header: 'Action', render: row => pill(row.action.replace(/_/g, ' '), AUDIT_COLOR[row.action] || '#6b7280') },
+          { key: 'object_type', header: 'Object Type', render: row => row.object_type.replace(/_/g, ' ') },
+          { key: 'object_name', header: 'Object', render: row => (
+            <div>{row.object_name || row.object_id || '—'}
+              {row.object_name && row.object_id && <small className="block break-all">{row.object_id}</small>}
+            </div>
+          ) },
+          { key: 'actor', header: 'Actor', render: row => row.actor },
+          { key: 'details', header: 'Details', render: row => <div className="min-w-48 whitespace-pre-wrap break-words">{row.details || '—'}</div> },
         ]}
-      />
-    </SectionCard>
+      />}
+      {(cursors.length > 1 || result?.next) && (
+        <div className="flex flex-wrap gap-2">
+          <ActionButton disabled={cursors.length === 1} onClick={() => setCursors(previous => previous.slice(0, -1))}>Previous</ActionButton>
+          <ActionButton disabled={!result?.next} onClick={() => {
+            if (result?.next) setCursors(previous => [...previous, result.next]);
+          }}>Next</ActionButton>
+        </div>
+      )}
+    </div>
   );
 }
 
 // ── Notifications ──────────────────────────────────────────────────────────
-function NotificationsTab({ items, onMarkRead }: { items: any[]; onMarkRead: () => void }) {
+function NotificationsTab({ items, loadError, markError, marking, onMarkRead, onRetry }: {
+  items?: ReportNotification[];
+  loadError: string;
+  markError: string;
+  marking: boolean;
+  onMarkRead: () => void;
+  onRetry: () => void;
+}) {
   const SEVERITY_COLOR: Record<string, string> = { critical: '#ef4444', high: '#f97316', medium: '#eab308', low: '#22c55e', info: '#3b82f6' };
-  const unread = items.filter(n => !n.read).length;
+  const unread = items?.filter(n => !n.read).length ?? 0;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ fontWeight: 600 }}>Notifications {unread > 0 && <span style={{ fontSize: 11, background: '#3b82f622', color: '#3b82f6', borderRadius: 10, padding: '1px 8px', marginLeft: 6 }}>{unread} unread</span>}</div>
-        {unread > 0 && <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={onMarkRead}>Mark all read</ActionButton>}
+        {unread > 0 && <ActionButton variant="ghost" style={{ fontSize: 11 }} loading={marking} onClick={onMarkRead}>Mark shown as read</ActionButton>}
       </div>
-      {items.length === 0 && <EmptyState title="No notifications" />}
-      {items.map(n => (
+      {loadError && <div role="alert">{loadError} <ActionButton onClick={onRetry}>Retry</ActionButton></div>}
+      {markError && <p role="alert">{markError}</p>}
+      {!items && !loadError && <p role="status">Loading report notifications…</p>}
+      {items?.length === 0 && !loadError && <EmptyState title="No notifications" />}
+      {items?.map(n => (
         <div key={n.id} className="g-card" style={{ padding: '12px 16px', display: 'flex', gap: 12, alignItems: 'flex-start', opacity: n.read ? 0.65 : 1, borderLeft: `3px solid ${SEVERITY_COLOR[n.severity] || '#6b7280'}` }}>
           <div style={{ fontSize: 20, width: 28, textAlign: 'center', flexShrink: 0 }}>{NOTIF_ICON[n.event_type] || '📋'}</div>
           <div style={{ flex: 1 }}>
@@ -694,6 +861,11 @@ function NotificationsTab({ items, onMarkRead }: { items: any[]; onMarkRead: () 
             <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>{n.message}</div>
             {n.report_name && <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 2 }}>Report: {n.report_name}</div>}
             <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 3 }}>{timeAgo(n.created_at)}</div>
+            {n.delivery_attempt_id && (
+              <a className="g-btn g-btn-ghost mt-2" href={`/compliance?delivery_attempt_id=${encodeURIComponent(n.delivery_attempt_id)}`}>
+                View delivery attempt
+              </a>
+            )}
           </div>
           {pill(n.severity, SEVERITY_COLOR[n.severity] || '#6b7280')}
         </div>
@@ -745,51 +917,124 @@ function AIPanel({ onClose }: { onClose: () => void }) {
 // ── Page ───────────────────────────────────────────────────────────────────
 export default function CompliancePage() {
   const [tab, setTab] = useState<Tab>('dashboard');
+  const [deliveryAttemptId, setDeliveryAttemptId] = useState<string>();
   const [dash, setDash] = useState<any>(null);
-  const [reports, setReports] = useState<any[]>([]);
-  const [templates, setTemplates] = useState<any[]>([]);
-  const [schedules, setSchedules] = useState<any[]>([]);
-  const [executions, setExecutions] = useState<any[]>([]);
-  const [analytics, setAnalytics] = useState<any>(null);
-  const [audit, setAudit] = useState<any[]>([]);
-  const [notifications, setNotifications] = useState<any[]>([]);
+  const [reports, setReports] = useState<SavedReport[]>([]);
+  const [reportsLoaded, setReportsLoaded] = useState(false);
+  const [reportsError, setReportsError] = useState('');
+  const [templatesLoaded, setTemplatesLoaded] = useState(false);
+  const [builderError, setBuilderError] = useState('');
+  const [canManageReports, setCanManageReports] = useState(false);
+  const [editingReport, setEditingReport] = useState<SavedReport | null>(null);
+  const [templates, setTemplates] = useState<ReportTemplate[]>([]);
+  const [schedules, setSchedules] = useState<ReportSchedule[]>([]);
+  const [schedulesLoaded, setSchedulesLoaded] = useState(false);
+  const [schedulesError, setSchedulesError] = useState('');
+  const [canManageSchedule, setCanManageSchedule] = useState(false);
+  const [reportWorkerEnabled, setReportWorkerEnabled] = useState<boolean | null>(null);
+  const [reportSMTPStatus, setReportSMTPStatus] = useState<ReportSMTPStatus | null>(null);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
+  const [notifications, setNotifications] = useState<ReportNotification[]>();
+  const [notificationLoadError, setNotificationLoadError] = useState('');
+  const [notificationMarkError, setNotificationMarkError] = useState('');
+  const [notificationRevision, setNotificationRevision] = useState(0);
+  const [markingNotifications, setMarkingNotifications] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [showAI, setShowAI] = useState(false);
 
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('delivery_attempt_id');
+    if (id && /^[1-9]\d{0,18}$/.test(id)) {
+      setDeliveryAttemptId(id);
+      setTab('history');
+    }
+  }, []);
+
+  function clearDeliveryAttempt() {
+    if (!deliveryAttemptId) return;
+    const location = new URL(window.location.href);
+    location.searchParams.delete('delivery_attempt_id');
+    window.history.replaceState(window.history.state, '', location);
+    setDeliveryAttemptId(undefined);
+  }
+
+  const loadSchedules = useCallback(async () => {
+    const [list, options] = await Promise.allSettled([rpeAPI.getSchedules(), rpeAPI.getScheduleOptions()]);
+    if (list.status === 'fulfilled') {
+      setSchedules(list.value.data);
+      setSchedulesLoaded(true);
+      setSchedulesError(options.status === 'rejected' ? 'Could not load schedule permissions or worker status.' : '');
+    } else {
+      setSchedulesError(reportError(list.reason, 'Could not load report schedules.'));
+    }
+    setCanManageSchedule(options.status === 'fulfilled' && options.value.data.can_manage === true);
+    setReportWorkerEnabled(options.status === 'fulfilled' ? options.value.data.worker_enabled ?? null : null);
+    setReportSMTPStatus(options.status === 'fulfilled' ? options.value.data.smtp_status ?? 'unavailable' : null);
+  }, []);
+
+  const loadBuilder = useCallback(async () => {
+    const [reports, templates, options] = await Promise.allSettled([
+      rpeAPI.getReports(), rpeAPI.getTemplates(), rpeAPI.getBuilderOptions(),
+    ]);
+    if (reports.status === 'fulfilled') {
+      setReports(reports.value.data);
+      setReportsLoaded(true);
+    }
+    if (templates.status === 'fulfilled') {
+      setTemplates(templates.value.data);
+      setTemplatesLoaded(true);
+    }
+    const permissionError = options.status === 'rejected' ? 'Could not load report permissions.' : '';
+    setReportsError(reports.status === 'rejected' ? 'Could not load saved reports.' : permissionError);
+    setBuilderError(templates.status === 'rejected' ? 'Could not load report templates.' : permissionError);
+    setCanManageReports(options.status === 'fulfilled' && options.value.data.can_manage === true);
+  }, []);
+
   const loadAll = useCallback(async (spin = false) => {
-    if (spin) setRefreshing(true);
+    if (spin) {
+      setRefreshing(true);
+      setHistoryRefresh(value => value + 1);
+    }
     try {
-      const [d, r, t, s, e, an, au, n] = await Promise.all([
+      const [d] = await Promise.all([
         rpeAPI.getDashboard(),
-        rpeAPI.getReports(),
-        rpeAPI.getTemplates(),
-        rpeAPI.getSchedules(),
-        rpeAPI.getExecutions(),
-        rpeAPI.getAnalytics(),
-        rpeAPI.getAudit(),
-        rpeAPI.getNotifications(),
+        loadSchedules(),
+        loadBuilder(),
       ]);
       setDash(d.data);
-      setReports((r.data as any) || []);
-      setTemplates((t.data as any) || []);
-      setSchedules((s.data as any) || []);
-      setExecutions((e.data as any) || []);
-      setAnalytics(an.data);
-      setAudit((au.data as any) || []);
-      setNotifications((n.data as any) || []);
     } finally { setRefreshing(false); }
-  }, []);
+  }, [loadSchedules, loadBuilder]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
 
+  useEffect(() => {
+    let current = true;
+    setNotificationLoadError('');
+    rpeAPI.getNotifications().then(({ data }) => {
+      if (current) setNotifications(data);
+    }).catch(err => {
+      if (current) setNotificationLoadError(reportError(err, 'Could not load report notifications.'));
+    });
+    return () => { current = false; };
+  }, [historyRefresh, notificationRevision]);
+
   const markRead = async () => {
+    const ids = notifications?.filter(item => !item.read).map(item => item.id) ?? [];
+    if (markingNotifications || ids.length === 0) return;
+    setMarkingNotifications(true);
+    setNotificationMarkError('');
     try {
-      await rpeAPI.markNotificationsRead();
-      setNotifications(prev => prev.map(n => ({ ...n, read: true })));
-    } catch { /* non-critical, next load will reflect real state */ }
+      await rpeAPI.markNotificationsRead(ids);
+      setNotifications(prev => prev?.map(item => ids.includes(item.id) ? { ...item, read: true } : item));
+      setNotificationRevision(value => value + 1);
+    } catch (err) {
+      setNotificationMarkError(reportError(err, 'Could not mark report notifications read.'));
+    } finally {
+      setMarkingNotifications(false);
+    }
   };
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const unreadCount = notifications?.filter(n => !n.read).length ?? 0;
   const tabsWithCount = TABS.map(t => t.key === 'notifications' ? { ...t, count: unreadCount || undefined } : t);
 
   return (
@@ -804,17 +1049,26 @@ export default function CompliancePage() {
     >
       {/* Tab bar */}
       <div style={{ borderBottom: '1px solid var(--border)', paddingBottom: 2, marginBottom: 20, overflowX: 'auto' }}>
-        <TabBar tabs={tabsWithCount} active={tab} onChange={k => setTab(k as Tab)} />
+        <TabBar tabs={tabsWithCount} active={tab} onChange={k => {
+          if (k === 'builder') setEditingReport(null);
+          if (k !== 'history') clearDeliveryAttempt();
+          setTab(k as Tab);
+        }} />
       </div>
 
       {tab === 'dashboard'     && <DashboardTab dash={dash} />}
-      {tab === 'library'       && <LibraryTab reports={reports} onRefresh={() => loadAll()} />}
-      {tab === 'builder'       && <BuilderTab templates={templates} onRefresh={() => loadAll()} />}
-      {tab === 'scheduled'     && <ScheduledTab schedules={schedules} reports={reports} onRefresh={() => loadAll()} />}
-      {tab === 'history'       && <HistoryTab executions={executions} />}
-      {tab === 'analytics'     && <AnalyticsTab data={analytics} />}
-      {tab === 'audit'         && <AuditTab items={audit} />}
-      {tab === 'notifications' && <NotificationsTab items={notifications} onMarkRead={markRead} />}
+      {tab === 'library'       && <LibraryTab reports={reports} canManage={canManageReports} loaded={reportsLoaded} loadError={reportsError}
+        onRefresh={() => loadAll()} onEdit={report => { setEditingReport(report); setTab('builder'); }} />}
+      {tab === 'builder'       && <ReportBuilder key={editingReport?.id ?? 'new'} report={editingReport} templates={templates} categories={CATEGORIES}
+        canManage={canManageReports} loading={!templatesLoaded && !builderError} loadError={builderError} onRetry={loadBuilder}
+        onSaved={() => { setEditingReport(null); setTab('library'); void loadAll(); }} />}
+      {tab === 'scheduled'     && <ScheduledTab schedules={schedules} reports={reports} canManage={canManageSchedule} workerEnabled={reportWorkerEnabled} smtpStatus={reportSMTPStatus} loaded={schedulesLoaded} loadError={schedulesError} onRefresh={loadSchedules} />}
+      {tab === 'history'       && <HistoryTab refresh={historyRefresh} attemptId={deliveryAttemptId} onClearAttempt={clearDeliveryAttempt} />}
+      {tab === 'analytics'     && <AnalyticsTab refresh={historyRefresh} />}
+      {tab === 'audit'         && <AuditTab refresh={historyRefresh} />}
+      {tab === 'notifications' && <NotificationsTab items={notifications} loadError={notificationLoadError}
+        markError={notificationMarkError} marking={markingNotifications} onMarkRead={markRead}
+        onRetry={() => setNotificationRevision(value => value + 1)} />}
 
       {showAI && <AIPanel onClose={() => setShowAI(false)} />}
     </RootLayout>

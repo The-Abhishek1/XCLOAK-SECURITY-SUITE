@@ -2,104 +2,134 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net/url"
+	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"xcloak-platform/services"
 )
 
-// ElasticQueryHandler — POST /api/elastic/query
-// Body: { "index": "xcloak-logs-1", "dsl": { ...ES Query DSL... } }
-// Injects a tenant_id filter before forwarding to ES.
+func elasticQueryAllowed(c *gin.Context) bool {
+	role := c.GetString("role")
+	_, tenantSet := c.Get("tenant_id")
+	return role != "" && role != "viewer" && tenantSet && tenantIDFromContext(c) > 0
+}
+
+func requireElasticQueryAccess(c *gin.Context) bool {
+	if elasticQueryAllowed(c) {
+		return true
+	}
+	c.JSON(http.StatusForbidden, gin.H{"error": "Raw Elasticsearch queries require analyst access. Viewers can use Log Search."})
+	return false
+}
+
+func elasticQueryError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, services.ErrESInvalidQuery):
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	case errors.Is(err, services.ErrESIndexMissing):
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	default:
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Elasticsearch could not complete the request"})
+	}
+}
+
+// ElasticQueryHandler runs an index-local query for the authenticated tenant.
 func ElasticQueryHandler(c *gin.Context) {
+	if !requireElasticQueryAccess(c) {
+		return
+	}
 	if !services.ElasticsearchEnabled() {
 		c.JSON(503, gin.H{"error": "Elasticsearch is not configured on this server (set ELASTICSEARCH_URL)"})
 		return
 	}
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	var body struct {
 		Index string          `json:"index"`
 		DSL   json.RawMessage `json:"dsl"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || len(body.DSL) == 0 {
-		c.JSON(400, gin.H{"error": "body must contain 'index' (string) and 'dsl' (ES Query DSL object)"})
+		c.JSON(400, gin.H{"error": "body must contain 'index' (optional string) and 'dsl' (ES Query DSL object)"})
 		return
 	}
+	tenantID := tenantIDFromContext(c)
 	if body.Index == "" {
-		body.Index = indexForTenant(tenantIDFromContext(c))
+		body.Index = services.ElasticTenantIndices(tenantID)[0]
 	}
-
-	// Reject admin or system indices that have no tenant data.
-	if strings.HasPrefix(body.Index, ".") || body.Index == "_all" {
-		c.JSON(400, gin.H{"error": "index name not allowed"})
-		return
-	}
-
-	result, err := services.ExecuteRawQuery(tenantIDFromContext(c), body.Index, body.DSL)
+	result, err := services.ExecuteRawQuery(c.Request.Context(), tenantID, body.Index, body.DSL)
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		elasticQueryError(c, err)
 		return
 	}
 	c.JSON(200, result)
 }
 
-// ElasticIndicesHandler — GET /api/elastic/indices
-// Returns all visible ES indices with doc count, size, health.
+// ElasticIndicesHandler lists the tenant's log and alert index metadata.
 func ElasticIndicesHandler(c *gin.Context) {
+	if !requireElasticQueryAccess(c) {
+		return
+	}
 	if !services.ElasticsearchEnabled() {
 		c.JSON(503, gin.H{"error": "Elasticsearch not configured"})
 		return
 	}
-	meta, err := services.ListESIndexMeta()
+	meta, err := services.ListESIndexMeta(tenantIDFromContext(c))
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		elasticQueryError(c, err)
 		return
 	}
 	c.JSON(200, gin.H{"indices": meta})
 }
 
-// ElasticMappingsHandler — GET /api/elastic/mappings/:index
-// Returns the Elasticsearch field mappings for the given index.
+// ElasticMappingsHandler returns mappings for a tenant index.
 func ElasticMappingsHandler(c *gin.Context) {
+	if !requireElasticQueryAccess(c) {
+		return
+	}
 	if !services.ElasticsearchEnabled() {
 		c.JSON(503, gin.H{"error": "Elasticsearch not configured"})
 		return
 	}
-	index, _ := url.PathUnescape(c.Param("index"))
-	if index == "" {
-		c.JSON(400, gin.H{"error": "index name required"})
+	index := c.Param("index")
+	if !slices.Contains(services.ElasticTenantIndices(tenantIDFromContext(c)), index) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "index is outside the tenant scope"})
 		return
 	}
 	mappings, err := services.GetESMappings(index)
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		elasticQueryError(c, err)
 		return
 	}
 	c.Data(200, "application/json", mappings)
 }
 
-// ElasticHealthHandler — GET /api/elastic/health
-// Returns ES cluster health status.
+// ElasticHealthHandler reports connection state and console access.
 func ElasticHealthHandler(c *gin.Context) {
+	allowed := elasticQueryAllowed(c)
 	if !services.ElasticsearchEnabled() {
-		c.JSON(200, gin.H{"status": "not_configured", "enabled": false})
+		c.JSON(200, gin.H{"status": "not_configured", "enabled": false, "query_allowed": allowed})
+		return
+	}
+	if !allowed {
+		c.JSON(200, gin.H{"status": "restricted", "enabled": true, "query_allowed": false})
 		return
 	}
 	health, err := services.ESClusterHealth()
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	var result struct {
+		Name   string `json:"cluster_name"`
+		Status string `json:"status"`
+		Nodes  int    `json:"number_of_nodes"`
+	}
+	if err != nil || json.Unmarshal(health, &result) != nil || result.Status == "" {
+		c.JSON(200, gin.H{"status": "unavailable", "enabled": true, "query_allowed": true})
 		return
 	}
-	c.Data(200, "application/json", health)
-}
-
-func indexForTenant(tenantID int) string {
-	if tenantID <= 0 {
-		return "xcloak-logs-*"
-	}
-	return fmt.Sprintf("xcloak-logs-%d", tenantID)
+	c.JSON(200, gin.H{"cluster_name": result.Name, "status": result.Status, "number_of_nodes": result.Nodes,
+		"enabled": true, "query_allowed": true})
 }
 
 // ElasticExplainHandler — POST /api/elastic/explain
@@ -107,6 +137,10 @@ func indexForTenant(tenantID int) string {
 // Returns a structured analysis of the DSL: parsed_query, execution_plan,
 // scoring, analyzer, optimizations[], cost_estimate.
 func ElasticExplainHandler(c *gin.Context) {
+	if !requireElasticQueryAccess(c) {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	var body struct {
 		Index string          `json:"index"`
 		DSL   json.RawMessage `json:"dsl"`
@@ -117,7 +151,7 @@ func ElasticExplainHandler(c *gin.Context) {
 	}
 
 	var dslObj map[string]interface{}
-	if err := json.Unmarshal(body.DSL, &dslObj); err != nil {
+	if err := json.Unmarshal(body.DSL, &dslObj); err != nil || dslObj == nil {
 		c.JSON(400, gin.H{"error": "dsl must be a valid JSON object"})
 		return
 	}
@@ -141,12 +175,13 @@ Return ONLY the raw JSON object. No markdown, no explanation text outside the JS
 	if err != nil {
 		// Static fallback
 		c.JSON(200, gin.H{
-			"parsed_query":    dslObj["query"],
-			"execution_plan":  "Elasticsearch will evaluate the query clause first, then apply any aggregations. Filter context clauses skip scoring and use the bitset cache.",
-			"scoring":         "BM25 (default). Use constant_score with filter for non-relevance queries to skip scoring overhead.",
-			"analyzer":        "standard (default). Text fields use standard analyzer unless the mapping specifies otherwise.",
-			"optimizations":   []string{"Wrap non-scoring clauses in filter context", "Add date range filter to limit scanned docs", "Use keyword fields for exact match instead of text", "Reduce size if aggregations are the goal"},
-			"cost_estimate":   gin.H{"docs_scanned": "unknown", "shards_queried": "1+", "estimated_ms": "unknown"},
+			"parsed_query":   dslObj["query"],
+			"source":         "static",
+			"execution_plan": "Elasticsearch will evaluate the query clause first, then apply any aggregations. Filter context clauses skip scoring and use the bitset cache.",
+			"scoring":        "BM25 (default). Use constant_score with filter for non-relevance queries to skip scoring overhead.",
+			"analyzer":       "standard (default). Text fields use standard analyzer unless the mapping specifies otherwise.",
+			"optimizations":  []string{"Wrap non-scoring clauses in filter context", "Add date range filter to limit scanned docs", "Use keyword fields for exact match instead of text", "Reduce size if aggregations are the goal"},
+			"cost_estimate":  gin.H{"docs_scanned": "unknown", "shards_queried": "unknown", "estimated_ms": "unknown"},
 		})
 		return
 	}
@@ -159,10 +194,11 @@ Return ONLY the raw JSON object. No markdown, no explanation text outside the JS
 	raw = strings.TrimSpace(raw)
 
 	var result map[string]interface{}
-	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+	if err := json.Unmarshal([]byte(raw), &result); err != nil || result == nil {
 		// LLM returned non-JSON — wrap the text into execution_plan
 		c.JSON(200, gin.H{
 			"parsed_query":   dslObj["query"],
+			"source":         "ai",
 			"execution_plan": raw,
 			"scoring":        "",
 			"analyzer":       "",
@@ -171,6 +207,7 @@ Return ONLY the raw JSON object. No markdown, no explanation text outside the JS
 		})
 		return
 	}
+	result["source"] = "ai"
 	c.JSON(200, result)
 }
 
@@ -178,6 +215,10 @@ Return ONLY the raw JSON object. No markdown, no explanation text outside the JS
 // Body: { "prompt": "natural language description" }
 // Returns: { "dsl": {...ES DSL...}, "explanation": "..." }
 func ElasticAIQueryHandler(c *gin.Context) {
+	if !requireElasticQueryAccess(c) {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 	var body struct {
 		Prompt string `json:"prompt"`
 	}
@@ -218,16 +259,18 @@ Return ONLY the raw JSON. No markdown fences. No text outside the JSON.`, body.P
 	raw = strings.TrimSuffix(raw, "```")
 	raw = strings.TrimSpace(raw)
 
-	var result map[string]interface{}
-	if err := json.Unmarshal([]byte(raw), &result); err != nil {
-		// LLM returned a plain DSL without the wrapper — treat the whole thing as DSL
-		var dslOnly interface{}
-		if json.Unmarshal([]byte(raw), &dslOnly) == nil {
-			c.JSON(200, gin.H{"dsl": dslOnly, "explanation": ""})
-			return
-		}
-		c.JSON(500, gin.H{"error": "AI returned invalid JSON"})
+	var result map[string]any
+	if err := json.Unmarshal([]byte(raw), &result); err != nil || result == nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "AI returned invalid query JSON"})
 		return
 	}
-	c.JSON(200, result)
+	if value, wrapped := result["dsl"]; wrapped {
+		if _, ok := value.(map[string]any); !ok {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "AI returned an invalid DSL object"})
+			return
+		}
+		c.JSON(200, result)
+		return
+	}
+	c.JSON(200, gin.H{"dsl": result, "explanation": ""})
 }

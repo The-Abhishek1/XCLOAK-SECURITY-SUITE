@@ -534,7 +534,7 @@ func fireCorrelationIncident(rule repositories.EnabledCorrelationRule, alert mod
 }
 
 func fireCorrelationNotification(rule repositories.EnabledCorrelationRule, alert models.Alert) {
-	recipients := GetEmailRecipients(alert.Severity, alert.AgentID)
+	recipients := GetEmailRecipients(alert.Severity, alert.TenantID, alert.AgentID)
 	if len(recipients) == 0 {
 		return
 	}

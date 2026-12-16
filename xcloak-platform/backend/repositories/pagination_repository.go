@@ -1,6 +1,8 @@
 package repositories
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 
 	"xcloak-platform/database"
@@ -104,75 +106,49 @@ func GetAlertsPaginated(tenantID int, page, perPage int, severity, agentID strin
 	}, nil
 }
 
-// GetIncidentsPaginated returns one page of incidents, optionally filtered
-// by status. Newest first.
-func GetIncidentsPaginated(tenantID int, page, perPage int, status string) (*PaginatedIncidents, error) {
-
-	if page < 1 {
-		page = 1
-	}
+// GetIncidentsPaginated uses one snapshot for the filtered rows and their count.
+func GetIncidentsPaginated(ctx context.Context, tenantID, page, perPage int, status, severity, query string) (*PaginatedIncidents, error) {
+	page = max(page, 1)
 	if perPage < 1 || perPage > 100 {
 		perPage = 25
 	}
-
-	offset := (page - 1) * perPage
-
-	where := "WHERE incidents.tenant_id = $1"
-	args := []interface{}{tenantID}
-	idx := 2
-
-	if status != "" && status != "all" {
-		where += fmt.Sprintf(" AND incidents.status = $%d", idx)
-		args = append(args, status)
-		idx++
-	}
-
-	var total int
-	if err := database.DB.QueryRow(
-		"SELECT COUNT(*) FROM incidents LEFT JOIN agents ON agents.id=incidents.agent_id "+where, args...,
-	).Scan(&total); err != nil {
-		return nil, err
-	}
-
-	dataArgs := append(args, perPage, offset)
-	rows, err := database.DB.Query(fmt.Sprintf(`
-		SELECT incidents.id, incidents.agent_id, COALESCE(agents.hostname,'')::text,
-		       incidents.title, incidents.severity, incidents.status,
-		       incidents.description, incidents.created_at
-		FROM incidents
-		LEFT JOIN agents ON agents.id = incidents.agent_id
-		%s
-		ORDER BY incidents.created_at DESC
-		LIMIT $%d OFFSET $%d
-	`, where, idx, idx+1), dataArgs...)
-
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	incidents := []models.Incident{}
-	for rows.Next() {
-		var i models.Incident
-		if err := rows.Scan(&i.ID, &i.AgentID, &i.Hostname, &i.Title, &i.Severity,
-			&i.Status, &i.Description, &i.CreatedAt); err == nil {
-			incidents = append(incidents, i)
+	where := ` WHERE i.tenant_id = $1
+		AND ($2 IN ('', 'all') OR COALESCE(i.status, 'open') = $2)
+		AND ($3 = '' OR i.severity = $3)
+		AND ($4 = '' OR POSITION(LOWER($4) IN LOWER(COALESCE(i.title, ''))) > 0
+		             OR POSITION(LOWER($4) IN LOWER(COALESCE(i.description, ''))) > 0)`
+	result := &PaginatedIncidents{Data: []models.Incident{}, PerPage: perPage}
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`); err != nil {
+			return err
 		}
-	}
-
-	if incidents == nil {
-		incidents = []models.Incident{}
-	}
-
-	totalPages := (total + perPage - 1) / perPage
-
-	return &PaginatedIncidents{
-		Data:       incidents,
-		Total:      total,
-		Page:       page,
-		PerPage:    perPage,
-		TotalPages: totalPages,
-	}, nil
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM incidents i"+where, tenantID, status, severity, query).Scan(&result.Total); err != nil {
+			return err
+		}
+		result.TotalPages = (result.Total + perPage - 1) / perPage
+		result.Page = min(page, max(result.TotalPages, 1))
+		rows, err := tx.QueryContext(ctx, `
+			SELECT i.id, COALESCE(i.agent_id, 0), COALESCE(a.hostname, ''),
+			       COALESCE(i.title, ''), COALESCE(i.severity, ''), COALESCE(i.status, 'open'),
+			       COALESCE(i.description, ''), i.created_at AT TIME ZONE 'UTC'
+			FROM incidents i LEFT JOIN agents a ON a.id = i.agent_id AND a.tenant_id = i.tenant_id
+		`+where+` ORDER BY i.created_at DESC, i.id DESC LIMIT $5 OFFSET $6`,
+			tenantID, status, severity, query, perPage, (result.Page-1)*perPage)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			item := models.Incident{TenantID: tenantID}
+			if err := rows.Scan(&item.ID, &item.AgentID, &item.Hostname, &item.Title, &item.Severity,
+				&item.Status, &item.Description, &item.CreatedAt); err != nil {
+				return err
+			}
+			result.Data = append(result.Data, item)
+		}
+		return rows.Err()
+	})
+	return result, err
 }
 
 // GetAuditLogsPaginated returns one page of audit logs.

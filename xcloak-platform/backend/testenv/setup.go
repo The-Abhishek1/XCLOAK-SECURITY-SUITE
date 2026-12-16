@@ -17,10 +17,22 @@ package testenv
 import (
 	"database/sql"
 	"os"
+	"sync"
 	"testing"
 
 	_ "github.com/lib/pq"
+
+	"xcloak-platform/database"
 )
+
+var prepareSchema = sync.OnceValue(func() error {
+	db, err := sql.Open("postgres", DSN())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return database.MigrateDB(db)
+})
 
 // DSN returns the test database connection string.
 // Set TEST_DB_URL to override for CI environments.
@@ -49,7 +61,15 @@ func SetupDB(t *testing.T) *sql.DB {
 		t.Fatalf("testenv: open DB: %v", err)
 	}
 	if err := db.Ping(); err != nil {
+		db.Close()
+		if os.Getenv("TEST_DB_URL") != "" || os.Getenv("CI") != "" {
+			t.Fatalf("testenv: configured PostgreSQL is not reachable: %v", err)
+		}
 		t.Skipf("testenv: postgres not available (%v) — start docker-compose.test.yml first", err)
+	}
+	if err := prepareSchema(); err != nil {
+		db.Close()
+		t.Fatalf("testenv: migrate test database: %v", err)
 	}
 	return db
 }

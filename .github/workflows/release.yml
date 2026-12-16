@@ -9,6 +9,64 @@ permissions:
   packages: write
 
 jobs:
+  verify-backend:
+    uses: ./.github/workflows/backend-ci.yml
+    permissions:
+      contents: read
+
+  build-release-images:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.images.outputs.backend }}@${{ steps.backend.outputs.digest }}
+      frontend: ${{ steps.images.outputs.frontend }}@${{ steps.frontend.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: images
+        run: |
+          prefix="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/xcloak"
+          for name in backend frontend agent; do
+            printf '%s=%s-%s\n' "$name" "$prefix" "$name" >> "$GITHUB_OUTPUT"
+          done
+      - id: backend
+        uses: docker/build-push-action@v6
+        with:
+          context: xcloak-platform/backend
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.images.outputs.backend }}:${{ github.ref_name }}
+          cache-from: type=gha,scope=backend
+          provenance: true
+          sbom: true
+      - id: frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: xcloak-platform/frontend
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.images.outputs.frontend }}:${{ github.ref_name }}
+          cache-from: type=gha,scope=frontend
+          provenance: true
+          sbom: true
+      - uses: docker/build-push-action@v6
+        with:
+          context: xcloak-agent-desktop
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.images.outputs.agent }}:${{ github.ref_name }}
+          build-args: VERSION=${{ github.ref_name }}
+          cache-from: type=gha,scope=agent
+          provenance: true
+          sbom: true
+
   # The `secrets` context can't be referenced in a job-level `if:` (only
   # github/inputs/needs/vars are allowed there) — so we evaluate secret
   # presence in a step here and gate publish-agent-releases on the output.
@@ -34,6 +92,7 @@ jobs:
   build-artifacts:
     name: Build release artifacts
     runs-on: ubuntu-latest
+    needs: [verify-backend, build-release-images]
 
     steps:
       - uses: actions/checkout@v4
@@ -43,41 +102,18 @@ jobs:
         with:
           go-version-file: xcloak-agent-desktop/go.mod
 
-      - name: Extract agent release public key
-        id: pubkey
-        run: |
-          # Derive the 32-byte raw ed25519 public key from the PEM private key
-          # stored in AGENT_SIGNING_KEY (base64url seed) and encode it as base64url
-          # (no padding) so it can be injected into the agent binary via ldflags.
-          SEED="${{ secrets.AGENT_SIGNING_KEY }}"
-          if [ -n "$SEED" ]; then
-            python3 - "$SEED" << 'PYEOF'
-          import sys, base64
-          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-          seed = base64.urlsafe_b64decode(sys.argv[1] + "==")
-          priv = Ed25519PrivateKey.from_private_bytes(seed)
-          pub  = priv.public_key().public_bytes_raw()
-          print("pubkey=" + base64.urlsafe_b64encode(pub).rstrip(b"=").decode(), flush=True)
-          PYEOF
-          else
-            echo "pubkey="
-            echo "::warning::AGENT_SIGNING_KEY not set — agent will build WITHOUT embedded public key. Self-update signature verification will be skipped."
-          fi >> "$GITHUB_OUTPUT"
-
       - name: Build signing helper
         working-directory: xcloak-agent-desktop
-        run: go build -o /usr/local/bin/sign-release ./cmd/sign
+        run: go build -o "$RUNNER_TEMP/sign-release" ./cmd/sign
 
       - name: Build agent binaries
         working-directory: xcloak-agent-desktop
         env:
-          PUBKEY: ${{ steps.pubkey.outputs.pubkey }}
+          AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
         run: |
+          PUBKEY=$("$RUNNER_TEMP/sign-release" --public-key)
           VERSION="${GITHUB_REF_NAME}"
-          # Embed version + release public key so the agent verifies update
-          # signatures against the key that was used at release time.
-          LDFLAGS="-X xcloak-agent-desktop/agent.Version=${VERSION}"
-          [ -n "$PUBKEY" ] && LDFLAGS="$LDFLAGS -X xcloak-agent-desktop/agent.AgentReleasePublicKey=${PUBKEY}"
+          LDFLAGS="-X main.Version=${VERSION} -X xcloak-agent-desktop/agent.AgentReleasePublicKey=${PUBKEY}"
 
           # Linux amd64 (native — CGO available for eBPF)
           GOOS=linux  GOARCH=amd64 go build -ldflags "$LDFLAGS" \
@@ -91,10 +127,33 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "$LDFLAGS" \
             -o xcloak-agent-windows-amd64.exe ./main.go
 
-          # Checksums
+          for file in xcloak-agent-linux-amd64 xcloak-agent-linux-arm64 xcloak-agent-windows-amd64.exe; do
+            "$RUNNER_TEMP/sign-release" "$file" > "$file.sig"
+          done
           sha256sum xcloak-agent-linux-amd64 \
                     xcloak-agent-linux-arm64 \
                     xcloak-agent-windows-amd64.exe > SHA256SUMS.txt
+
+      - name: Assemble the self-hosted distribution
+        env:
+          AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
+          BACKEND_IMAGE: ${{ needs.build-release-images.outputs.backend }}
+          FRONTEND_IMAGE: ${{ needs.build-release-images.outputs.frontend }}
+          POSTGRES_IMAGE: docker.io/timescale/timescaledb-ha@sha256:9e2446cc613fa45b22aaf5b55daaa40805c5f3ad56155d3ccfeda9aa02a6152d
+          REDIS_IMAGE: docker.io/library/redis@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
+          CADDY_IMAGE: docker.io/library/caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+        run: |
+          key=$("$RUNNER_TEMP/sign-release" --public-key)
+          ./scripts/package-self-hosted.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" "$key" \
+            "$BACKEND_IMAGE" "$FRONTEND_IMAGE" "$POSTGRES_IMAGE" "$REDIS_IMAGE" "$CADDY_IMAGE" dist/self-hosted
+          git archive --format=tar.gz --prefix="xcloak-$GITHUB_REF_NAME/" \
+            --output="dist/self-hosted/xcloak-source-$GITHUB_REF_NAME.tar.gz" "$GITHUB_SHA"
+          (
+            cd dist/self-hosted
+            for file in xcloak-selfhost-*.tar.gz xcloak-source-*.tar.gz xcloak-agent-install; do
+              "$RUNNER_TEMP/sign-release" "$file" > "$file.sig"
+            done
+          )
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -109,7 +168,21 @@ jobs:
 
       - name: Build Android APK
         working-directory: xcloak-agent-mobile
+        env:
+          XCLOAK_ANDROID_KEYSTORE_BASE64: ${{ secrets.XCLOAK_ANDROID_KEYSTORE_BASE64 }}
+          XCLOAK_ANDROID_STORE_PASSWORD: ${{ secrets.XCLOAK_ANDROID_STORE_PASSWORD }}
+          XCLOAK_ANDROID_KEY_ALIAS: ${{ secrets.XCLOAK_ANDROID_KEY_ALIAS }}
+          XCLOAK_ANDROID_KEY_PASSWORD: ${{ secrets.XCLOAK_ANDROID_KEY_PASSWORD }}
         run: |
+          : "${XCLOAK_ANDROID_KEYSTORE_BASE64:?Configure XCLOAK_ANDROID_KEYSTORE_BASE64}"
+          : "${XCLOAK_ANDROID_STORE_PASSWORD:?Configure XCLOAK_ANDROID_STORE_PASSWORD}"
+          : "${XCLOAK_ANDROID_KEY_ALIAS:?Configure XCLOAK_ANDROID_KEY_ALIAS}"
+          : "${XCLOAK_ANDROID_KEY_PASSWORD:?Configure XCLOAK_ANDROID_KEY_PASSWORD}"
+          umask 077
+          export XCLOAK_ANDROID_KEYSTORE="$RUNNER_TEMP/xcloak-android-release.keystore"
+          trap 'rm -f "$XCLOAK_ANDROID_KEYSTORE"' EXIT
+          printf '%s' "$XCLOAK_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$XCLOAK_ANDROID_KEYSTORE"
+          unset XCLOAK_ANDROID_KEYSTORE_BASE64
           flutter pub get
           flutter build apk --release --no-pub
 
@@ -128,10 +201,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
+            dist/self-hosted/*
             xcloak-agent-desktop/xcloak-agent-linux-amd64
             xcloak-agent-desktop/xcloak-agent-linux-arm64
             xcloak-agent-desktop/xcloak-agent-windows-amd64.exe
+            xcloak-agent-desktop/*.sig
             xcloak-agent-desktop/SHA256SUMS.txt
             xcloak-agent-mobile/build/app/outputs/flutter-apk/app-release.apk
             xcloak-*.tgz
@@ -141,6 +217,12 @@ jobs:
             See [CHANGELOG.md](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/blob/main/CHANGELOG.md) for full details.
 
             ---
+
+            ### Self-hosted server
+
+            Download `xcloak-selfhost-${{ github.ref_name }}.tar.gz` and its checksum. The bundle includes the installer and setup guide. It pulls the pinned images and serves the console and agent API at the same HTTPS URL.
+
+            The matching source and build scripts are available as `xcloak-source-${{ github.ref_name }}.tar.gz`.
 
             ### Docker images
 
@@ -174,7 +256,7 @@ jobs:
             ### Mobile agent (Android)
 
             Download `app-release.apk` from the assets below and sideload it, or distribute via MDM.
-            Minimum Android SDK: 21 (Android 5.0).
+            The APK is signed with the XCloak Android release key.
 
             ---
 

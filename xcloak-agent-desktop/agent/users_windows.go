@@ -13,12 +13,11 @@ import (
 
 // CollectUsers on Windows enumerates local user accounts via `net user`,
 // including enabled status and admin group membership.
-func CollectUsers(agentID int) {
+func CollectUsers(agentID int) error {
 	out, err := exec.Command("net", "user").Output()
 	if err != nil {
 		slog.Warn("net user failed, trying PowerShell CIM", "err", err)
-		collectUsersViaCIM(agentID)
-		return
+		return collectUsersViaCIM(agentID)
 	}
 
 	var users []models.User
@@ -50,8 +49,7 @@ func CollectUsers(agentID int) {
 	}
 
 	if len(users) == 0 {
-		collectUsersViaCIM(agentID)
-		return
+		return collectUsersViaCIM(agentID)
 	}
 
 	// Enrich with admin group membership
@@ -62,14 +60,11 @@ func CollectUsers(agentID int) {
 		}
 	}
 
-	body, _ := json.Marshal(users)
-	resp, err := authPost("/api/agents/users", body)
-	if err != nil {
-		slog.Error("users: send failed", "err", err)
-		return
+	if err := uploadInventory("/api/agents/users", users); err != nil {
+		return err
 	}
-	defer resp.Body.Close()
 	slog.Info("users sent", "count", len(users))
+	return nil
 }
 
 // getLocalAdminMembers returns the set of usernames in the local Administrators group.
@@ -100,14 +95,14 @@ func getLocalAdminMembers() map[string]bool {
 
 // collectUsersViaCIM is a PowerShell fallback for systems where net.exe
 // output format differs (localised Windows versions).
-func collectUsersViaCIM(agentID int) {
+func collectUsersViaCIM(agentID int) error {
 	out, err := exec.Command(
 		"powershell", "-NoProfile", "-NonInteractive", "-Command",
 		`Get-LocalUser | Select-Object Name,Enabled,Description | ConvertTo-Json -Compress`,
 	).Output()
 	if err != nil {
 		slog.Error("users: CIM fallback failed", "err", err)
-		return
+		return err
 	}
 
 	type localUser struct {
@@ -117,7 +112,7 @@ func collectUsersViaCIM(agentID int) {
 
 	raw := strings.TrimSpace(string(out))
 	if raw == "" {
-		return
+		return errInventoryUnavailable
 	}
 
 	var items []localUser
@@ -143,14 +138,11 @@ func collectUsersViaCIM(agentID int) {
 	}
 
 	if len(users) == 0 {
-		return
+		return errInventoryUnavailable
 	}
-	body, _ := json.Marshal(users)
-	resp, err := authPost("/api/agents/users", body)
-	if err != nil {
-		slog.Error("users (CIM): send failed", "err", err)
-		return
+	if err := uploadInventory("/api/agents/users", users); err != nil {
+		return err
 	}
-	defer resp.Body.Close()
 	slog.Info("users sent via CIM", "count", len(users))
+	return nil
 }

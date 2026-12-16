@@ -73,6 +73,13 @@ class DashboardApi {
       throw Needs2FAException(tempToken);
     }
 
+    if (json['mfa_setup_required'] == true) {
+      throw AdminUnauthorizedException(
+        'Your organization requires MFA. Sign in to the XCloak web console '
+        'and set up your authenticator, then sign in here.',
+      );
+    }
+
     String rawToken = (json['token'] ?? '').toString();
 
     if (rawToken.isEmpty) {
@@ -410,20 +417,27 @@ class DashboardApi {
   Future<List> liveEvents() async { try { final r = await _g('/api/audit-events/threats'); return _list(r, ['events','data']); } catch (_) { return []; } }
 
   // ── Log Search ────────────────────────────────────────────────────────────
+  Future<Map<String, dynamic>> searchLogPage(Map<String, String> filters) async =>
+      (await _g(Uri(path: '/api/logs/search', queryParameters: filters).toString())) as Map<String, dynamic>;
+
   Future<List> searchLogs({String q='', String agentId='', String level='', int limit=50}) async {
     try {
-      var qs = 'limit=$limit';
-      if (q.isNotEmpty) qs += '&q=${Uri.encodeComponent(q)}';
-      if (agentId.isNotEmpty) qs += '&agent_id=$agentId';
-      if (level.isNotEmpty) qs += '&level=$level';
-      final r = await _g('/api/logs/search?$qs');
-      return _list(r, ['logs','results','data']);
+      final result = await searchLogPage({
+        'limit': '$limit',
+        if (q.isNotEmpty) 'q': q,
+        if (agentId.isNotEmpty) 'agent_id': agentId,
+        if (level.isNotEmpty) 'severity': level,
+      });
+      return _list(result, ['logs']);
     } catch (_) { return []; }
   }
-  Future<List> savedSearches() async { try { final r = await _g('/api/logs/searches'); return _list(r, ['searches','data']); } catch (_) { return []; } }
+
+  Future<List> listLogSearches() async => (await _g('/api/logs/searches')) as List;
+  Future<List> savedSearches() async { try { return await listLogSearches(); } catch (_) { return []; } }
   Future<bool> saveSearch(String name, String query) async { try { await _po('/api/logs/searches', {'name': name, 'query': query, 'filters': {}}); return true; } catch (_) { return false; } }
   Future<bool> deleteSavedSearch(int id) async { try { await _d('/api/logs/searches/$id'); return true; } catch (_) { return false; } }
-  Future<List> runSavedSearch(int id) async { try { final r = await _po('/api/logs/searches/$id/run', {}); return _list(r, ['logs','results','data']); } catch (_) { return []; } }
+  Future<Map<String, dynamic>> runSavedLogSearch(int id, {required int limit}) =>
+      _po('/api/logs/searches/$id/run?limit=$limit', {});
   Future<Map<String,dynamic>?> aiLogQuery(String question, {String language = 'kql'}) async {
     try { return await _po('/api/logs/ai-query', {'question': question, 'language': language}); } catch (e) { return {'error': e.toString()}; }
   }
@@ -644,6 +658,9 @@ class DashboardApi {
   // here but silently ignored, since that concept doesn't exist on
   // mdm_enrollment_tokens (only agent-enrolled MDMDevice rows have one).
   Future<Map<String,dynamic>?> createEnrollmentToken() async { try { return await _po('/api/mdm/enrollment-tokens', {'label': 'Mobile Admin', 'platform': 'android'}); } catch (_) { return null; } }
+  Future<Map<String, dynamic>> createMDMRecoveryGrant(int id) =>
+      _po('/api/mdm/devices/$id/recovery-grant', {});
+
   Future<bool> revokeMdmToken(int id) async { try { await _d('/api/mdm/enrollment-tokens/$id'); return true; } catch (_) { return false; } }
   Future<bool> revokeEnrollment(int id) => revokeMdmToken(id);
 

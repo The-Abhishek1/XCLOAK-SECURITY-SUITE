@@ -1,15 +1,18 @@
 'use client';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { mdmeAPI } from '@/lib/api';
+import { mdmeAPI, type MDMEAppInventory, type MDMEComplianceSummary, type MDMEFleetAnalytics, type MDMEFleetDashboard, type MDMELegacyAction, type MDMEPolicyRecord, type MDMEThreatInventory } from '@/lib/api';
+import { useUser } from '@/context/UserContext';
+import { EnrollmentInventory } from './EnrollmentInventory';
+import { EnrollmentCompliance, EnrollmentPolicies } from './EnrollmentCompliance';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
   LayoutDashboard, Smartphone, AppWindow, FileText, ShieldCheck, Radio, ShieldAlert,
-  BarChart3, Sparkles, FileBarChart2, ScrollText, X, Lock, Unlock, MapPin, Volume2,
-  RotateCw, RefreshCw, CheckCircle2, KeyRound, Trash2, Eraser, ShieldOff, Bell, Search, FilePlus2, Eye,
+  BarChart3, Sparkles, FileBarChart2, ScrollText, X,
+  CheckCircle2, Bell, Search, FilePlus2, Eye,
 } from 'lucide-react';
 
-type Tab = 'dashboard' | 'inventory' | 'apps' | 'policies' | 'compliance' | 'remote' | 'threats' | 'analytics' | 'ai' | 'reports' | 'notifications' | 'audit';
+type Tab = 'enrollment' | 'dashboard' | 'inventory' | 'apps' | 'policies' | 'compliance' | 'remote' | 'threats' | 'analytics' | 'ai' | 'reports' | 'notifications' | 'audit';
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -91,21 +94,6 @@ const AI_ACTIONS = [
   { id: 'lost_device_guidance',        label: 'Lost Device Guide' },
 ];
 
-const REMOTE_ACTIONS = [
-  { type: 'lock',            label: 'Lock Device',        icon: Lock,        color: '#f97316' },
-  { type: 'unlock',          label: 'Unlock Device',      icon: Unlock,      color: '#22c55e' },
-  { type: 'locate',          label: 'Locate Device',      icon: MapPin,      color: '#3b82f6' },
-  { type: 'play_sound',      label: 'Play Sound',         icon: Volume2,     color: '#8b5cf6' },
-  { type: 'restart',         label: 'Restart Device',     icon: RotateCw,    color: '#6366f1' },
-  { type: 'sync_policies',   label: 'Sync Policies',      icon: RefreshCw,   color: '#14b8a6' },
-  { type: 'compliance_check', label: 'Run Compliance',    icon: CheckCircle2, color: '#22c55e' },
-  { type: 'collect_logs',    label: 'Collect Logs',       icon: FileText,    color: '#6b7280' },
-  { type: 'reset_passcode',  label: 'Reset Passcode',     icon: KeyRound,    color: '#eab308' },
-  { type: 'wipe_corporate',  label: 'Wipe Corporate Data', icon: Trash2,     color: '#ef4444' },
-  { type: 'factory_reset',   label: 'Factory Reset',      icon: Eraser,      color: '#ef4444' },
-  { type: 'quarantine',      label: 'Quarantine Device',  icon: ShieldOff,   color: '#8b5cf6' },
-];
-
 // ── AI Panel ──────────────────────────────────────────────────────────────────
 
 function AIPanel({ onClose, device }: { onClose: () => void; device: any }) {
@@ -153,42 +141,42 @@ function AIPanel({ onClose, device }: { onClose: () => void; device: any }) {
 
 // ── Device Detail Panel ───────────────────────────────────────────────────────
 
-function DevicePanel({ deviceId, onClose, onRemoteAction }: { deviceId: string; onClose: () => void; onRemoteAction: (d: any) => void }) {
+function DevicePanel({ deviceId, onClose }: { deviceId: string; onClose: () => void }) {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
   const [tlTab, setTlTab] = useState<'overview' | 'timeline' | 'apps'>('overview');
-  const [actionDone, setActionDone] = useState('');
 
   useEffect(() => {
+    let current = true;
+    setData(null);
+    setError('');
     setLoading(true);
-    mdmeAPI.getDeviceDetail(deviceId).then(r => { setData(r.data); setLoading(false); });
-  }, [deviceId]);
-
-  const sendAction = async (type: string, label: string) => {
-    if (!data) return;
-    if (['factory_reset', 'wipe_corporate'].includes(type)) {
-      if (!window.confirm(`Send "${label}" to ${data.device_name}? This cannot be undone.`)) return;
-    }
-    try {
-      await mdmeAPI.sendRemoteAction({ device_id: deviceId, device_name: data.device_name, action_type: type });
-      setActionDone(`"${label}" queued successfully`);
-      setTimeout(() => setActionDone(''), 3000);
-    } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to send remote action');
-    }
-  };
+    mdmeAPI.getDeviceDetail(deviceId).then(({ data }) => {
+      if (current) setData(data);
+    }).catch(err => {
+      if (current) setError(err.response?.data?.error || 'Unable to load device details.');
+    }).finally(() => {
+      if (current) setLoading(false);
+    });
+    return () => { current = false; };
+  }, [deviceId, retry]);
 
   return (
     <div style={{ position: 'fixed', inset: '0 0 0 auto', width: 520, background: 'var(--bg-1)', borderLeft: '1px solid var(--border)', zIndex: 150, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
       <div style={{ padding: '20px 24px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', position: 'sticky', top: 0, background: 'var(--bg-1)', zIndex: 10 }}>
         <div>
-          <div style={{ fontWeight: 700, fontSize: 15 }}>{loading ? '…' : data?.device_name}</div>
+          <div style={{ fontWeight: 700, fontSize: 15 }}>{data?.device_name ?? 'Device details'}</div>
           {data && <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>{data.manufacturer} {data.model} · {data.platform}</div>}
         </div>
-        <ActionButton variant="ghost" icon={X} onClick={onClose} style={{ padding: '4px 8px' }} />
+        <ActionButton variant="ghost" icon={X} aria-label="Close device details" onClick={onClose} style={{ padding: '4px 8px' }} />
       </div>
 
       {loading && <div style={{ padding: 32, textAlign: 'center', color: 'var(--text-2)' }}>Loading…</div>}
+      {error && <div role="alert" className="p-6">{error}{' '}
+        <ActionButton onClick={() => setRetry(value => value + 1)}>Retry details</ActionButton>
+      </div>}
       {!loading && data && (
         <div style={{ padding: 24 }}>
           {/* status pills */}
@@ -204,25 +192,25 @@ function DevicePanel({ deviceId, onClose, onRemoteAction }: { deviceId: string; 
 
           {/* resource bars */}
           <div style={{ display: 'grid', gridTemplateColumns: '80px 1fr', gap: 10, alignItems: 'center', marginBottom: 20 }}>
-            <ScoreRing score={100 - (data.risk_score ?? 0)} size={70} label="Safety" />
+            {data.risk_score == null ? <span>Risk unknown</span> : <ScoreRing score={100 - data.risk_score} size={70} label="Safety" />}
             <div>
               <div style={{ marginBottom: 8 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--text-2)', marginBottom: 3 }}>
-                  <span>🔋 Battery</span><span>{data.battery_level}%</span>
+                  <span>🔋 Battery</span><span>{data.battery_level == null ? '—' : `${data.battery_level}%`}</span>
                 </div>
-                <ProgressBar pct={data.battery_level} color={data.battery_level < 20 ? '#ef4444' : '#22c55e'} />
+                {data.battery_level != null && <ProgressBar pct={data.battery_level} color={data.battery_level < 20 ? '#ef4444' : '#22c55e'} />}
               </div>
               <div style={{ marginBottom: 8 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--text-2)', marginBottom: 3 }}>
-                  <span>💾 Storage</span><span>{data.storage_used_gb?.toFixed(1)} / {data.storage_total_gb?.toFixed(0)} GB ({data.storage_pct}%)</span>
+                  <span>💾 Storage</span><span>{data.storage_pct == null ? '—' : `${data.storage_used_gb.toFixed(1)} / ${data.storage_total_gb.toFixed(0)} GB (${data.storage_pct}%)`}</span>
                 </div>
-                <ProgressBar pct={data.storage_pct} color={data.storage_pct > 85 ? '#ef4444' : '#6366f1'} />
+                {data.storage_pct != null && <ProgressBar pct={data.storage_pct} color={data.storage_pct > 85 ? '#ef4444' : '#6366f1'} />}
               </div>
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--text-2)', marginBottom: 3 }}>
-                  <span>🧠 Memory</span><span>{data.memory_used_gb?.toFixed(1)} / {data.memory_total_gb?.toFixed(0)} GB ({data.memory_pct}%)</span>
+                  <span>🧠 Memory</span><span>{data.memory_pct == null ? '—' : `${data.memory_used_gb.toFixed(1)} / ${data.memory_total_gb.toFixed(0)} GB (${data.memory_pct}%)`}</span>
                 </div>
-                <ProgressBar pct={data.memory_pct} color="#8b5cf6" />
+                {data.memory_pct != null && <ProgressBar pct={data.memory_pct} color="#8b5cf6" />}
               </div>
             </div>
           </div>
@@ -265,13 +253,15 @@ function DevicePanel({ deviceId, onClose, onRemoteAction }: { deviceId: string; 
 
               <SectionCard title="Connectivity & Security">
                 {[
-                  ['Wi-Fi', data.wifi_ssid ? `${data.wifi_ssid} (${data.wifi_signal_pct}%)` : '—'],
-                  ['Cellular', data.cellular_carrier ? `${data.cellular_carrier} (${data.cellular_signal_pct}%)` : '—'],
-                  ['Bluetooth', data.bluetooth_enabled ? 'Enabled' : 'Disabled'],
+                  ['Wi-Fi', data.wifi_ssid ? [data.wifi_ssid, data.wifi_signal_pct == null ? null : `${data.wifi_signal_pct}%`].filter(Boolean).join(' · ') : '—'],
+                  ['Cellular', data.cellular_carrier ? [data.cellular_carrier, data.cellular_signal_pct == null ? null : `${data.cellular_signal_pct}%`].filter(Boolean).join(' · ') : '—'],
+                  ['Bluetooth', data.bluetooth_enabled == null ? 'Unknown' : data.bluetooth_enabled ? 'Enabled' : 'Disabled'],
                   ['GPS', data.gps_location || 'Not available'],
-                  ['Encryption', data.encryption_enabled ? 'Enabled ✅' : 'DISABLED ❌'],
-                  ['Screen Lock', data.screen_lock_enabled ? `Enabled (${data.screen_lock_timeout_min}min)` : 'DISABLED ❌'],
-                  ['Biometric', data.biometric_enabled ? 'Enabled' : 'Not enrolled'],
+                  ['Encryption', data.encryption_enabled == null ? 'Unknown' : data.encryption_enabled ? 'Enabled' : 'Disabled'],
+                  ['Screen Lock', data.screen_lock_enabled == null ? 'Unknown' : data.screen_lock_enabled
+                    ? (data.screen_lock_timeout_min == null ? 'Enabled' : `Enabled (${data.screen_lock_timeout_min} min)`)
+                    : 'Disabled'],
+                  ['Biometric', data.biometric_enabled == null ? 'Unknown' : data.biometric_enabled ? 'Enabled' : 'Not enrolled'],
                 ].map(([k, v]) => (
                   <div key={k} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', borderBottom: '1px solid var(--border)', fontSize: 12 }}>
                     <span style={{ color: 'var(--text-2)' }}>{k}</span>
@@ -280,18 +270,6 @@ function DevicePanel({ deviceId, onClose, onRemoteAction }: { deviceId: string; 
                 ))}
               </SectionCard>
 
-              {/* Remote Actions */}
-              <SectionCard title="Remote Actions">
-                {actionDone && <div style={{ color: '#22c55e', fontSize: 12, marginBottom: 8 }}>{actionDone}</div>}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {REMOTE_ACTIONS.map(a => (
-                    <ActionButton key={a.type} variant="ghost" icon={a.icon} onClick={() => sendAction(a.type, a.label)}
-                      style={{ fontSize: 11, padding: '5px 10px', borderColor: a.color + '44', color: a.color }}>
-                      {a.label}
-                    </ActionButton>
-                  ))}
-                </div>
-              </SectionCard>
             </div>
           )}
 
@@ -319,11 +297,11 @@ function DevicePanel({ deviceId, onClose, onRemoteAction }: { deviceId: string; 
               {(data.installed_apps ?? []).map((a: any, i: number) => (
                 <div key={i} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--border)', fontSize: 12 }}>
                   <div>
-                    <div style={{ fontWeight: 500 }}>{a.app_name} <span style={{ color: 'var(--text-3)' }}>v{a.version}</span></div>
-                    <div style={{ color: 'var(--text-3)', marginTop: 2 }}>{a.vendor} · {a.size_mb?.toFixed(0)} MB</div>
+                    <div style={{ fontWeight: 500 }}>{a.app_name} {a.version && <span style={{ color: 'var(--text-3)' }}>v{a.version}</span>}</div>
+                    <div style={{ color: 'var(--text-3)', marginTop: 2 }}>{[a.vendor, a.size_mb == null ? null : `${a.size_mb.toFixed(0)} MB`].filter(Boolean).join(' · ')}</div>
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
-                    {pill(a.status, a.status)}
+                    {pill(a.status ?? 'Unknown')}
                     {a.managed && <span style={{ fontSize: 10, color: 'var(--text-3)' }}>managed</span>}
                   </div>
                 </div>
@@ -338,65 +316,87 @@ function DevicePanel({ deviceId, onClose, onRemoteAction }: { deviceId: string; 
 
 // ── Tab: Dashboard ────────────────────────────────────────────────────────────
 
-function DashboardTab({ d }: { d: any }) {
-  if (!d) return <div style={{ color: 'var(--text-3)' }}>Loading dashboard…</div>;
+const extendedReportLoaders = {
+  dashboard: async () => ({ view: 'dashboard' as const, data: (await mdmeAPI.getDashboard()).data }),
+  analytics: async () => ({ view: 'analytics' as const, data: (await mdmeAPI.getAnalytics()).data }),
+  policies: async () => ({ view: 'policies' as const, data: (await mdmeAPI.getPolicies()).data }),
+  compliance: async () => ({ view: 'compliance' as const, data: (await mdmeAPI.getCompliance()).data }),
+};
+
+type ExtendedReport = Awaited<ReturnType<(typeof extendedReportLoaders)[keyof typeof extendedReportLoaders]>>;
+
+function ExtendedReportView({ view, refresh }: { view: ExtendedReport['view']; refresh: number }) {
+  const [report, setReport] = useState<ExtendedReport>();
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    setReport(undefined);
+    setError('');
+    extendedReportLoaders[view]().then(data => {
+      if (current) setReport(data);
+    }).catch(err => {
+      if (current) setError(err.response?.data?.error || `Unable to load the extended MDM ${view}.`);
+    });
+    return () => { current = false; };
+  }, [view, refresh, retry]);
+
+  if (error) return <div role="alert">{error}{' '}
+    <ActionButton onClick={() => setRetry(value => value + 1)}>Retry {view}</ActionButton>
+  </div>;
+  if (!report || report.view !== view) return <p role="status">Loading extended MDM {view}…</p>;
+  switch (report.view) {
+    case 'dashboard': return <DashboardTab d={report.data} />;
+    case 'analytics': return <AnalyticsTab d={report.data} />;
+    case 'policies': return <PoliciesTab policies={report.data} />;
+    case 'compliance': return <ComplianceTab d={report.data} />;
+  }
+}
+
+function DashboardTab({ d }: { d: MDMEFleetDashboard }) {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-        <MetricCard label="Total Devices" value={d.total ?? 0} />
-        <MetricCard label="Enrolled" value={d.enrolled ?? 0} color="#22c55e" />
-        <MetricCard label="Unmanaged" value={d.unmanaged ?? 0} color="#6b7280" />
-        <MetricCard label="Compliant" value={d.compliant ?? 0} color="#22c55e" />
-        <MetricCard label="Non-Compliant" value={d.non_compliant ?? 0} color="#ef4444" />
-        <MetricCard label="Rooted/Jailbroken" value={d.rooted_jailbroken ?? 0} color="#ef4444" />
-        <MetricCard label="Lost" value={d.lost ?? 0} color="#ef4444" />
-        <MetricCard label="Quarantined" value={d.quarantined ?? 0} color="#8b5cf6" />
+    <div className="space-y-4">
+      <SectionCard title="Extended device fleet">
+        <div className="flex flex-wrap gap-3">
+          <MetricCard label="Total Devices" value={d.total} />
+          <MetricCard label="Enrolled" value={d.enrolled} color="#22c55e" />
+          <MetricCard label="Unenrolled" value={d.unmanaged} />
+          <MetricCard label="Recorded compliant" value={d.compliant} color="#22c55e" />
+          <MetricCard label="Recorded non-compliant" value={d.non_compliant} color="#ef4444" />
+          <MetricCard label="Unknown compliance" value={d.unknown_compliance} />
+          <MetricCard label="Rooted/Jailbroken" value={d.rooted_jailbroken} color="#ef4444" />
+          <MetricCard label="Lost" value={d.lost} color="#ef4444" />
+          <MetricCard label="Quarantined" value={d.quarantined} color="#8b5cf6" />
+        </div>
+      </SectionCard>
+      <div className="flex flex-wrap gap-3">
+        <MetricCard label="Enrollment rate" value={d.enrollment_rate == null ? '—' : `${d.enrollment_rate}%`} />
+        <MetricCard label="Recorded compliance rate" value={d.compliance_rate == null ? '—' : `${d.compliance_rate}%`} />
+        <MetricCard label="Average recorded risk" value={d.avg_risk_score == null ? '—' : Math.round(d.avg_risk_score)}
+          sub={d.risk_observations ? `${d.risk_observations} of ${d.total} devices` : 'No scores recorded'} />
+        <MetricCard label="Open threats" value={d.open_threats} />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 14 }}>
-        <SectionCard>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>Enrollment Rate</div>
-          <div style={{ fontSize: 32, fontWeight: 700, color: '#22c55e' }}>{d.enrollment_rate ?? 0}%</div>
-          <ProgressBar pct={d.enrollment_rate ?? 0} color="#22c55e" />
-        </SectionCard>
-        <SectionCard>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>Compliance Rate</div>
-          <div style={{ fontSize: 32, fontWeight: 700, color: '#6366f1' }}>
-            {d.total > 0 ? Math.round(d.compliant / d.total * 100) : 0}%
-          </div>
-          <ProgressBar pct={d.total > 0 ? Math.round(d.compliant / d.total * 100) : 0} color="#6366f1" />
-        </SectionCard>
-        <SectionCard>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>Health Score</div>
-          <div style={{ fontSize: 32, fontWeight: 700, color: '#14b8a6' }}>{d.health_score ?? 0}</div>
-          <ProgressBar pct={d.health_score ?? 0} color="#14b8a6" />
-        </SectionCard>
-        <SectionCard>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>Open Threats</div>
-          <div style={{ fontSize: 32, fontWeight: 700, color: d.open_threats > 0 ? '#ef4444' : '#22c55e' }}>{d.open_threats ?? 0}</div>
-          <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 4 }}>require attention</div>
-        </SectionCard>
-      </div>
-
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid gap-4 lg:grid-cols-2">
         <SectionCard title="By Platform">
-          {(d.by_platform ?? []).map((p: any) => (
-            <HorizBar key={p.platform} label={p.platform} value={p.count} max={d.total}
-              color={PLATFORM_COLOR[p.platform] ?? '#6b7280'} />
+          {d.by_platform.length === 0 && <EmptyState title="No extended devices" />}
+          {d.by_platform.map(platform => (
+            <HorizBar key={platform.platform} label={platform.platform} value={platform.count} max={d.total}
+              color={PLATFORM_COLOR[platform.platform] ?? '#6b7280'} />
           ))}
         </SectionCard>
         <SectionCard title="Recent Check-ins">
-          {(d.recent_checkins ?? []).map((r: any) => (
-            <div key={r.device_id} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', borderBottom: '1px solid var(--border)', fontSize: 12 }}>
+          {d.recent_checkins.length === 0 && <EmptyState title="No check-ins recorded" />}
+          {d.recent_checkins.map(checkin => (
+            <div key={checkin.device_id} className="flex justify-between border-b border-[var(--border)] py-2 text-sm">
               <div>
-                <div style={{ fontWeight: 500 }}>{r.device_name}</div>
-                <div style={{ color: 'var(--text-3)', fontSize: 11 }}>{r.platform}</div>
+                <div className="font-medium">{checkin.device_name}</div>
+                <div className="text-xs text-[var(--text-3)]">{checkin.platform}</div>
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
-                {pill(r.compliance_status)}
-                <span style={{ fontSize: 11, color: 'var(--text-3)' }}>
-                  {r.last_checkin_at ? new Date(r.last_checkin_at).toLocaleTimeString() : '—'}
-                </span>
+              <div className="flex flex-col items-end gap-1">
+                {pill(checkin.compliance_status)}
+                <time dateTime={checkin.last_checkin_at} className="text-xs text-[var(--text-3)]">{new Date(checkin.last_checkin_at).toLocaleString()}</time>
               </div>
             </div>
           ))}
@@ -408,14 +408,21 @@ function DashboardTab({ d }: { d: any }) {
 
 // ── Tab: Inventory ────────────────────────────────────────────────────────────
 
-function InventoryTab({ devices, onSelect }: { devices: any[]; onSelect: (d: any) => void }) {
+function InventoryTab({ devices, loading, error, onRetry, onSelect }: {
+  devices: any[];
+  loading: boolean;
+  error: string;
+  onRetry: () => void;
+  onSelect: (d: any) => void;
+}) {
   const [search, setSearch] = useState('');
   const [platformF, setPlatformF] = useState('');
   const [complianceF, setComplianceF] = useState('');
   const [enrollF, setEnrollF] = useState('');
 
-  const filtered = (devices ?? []).filter(d => {
-    if (search && !`${d.device_name}${d.owner}${d.imei}${d.serial_number}`.toLowerCase().includes(search.toLowerCase())) return false;
+  const query = search.trim().toLowerCase();
+  const filtered = devices.filter(d => {
+    if (query && ![d.device_name, d.owner, d.imei, d.serial_number].some(field => field?.toLowerCase().includes(query))) return false;
     if (platformF && d.platform !== platformF) return false;
     if (complianceF && d.compliance_status !== complianceF) return false;
     if (enrollF && d.enrollment_status !== enrollF) return false;
@@ -426,34 +433,36 @@ function InventoryTab({ devices, onSelect }: { devices: any[]; onSelect: (d: any
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
         <input className="g-input" value={search} onChange={e => setSearch(e.target.value)}
+          aria-label="Search extended devices"
           placeholder="Search name, user, IMEI, serial…" style={{ minWidth: 240 }} />
-        <select className="g-input" value={platformF} onChange={e => setPlatformF(e.target.value)}>
+        <select className="g-input" aria-label="Filter extended devices by platform" value={platformF} onChange={e => setPlatformF(e.target.value)}>
           <option value="">All Platforms</option>
-          {['android', 'ios', 'windows'].map(p => <option key={p} value={p}>{p}</option>)}
+          {Array.from(new Set(devices.map(device => device.platform))).sort().map(platform => <option key={platform} value={platform}>{platform}</option>)}
         </select>
-        <select className="g-input" value={complianceF} onChange={e => setComplianceF(e.target.value)}>
+        <select className="g-input" aria-label="Filter extended devices by compliance" value={complianceF} onChange={e => setComplianceF(e.target.value)}>
           <option value="">All Compliance</option>
           <option value="compliant">Compliant</option>
           <option value="non_compliant">Non-Compliant</option>
         </select>
-        <select className="g-input" value={enrollF} onChange={e => setEnrollF(e.target.value)}>
+        <select className="g-input" aria-label="Filter extended devices by enrollment" value={enrollF} onChange={e => setEnrollF(e.target.value)}>
           <option value="">All Enrollment</option>
           <option value="enrolled">Enrolled</option>
           <option value="unenrolled">Unenrolled</option>
           <option value="blocked">Blocked</option>
         </select>
-        <span style={{ fontSize: 12, color: 'var(--text-3)', marginLeft: 'auto' }}>{filtered.length} devices</span>
+        {!loading && !error && <span style={{ fontSize: 12, color: 'var(--text-3)', marginLeft: 'auto' }}>{filtered.length} devices</span>}
       </div>
 
-      <DataTable<any>
+      {error ? <div role="alert">{error}{' '}<ActionButton onClick={onRetry}>Retry inventory</ActionButton></div> : <DataTable<any>
         rows={filtered}
+        loading={loading}
         rowKey={(d: any) => d.device_id}
-        onRowClick={d => onSelect(d)}
-        emptyState={<EmptyState title="No devices match filters" />}
+        onRowClick={onSelect}
+        emptyState={<EmptyState title={devices.length ? 'No devices match filters' : 'No extended devices'} />}
         columns={[
           { key: 'device_name', header: 'Device', render: (d: any) => (
             <div>
-              <div style={{ fontWeight: 600, fontSize: 13 }}>{d.device_name}</div>
+              <ActionButton onClick={event => { event.stopPropagation(); onSelect(d); }}>{d.device_name}</ActionButton>
               <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{d.manufacturer} {d.model}</div>
               <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>
                 {d.rooted && pill('Rooted', '#ef4444')}
@@ -474,7 +483,7 @@ function InventoryTab({ devices, onSelect }: { devices: any[]; onSelect: (d: any
           { key: 'department', header: 'Dept', render: (d: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{d.department}</span> },
           { key: 'enrollment_status', header: 'Enrollment', render: (d: any) => pill(d.enrollment_status) },
           { key: 'compliance_status', header: 'Compliance', render: (d: any) => pill(d.compliance_status) },
-          { key: 'risk_score', header: 'Risk', render: (d: any) => (
+          { key: 'risk_score', header: 'Risk', render: (d: any) => d.risk_score == null ? '—' : (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <div style={{ width: 36, height: 6, background: 'var(--border)', borderRadius: 3 }}>
                 <div style={{ width: `${d.risk_score}%`, height: '100%', borderRadius: 3, background: d.risk_score >= 70 ? '#ef4444' : d.risk_score >= 40 ? '#f97316' : '#22c55e' }} />
@@ -482,7 +491,7 @@ function InventoryTab({ devices, onSelect }: { devices: any[]; onSelect: (d: any
               <span style={{ fontSize: 12 }}>{d.risk_score}</span>
             </div>
           ) },
-          { key: 'battery_level', header: 'Battery', render: (d: any) => (
+          { key: 'battery_level', header: 'Battery', render: (d: any) => d.battery_level == null ? '—' : (
             <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
               <span>{d.battery_level}%</span>
               <div style={{ width: 20, height: 8, border: '1px solid var(--border)', borderRadius: 2, position: 'relative' }}>
@@ -496,139 +505,182 @@ function InventoryTab({ devices, onSelect }: { devices: any[]; onSelect: (d: any
             </span>
           ) },
         ]}
-      />
+      />}
     </div>
   );
 }
 
 // ── Tab: Apps ─────────────────────────────────────────────────────────────────
 
-function AppsTab({ d }: { d: any }) {
+const appStatusFilters = [
+  { value: '', label: 'All' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'risky', label: 'Risky' },
+  { value: 'blocked', label: 'Blocked' },
+];
+
+function AppsTab({ refresh }: { refresh: number }) {
   const [filter, setFilter] = useState('');
-  const apps: any[] = d?.apps ?? [];
-  const summary = d?.summary ?? {};
-  const shown = filter ? apps.filter((a: any) => a.status === filter) : apps;
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const [data, setData] = useState<MDMEAppInventory>();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const pageSize = 25;
+
+  useEffect(() => {
+    let current = true;
+    setLoading(true);
+    setError('');
+    mdmeAPI.getApps({ status: filter, search, page, limit: pageSize }).then(({ data }) => {
+      if (current) setData(data);
+    }).catch(err => {
+      if (current) setError(err.response?.data?.error || 'Unable to load extended applications.');
+    }).finally(() => {
+      if (current) setLoading(false);
+    });
+    return () => { current = false; };
+  }, [filter, search, page, retry, refresh]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-        <MetricCard label="Approved" value={summary.approved ?? 0} color="#22c55e" />
-        <MetricCard label="Risky" value={summary.risky ?? 0} color="#f97316" />
-        <MetricCard label="Blocked" value={summary.blocked ?? 0} color="#ef4444" />
-      </div>
-      <div style={{ display: 'flex', gap: 8 }}>
-        {['', 'approved', 'risky', 'blocked'].map(f => (
-          <ActionButton key={f} variant={filter === f ? 'primary' : 'ghost'} onClick={() => setFilter(f)} style={{ fontSize: 12 }}>
-            {f === '' ? 'All' : f.charAt(0).toUpperCase() + f.slice(1)}
-          </ActionButton>
+    <SectionCard title="Extended applications" subtitle="Inventory recorded against extended MDM devices. Summary counts use distinct known package IDs per status.">
+      {data && !error && <div className="mb-4 flex flex-wrap gap-3">
+        <MetricCard label="Approved packages" value={data.summary.approved} color="#22c55e" />
+        <MetricCard label="Risky packages" value={data.summary.risky} color="#f97316" />
+        <MetricCard label="Blocked packages" value={data.summary.blocked} color="#ef4444" />
+      </div>}
+      <div className="mb-4 flex flex-wrap gap-2">
+        {appStatusFilters.map(({ value, label }) => (
+          <ActionButton key={value} aria-pressed={filter === value} variant={filter === value ? 'primary' : 'ghost'}
+            onClick={() => { setFilter(value); setPage(1); }}>{label}</ActionButton>
         ))}
+        <form className="flex gap-2" onSubmit={event => {
+          event.preventDefault();
+          setSearch(query.trim());
+          setPage(1);
+        }}>
+          <input aria-label="Search extended applications" className="g-input" placeholder="App name or package ID"
+            value={query} onChange={event => setQuery(event.target.value)} />
+          <ActionButton type="submit">Search apps</ActionButton>
+        </form>
       </div>
-      <DataTable<any>
-        rows={shown}
-        rowKey={(a: any, i: number) => i}
-        emptyState={<EmptyState title="No apps" />}
+
+      {error ? <div role="alert">{error}{' '}
+        <ActionButton onClick={() => setRetry(value => value + 1)}>Retry applications</ActionButton>
+      </div> : <DataTable
+        rows={data?.apps ?? []}
+        rowKey={app => JSON.stringify([app.app_name, app.bundle_id, app.version, app.vendor, app.category, app.status])}
+        loading={loading}
+        emptyState={<EmptyState title={filter || search ? 'No applications match' : 'No extended applications'} />}
         columns={[
-          { key: 'app_name', header: 'App Name', render: (a: any) => <span style={{ fontWeight: 500 }}>{a.app_name}</span> },
-          { key: 'version', header: 'Version', render: (a: any) => <span style={{ fontSize: 12, color: 'var(--text-2)', fontFamily: 'monospace' }}>{a.version}</span> },
-          { key: 'vendor', header: 'Vendor', render: (a: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{a.vendor}</span> },
-          { key: 'category', header: 'Category', render: (a: any) => pill(a.category) },
-          { key: 'status', header: 'Status', render: (a: any) => pill(a.status) },
-          { key: 'device_count', header: 'Devices', render: (a: any) => <span style={{ fontWeight: 600 }}>{a.device_count}</span> },
-          { key: 'last_seen', header: 'Last Seen', render: (a: any) => <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{a.last_seen ? new Date(a.last_seen).toLocaleDateString() : '—'}</span> },
+          { key: 'app_name', header: 'App', render: app => app.app_name },
+          { key: 'bundle_id', header: 'Package ID', render: app => app.bundle_id || 'Unknown' },
+          { key: 'version', header: 'Version', render: app => app.version || '—' },
+          { key: 'vendor', header: 'Vendor', render: app => app.vendor || '—' },
+          { key: 'category', header: 'Category', render: app => pill(app.category || 'Unknown') },
+          { key: 'status', header: 'Status', render: app => pill(app.status || 'Unknown') },
+          { key: 'device_count', header: 'Devices', render: app => app.device_count },
+          { key: 'last_installed_at', header: 'Latest recorded install', render: app => app.last_installed_at ? new Date(app.last_installed_at).toLocaleDateString() : '—' },
         ]}
-      />
-    </div>
+      />}
+      {!loading && !error && data && (data.total > pageSize || page > 1) && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <ActionButton disabled={page === 1} onClick={() => setPage(value => value - 1)}>Previous applications</ActionButton>
+          <span>Page {page} · {data.total} matching groups</span>
+          <ActionButton disabled={page * pageSize >= data.total} onClick={() => setPage(value => value + 1)}>Next applications</ActionButton>
+        </div>
+      )}
+    </SectionCard>
   );
 }
 
 // ── Tab: Policies ─────────────────────────────────────────────────────────────
 
-function PoliciesTab({ policies }: { policies: any[] }) {
-  const rows = policies ?? [];
+function PoliciesTab({ policies }: { policies: MDMEPolicyRecord[] }) {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', gap: 10 }}>
-        <MetricCard label="Total Policies" value={rows.length} />
-        <MetricCard label="Enabled" value={rows.filter(p => p.enabled).length} color="#22c55e" />
-        <MetricCard label="Disabled" value={rows.filter(p => !p.enabled).length} color="#6b7280" />
+    <SectionCard title="Configured extended policies" subtitle="Stored requirements for extended inventory records. Live Android policies are managed under Policies.">
+      <div className="mb-4 flex flex-wrap gap-3">
+        <MetricCard label="Total Policies" value={policies.length} />
+        <MetricCard label="Enabled" value={policies.filter(p => p.enabled === true).length} />
+        <MetricCard label="Disabled" value={policies.filter(p => p.enabled === false).length} />
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {rows.map(p => (
-          <SectionCard key={p.policy_id}
-            title={p.name}
-            subtitle={`${p.policy_type} · ${p.platform} · Priority ${p.priority} · ${p.devices_applied} devices`}
-            actions={<>{pill(p.enabled ? 'active' : 'inactive')}{pill(p.platform)}</>}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {p.require_encryption && <span style={{ fontSize: 11, background: '#22c55e22', color: '#22c55e', border: '1px solid #22c55e44', borderRadius: 4, padding: '2px 8px' }}>Encryption Required</span>}
-              {p.require_screen_lock && <span style={{ fontSize: 11, background: '#22c55e22', color: '#22c55e', border: '1px solid #22c55e44', borderRadius: 4, padding: '2px 8px' }}>Screen Lock ({p.screen_lock_timeout}min)</span>}
-              {p.require_biometric && <span style={{ fontSize: 11, background: '#6366f122', color: '#6366f1', border: '1px solid #6366f144', borderRadius: 4, padding: '2px 8px' }}>Biometric Required</span>}
-              {p.block_camera && <span style={{ fontSize: 11, background: '#ef444422', color: '#ef4444', border: '1px solid #ef444444', borderRadius: 4, padding: '2px 8px' }}>Camera Blocked</span>}
-              {p.block_usb && <span style={{ fontSize: 11, background: '#ef444422', color: '#ef4444', border: '1px solid #ef444444', borderRadius: 4, padding: '2px 8px' }}>USB Blocked</span>}
-              {p.block_bluetooth && <span style={{ fontSize: 11, background: '#ef444422', color: '#ef4444', border: '1px solid #ef444444', borderRadius: 4, padding: '2px 8px' }}>Bluetooth Blocked</span>}
-              {p.require_vpn && <span style={{ fontSize: 11, background: '#8b5cf622', color: '#8b5cf6', border: '1px solid #8b5cf644', borderRadius: 4, padding: '2px 8px' }}>VPN Required</span>}
-              {p.require_complex_password && <span style={{ fontSize: 11, background: '#6366f122', color: '#6366f1', border: '1px solid #6366f144', borderRadius: 4, padding: '2px 8px' }}>Complex Password ({p.min_password_length}+ chars)</span>}
-              {p.min_os_version && <span style={{ fontSize: 11, background: '#14b8a622', color: '#14b8a6', border: '1px solid #14b8a644', borderRadius: 4, padding: '2px 8px' }}>Min OS: {p.min_os_version}</span>}
+      <div className="space-y-3">
+        {policies.map(p => (
+          <SectionCard key={p.policy_id} title={p.name}
+            subtitle={`${p.policy_type} · ${p.platform} · Priority ${p.priority ?? 'Unknown'}`}
+            actions={pill(p.enabled == null ? 'Unknown' : p.enabled ? 'active' : 'inactive')}>
+            <div className="flex flex-wrap gap-2">
+              {p.require_encryption && pill('Encryption required')}
+              {p.require_screen_lock && pill(p.screen_lock_timeout == null ? 'Screen lock required' : `Screen lock required · ${p.screen_lock_timeout} min`)}
+              {p.require_biometric && pill('Biometric required')}
+              {p.block_camera && pill('Camera restriction configured')}
+              {p.block_usb && pill('USB restriction configured')}
+              {p.block_bluetooth && pill('Bluetooth restriction configured')}
+              {p.require_vpn && pill('VPN required')}
+              {p.require_complex_password && pill('Complex password required')}
+              {p.min_password_length != null && pill(`Minimum password length: ${p.min_password_length}`)}
+              {p.min_os_version && pill(`Minimum OS: ${p.min_os_version}`)}
             </div>
           </SectionCard>
         ))}
-        {rows.length === 0 && <EmptyState title="No policies configured" />}
+        {policies.length === 0 && <EmptyState title="No extended policies configured" />}
       </div>
-    </div>
+    </SectionCard>
   );
 }
 
-// ── Tab: Compliance ────────────────────────────────────────────────────────────
-
-function ComplianceTab({ d }: { d: any }) {
-  if (!d) return <div style={{ color: 'var(--text-3)' }}>Loading…</div>;
+function ComplianceTab({ d }: { d: MDMEComplianceSummary }) {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center' }}>
-        <div className="g-card" style={{ padding: 20, display: 'flex', gap: 20, alignItems: 'center' }}>
-          <ScoreRing score={d.compliance_rate ?? 0} size={80} label="Compliant" />
-          <div>
-            <div style={{ fontSize: 22, fontWeight: 700 }}>{d.compliant ?? 0} / {d.total ?? 0}</div>
-            <div style={{ fontSize: 13, color: 'var(--text-2)' }}>Compliant Devices</div>
+    <div className="space-y-4">
+      <SectionCard title="Recorded compliance status" subtitle="Status stored in extended inventory. Control coverage below summarizes available evidence.">
+        {d.total === 0 ? <EmptyState title="No extended devices" /> : (
+          <div className="flex flex-wrap items-center gap-4">
+            <ScoreRing score={d.compliance_rate} size={80} label="Compliant" />
+            <MetricCard label="Recorded compliant" value={d.compliant} />
+            <MetricCard label="Recorded non-compliant" value={d.non_compliant} color="#ef4444" />
+            <MetricCard label="Unknown status" value={d.unknown} />
           </div>
-        </div>
-        <MetricCard label="Non-Compliant" value={d.non_compliant ?? 0} color="#ef4444" />
-      </div>
+        )}
+      </SectionCard>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-        <SectionCard title="Control Coverage">
-          {(d.controls ?? []).map((c: any) => (
-            <div key={c.control} style={{ marginBottom: 12 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 4 }}>
-                <span>{c.control}</span>
-                <span style={{ fontWeight: 700, color: c.pct >= 80 ? '#22c55e' : c.pct >= 60 ? '#eab308' : '#ef4444' }}>{c.pct}%</span>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <SectionCard title="Control coverage">
+          {d.controls.map(control => (
+            <div key={control.control} className="mb-3">
+              <div className="mb-1 flex justify-between text-sm">
+                <span>{control.control}</span>
+                <span>{d.total === control.not_applicable ? '—' : `${control.pct}% passed`}</span>
               </div>
-              <ProgressBar pct={c.pct} color={c.pct >= 80 ? '#22c55e' : c.pct >= 60 ? '#eab308' : '#ef4444'} />
-              <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 3 }}>{c.passed} passed · {c.failed} failed</div>
+              {d.total > control.not_applicable && <ProgressBar pct={control.pct} color="#22c55e" />}
+              <div className="mt-1 text-xs text-[var(--text-3)]">
+                {control.passed} passed · {control.failed} failed · {control.unknown} unknown
+                {control.not_applicable > 0 && ` · ${control.not_applicable} not applicable`}
+              </div>
             </div>
           ))}
         </SectionCard>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <SectionCard title="Policy Violations">
-            {(d.violations ?? []).map((v: any, i: number) => (
-              <div key={i} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--border)', fontSize: 13 }}>
+        <div className="space-y-4">
+          <SectionCard title="Observed violations">
+            {d.violations.length === 0 && <EmptyState title="No confirmed violations in the available evidence" />}
+            {d.violations.map(v => (
+              <div key={v.violation} className="flex justify-between border-b border-[var(--border)] py-2 text-sm">
                 <span>{v.violation}</span>
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  <span style={{ fontWeight: 600 }}>{v.count}</span>
-                  {pill(v.severity)}
-                </div>
+                <span className="flex items-center gap-2">{v.count}{pill(v.severity)}</span>
               </div>
             ))}
           </SectionCard>
-
-          <SectionCard title="Non-Compliant Devices">
-            {(d.non_compliant_devices ?? []).slice(0, 6).map((dev: any) => (
-              <div key={dev.device_id} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', borderBottom: '1px solid var(--border)', fontSize: 12 }}>
+          <SectionCard title="Devices recorded as non-compliant">
+            {d.non_compliant_devices.length === 0 && <EmptyState title="No devices recorded as non-compliant" />}
+            {d.non_compliant_devices.map(device => (
+              <div key={device.device_id} className="flex justify-between border-b border-[var(--border)] py-2 text-sm">
                 <div>
-                  <div style={{ fontWeight: 500 }}>{dev.device_name}</div>
-                  <div style={{ color: 'var(--text-3)', fontSize: 11 }}>{dev.owner} · {dev.department}</div>
+                  <div>{device.device_name}</div>
+                  <div className="text-xs text-[var(--text-3)]">{[device.owner, device.department].filter(Boolean).join(' · ')}</div>
                 </div>
-                <span style={{ fontWeight: 600, color: '#ef4444' }}>{dev.risk_score}</span>
+                <span>{device.risk_score ?? '—'}</span>
               </div>
             ))}
           </SectionCard>
@@ -640,233 +692,182 @@ function ComplianceTab({ d }: { d: any }) {
 
 // ── Tab: Remote Actions ────────────────────────────────────────────────────────
 
-function RemoteActionsTab({ actions, devices, onRefresh }: { actions: any[]; devices: any[]; onRefresh: () => void }) {
-  const [selDevice, setSelDevice] = useState('');
-  const [actionDone, setActionDone] = useState('');
-  const [sending, setSending] = useState('');
+function RemoteActionsTab({ refresh }: { refresh: number }) {
+  const [actions, setActions] = useState<MDMELegacyAction[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
 
-  const device = devices.find(d => d.device_id === selDevice);
-
-  const send = async (type: string, label: string) => {
-    if (!selDevice || !device) return;
-    if (['factory_reset', 'wipe_corporate'].includes(type)) {
-      if (!window.confirm(`Send "${label}" to ${device.device_name}? This cannot be undone.`)) return;
-    }
-    setSending(type);
-    try {
-      await mdmeAPI.sendRemoteAction({ device_id: selDevice, device_name: device.device_name, action_type: type });
-      setActionDone(`"${label}" queued for ${device.device_name}`);
-      setTimeout(() => setActionDone(''), 4000);
-      onRefresh();
-    } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to send remote action');
-    } finally {
-      setSending('');
-    }
-  };
-
-  const statusColor: Record<string, string> = { pending: '#eab308', completed: '#22c55e', failed: '#ef4444' };
+  useEffect(() => {
+    let current = true;
+    setLoading(true);
+    setError('');
+    mdmeAPI.getRemoteActions().then(({ data }) => {
+      if (current) setActions(data);
+    }).catch(err => {
+      if (current) setError(err.response?.data?.error || 'Unable to load extended MDM action history.');
+    }).finally(() => {
+      if (current) setLoading(false);
+    });
+    return () => { current = false; };
+  }, [refresh, retry]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <SectionCard title="Send Remote Action">
-        <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-          <select className="g-input" value={selDevice} onChange={e => setSelDevice(e.target.value)} style={{ minWidth: 280 }}>
-            <option value="">Select a device…</option>
-            {devices.map(d => (
-              <option key={d.device_id} value={d.device_id}>{d.device_name} — {d.owner}</option>
-            ))}
-          </select>
-          {device && (
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-              {pill(device.platform)}{pill(device.compliance_status)}
-              <span style={{ fontSize: 12, color: 'var(--text-2)' }}>Risk: {device.risk_score}</span>
-            </div>
-          )}
-        </div>
-        {actionDone && <div style={{ color: '#22c55e', fontSize: 13, marginBottom: 12 }}>{actionDone}</div>}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          {REMOTE_ACTIONS.map(a => (
-            <ActionButton key={a.type} variant="ghost" icon={a.icon}
-              disabled={!selDevice || sending === a.type}
-              loading={sending === a.type}
-              onClick={() => send(a.type, a.label)}
-              style={{ fontSize: 12, padding: '7px 12px', borderColor: a.color + '55', color: a.color, opacity: !selDevice ? 0.4 : 1 }}>
-              {a.label}
-            </ActionButton>
-          ))}
-        </div>
-      </SectionCard>
-
-      <DataTable<any>
-        rows={actions ?? []}
-        rowKey={(a: any, i: number) => i}
-        emptyState={<EmptyState title="No remote actions yet" />}
+    <SectionCard title="Extended MDM action history"
+      subtitle="Historical records show their original status. For a live Android posture refresh, open Devices and select an enrolled Android agent.">
+      {error ? <div role="alert">{error}{' '}
+        <ActionButton onClick={() => setRetry(value => value + 1)}>Retry action history</ActionButton>
+      </div> : <DataTable
+        rows={actions}
+        rowKey={action => action.action_id}
+        loading={loading}
+        emptyState={<EmptyState title="No historical actions" />}
         columns={[
-          { key: 'created_at', header: 'Time', render: (a: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{a.created_at ? new Date(a.created_at).toLocaleString() : '—'}</span> },
-          { key: 'device_name', header: 'Device', render: (a: any) => <span style={{ fontSize: 13, fontWeight: 500 }}>{a.device_name ?? a.device_id}</span> },
-          { key: 'action_type', header: 'Action', render: (a: any) => <span style={{ fontSize: 12, fontFamily: 'monospace', color: 'var(--text-1)' }}>{a.action_type}</span> },
-          { key: 'status', header: 'Status', render: (a: any) => <span style={{ fontSize: 12, fontWeight: 600, color: statusColor[a.status] ?? 'var(--text-2)' }}>{a.status}</span> },
-          { key: 'initiated_by', header: 'By', render: (a: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{a.initiated_by}</span> },
-          { key: 'result', header: 'Result', render: (a: any) => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{a.result ?? '—'}</span> },
+          { key: 'created_at', header: 'Time', render: action => action.created_at ? new Date(action.created_at).toLocaleString() : '—' },
+          { key: 'device_name', header: 'Device', render: action => action.device_name || action.device_id },
+          { key: 'action_type', header: 'Action', render: action => action.action_type },
+          { key: 'status', header: 'Recorded status', render: action => action.status },
+          { key: 'initiated_by', header: 'By', render: action => action.initiated_by },
+          { key: 'result', header: 'Recorded result', render: action => action.result || '—' },
         ]}
-      />
-    </div>
+      />}
+    </SectionCard>
   );
 }
 
 // ── Tab: Threats ──────────────────────────────────────────────────────────────
 
-function ThreatsTab({ d, onRefresh }: { d: any; onRefresh: () => void }) {
-  const threats: any[] = d?.threats ?? [];
-  const summary = d?.summary ?? {};
+function ThreatsTab({ refresh }: { refresh: number }) {
+  const { profile } = useUser();
+  const canWrite = !!profile?.role && profile.role !== 'viewer';
+  const [data, setData] = useState<MDMEThreatInventory>();
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [pendingId, setPendingId] = useState('');
+  const [revision, setRevision] = useState(0);
 
-  const resolve = async (threatId: string) => {
+  useEffect(() => {
+    let current = true;
+    setLoading(true);
+    setLoadError('');
+    mdmeAPI.getThreats().then(({ data }) => {
+      if (current) setData(data);
+    }).catch(err => {
+      if (current) setLoadError(err.response?.data?.error || 'Unable to load extended threats.');
+    }).finally(() => {
+      if (current) setLoading(false);
+    });
+    return () => { current = false; };
+  }, [refresh, revision]);
+
+  async function updateFinding(id: string, status: 'investigating' | 'resolved') {
+    if (!canWrite || pendingId || loading) return;
+    setPendingId(id);
+    setActionError('');
     try {
-      await mdmeAPI.updateThreat(threatId, { status: 'resolved' });
-      onRefresh();
+      await mdmeAPI.updateThreat(id, status);
+      setLoading(true);
+      setRevision(value => value + 1);
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to resolve threat');
+      setActionError(err.response?.data?.error || 'Unable to update the finding.');
+      if (err.response?.status === 409) {
+        setLoading(true);
+        setRevision(value => value + 1);
+      }
+    } finally {
+      setPendingId('');
     }
-  };
-  const investigate = async (threatId: string) => {
-    try {
-      await mdmeAPI.updateThreat(threatId, { status: 'investigating' });
-      onRefresh();
-    } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to update threat');
-    }
-  };
+  }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', gap: 10 }}>
-        <MetricCard label="Open" value={summary.open ?? 0} color="#ef4444" />
-        <MetricCard label="Investigating" value={summary.investigating ?? 0} color="#f97316" />
-        <MetricCard label="Resolved" value={summary.resolved ?? 0} color="#22c55e" />
-      </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {threats.map(t => (
-          <div key={t.threat_id} className="g-card" style={{ padding: 16, borderLeft: `3px solid ${t.severity === 'critical' ? '#ef4444' : t.severity === 'high' ? '#f97316' : t.severity === 'medium' ? '#eab308' : '#22c55e'}` }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                {pill(t.severity)}
-                {pill(t.status)}
-                <span style={{ fontSize: 12, color: 'var(--text-3)', fontFamily: 'monospace' }}>{t.threat_type}</span>
-              </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                {t.status === 'open' && (
-                  <ActionButton variant="ghost" icon={Search} onClick={() => investigate(t.threat_id)} style={{ fontSize: 11 }}>Investigate</ActionButton>
-                )}
-                {t.status !== 'resolved' && (
-                  <ActionButton variant="primary" icon={CheckCircle2} onClick={() => resolve(t.threat_id)} style={{ fontSize: 11 }}>Resolve</ActionButton>
-                )}
-              </div>
-            </div>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>{t.title}</div>
-            <div style={{ fontSize: 13, color: 'var(--text-2)', marginTop: 4 }}>{t.description}</div>
-            <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 6 }}>
-              Device: <strong>{t.device_name}</strong> · Detected: {t.detected_at ? new Date(t.detected_at).toLocaleString() : '—'}
-              {t.resolved_by && ` · Resolved by: ${t.resolved_by}`}
-            </div>
+    <SectionCard title="Extended threat findings"
+      subtitle="Review recorded findings, including root indicators from enrolled Android agents. App scan totals are reported separately.">
+      {loadError ? <div role="alert">{loadError}{' '}
+        <ActionButton onClick={() => setRevision(value => value + 1)}>Retry findings</ActionButton>
+      </div> : loading ? <p role="status">Loading extended findings…</p> : data && (
+        <div className="space-y-4">
+          {actionError && <p role="alert">{actionError}</p>}
+          <div className="flex flex-wrap gap-3">
+            <MetricCard label="Open" value={data.summary.open} color="#ef4444" />
+            <MetricCard label="Investigating" value={data.summary.investigating} color="#f97316" />
+            <MetricCard label="Resolved" value={data.summary.resolved} color="#22c55e" />
           </div>
-        ))}
-        {threats.length === 0 && (
-          <div className="g-card flex items-center justify-center gap-2" style={{ padding: 32, color: '#22c55e' }}>
-            <CheckCircle2 className="h-4 w-4" />
-            No active threats detected
-          </div>
-        )}
-      </div>
-    </div>
+          {data.threats.length === 0 && <EmptyState title="No extended findings recorded" />}
+          {data.threats.map(threat => (
+            <SectionCard key={threat.threat_id} title={threat.title}
+              subtitle={`${threat.device_name || threat.device_id} · ${threat.threat_type === 'android_root_indicator' ? 'Android posture' : threat.threat_type}`}
+              actions={<>
+                {pill(threat.severity)}{pill(threat.status)}
+                {canWrite && threat.status === 'open' && (
+                  <ActionButton icon={Search} disabled={!!pendingId}
+                    onClick={() => void updateFinding(threat.threat_id, 'investigating')}>Investigate</ActionButton>
+                )}
+                {canWrite && threat.status !== 'resolved' && (
+                  <ActionButton icon={CheckCircle2} disabled={!!pendingId}
+                    onClick={() => void updateFinding(threat.threat_id, 'resolved')}>Resolve</ActionButton>
+                )}
+              </>}>
+              {threat.description && <p className="mb-2">{threat.description}</p>}
+              <p className="text-sm text-[var(--text-3)]">
+                {threat.detected_at ? `Recorded detection: ${new Date(threat.detected_at).toLocaleString()}` : 'Detection time unknown'}
+                {threat.resolved_by && ` · Resolved by ${threat.resolved_by}`}
+                {threat.resolved_at && ` · ${new Date(threat.resolved_at).toLocaleString()}`}
+              </p>
+            </SectionCard>
+          ))}
+        </div>
+      )}
+    </SectionCard>
   );
 }
 
 // ── Tab: Analytics ────────────────────────────────────────────────────────────
 
-function AnalyticsTab({ d }: { d: any }) {
-  if (!d) return <div style={{ color: 'var(--text-3)' }}>Loading…</div>;
-  const maxEnroll = Math.max(...(d.enrollment_trend ?? [{ enrolled: 1 }]).map((x: any) => x.enrolled));
-  const maxComp = Math.max(...(d.compliance_trend ?? [{ compliant: 1 }]).map((x: any) => x.compliant + x.non_compliant));
+function AnalyticsTab({ d }: { d: MDMEFleetAnalytics }) {
+  const total = d.os_distribution.reduce((sum, row) => sum + row.count, 0);
+  const maxEnrollments = Math.max(0, ...d.enrollment_trend.map(row => row.enrolled));
+  const monthFormat = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-        <SectionCard title="Platform Distribution">
-          {(d.os_distribution ?? []).map((o: any, i: number) => (
-            <div key={i} style={{ marginBottom: 8 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 3 }}>
-                <span>{o.platform} {o.os_version}</span>
-                <span style={{ fontWeight: 600 }}>{o.count}</span>
-              </div>
-              <ProgressBar pct={o.count * 100 / (d.os_distribution.reduce((s: number, x: any) => s + x.count, 0) || 1)}
-                color={PLATFORM_COLOR[o.platform] ?? '#6b7280'} />
-            </div>
+    <div className="space-y-4">
+      <div className="grid gap-4 lg:grid-cols-2">
+        <SectionCard title="OS version distribution">
+          {d.os_distribution.length === 0 && <EmptyState title="No extended devices" />}
+          {d.os_distribution.map(row => (
+            <HorizBar key={JSON.stringify([row.platform, row.os_version])} label={row.platform}
+              sub={row.os_version || 'OS version unknown'} value={row.count} max={total}
+              color={PLATFORM_COLOR[row.platform] ?? '#6b7280'} />
           ))}
         </SectionCard>
 
-        <SectionCard title="Department Distribution">
-          {(d.dept_distribution ?? []).map((dept: any) => (
-            <HorizBar key={dept.department} label={dept.department} value={dept.count}
-              max={Math.max(...(d.dept_distribution ?? [{ count: 1 }]).map((x: any) => x.count))} color="#6366f1" />
+        <SectionCard title="Department distribution">
+          {d.dept_distribution.length === 0 && <EmptyState title="No extended devices" />}
+          {d.dept_distribution.map(row => (
+            <HorizBar key={JSON.stringify(row.department)} label={row.department || 'Department unknown'} value={row.count} max={total} />
           ))}
         </SectionCard>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-        <SectionCard title="Enrollment Trend (6 months)">
-          <div style={{ display: 'flex', gap: 2, alignItems: 'flex-end', height: 80 }}>
-            {(d.enrollment_trend ?? []).map((g: any) => (
-              <div key={g.month} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-                <div style={{ width: '100%', height: Math.round(g.enrolled / maxEnroll * 72), background: '#22c55e', borderRadius: '3px 3px 0 0', minHeight: 4 }} />
-                <div style={{ fontSize: 10, color: 'var(--text-3)' }}>{g.month}</div>
-              </div>
-            ))}
-          </div>
-          <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 8 }}>
-            Current: {(d.enrollment_trend ?? []).slice(-1)[0]?.enrolled ?? 0} enrolled
-          </div>
-        </SectionCard>
-
-        <SectionCard title="Compliance Trend (6 months)">
-          <div style={{ display: 'flex', gap: 2, alignItems: 'flex-end', height: 80 }}>
-            {(d.compliance_trend ?? []).map((g: any) => {
-              const total = g.compliant + g.non_compliant;
-              const h = Math.round(total / maxComp * 72);
-              const compH = Math.round(g.compliant / total * h);
-              return (
-                <div key={g.month} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-                  <div style={{ width: '100%', display: 'flex', flexDirection: 'column', height: h }}>
-                    <div style={{ flex: 1, background: '#22c55e', borderRadius: '3px 3px 0 0' }} />
-                    <div style={{ height: h - compH, background: '#ef4444' }} />
-                  </div>
-                  <div style={{ fontSize: 10, color: 'var(--text-3)' }}>{g.month}</div>
-                </div>
-              );
-            })}
-          </div>
-          <div style={{ display: 'flex', gap: 12, marginTop: 8, fontSize: 12 }}>
-            <span style={{ color: '#22c55e' }}>■ Compliant</span>
-            <span style={{ color: '#ef4444' }}>■ Non-Compliant</span>
-          </div>
-        </SectionCard>
-      </div>
+      <SectionCard title="Monthly recorded enrollments" subtitle="Counts enrollment dates on devices currently in the extended inventory.">
+        {maxEnrollments === 0 ? <EmptyState title="No enrollments recorded during the last six months" /> : (
+          d.enrollment_trend.map(row => (
+            <HorizBar key={row.month_start} label={monthFormat.format(new Date(`${row.month_start}T00:00:00Z`))}
+              value={row.enrolled} max={maxEnrollments} color="#22c55e" />
+          ))
+        )}
+      </SectionCard>
 
       <SectionCard title="Top Apps Across Fleet" padded={false}>
-        <DataTable<any>
-          rows={d.top_apps ?? []}
-          rowKey={(a: any, i: number) => i}
+        <DataTable
+          rows={d.top_apps}
+          rowKey={app => JSON.stringify([app.app_name, app.bundle_id, app.category])}
+          emptyState={<EmptyState title="No apps recorded on extended devices" />}
           columns={[
-            { key: 'app_name', header: 'App', render: (a: any) => <span style={{ fontWeight: 500 }}>{a.app_name}</span> },
-            { key: 'category', header: 'Category', render: (a: any) => pill(a.category) },
-            { key: 'device_count', header: 'Devices', render: (a: any) => (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <div style={{ flex: 1, height: 6, background: 'var(--border)', borderRadius: 3 }}>
-                  <div style={{ width: `${a.device_count / 427 * 100}%`, height: '100%', background: '#6366f1', borderRadius: 3 }} />
-                </div>
-                <span style={{ fontWeight: 600, minWidth: 30 }}>{a.device_count}</span>
-              </div>
-            ) },
+            { key: 'app_name', header: 'App', render: app => app.app_name },
+            { key: 'bundle_id', header: 'Package ID', render: app => app.bundle_id || 'Unknown' },
+            { key: 'category', header: 'Category', render: app => pill(app.category || 'Unknown') },
+            { key: 'device_count', header: 'Devices', render: app => app.device_count },
           ]}
         />
       </SectionCard>
@@ -1052,8 +1053,9 @@ function AuditTab({ entries }: { entries: any[] }) {
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 const TABS: { key: Tab; label: string; icon: any }[] = [
+  { key: 'enrollment', label: 'Devices',         icon: Smartphone },
   { key: 'dashboard',  label: 'Dashboard',       icon: LayoutDashboard },
-  { key: 'inventory',  label: 'Devices',         icon: Smartphone },
+  { key: 'inventory',  label: 'Extended Devices', icon: Smartphone },
   { key: 'apps',       label: 'Applications',    icon: AppWindow },
   { key: 'policies',   label: 'Policies',        icon: FileText },
   { key: 'compliance', label: 'Compliance',      icon: ShieldCheck },
@@ -1067,54 +1069,61 @@ const TABS: { key: Tab; label: string; icon: any }[] = [
 ];
 
 export default function MDMPage() {
-  const [tab, setTab]               = useState<Tab>('dashboard');
+  const [tab, setTab]               = useState<Tab>('enrollment');
+  const [enrollmentRefresh, setEnrollmentRefresh] = useState(0);
+  const [extendedTab, setExtendedTab] = useState<'devices' | 'policies' | 'compliance'>('devices');
+  const liveTab = tab === 'enrollment' || tab === 'policies' || tab === 'compliance' || tab === 'remote' || tab === 'apps' || tab === 'dashboard' || tab === 'analytics' || tab === 'threats';
+  const extendedLoaded = useRef(false);
   const [showAI, setShowAI]         = useState(false);
   const [selectedDevice, setSelectedDevice] = useState<any>(null);
   const [showDevicePanel, setShowDevicePanel] = useState(false);
   const [unread, setUnread]         = useState(0);
 
-  const [dashboard, setDashboard]   = useState<any>(null);
+  const [fleetRefresh, setFleetRefresh] = useState(0);
   const [devices, setDevices]       = useState<any[]>([]);
-  const [apps, setApps]             = useState<any>(null);
-  const [policies, setPolicies]     = useState<any[]>([]);
-  const [compliance, setCompliance] = useState<any>(null);
-  const [remoteActions, setRemoteActions] = useState<any[]>([]);
-  const [threats, setThreats]       = useState<any>(null);
-  const [analytics, setAnalytics]   = useState<any>(null);
+  const [devicesLoading, setDevicesLoading] = useState(true);
+  const [devicesError, setDevicesError] = useState('');
+  const deviceRequest = useRef(0);
+  const [applicationsRefresh, setApplicationsRefresh] = useState(0);
+  const [extendedReviewRefresh, setExtendedReviewRefresh] = useState(0);
+  const [actionHistoryRefresh, setActionHistoryRefresh] = useState(0);
+  const [threatsRefresh, setThreatsRefresh] = useState(0);
   const [reports, setReports]       = useState<any[]>([]);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [audit, setAudit]           = useState<any[]>([]);
 
+  const loadDevices = useCallback(async () => {
+    const request = ++deviceRequest.current;
+    setDevicesLoading(true);
+    setDevicesError('');
+    try {
+      const { data } = await mdmeAPI.getDevices();
+      if (request === deviceRequest.current) setDevices(data);
+    } catch (err: any) {
+      if (request === deviceRequest.current) setDevicesError(err.response?.data?.error || 'Unable to load extended devices.');
+    } finally {
+      if (request === deviceRequest.current) setDevicesLoading(false);
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
-    const [dash, devs, appData, pols, comp, ra, thr, anal, rpts, notifs, aud] = await Promise.all([
-      mdmeAPI.getDashboard(),
-      mdmeAPI.getDevices(),
-      mdmeAPI.getApps(),
-      mdmeAPI.getPolicies(),
-      mdmeAPI.getCompliance(),
-      mdmeAPI.getRemoteActions(),
-      mdmeAPI.getThreats(),
-      mdmeAPI.getAnalytics(),
+    extendedLoaded.current = true;
+    const [rpts, notifs, aud] = await Promise.all([
       mdmeAPI.getReports(),
       mdmeAPI.getNotifications(),
       mdmeAPI.getAudit(),
+      loadDevices(),
     ]);
-    setDashboard(dash.data);
-    setDevices(Array.isArray(devs.data) ? devs.data : []);
-    setApps(appData.data);
-    setPolicies(Array.isArray(pols.data) ? pols.data : []);
-    setCompliance(comp.data);
-    setRemoteActions(Array.isArray(ra.data) ? ra.data : []);
-    setThreats(thr.data);
-    setAnalytics(anal.data);
     setReports(Array.isArray(rpts.data) ? rpts.data : []);
     const notifArr = Array.isArray(notifs.data) ? notifs.data : [];
     setNotifications(notifArr);
     setUnread(notifArr.filter((n: any) => !n.read).length);
     setAudit(Array.isArray(aud.data) ? aud.data : []);
-  }, []);
+  }, [loadDevices]);
 
-  useEffect(() => { loadAll(); }, [loadAll]);
+  useEffect(() => {
+    if (!liveTab && !extendedLoaded.current) void loadAll();
+  }, [liveTab, loadAll]);
 
   const handleDeviceSelect = (d: any) => {
     setSelectedDevice(d);
@@ -1131,15 +1140,18 @@ export default function MDMPage() {
     }
   };
 
-  const refreshRemoteActions = useCallback(async () => {
-    const r = await mdmeAPI.getRemoteActions();
-    setRemoteActions(Array.isArray(r.data) ? r.data : []);
-  }, []);
-
   return (
     <RootLayout
       title="Mobile Device Management"
-      onRefresh={loadAll}
+      onRefresh={async () => {
+        if (tab === 'remote') setActionHistoryRefresh(value => value + 1);
+        else if (tab === 'threats') setThreatsRefresh(value => value + 1);
+        else if (tab === 'apps') setApplicationsRefresh(value => value + 1);
+        else if (tab === 'dashboard' || tab === 'analytics') setFleetRefresh(value => value + 1);
+        else if (tab === 'inventory' && extendedTab !== 'devices') setExtendedReviewRefresh(value => value + 1);
+        else if (liveTab) setEnrollmentRefresh(value => value + 1);
+        else await loadAll();
+      }}
       actions={
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <div style={{ position: 'relative' }}>
@@ -1159,21 +1171,31 @@ export default function MDMPage() {
         <TabBar tabs={TABS} active={tab} onChange={k => setTab(k as Tab)} />
       </div>
 
-      {tab === 'dashboard'  && <DashboardTab d={dashboard} />}
-      {tab === 'inventory'  && <InventoryTab devices={devices} onSelect={handleDeviceSelect} />}
-      {tab === 'apps'       && <AppsTab d={apps} />}
-      {tab === 'policies'   && <PoliciesTab policies={policies} />}
-      {tab === 'compliance' && <ComplianceTab d={compliance} />}
-      {tab === 'remote'     && <RemoteActionsTab actions={remoteActions} devices={devices} onRefresh={refreshRemoteActions} />}
-      {tab === 'threats'    && <ThreatsTab d={threats} onRefresh={loadAll} />}
-      {tab === 'analytics'  && <AnalyticsTab d={analytics} />}
+      {tab === 'enrollment' && <EnrollmentInventory refresh={enrollmentRefresh} />}
+      {(tab === 'dashboard' || tab === 'analytics') && <ExtendedReportView key={tab} view={tab} refresh={fleetRefresh} />}
+      {tab === 'inventory' && (
+        <>
+          <div className="mb-4 flex flex-wrap gap-2">
+            <ActionButton aria-pressed={extendedTab === 'devices'} onClick={() => setExtendedTab('devices')}>Inventory</ActionButton>
+            <ActionButton aria-pressed={extendedTab === 'policies'} onClick={() => setExtendedTab('policies')}>Extended policies</ActionButton>
+            <ActionButton aria-pressed={extendedTab === 'compliance'} onClick={() => setExtendedTab('compliance')}>Extended compliance</ActionButton>
+          </div>
+          {extendedTab === 'devices' && <InventoryTab devices={devices} loading={devicesLoading} error={devicesError} onRetry={loadDevices} onSelect={handleDeviceSelect} />}
+          {extendedTab !== 'devices' && <ExtendedReportView key={extendedTab} view={extendedTab} refresh={extendedReviewRefresh} />}
+        </>
+      )}
+      {tab === 'apps'       && <AppsTab refresh={applicationsRefresh} />}
+      {tab === 'policies'   && <EnrollmentPolicies refresh={enrollmentRefresh} />}
+      {tab === 'compliance' && <EnrollmentCompliance refresh={enrollmentRefresh} />}
+      {tab === 'remote'     && <RemoteActionsTab refresh={actionHistoryRefresh} />}
+      {tab === 'threats'    && <ThreatsTab refresh={threatsRefresh} />}
       {tab === 'ai'         && <AIInsightsTab device={selectedDevice} />}
       {tab === 'reports'    && <ReportsTab reports={reports} onRefresh={() => mdmeAPI.getReports().then(r => setReports(r.data ?? []))} />}
       {tab === 'notifications' && <NotificationsTab notifs={notifications} onMarkRead={markRead} />}
       {tab === 'audit'      && <AuditTab entries={audit} />}
 
       {showDevicePanel && selectedDevice && (
-        <DevicePanel deviceId={selectedDevice.device_id} onClose={() => setShowDevicePanel(false)} onRemoteAction={() => {}} />
+        <DevicePanel key={selectedDevice.device_id} deviceId={selectedDevice.device_id} onClose={() => setShowDevicePanel(false)} />
       )}
       {showAI && <AIPanel onClose={() => setShowAI(false)} device={selectedDevice} />}
     </RootLayout>

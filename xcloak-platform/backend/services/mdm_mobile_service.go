@@ -11,236 +11,47 @@ package services
 // calls: heartbeat, log ingest, command polling, and command acknowledge.
 
 import (
-	"crypto/rand"
-	"encoding/hex"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/lib/pq"
 
 	"xcloak-platform/database"
+	"xcloak-platform/models"
 )
-
-// ── Enrollment token management ───────────────────────────────────────────────
-
-type EnrollmentToken struct {
-	ID        int        `json:"id"`
-	TenantID  int        `json:"tenant_id"`
-	Token     string     `json:"token"`
-	Label     string     `json:"label"`
-	Platform  string     `json:"platform"`
-	UsedCount int        `json:"used_count"`
-	MaxUses   *int       `json:"max_uses"`
-	ExpiresAt *time.Time `json:"expires_at"`
-	CreatedBy *int       `json:"created_by"`
-	CreatedAt time.Time  `json:"created_at"`
-}
-
-func CreateEnrollmentToken(tenantID int, label, platform string, maxUses *int, expiresAt *time.Time, createdBy int) (EnrollmentToken, error) {
-	raw := make([]byte, 16)
-	if _, err := rand.Read(raw); err != nil {
-		return EnrollmentToken{}, err
-	}
-	token := "xck-enroll-" + hex.EncodeToString(raw)
-	if platform == "" {
-		platform = "android"
-	}
-	// createdBy is 0 for API-key-authenticated requests (middleware sets
-	// user_id=0 since a key isn't tied to a real users row) — inserting 0
-	// straight into this int FK column violates mdm_enrollment_tokens_
-	// created_by_fkey, so every enrollment-token creation over an API key
-	// 500'd. The column is nullable (ON DELETE SET NULL), so pass NULL
-	// instead of a fake user id.
-	var createdByArg *int
-	if createdBy != 0 {
-		createdByArg = &createdBy
-	}
-	var t EnrollmentToken
-	err := database.DB.QueryRow(`
-		INSERT INTO mdm_enrollment_tokens
-			(tenant_id, token, label, platform, max_uses, expires_at, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)
-		RETURNING id, tenant_id, token, label, platform, used_count, max_uses, expires_at, created_by, created_at
-	`, tenantID, token, label, platform, maxUses, expiresAt, createdByArg).Scan(
-		&t.ID, &t.TenantID, &t.Token, &t.Label, &t.Platform,
-		&t.UsedCount, &t.MaxUses, &t.ExpiresAt, &t.CreatedBy, &t.CreatedAt,
-	)
-	return t, err
-}
-
-func ListEnrollmentTokens(tenantID int) ([]EnrollmentToken, error) {
-	rows, err := database.DB.Query(`
-		SELECT id, tenant_id, token, label, platform, used_count, max_uses, expires_at, created_by, created_at
-		FROM mdm_enrollment_tokens
-		WHERE tenant_id=$1
-		ORDER BY created_at DESC
-	`, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []EnrollmentToken{}
-	for rows.Next() {
-		var t EnrollmentToken
-		if err := rows.Scan(&t.ID, &t.TenantID, &t.Token, &t.Label, &t.Platform,
-			&t.UsedCount, &t.MaxUses, &t.ExpiresAt, &t.CreatedBy, &t.CreatedAt); err == nil {
-			out = append(out, t)
-		}
-	}
-	if out == nil {
-		out = []EnrollmentToken{}
-	}
-	return out, nil
-}
-
-func RevokeEnrollmentToken(id, tenantID int) error {
-	res, err := database.DB.Exec(
-		`DELETE FROM mdm_enrollment_tokens WHERE id=$1 AND tenant_id=$2`, id, tenantID,
-	)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return errors.New("token not found")
-	}
-	return nil
-}
-
-// ── Self-enrollment ───────────────────────────────────────────────────────────
-
-type SelfEnrollResult struct {
-	DeviceID   int    `json:"device_id"`
-	AgentToken string `json:"agent_token"`
-	AgentID    int    `json:"agent_id"`
-}
-
-// SelfEnrollDevice validates an enrollment token, upserts the MDMDevice record,
-// and ensures a linked Agent record exists so the device can use RequireAgentAuth.
-func SelfEnrollDevice(enrollToken string, d MDMDevice) (SelfEnrollResult, error) {
-	// ── 1. Validate enrollment token ─────────────────────────────────────────
-	var tokenID, tenantID int
-	var maxUses *int
-	var expiresAt *time.Time
-	var platform string
-	err := database.DB.QueryRow(`
-		SELECT id, tenant_id, max_uses, expires_at, platform
-		FROM mdm_enrollment_tokens
-		WHERE token=$1
-	`, enrollToken).Scan(&tokenID, &tenantID, &maxUses, &expiresAt, &platform)
-	if err != nil {
-		return SelfEnrollResult{}, errors.New("invalid enrollment token")
-	}
-	if expiresAt != nil && time.Now().After(*expiresAt) {
-		return SelfEnrollResult{}, errors.New("enrollment token has expired")
-	}
-	if maxUses != nil {
-		var used int
-		database.DB.QueryRow(
-			`SELECT used_count FROM mdm_enrollment_tokens WHERE id=$1`, tokenID,
-		).Scan(&used)
-		if used >= *maxUses {
-			return SelfEnrollResult{}, errors.New("enrollment token has reached its maximum use count")
-		}
-	}
-
-	d.TenantID = tenantID
-	if d.Platform == "" {
-		d.Platform = platform
-	}
-
-	// ── 2. Upsert MDMDevice ───────────────────────────────────────────────────
-	deviceID, err := EnrollDevice(d)
-	if err != nil {
-		return SelfEnrollResult{}, fmt.Errorf("device enrollment: %w", err)
-	}
-
-	// ── 3. Ensure Agent record exists so RequireAgentAuth works ───────────────
-	agentID, agentToken, err := ensureMobileAgent(tenantID, deviceID, d)
-	if err != nil {
-		return SelfEnrollResult{}, fmt.Errorf("agent record: %w", err)
-	}
-	database.DB.Exec(`UPDATE mdm_devices SET agent_id=$1 WHERE id=$2`, agentID, deviceID)
-
-	// ── 4. Increment usage counter ────────────────────────────────────────────
-	database.DB.Exec(
-		`UPDATE mdm_enrollment_tokens SET used_count=used_count+1 WHERE id=$1`, tokenID,
-	)
-
-	LogEvent("MDM_SELF_ENROLL",
-		fmt.Sprintf("device_id=%d udid=%s platform=%s", deviceID, d.UDID, d.Platform),
-		"agent")
-
-	return SelfEnrollResult{DeviceID: deviceID, AgentToken: agentToken, AgentID: agentID}, nil
-}
-
-// ensureMobileAgent creates or returns the Agent row linked to an MDMDevice.
-// We use the device's UDID as the machine_id so the same agent token is
-// returned on re-enrollment.
-func ensureMobileAgent(tenantID, deviceID int, d MDMDevice) (int, string, error) {
-	// Check if this UDID already has an agent row.
-	var existingID int
-	var existingToken string
-	_ = database.DB.QueryRow(
-		`SELECT id, token FROM agents WHERE machine_id=$1`, d.UDID,
-	).Scan(&existingID, &existingToken)
-	if existingID > 0 && existingToken != "" {
-		return existingID, existingToken, nil
-	}
-
-	hostname := d.DeviceName
-	if hostname == "" {
-		hostname = d.UDID
-	}
-	newToken, err := generateToken()
-	if err != nil {
-		return 0, "", err
-	}
-
-	var agentID int
-	err = database.DB.QueryRow(`
-		INSERT INTO agents
-			(machine_id, hostname, os, ip_address, status, token, last_seen, tenant_id)
-		VALUES ($1, $2, $3, '', 'online', $4, NOW(), $5)
-		ON CONFLICT (machine_id) DO UPDATE SET
-			hostname  = EXCLUDED.hostname,
-			os        = EXCLUDED.os,
-			status    = 'online',
-			last_seen = NOW()
-		RETURNING id, token
-	`, d.UDID, hostname, d.Platform, newToken, tenantID).Scan(&agentID, &newToken)
-	if err != nil {
-		return 0, "", err
-	}
-
-	UpdateAgentPlatform(agentID, d.Platform)
-	return agentID, newToken, nil
-}
 
 // ── Agent-authenticated device operations ────────────────────────────────────
 
 // DeviceCheckIn updates posture fields and records a heartbeat from the device.
 // Called by the mobile agent every few minutes with fresh device state.
-func DeviceCheckIn(deviceID, tenantID int, d MDMDevice) error {
-	_, err := database.DB.Exec(`
+func DeviceCheckIn(ctx context.Context, deviceID int, agent *models.Agent, d MDMDevice) error {
+	err := database.WithTenantTx(ctx, agent.TenantID, func(tx *sql.Tx) error {
+		if err := lockMobileAgentCredential(ctx, tx, agent); errors.Is(err, sql.ErrNoRows) {
+			return ErrMobileCheckInDenied
+		} else if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `
+		WITH checkin AS (
 		UPDATE mdm_devices SET
-			os_version         = COALESCE(NULLIF($3,''),  os_version),
+			os_version         = $3,
 			build_version      = COALESCE(NULLIF($4,''),  build_version),
-			is_encrypted       = COALESCE($5,             is_encrypted),
-			has_passcode       = COALESCE($6,             has_passcode),
-			passcode_compliant = COALESCE($7,             passcode_compliant),
+			is_encrypted       = $5,
+			has_passcode       = $6,
+			passcode_compliant = $7,
 			is_jailbroken      = $8,
 			developer_mode_on  = $9,
 			push_token         = COALESCE(NULLIF($10,''), push_token),
 			manufacturer            = COALESCE(NULLIF($11,''), manufacturer),
 			hardware                = COALESCE(NULLIF($12,''), hardware),
-			security_patch_level    = COALESCE(NULLIF($13,''), security_patch_level),
+			security_patch_level    = COALESCE($13,''),
 			android_sdk_version     = COALESCE($14, android_sdk_version),
-			usb_debugging_enabled   = COALESCE($15, usb_debugging_enabled),
-			unknown_sources_enabled = COALESCE($16, unknown_sources_enabled),
-			vpn_active              = COALESCE($17, vpn_active),
+			usb_debugging_enabled   = $15,
+			unknown_sources_enabled = $16,
+			vpn_active              = $17,
 			battery_level           = COALESCE($18, battery_level),
 			battery_charging        = COALESCE($19, battery_charging),
 			network_type            = COALESCE(NULLIF($20,''), network_type),
@@ -249,65 +60,158 @@ func DeviceCheckIn(deviceID, tenantID int, d MDMDevice) error {
 			storage_free_gb         = COALESCE($23, storage_free_gb),
 			ram_total_mb            = COALESCE($24, ram_total_mb),
 			biometric_enrolled      = COALESCE($25, biometric_enrolled),
-			last_check_in      = NOW(),
-			status             = 'enrolled'
-		WHERE id=$1 AND tenant_id=$2
-	`, deviceID, tenantID,
-		d.OSVersion, d.BuildVersion,
-		d.IsEncrypted, d.HasPasscode, d.PasscodeCompliant,
-		d.IsJailbroken, d.DeveloperModeOn, d.PushToken,
-		d.Manufacturer, d.Hardware, d.SecurityPatchLevel, d.AndroidSDKVersion,
-		d.USBDebuggingEnabled, d.UnknownSourcesEnabled, d.VPNActive,
-		d.BatteryLevel, d.BatteryCharging, d.NetworkType, d.WifiSSID,
-		d.StorageTotalGB, d.StorageFreeGB, d.RAMTotalMB, d.BiometricEnrolled,
-	)
+			last_check_in      = clock_timestamp(),
+			status             = 'enrolled',
+			device_identity    = COALESCE(device_identity, NULLIF($27, ''))
+		WHERE id=$1 AND tenant_id=$2 AND agent_id=$26 AND status IN ('enrolled','pending')
+		  AND ($27 = '' OR device_identity IS NULL OR device_identity=$27)
+        RETURNING agent_id, last_check_in, battery_level, battery_charging, network_type,
+                  is_jailbroken, developer_mode_on, storage_free_gb, storage_total_gb,
+                  vpn_active, security_patch_level
+        )
+        UPDATE agents a SET
+            last_seen = GREATEST(a.last_seen, c.last_check_in AT TIME ZONE 'UTC'),
+            status = 'online',
+            battery_level = CASE WHEN c.battery_level BETWEEN 0 AND 100 THEN c.battery_level END,
+            battery_charging = c.battery_charging, network_type = c.network_type,
+            is_rooted = c.is_jailbroken, developer_mode = c.developer_mode_on,
+            storage_free_gb = CASE WHEN c.storage_free_gb BETWEEN 0 AND c.storage_total_gb AND c.storage_total_gb > 0 THEN c.storage_free_gb END,
+            storage_total_gb = CASE WHEN c.storage_total_gb > 0 THEN c.storage_total_gb END,
+            vpn_active = c.vpn_active, security_patch = c.security_patch_level
+        FROM checkin c WHERE a.id=c.agent_id AND a.tenant_id=$2
+    `, deviceID, agent.TenantID,
+			d.OSVersion, d.BuildVersion,
+			d.IsEncrypted, d.HasPasscode, d.PasscodeCompliant,
+			d.IsJailbroken, d.DeveloperModeOn, d.PushToken,
+			d.Manufacturer, d.Hardware, d.SecurityPatchLevel, d.AndroidSDKVersion,
+			d.USBDebuggingEnabled, d.UnknownSourcesEnabled, d.VPNActive,
+			d.BatteryLevel, d.BatteryCharging, d.NetworkType, d.WifiSSID,
+			d.StorageTotalGB, d.StorageFreeGB, d.RAMTotalMB, d.BiometricEnrolled, agent.ID, d.DeviceIdentity,
+		)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count != 1 {
+			if d.DeviceIdentity != "" {
+				var different bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mdm_devices WHERE id=$1 AND tenant_id=$2 AND agent_id=$3 AND status IN ('enrolled','pending') AND device_identity<>$4)`, deviceID, agent.TenantID, agent.ID, d.DeviceIdentity).Scan(&different); err != nil {
+					return err
+				}
+				if different {
+					return ErrMobileIdentityConflict
+				}
+			}
+			return ErrMobileCheckInDenied
+		}
+		if d.IsJailbroken != nil {
+			return recordAndroidRootIndicator(ctx, tx, agent.TenantID, deviceID, *d.IsJailbroken)
+		}
+		return nil
+	})
+	return mapMobileIdentityError(err)
+}
+
+func recordAndroidRootIndicator(ctx context.Context, tx *sql.Tx, tenantID, deviceID int, observed bool) error {
+	// A missing report leaves the latch untouched. Only an explicit negative
+	// observation starts a new episode, and triage remains an operator action.
+	_, err := tx.ExecContext(ctx, `
+		WITH changed AS (
+			UPDATE mdm_devices SET root_indicator_active=$3
+			WHERE id=$1 AND tenant_id=$2 AND platform='android' AND root_indicator_active IS DISTINCT FROM $3
+			RETURNING tenant_id::text AS tenant_id, 'android:' || id::text AS device_key, device_name
+		)
+		INSERT INTO mdme_threats (tenant_id, threat_id, device_id, device_name, threat_type, title, description, severity, detected_at)
+		SELECT c.tenant_id, 'ANDROID-ROOT-' || gen_random_uuid()::text, c.device_key, c.device_name,
+			'android_root_indicator', 'Android root indicator reported',
+			'The enrolled Android agent reported a root indicator during a posture check-in.', 'medium', NOW() AT TIME ZONE 'UTC'
+		FROM changed c WHERE $3 AND NOT EXISTS (
+			SELECT 1 FROM mdme_threats t WHERE t.tenant_id=c.tenant_id AND t.device_id=c.device_key
+				AND t.threat_type='android_root_indicator' AND t.status IN ('open', 'investigating')
+		)`, deviceID, tenantID, observed)
 	return err
 }
 
-// GetPendingMobileCommands returns queued commands for the device.
-// The mobile agent polls this because FCM push is optional.
-func GetPendingMobileCommands(deviceID, tenantID int) ([]MDMCommand, error) {
-	rows, err := database.DB.Query(`
-		SELECT id, tenant_id, device_id, command_type, payload, status,
-		       queued_by, queued_at, sent_at, acknowledged_at, COALESCE(error_msg,'')
-		FROM mdm_commands
-		WHERE device_id=$1 AND tenant_id=$2 AND status='pending'
-		ORDER BY queued_at ASC
-		LIMIT 10
-	`, deviceID, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+func lockMobileAgentCredential(ctx context.Context, tx *sql.Tx, agent *models.Agent) error {
+	var id int
+	return tx.QueryRowContext(ctx, `
+		SELECT id FROM agents WHERE id=$1 AND tenant_id=$2 AND token_digest=$3
+		  AND EXISTS (SELECT 1 FROM tenants t WHERE t.id=$2 AND t.is_active)
+		FOR NO KEY UPDATE
+	`, agent.ID, agent.TenantID, agent.CredentialDigest).Scan(&id)
+}
 
-	cmds := []MDMCommand{}
-	for rows.Next() {
-		var c MDMCommand
-		payloadJSON := []byte{}
-		if err := rows.Scan(&c.ID, &c.TenantID, &c.DeviceID, &c.CommandType,
-			&payloadJSON, &c.Status, &c.QueuedBy, &c.QueuedAt,
-			&c.SentAt, &c.AcknowledgedAt, &c.ErrorMsg); err != nil {
-			continue
+const (
+	mobileRefreshLeaseSeconds  = 600
+	mobileRefreshMaxDeliveries = 3
+)
+
+// GetPendingMobileCommands atomically claims the next batch for this agent.
+// Only read-only posture and inventory refreshes can be delivered again.
+func GetPendingMobileCommands(ctx context.Context, deviceID int, agent *models.Agent) ([]MDMCommand, error) {
+	var cmds []MDMCommand
+	err := database.WithTenantTx(ctx, agent.TenantID, func(tx *sql.Tx) error {
+		if err := lockMobileAgentCredential(ctx, tx, agent); err != nil {
+			return err
 		}
-		json.Unmarshal(payloadJSON, &c.Payload)
-		database.DB.Exec(
-			`UPDATE mdm_commands SET status='sent', sent_at=NOW() WHERE id=$1`, c.ID,
-		)
-		cmds = append(cmds, c)
-	}
-	if cmds == nil {
-		cmds = []MDMCommand{}
-	}
-	return cmds, nil
+		var status MDMEnrollmentStatus
+		if err := tx.QueryRowContext(ctx, `
+			SELECT status FROM mdm_devices WHERE id=$1 AND tenant_id=$2 AND agent_id=$3 FOR NO KEY UPDATE
+		`, deviceID, agent.TenantID, agent.ID).Scan(&status); err != nil {
+			return err
+		}
+		if status != MDMEnrolled {
+			return sql.ErrNoRows
+		}
+		refreshTypes := []string{MDMCollectPosture, MDMCollectApps}
+		rows, err := tx.QueryContext(ctx, `
+			WITH expired AS (
+				UPDATE mdm_commands
+				SET status='timed_out', error_msg='Agent did not acknowledge the refresh within the delivery window'
+				WHERE device_id=$1 AND tenant_id=$2 AND status='sent' AND command_type=ANY($3)
+				  AND sent_at <= statement_timestamp() - make_interval(secs => $4)
+				  AND delivery_attempts >= $5
+			), pending AS (
+				SELECT id FROM mdm_commands
+				WHERE device_id=$1 AND tenant_id=$2 AND (
+					status='pending' OR (
+						status='sent' AND command_type=ANY($3) AND delivery_attempts < $5
+						AND sent_at <= statement_timestamp() - make_interval(secs => $4)
+					)
+				)
+				ORDER BY queued_at, id
+				LIMIT 10 FOR UPDATE
+			), claimed AS (
+				UPDATE mdm_commands AS c SET status='sent', sent_at=statement_timestamp(),
+					delivery_attempts=CASE WHEN c.status='sent' THEN GREATEST(c.delivery_attempts,1)+1 ELSE 1 END
+				FROM pending WHERE c.id=pending.id RETURNING c.*
+			)
+			SELECT id, tenant_id, device_id, command_type, payload, status,
+			       queued_by, queued_at, sent_at, acknowledged_at, error_msg
+			FROM claimed ORDER BY queued_at, id
+		`, deviceID, agent.TenantID, pq.Array(refreshTypes), mobileRefreshLeaseSeconds, mobileRefreshMaxDeliveries)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		cmds, err = scanMDMCommands(rows)
+		return err
+	})
+	return cmds, err
 }
 
 // LookupDeviceByAgent returns the MDMDevice ID linked to an agent.
 func LookupDeviceByAgent(agentID, tenantID int) (int, error) {
 	var deviceID int
-	err := database.DB.QueryRow(
-		`SELECT id FROM mdm_devices WHERE agent_id=$1 AND tenant_id=$2 AND status!='unenrolled'`,
-		agentID, tenantID,
-	).Scan(&deviceID)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`SELECT id FROM mdm_devices WHERE agent_id=$1 AND tenant_id=$2 AND status IN ('enrolled','pending')`,
+			agentID, tenantID,
+		).Scan(&deviceID)
+	})
 	if err != nil {
 		return 0, errors.New("no enrolled device found for this agent")
 	}
@@ -320,68 +224,123 @@ type AppInfo struct {
 	PackageName          string   `json:"package_name"`
 	AppName              string   `json:"app_name"`
 	Version              string   `json:"version"`
-	Installer            string   `json:"installer"` // "com.android.vending" = Play; "" = sideloaded
+	Installer            string   `json:"installer"` // An empty value means the agent supplied no installer evidence.
 	IsSystemApp          bool     `json:"is_system_app"`
 	DangerousPermissions []string `json:"dangerous_permissions"`
 }
 
-// SubmitAppInventory replaces the stored app list for threat analysis, and
-// records the device-level sideloaded/high-risk counts the agent computed
-// alongside it (the agent, not the server, knows which local heuristics
-// were used to reach those counts — see ThreatDetector on the mobile side).
-func SubmitAppInventory(deviceID, tenantID int, apps []AppInfo, sideloadedCount, highRiskCount int) error {
-	if len(apps) == 0 {
-		return nil
-	}
-	tx, err := database.DB.Begin()
+type DeviceAppSnapshot struct {
+	CapturedAt *time.Time        `json:"captured_at"`
+	Apps       []DeviceAppRecord `json:"apps"`
+}
+
+type DeviceAppRecord struct {
+	ID int `json:"id"`
+	AppInfo
+}
+
+func GetDeviceAppSnapshot(ctx context.Context, tenantID, deviceID int) (DeviceAppSnapshot, error) {
+	var snapshot DeviceAppSnapshot
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		var apps []byte
+		err := tx.QueryRowContext(ctx, `
+			SELECT max(a.captured_at),
+			       COALESCE(jsonb_agg(
+			           jsonb_build_object('id', a.id, 'package_name', a.package_name,
+			               'app_name', a.app_name, 'version', a.version, 'installer', a.installer,
+			               'is_system_app', a.is_system_app, 'dangerous_permissions', a.dangerous_permissions)
+			           ORDER BY a.package_name, a.id) FILTER (WHERE a.id IS NOT NULL), '[]'::jsonb)
+			FROM mdm_devices d
+			LEFT JOIN mdm_device_apps a ON a.device_id = d.id AND a.tenant_id = d.tenant_id
+			WHERE d.tenant_id = $1 AND d.id = $2
+			GROUP BY d.id`, tenantID, deviceID).Scan(&snapshot.CapturedAt, &apps)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrMDMDeviceNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(apps, &snapshot.Apps)
+	})
+	return snapshot, err
+}
+
+// SubmitAppInventory replaces the app snapshot and records its totals and
+// any legacy risk counts supplied by the agent.
+func SubmitAppInventory(ctx context.Context, agent *models.Agent, deviceID int, apps []AppInfo, sideloadedCount, highRiskCount int) error {
+	items, err := json.Marshal(apps)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM mdm_device_apps WHERE device_id=$1`, deviceID); err != nil {
-		tx.Rollback()
-		return err
-	}
-	for _, app := range apps {
-		perms := app.DangerousPermissions
-		if perms == nil {
-			// pq.Array(nil) encodes as SQL NULL, which violates the column's
-			// NOT NULL constraint — the mobile client omits this key entirely
-			// when the list is empty, so a nil slice here is the common case,
-			// not an edge case.
-			perms = []string{}
-		}
-		if _, err := tx.Exec(`
-			INSERT INTO mdm_device_apps
-				(device_id, tenant_id, package_name, app_name, version, installer,
-				 is_system_app, dangerous_permissions)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-		`, deviceID, tenantID, app.PackageName, app.AppName, app.Version, app.Installer,
-			app.IsSystemApp, pq.Array(perms)); err != nil {
-			tx.Rollback()
+	tenantID := agent.TenantID
+	return database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		if err := lockMobileAgentCredential(ctx, tx, agent); errors.Is(err, sql.ErrNoRows) {
+			return ErrMDMDeviceNotFound
+		} else if err != nil {
 			return err
 		}
-	}
-	if _, err := tx.Exec(`
-		UPDATE mdm_devices SET sideloaded_app_count=$2, high_risk_app_count=$3
-		WHERE id=$1
-	`, deviceID, sideloadedCount, highRiskCount); err != nil {
-		tx.Rollback()
+		// Serialize replacement snapshots for the same device.
+		var id int
+		err := tx.QueryRowContext(ctx, `
+			SELECT id FROM mdm_devices
+			WHERE id=$1 AND tenant_id=$2 AND agent_id=$3 AND status IN ('enrolled','pending')
+			FOR UPDATE`, deviceID, tenantID, agent.ID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrMDMDeviceNotFound
+		}
+		if err != nil || len(apps) == 0 {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM mdm_device_apps WHERE device_id=$1 AND tenant_id=$2`, id, tenantID); err != nil {
+			return err
+		}
+		// Use a single server receipt time after the device lock is acquired.
+		_, err = tx.ExecContext(ctx, `
+			WITH incoming AS (
+				INSERT INTO mdm_device_apps
+					(device_id, tenant_id, package_name, app_name, version, installer,
+					 is_system_app, dangerous_permissions, captured_at)
+				SELECT $1, $2, a.package_name, a.app_name, a.version, a.installer,
+				       a.is_system_app, COALESCE(a.dangerous_permissions, '{}'::text[]),
+				       statement_timestamp()
+				FROM jsonb_to_recordset($3::jsonb) AS a(
+					package_name text, app_name text, version text, installer text,
+					is_system_app boolean, dangerous_permissions text[]
+				)
+				RETURNING is_system_app
+			)
+			UPDATE mdm_devices SET sideloaded_app_count=$4, high_risk_app_count=$5,
+				total_app_count=(SELECT count(*) FROM incoming),
+				system_app_count=(SELECT count(*) FROM incoming WHERE is_system_app),
+				last_threat_scan_at=statement_timestamp()
+			WHERE id=$1 AND tenant_id=$2
+		`, id, tenantID, string(items), sideloadedCount, highRiskCount)
 		return err
-	}
-	return tx.Commit()
+	})
 }
 
 // ── Threat scan ──────────────────────────────────────────────────────────────
 
 // RecordThreatScan stores the mobile agent's periodic on-device scan summary.
-func RecordThreatScan(deviceID, tenantID, totalApps, sideloadedApps, systemApps int) error {
-	_, err := database.DB.Exec(`
-		UPDATE mdm_devices SET
-			last_threat_scan_at  = NOW(),
-			total_app_count      = $3,
-			sideloaded_app_count = $4,
-			system_app_count     = $5
-		WHERE id=$1 AND tenant_id=$2`,
-		deviceID, tenantID, totalApps, sideloadedApps, systemApps)
-	return err
+func RecordThreatScan(ctx context.Context, agent *models.Agent, deviceID, totalApps, sideloadedApps, systemApps int) error {
+	return database.WithTenantTx(ctx, agent.TenantID, func(tx *sql.Tx) error {
+		if err := lockMobileAgentCredential(ctx, tx, agent); errors.Is(err, sql.ErrNoRows) {
+			return ErrMDMDeviceNotFound
+		} else if err != nil {
+			return err
+		}
+		var id int
+		err := tx.QueryRowContext(ctx, `
+			UPDATE mdm_devices SET
+				last_threat_scan_at  = clock_timestamp(),
+				total_app_count      = $3,
+				sideloaded_app_count = $4,
+				system_app_count     = $5
+			WHERE id=$1 AND tenant_id=$2 AND agent_id=$6 AND status IN ('enrolled','pending')
+			RETURNING id`, deviceID, agent.TenantID, totalApps, sideloadedApps, systemApps, agent.ID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrMDMDeviceNotFound
+		}
+		return err
+	})
 }

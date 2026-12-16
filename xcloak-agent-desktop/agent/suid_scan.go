@@ -51,7 +51,6 @@ func CollectSUIDBinaries(agentID int) {
 				FilePath: path,
 				Mode:     mode.String(),
 			}
-			fimFillStat(&fimFileEntry{}, path) // reuse stat helper indirectly
 			fillSUIDStat(&entry, path)
 			binaries = append(binaries, entry)
 			return nil

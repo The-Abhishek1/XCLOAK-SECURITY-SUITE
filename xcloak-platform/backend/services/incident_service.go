@@ -9,9 +9,7 @@ func CreateIncident(
 	incident models.Incident,
 ) (int, error) {
 
-	id, err := repositories.CreateIncident(
-		incident,
-	)
+	id, err := repositories.CreateIncident(&incident)
 
 	// On a dedup hit, id is the existing incident's ID — callers (see
 	// correlation_service.go) already branch on err != nil to look up and

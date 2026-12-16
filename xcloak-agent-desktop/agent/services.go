@@ -4,42 +4,43 @@ package agent
 
 import (
 	"bufio"
-	"encoding/json"
-	"log/slog"
+	"context"
+	"errors"
 	"os/exec"
 	"strings"
+	"time"
 
 	"xcloak-agent-desktop/models"
 )
 
-func CollectServices(agentID int) {
-	cmd := exec.Command("systemctl", "list-units", "--type=service", "--no-pager", "--no-legend")
+func readServiceInventory(agentID int) ([]models.Service, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "systemctl", "list-units", "--type=service", "--all", "--plain", "--full", "--no-pager", "--no-legend")
 	output, err := cmd.Output()
 	if err != nil {
-		slog.Error("service collection failed", "err", err)
-		return
+		return nil, err
 	}
+	return parseSystemdServices(agentID, string(output))
+}
 
+func parseSystemdServices(agentID int, output string) ([]models.Service, error) {
 	var services []models.Service
-	sc := bufio.NewScanner(strings.NewReader(string(output)))
-	for sc.Scan() {
-		fields := strings.Fields(sc.Text())
-		if len(fields) < 4 {
+	scanner := bufio.NewScanner(strings.NewReader(output))
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) == 0 {
 			continue
 		}
-		services = append(services, models.Service{
-			AgentID:      agentID,
-			ServiceName:  fields[0],
-			ServiceState: fields[2],
-		})
+		if len(fields) < 4 || !strings.HasSuffix(fields[0], ".service") {
+			return nil, errors.New("unexpected systemd service record")
+		}
+		// SUB differentiates a running daemon from an active one-shot unit.
+		state := fields[2]
+		if state == "active" {
+			state = fields[3]
+		}
+		services = append(services, models.Service{AgentID: agentID, ServiceName: fields[0], ServiceState: state, DisplayName: strings.Join(fields[4:], " ")})
 	}
-
-	body, _ := json.Marshal(services)
-	resp, err := authPost("/api/agents/services", body)
-	if err != nil {
-		slog.Error("failed sending services", "err", err)
-		return
-	}
-	defer resp.Body.Close()
-	slog.Info("services sent", "count", len(services))
+	return services, scanner.Err()
 }

@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+bundle=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+state=${XCLOAK_STATE_DIR:-/opt/xcloak}
+
+fail() { printf 'XCloak: %s\n' "$*" >&2; exit 1; }
+usage() {
+  cat <<'HELP'
+Usage: xcloak-setup install --host HOST [--tls public|internal]
+       xcloak-setup status | start | stop | setup-code | ca-cert | backup | upgrade | logs
+       xcloak-setup restore BACKUP_DIRECTORY [--project NAME]
+
+Set XCLOAK_STATE_DIR to choose an installation directory (default /opt/xcloak).
+For a local trial: install --host localhost --tls internal --bind 127.0.0.1
+                         --http-port 8088 --https-port 8443 --project xcloak-trial
+Use ca-cert to export the internal CA and trust it on browsers and endpoints.
+Run upgrade from the extracted new release. Restore targets an empty installation.
+HELP
+}
+
+value() { sed -n "s/^$1=//p" "$2"; }
+
+check_manifest() {
+  local manifest="$1/release.env" name ref
+  [[ -f "$manifest" ]] || fail "Missing release.env. Extract the self-hosted release bundle first."
+  version=$(value XCLOAK_RELEASE_VERSION "$manifest")
+  [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-zA-Z.-]+)?$ ]] || fail "Invalid release version."
+  [[ "$(value XCLOAK_RELEASE_URL "$manifest")" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/tag/$version$ ]] ||
+    fail "Invalid release URL."
+  for name in BACKEND FRONTEND POSTGRES REDIS CADDY; do
+    ref=$(value "XCLOAK_${name}_IMAGE" "$manifest")
+    [[ "$ref" =~ ^([a-zA-Z0-9./:_-]+@)?sha256:[0-9a-f]{64}$ ]] || fail "$name image requires a SHA-256 digest."
+  done
+}
+
+select_release() {
+  local input=$1 target file mode
+  check_manifest "$input"
+  target="$state/releases/$version"
+  mkdir -p -- "$target"
+  for file in compose.yaml Caddyfile release.env init-role.sh; do
+    if [[ -f "$target/$file" ]]; then
+      cmp -s "$input/$file" "$target/$file" || fail "The installed files for $version differ from this bundle."
+    else
+      mode=644
+      [[ "$file" != init-role.sh ]] || mode=755
+      install -m "$mode" -- "$input/$file" "$target/$file"
+    fi
+  done
+  ln -sfn -- "releases/$version" "$state/.next-release"
+  mv -Tf -- "$state/.next-release" "$state/current"
+}
+
+compose() {
+  local project deployment key
+  # Provider settings come from the protected installation state.
+  local unsets=(-u XCLOAK_AI_PROVIDER -u XCLOAK_OLLAMA_URL -u XCLOAK_OLLAMA_MODEL
+                -u XCLOAK_ANTHROPIC_API_KEY -u XCLOAK_ANTHROPIC_MODEL
+                -u XCLOAK_REPORT_DELIVERY_ENABLED -u XCLOAK_SMTP_HOST -u XCLOAK_SMTP_PORT -u XCLOAK_SMTP_USER
+                -u XCLOAK_SMTP_PASS -u XCLOAK_SMTP_FROM -u XCLOAK_SMTP_TLS)
+  project=$(value XCLOAK_PROJECT "$state/settings.env")
+  deployment=$(cd -- "$state/current" && pwd -P)
+  while IFS='=' read -r key _; do
+    [[ "$key" =~ ^XCLOAK_[A-Z0-9_]+$ ]] && unsets+=(-u "$key")
+  done < <(cat "$state/settings.env" "$deployment/release.env")
+  env "${unsets[@]}" docker compose --project-name "$project" \
+    --env-file "$state/settings.env" --env-file "$deployment/release.env" \
+    -f "$deployment/compose.yaml" "$@"
+}
+
+check_docker() {
+  command -v docker >/dev/null && docker compose version >/dev/null 2>&1 ||
+    fail "Install Docker Engine and the Docker Compose plugin."
+  compose_help=$(docker compose up --help)
+  [[ "$compose_help" == *--wait-timeout* ]] || fail "Update Docker Compose to a version with --wait-timeout."
+  docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 ||
+    fail "Docker is unreachable. Start Docker or run this as a user with access to the Docker daemon."
+}
+
+check_disk() {
+  local directory available
+  directory=$(docker info --format '{{.DockerRootDir}}')
+  # Prefer the Docker storage filesystem on a local Linux engine.
+  [[ -d "$directory" ]] || directory=$state
+  available=$(df -Pk -- "$directory" | awk 'END {print $4}')
+  (( available >= 5 * 1024 * 1024 )) || fail "At least 5 GiB of free disk is required to install. Plan additional capacity for telemetry."
+}
+
+export_ca() {
+  [[ "$(value XCLOAK_CADDY_OPTIONS "$state/settings.env")" == local_certs ]] ||
+    fail "This server uses a public certificate."
+  compose exec -T gateway cat /data/caddy/pki/authorities/local/root.crt
+}
+
+check_https() {
+  local url host port bind ca attempt
+  url=$(value XCLOAK_URL "$state/settings.env")
+  host=$(value XCLOAK_HOST "$state/settings.env")
+  port=$(value XCLOAK_HTTPS_PORT "$state/settings.env")
+  bind=$(value XCLOAK_BIND "$state/settings.env")
+  [[ "$bind" != 0.0.0.0 ]] || bind=127.0.0.1
+  local verify=(--resolve "$host:$port:$bind")
+  if [[ "$(value XCLOAK_CADDY_OPTIONS "$state/settings.env")" == local_certs ]]; then
+    ca="$state/ca.crt"
+    verify+=(--cacert "$ca")
+  fi
+  for ((attempt = 1; attempt <= 30; attempt++)); do
+    if [[ -n "${ca:-}" && ! -s "$ca" ]]; then
+      export_ca > "$ca" 2>/dev/null || true
+    fi
+    if curl -fsS --noproxy '*' --max-time 4 "${verify[@]}" "$url/api/auth/setup" >/dev/null 2>&1 &&
+       curl -fsS --noproxy '*' --max-time 4 "${verify[@]}" "$url/login" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  fail "HTTPS didn't become ready at $url. Check DNS, firewall, and gateway logs with './xcloak-setup logs'."
+}
+
+start() {
+  compose up --detach --wait --wait-timeout 240 --pull missing
+  check_https
+  local url
+  url=$(value XCLOAK_URL "$state/settings.env")
+  printf 'XCloak is ready at %s\nFor first-time setup, open %s/setup and run ./xcloak-setup setup-code.\n' "$url" "$url"
+  if [[ -f "$state/ca.crt" ]]; then
+    printf 'Import %s/ca.crt into the trust stores of browsers and endpoints before connecting.\n' "$state"
+  fi
+}
+
+install_server() {
+  local host='' tls=public bind=0.0.0.0 http=80 https=443 project=xcloak url options='' code
+  local db_password jwt_secret metrics_token code_hash
+  while (( $# )); do
+    case "$1" in --host|--tls|--bind|--http-port|--https-port|--project)
+      (( $# >= 2 )) || fail "Missing value for $1."
+      case "$1" in
+        --host) host=$2 ;; --tls) tls=$2 ;; --bind) bind=$2 ;;
+        --http-port) http=$2 ;; --https-port) https=$2 ;; --project) project=$2 ;;
+      esac
+      shift 2 ;;
+      *) fail "Unknown install option: $1" ;;
+    esac
+  done
+  if [[ -f "$state/settings.env" ]]; then
+    [[ "$caller_argc" -eq 1 ]] || fail "This directory already holds an installation. Run xcloak-setup start to reuse its settings."
+    [[ -f "$state/current/release.env" ]] || select_release "$bundle"
+    start
+    return
+  fi
+  check_manifest "$bundle"
+  [[ "${#host}" -le 253 && "$host" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$ ]] ||
+    fail "Supply a DNS hostname with --host."
+  [[ "$bind" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail "--bind requires an IPv4 address."
+  [[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail "Invalid Compose project name."
+  for port in "$http" "$https"; do
+    [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || fail "Invalid port: $port"
+  done
+  [[ "$http" != "$https" ]] || fail "HTTP and HTTPS ports must be different."
+  case "$tls" in
+    public)
+      [[ "$host" == *.* && "$http" == 80 && "$https" == 443 ]] ||
+        fail "Public HTTPS requires a DNS hostname and ports 80/443."
+      ;;
+    internal) options=local_certs ;;
+    *) fail "--tls must be public or internal." ;;
+  esac
+  if [[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$project")" ||
+        -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$project")" ]]; then
+    fail "The Compose project $project already exists. Choose another name with --project."
+  fi
+  if command -v ss >/dev/null; then
+    for port in "$http" "$https"; do
+      [[ -z "$(ss -H -ltn "sport = :$port")" ]] || fail "Port $port is already in use."
+    done
+  fi
+  check_disk
+  url="https://$host"
+  [[ "$https" == 443 ]] || url="$url:$https"
+  code=$(openssl rand -hex 24)
+  db_password=$(openssl rand -hex 32)
+  jwt_secret=$(openssl rand -hex 32)
+  metrics_token=$(openssl rand -hex 32)
+  code_hash=$(printf '%s' "$code" | sha256sum | cut -d ' ' -f 1)
+  printf '%s\n' "$code" > "$state/setup.code"
+  cat > "$state/.settings.tmp" <<SETTINGS
+XCLOAK_PROJECT=$project
+XCLOAK_HOST=$host
+XCLOAK_BIND=$bind
+XCLOAK_HTTP_PORT=$http
+XCLOAK_HTTPS_PORT=$https
+XCLOAK_CADDY_OPTIONS=$options
+XCLOAK_URL=$url
+XCLOAK_DB_PASSWORD=$db_password
+XCLOAK_JWT_SECRET=$jwt_secret
+XCLOAK_METRICS_TOKEN=$metrics_token
+XCLOAK_SETUP_CODE_SHA256=$code_hash
+SETTINGS
+  select_release "$bundle"
+  mv -- "$state/.settings.tmp" "$state/settings.env"
+  start
+}
+
+backup() {
+  local temp target
+  mkdir -p -- "$state/backups"
+  temp=$(mktemp -d "$state/backups/.pending.XXXXXX")
+  if ! compose exec -T postgres pg_dump -U xcloak -d ngfw --format=custom > "$temp/database.dump" ||
+     ! compose exec -T gateway tar -C /data -czf - . > "$temp/certificates.tar.gz" ||
+     ! cp -L -- "$state/settings.env" "$state/setup.code" "$state/current/"{compose.yaml,Caddyfile,release.env,init-role.sh} "$temp/" ||
+     ! (cd -- "$temp" && backup_checksums > SHA256SUMS); then
+    rm -rf -- "$temp"
+    fail "Backup failed. Check PostgreSQL and gateway status, then retry."
+  fi
+  target="$state/backups/$(date -u +%Y%m%dT%H%M%SZ)-${temp##*.}"
+  mv -- "$temp" "$target"
+  printf 'Backup written to %s\n' "$target"
+}
+
+backup_checksums() {
+  sha256sum database.dump certificates.tar.gz settings.env setup.code compose.yaml Caddyfile release.env init-role.sh
+}
+
+restore() {
+  (( $# == 1 || $# == 3 )) || fail "Specify a backup directory and optionally --project NAME."
+  local snapshot=$1 project
+  [[ -f "$snapshot/database.dump" && -f "$snapshot/settings.env" && -f "$snapshot/certificates.tar.gz" && -f "$snapshot/setup.code" ]] ||
+    fail "Incomplete backup directory."
+  [[ ! -e "$state/settings.env" ]] || fail "Restore requires an empty installation directory."
+  [[ -s "$snapshot/database.dump" && -s "$snapshot/certificates.tar.gz" ]] ||
+    fail "The database or certificate archive is empty."
+  if [[ -e "$snapshot/SHA256SUMS" ]]; then
+    (cd -- "$snapshot" && backup_checksums | cmp -s SHA256SUMS -) ||
+      fail "Backup checksum verification failed."
+  fi
+  check_manifest "$snapshot"
+  project=$(value XCLOAK_PROJECT "$snapshot/settings.env")
+  if (( $# == 3 )); then
+    [[ "$2" == --project ]] || fail "Unknown restore option: $2."
+    project=$3
+  fi
+  [[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail "Invalid Compose project name."
+  if [[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$project")" ||
+        -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$project")" ]]; then
+    fail "Restore requires an unused Compose project name."
+  fi
+  check_disk
+  touch -- "$state/.restore-in-progress"
+  select_release "$snapshot"
+  sed -e "s/^XCLOAK_PROJECT=.*/XCLOAK_PROJECT=$project/" -e '/^XCLOAK_REPORT_DELIVERY_ENABLED=/d' \
+    "$snapshot/settings.env" > "$state/settings.env"
+  printf '\nXCLOAK_REPORT_DELIVERY_ENABLED=false\n' >> "$state/settings.env"
+  install -m 600 -- "$snapshot/setup.code" "$state/setup.code"
+  compose up -d --wait --wait-timeout 180 --pull missing postgres
+  local sql=(exec -T postgres psql -X -v ON_ERROR_STOP=1 -U xcloak -d ngfw)
+  compose "${sql[@]}" -c 'CREATE EXTENSION IF NOT EXISTS timescaledb' -c 'SELECT timescaledb_pre_restore()' >/dev/null
+  if ! compose exec -T postgres pg_restore -U xcloak -d ngfw --exit-on-error --single-transaction --no-owner < "$snapshot/database.dump"; then
+    compose "${sql[@]}" -c 'SELECT timescaledb_post_restore()' >/dev/null || true
+    fail "Database restore failed. Review the error before restoring into another empty installation."
+  fi
+  compose "${sql[@]}" -c 'SELECT timescaledb_post_restore()' >/dev/null
+  compose run -T --rm --no-deps --entrypoint tar gateway -C /data -xzf - < "$snapshot/certificates.tar.gz"
+  rm -- "$state/.restore-in-progress"
+  start
+}
+
+action=${1:-help}
+caller_argc=$#
+case "$action" in -h|--help|help) usage; exit ;; esac
+shift
+case "$action" in
+  install|status|start|stop|setup-code|ca-cert|backup|upgrade|restore|logs) ;;
+  *) usage >&2; fail "Unknown command: $action." ;;
+esac
+case "$action" in
+  install|restore) mkdir -p -- "$state" || fail "Choose a writable XCLOAK_STATE_DIR or run as an administrator." ;;
+  *) [[ -f "$state/settings.env" ]] || fail "No installation at $state." ;;
+esac
+state=$(cd -- "$state" && pwd)
+[[ "$(stat -c '%a' "$state")" == 700 ]] || fail "Use a dedicated private installation directory with permissions 700."
+exec 9>"$state/.lock"
+flock -x 9
+if [[ -e "$state/.restore-in-progress" && "$action" != logs && "$action" != stop ]]; then
+  fail "Restore did not finish. Review logs and restore your original backup into a fresh state directory and unused Compose project."
+fi
+if [[ "$action" == setup-code ]]; then
+  cat -- "$state/setup.code"
+  exit
+fi
+check_docker
+
+case "$action" in
+  install) install_server "$@" ;;
+  restore) restore "$@" ;;
+  status) compose ps; check_https; printf '%s\n' "$(value XCLOAK_URL "$state/settings.env")" ;;
+  start) start ;;
+  stop) compose stop ;;
+  logs) compose logs --tail 100 "$@" ;;
+  ca-cert) export_ca ;;
+  backup) backup ;;
+  upgrade)
+    check_manifest "$bundle"
+    [[ "$version" != "$(value XCLOAK_RELEASE_VERSION "$state/current/release.env")" ]] ||
+      fail "$version is already selected. Run xcloak-setup start to retry starting it."
+    check_disk
+    backup
+    select_release "$bundle"
+    start ;;
+esac

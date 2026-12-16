@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"github.com/gin-gonic/gin"
 
 	"xcloak-platform/database"
@@ -36,24 +37,27 @@ func GetIncidents(c *gin.Context) {
 // Returns per-status incident counts for the tenant in a single GROUP BY query.
 // Used by the frontend tab badges to avoid loading all incidents just to count them.
 func GetIncidentStatusCounts(c *gin.Context) {
-	rows, err := database.DB.Query(`
-		SELECT status, COUNT(*) FROM incidents
-		WHERE tenant_id = $1
-		GROUP BY status
-	`, tenantIDFromContext(c))
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	counts := map[string]int{"open": 0, "investigating": 0, "resolved": 0, "closed": 0}
-	for rows.Next() {
-		var status string
-		var n int
-		if err := rows.Scan(&status, &n); err == nil {
+	ctx, tenantID := c.Request.Context(), tenantIDFromContext(c)
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT COALESCE(status,'open'), COUNT(*) FROM incidents WHERE tenant_id=$1 GROUP BY 1`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var status string
+			var n int
+			if err := rows.Scan(&status, &n); err != nil {
+				return err
+			}
 			counts[status] = n
 		}
+		return rows.Err()
+	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": "incident counts are unavailable"})
+		return
 	}
 	c.JSON(200, counts)
 }

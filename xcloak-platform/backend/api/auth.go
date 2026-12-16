@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 
 	"xcloak-platform/auth"
 	"xcloak-platform/database"
@@ -22,6 +21,7 @@ import (
 // Accepts { username, password } or { email, password } interchangeably.
 // Returns token directly, or needs_2fa+temp_token if TOTP is enabled.
 func Login(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	var req struct {
 		Username string `json:"username"`
 		Email    string `json:"email"`
@@ -52,8 +52,10 @@ func Login(c *gin.Context) {
 	// can't do this pre-auth lookup at all.
 	preAuthUser, _ := repositories.GetUserByUsernameOrEmail(req.Username)
 	var policyTenantID int
+	loginKey := strings.ToLower(strings.TrimSpace(req.Username))
 	if preAuthUser != nil {
 		policyTenantID = preAuthUser.TenantID
+		loginKey = preAuthUser.Username
 	}
 	policy, _ := repositories.GetSecurityPolicy(policyTenantID)
 
@@ -63,43 +65,44 @@ func Login(c *gin.Context) {
 		return
 	}
 
-	if services.IsUsernameLocked(req.Username) {
+	if services.IsUsernameLocked(loginKey) {
 		go repositories.CreateAuditLog("login_denied_locked", "ip:"+c.ClientIP(), req.Username)
 		c.JSON(429, gin.H{"error": fmt.Sprintf("account temporarily locked due to too many failed login attempts — try again in %d minutes", policy.LockoutDurationMins)})
 		return
 	}
 
-	token, needs2FA, err := services.LoginUser(req.Username, req.Password)
+	user, err := services.LoginUser(c.Request.Context(), preAuthUser, req.Password)
 	if err != nil {
-		services.RecordLoginFailure(req.Username, policy.MaxFailedLogins, policy.LockoutDurationMins)
+		services.RecordLoginFailure(loginKey, policy.MaxFailedLogins, policy.LockoutDurationMins)
 		go repositories.CreateAuditLog("login_failed", "ip:"+c.ClientIP(), req.Username)
 		c.JSON(401, gin.H{"error": "invalid credentials"})
 		return
 	}
-	services.ClearLoginFailures(req.Username)
-
-	var userID, tenantID int
-	var role string
-	var passwordChangedAt time.Time
-	if preAuthUser != nil {
-		userID = preAuthUser.ID
-		role = preAuthUser.Role
-		tenantID = preAuthUser.TenantID
-		passwordChangedAt = preAuthUser.PasswordChangedAt
-	}
-
 	// Password expiry — a tenant that requires periodic password rotation
 	// (password_expiry_days > 0) rejects login once that window has passed,
 	// directing the user through the existing forgot-password email flow
 	// rather than a new in-line "change password now" screen this build
 	// doesn't have.
-	if policy.PasswordExpiryDays > 0 && time.Since(passwordChangedAt) > time.Duration(policy.PasswordExpiryDays)*24*time.Hour {
+	if policy.PasswordExpiryDays > 0 && time.Since(preAuthUser.PasswordChangedAt) > time.Duration(policy.PasswordExpiryDays)*24*time.Hour {
 		c.JSON(401, gin.H{"error": "your password has expired and must be reset — use \"Forgot password\" to set a new one"})
 		return
 	}
 
-	if needs2FA {
-		tempToken, _ := auth.GenerateTempToken(userID, req.Username, role, tenantID)
+	if user.TotpEnabled {
+		state, err := repositories.GetTOTPState(c.Request.Context(), user.ID, user.TenantID, user.SessionVersion)
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to verify MFA status"})
+			return
+		}
+		if state.Locked {
+			writeTOTPLockout(c)
+			return
+		}
+		tempToken, err := auth.GenerateTempToken(user.ID, user.Username, user.Role, user.TenantID, user.SessionVersion)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to issue second-factor credential"})
+			return
+		}
 		c.JSON(200, gin.H{
 			"needs_2fa":  true,
 			"temp_token": tempToken,
@@ -107,37 +110,23 @@ func Login(c *gin.Context) {
 		return
 	}
 
-	// Persist session record (async — never delays the login response).
-	go CreateSessionOnLogin(token, req.Username, c.ClientIP(), c.GetHeader("User-Agent"), userID, tenantID)
-	go repositories.CreateAuditLog("login_success", "ip:"+c.ClientIP()+" user_agent:"+c.GetHeader("User-Agent"), req.Username)
-
-	setAuthCookie(c, token)
-
-	// Issue a 7-day refresh token so browser sessions can silently extend
-	// themselves past the 8-hour access token lifetime without re-login.
-	// The refresh cookie is path-scoped to /api/auth/refresh so it is never
-	// sent to other endpoints.
-	if refreshToken, err := auth.GenerateRefreshToken(userID, req.Username, role, tenantID); err == nil {
-		setRefreshCookie(c, refreshToken)
+	token, err := beginUserSession(c, user, true, false)
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "failed to start session"})
+		return
 	}
-
-	// The tenant's "Require MFA for All Users" policy previously did
-	// nothing — saved to tenant_security_policy and never read anywhere in
-	// the login path. Hard-blocking login here would self-lock every user
-	// (including whoever just flipped the toggle) the moment it's enabled,
-	// since nobody has enrolled yet — so this is soft enforcement: login
-	// still succeeds, but the response flags that MFA setup is required,
-	// and the client is expected to route the user to enrollment
-	// (Settings → Security → Authentication) before letting them past it.
-	// needs2FA is false here (the true case already returned above), so it
-	// doubles as "this account has not enrolled in TOTP yet".
-	mfaSetupRequired := policy.MFARequired && !needs2FA
+	services.ClearLoginFailures(loginKey)
+	mfaSetupRequired := user.MFARequired
+	event := "login_success"
+	if mfaSetupRequired {
+		event = "login_mfa_enrollment_required"
+	}
+	go repositories.CreateAuditLog(event, "ip:"+c.ClientIP()+" user_agent:"+c.GetHeader("User-Agent"), user.Username)
 
 	// Native mobile clients (Dart / okhttp) cannot reliably read httpOnly
 	// Set-Cookie headers — return the raw token in the body so they can use
 	// it as a Bearer token. Browser clients ignore this extra field.
-	ua := c.GetHeader("User-Agent")
-	if strings.Contains(ua, "Dart") || strings.Contains(ua, "okhttp") {
+	if mobileAuthClient(c) {
 		c.JSON(http.StatusOK, gin.H{"ok": true, "token": token, "mfa_setup_required": mfaSetupRequired})
 		return
 	}
@@ -163,68 +152,38 @@ func RefreshToken(c *gin.Context) {
 		return
 	}
 
-	if services.IsRevoked(refreshStr) {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "refresh token has been revoked"})
+	claims, err := auth.ParseUserToken(refreshStr)
+	if err != nil || claims.Type != "refresh" || claims.Demo || claims.SessionKey == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired refresh token — please log in again"})
 		return
 	}
-
-	tok, err := jwt.Parse(refreshStr, func(t *jwt.Token) (interface{}, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, errors.New("unexpected signing method")
-		}
-		return auth.JwtSecret(), nil
-	})
-	if err != nil || !tok.Valid {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired refresh token"})
-		return
-	}
-
-	claims, ok := tok.Claims.(jwt.MapClaims)
-	if !ok || claims["type"] != "refresh" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "not a refresh token"})
-		return
-	}
-
-	userID := int(claims["user_id"].(float64))
-	username, _ := claims["username"].(string)
-	role, _ := claims["role"].(string)
-	tenantID := int(claims["tenant_id"].(float64))
-
-	// Verify the user and tenant are still active before issuing a new token.
-	// tenantID here comes from a validated JWT claim, so it's a trusted scope
-	// for the users lookup below (not user-supplied input).
-	var isActive bool
-	if err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT is_active FROM users WHERE id=$1`, userID).Scan(&isActive)
-	}); err != nil || !isActive {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "account no longer active"})
-		return
-	}
-	// tenants itself carries no tenant_id column and was never RLS-protected.
-	var tenantActive bool
-	if err := database.DB.QueryRow(
-		`SELECT is_active FROM tenants WHERE id=$1`, tenantID,
-	).Scan(&tenantActive); err != nil || !tenantActive {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "tenant has been suspended"})
-		return
-	}
-
-	// Revoke old refresh token and issue a fresh one (token rotation).
-	expClaim, _ := claims["exp"].(float64)
-	oldExpiry := time.Unix(int64(expClaim), 0)
-	services.RevokeToken(refreshStr, oldExpiry)
-
-	newToken, err := auth.GenerateJWT(userID, username, role, tenantID, false)
+	user, err := repositories.GetActiveUserSession(c.Request.Context(), claims.UserID, claims.TenantID, claims.SessionVersion)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to issue token"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "session invalid — please log in again"})
+		return
+	}
+	if user.TotpEnabled && user.NeedsMFA(claims.MFAVerified) {
+		clearAuthCookies(c)
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sign in again with your authenticator"})
 		return
 	}
 
-	setAuthCookie(c, newToken)
-
-	if newRefresh, err := auth.GenerateRefreshToken(userID, username, role, tenantID); err == nil {
-		setRefreshCookie(c, newRefresh)
+	claims.Username, claims.Role, claims.IsPlatformAdmin = user.Username, user.Role, user.IsPlatformAdmin
+	newToken, newRefresh, expiresAt, err := auth.IssueSessionTokens(claims, true)
+	if err == nil {
+		err = repositories.RotateSession(c.Request.Context(), user.ID, user.TenantID, user.SessionVersion,
+			claims.SessionKey, refreshStr, newToken, newRefresh, expiresAt)
 	}
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "session invalid — please log in again"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "failed to renew session"})
+		return
+	}
+	setAuthCookie(c, newToken, true)
+	setRefreshCookie(c, newRefresh)
 
 	ua := c.GetHeader("User-Agent")
 	if strings.Contains(ua, "Dart") || strings.Contains(ua, "okhttp") {
@@ -237,6 +196,11 @@ func RefreshToken(c *gin.Context) {
 // Register — POST /api/auth/register
 // First user gets admin. All subsequent users get analyst role.
 func Register(c *gin.Context) {
+	if SetupCodeRequired() {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 	var user struct {
 		Username string `json:"username"`
 		Email    string `json:"email"`
@@ -256,21 +220,7 @@ func Register(c *gin.Context) {
 		return
 	}
 
-	m := struct {
-		Username     string
-		Email        string
-		Password     string
-		PasswordHash string
-		Role         string
-		IsActive     bool
-	}{
-		Username: user.Username,
-		Email:    user.Email,
-		Password: user.Password,
-		IsActive: true,
-	}
-
-	if err := services.RegisterUserFromAPI(m.Username, m.Email, m.Password); err != nil {
+	if err := services.RegisterUserFromAPI(c.Request.Context(), user.Username, user.Email, user.Password); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
@@ -280,23 +230,27 @@ func Register(c *gin.Context) {
 
 // ForgotPassword — POST /api/auth/forgot-password
 func ForgotPassword(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 	var body struct {
-		Email string `json:"email"`
+		Email string `json:"email" binding:"required,email,max=254"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Email == "" {
-		c.JSON(400, gin.H{"error": "email is required"})
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(400, gin.H{"error": "a valid email address is required"})
 		return
 	}
 
 	// Always return success — prevents email enumeration
 	services.RequestPasswordReset(body.Email)
 	c.JSON(200, gin.H{
-		"message": "If an account with that email exists, you will receive a reset link shortly.",
+		"message": "If password reset is available for that email address, a link will arrive shortly.",
 	})
 }
 
 // ResetPassword — POST /api/auth/reset-password
 func ResetPassword(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 	var body struct {
 		Token       string `json:"token"`
 		NewPassword string `json:"new_password"`
@@ -306,7 +260,7 @@ func ResetPassword(c *gin.Context) {
 		return
 	}
 
-	if err := services.ResetPassword(body.Token, body.NewPassword); err != nil {
+	if err := services.ResetPassword(c.Request.Context(), body.Token, body.NewPassword); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
@@ -338,22 +292,33 @@ func ChangePassword(c *gin.Context) {
 // GetProfile — GET /api/auth/profile
 func GetProfile(c *gin.Context) {
 	userID := userIDFromContext(c)
+	role, _ := c.Get("role")
+	roleName, _ := role.(string)
+	canManageIntegrations := services.HasPermission(roleName, tenantIDFromContext(c), "manage_integrations")
+	canManageAgents := services.HasPermission(roleName, tenantIDFromContext(c), "manage_agents")
+	canRunAIAnalysis := services.HasPermission(roleName, tenantIDFromContext(c), "run_ai_analysis")
+	canReviewFIM := services.HasPermission(roleName, tenantIDFromContext(c), "manage_detection_rules")
+	canRequestLiveResponse := userID > 0 && canManageAgents && services.HasPermission(roleName, tenantIDFromContext(c), "run_scripts")
 
 	// API key auth: user_id is 0 and username is "api-key:<label>".
 	// Return a synthetic profile from context rather than hitting the DB.
 	if userID == 0 {
-		role, _ := c.Get("role")
 		username, _ := c.Get("username")
 		tenantID := tenantIDFromContext(c)
 		c.JSON(200, gin.H{
-			"id":                0,
-			"username":          username,
-			"email":             username, // label serves as display name
-			"role":              role,
-			"is_active":         true,
-			"is_platform_admin": false,
-			"tenant_id":         tenantID,
-			"totp_enabled":      false,
+			"id":                        0,
+			"username":                  username,
+			"email":                     username, // label serves as display name
+			"role":                      role,
+			"is_active":                 true,
+			"is_platform_admin":         false,
+			"tenant_id":                 tenantID,
+			"totp_enabled":              false,
+			"can_manage_integrations":   canManageIntegrations,
+			"can_manage_agents":         canManageAgents,
+			"can_run_ai_analysis":       canRunAIAnalysis,
+			"can_review_fim":            canReviewFIM,
+			"can_request_live_response": canRequestLiveResponse,
 		})
 		return
 	}
@@ -364,6 +329,11 @@ func GetProfile(c *gin.Context) {
 		return
 	}
 
+	profile["can_manage_integrations"] = canManageIntegrations
+	profile["can_manage_agents"] = canManageAgents
+	profile["can_run_ai_analysis"] = canRunAIAnalysis
+	profile["can_review_fim"] = canReviewFIM
+	profile["can_request_live_response"] = canRequestLiveResponse
 	c.JSON(200, profile)
 }
 

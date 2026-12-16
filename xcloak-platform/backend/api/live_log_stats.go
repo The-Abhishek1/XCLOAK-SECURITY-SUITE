@@ -3,6 +3,9 @@ package api
 import (
 	"database/sql"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -15,10 +18,21 @@ type logNameCount struct {
 	Count int    `json:"count"`
 }
 
-// GetLiveLogStats returns aggregate log statistics for the tenant.
-// Used by the Live Logs page stats panel.
+// GetLiveLogStats returns stored log counts for a tenant or a selected endpoint.
 func GetLiveLogStats(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
+	var agentID int
+	if scope, present := c.GetQuery("agent_id"); present {
+		var err error
+		agentID, err = strconv.Atoi(scope)
+		if err != nil || agentID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid agent id"})
+			return
+		}
+		if !agentOwnedBy404(c, scope) {
+			return
+		}
+	}
 
 	var out struct {
 		TotalLogs    int64          `json:"total_logs"`
@@ -28,67 +42,59 @@ func GetLiveLogStats(c *gin.Context) {
 		TopUsers     []logNameCount `json:"top_users"`
 	}
 
-	database.WithTenantTx(c.Request.Context(), tenantID, func(tx *sql.Tx) error {
-		tx.QueryRow(`
-			SELECT COUNT(*) FROM endpoint_logs el
-			JOIN agents a ON a.id = el.agent_id WHERE a.tenant_id = $1
-		`, tenantID).Scan(&out.TotalLogs)
-
-		tx.QueryRow(`
-			SELECT COUNT(*) FROM endpoint_logs el
-			JOIN agents a ON a.id = el.agent_id
-			WHERE a.tenant_id = $1 AND el.collected_at >= NOW() - INTERVAL '1 hour'
-		`, tenantID).Scan(&out.LastHourLogs)
-
-		if rows, err := tx.Query(`
-			SELECT COALESCE(log_source,'unknown'), COUNT(*) cnt FROM endpoint_logs el
-			JOIN agents a ON a.id = el.agent_id WHERE a.tenant_id = $1
-			GROUP BY log_source ORDER BY cnt DESC LIMIT 10
-		`, tenantID); err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var nc logNameCount
-				if rows.Scan(&nc.Name, &nc.Count) == nil {
-					out.TopSources = append(out.TopSources, nc)
-				}
-			}
+	ctx := c.Request.Context()
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		const scope = ` FROM endpoint_logs el JOIN agents a ON a.id = el.agent_id AND a.tenant_id = el.tenant_id
+			WHERE el.tenant_id = $1 AND ($2 = 0 OR el.agent_id = $2)`
+		err := tx.QueryRowContext(ctx, `SELECT COUNT(*),
+			COUNT(*) FILTER (WHERE collected_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 hour')`+
+			scope, tenantID, agentID).Scan(&out.TotalLogs, &out.LastHourLogs)
+		if err != nil {
+			return err
 		}
 
-		if rows, err := tx.Query(`
-			SELECT a.hostname, COUNT(*) cnt FROM endpoint_logs el
-			JOIN agents a ON a.id = el.agent_id WHERE a.tenant_id = $1
-			GROUP BY a.hostname ORDER BY cnt DESC LIMIT 10
-		`, tenantID); err == nil {
+		top := func(field string) ([]logNameCount, error) {
+			// Field expressions are supplied by the fixed list below.
+			rows, err := tx.QueryContext(ctx, "SELECT "+field+" AS name, COUNT(*) AS cnt"+scope+
+				" AND "+field+" IS NOT NULL GROUP BY name ORDER BY cnt DESC, name LIMIT 10", tenantID, agentID)
+			if err != nil {
+				return nil, err
+			}
 			defer rows.Close()
+			counts := make([]logNameCount, 0, 10)
 			for rows.Next() {
-				var nc logNameCount
-				if rows.Scan(&nc.Name, &nc.Count) == nil {
-					out.TopHosts = append(out.TopHosts, nc)
+				var entry logNameCount
+				if err := rows.Scan(&entry.Name, &entry.Count); err != nil {
+					return nil, err
 				}
+				counts = append(counts, entry)
+			}
+			return counts, rows.Err()
+		}
+		for _, group := range []struct {
+			field string
+			out   *[]logNameCount
+		}{
+			{"COALESCE(log_source, 'unknown')", &out.TopSources},
+			{"a.hostname", &out.TopHosts},
+		} {
+			*group.out, err = top(group.field)
+			if err != nil {
+				return err
 			}
 		}
-
-		// Best-effort parsed_fields->>'user' extraction
-		if rows, err := tx.Query(`
-			SELECT COALESCE(parsed_fields->>'user', parsed_fields->>'target_user', parsed_fields->>'subject_user', 'unknown') as usr,
-			       COUNT(*) cnt
-			FROM endpoint_logs el
-			JOIN agents a ON a.id = el.agent_id
-			WHERE a.tenant_id = $1 AND parsed_fields IS NOT NULL
-			GROUP BY usr ORDER BY cnt DESC LIMIT 10
-		`, tenantID); err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var nc logNameCount
-				if rows.Scan(&nc.Name, &nc.Count) == nil && nc.Name != "unknown" {
-					out.TopUsers = append(out.TopUsers, nc)
-				}
-			}
+		out.TopUsers = []logNameCount{}
+		if c.GetString("role") != "viewer" {
+			out.TopUsers, err = top("COALESCE(parsed_fields->>'user', parsed_fields->>'target_user', parsed_fields->>'subject_user')")
 		}
-		return nil
+		return err
 	})
-
-	c.JSON(200, out)
+	if err != nil {
+		slog.Error("could not load live log statistics", "agent_id", agentID, "err", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "stored log statistics are temporarily unavailable"})
+		return
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 // ExplainLogEntry calls the LLM to explain a single log line.

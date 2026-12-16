@@ -48,23 +48,9 @@ Optional but recommended for production:
 
 ## Quick Start
 
-For evaluation or trying XCloak locally. No config required — secrets are generated automatically.
+Use the [local evaluation installer](../README.md#evaluate-locally) to build the stack and manage it with stable credentials. Migrations run on backend startup. Use the [bundle guide](self-hosted.md) when your release includes the versioned self-hosted archive.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/main/install.sh | bash
-```
-
-Or manually:
-
-```bash
-git clone --depth 1 https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE.git
-cd XCLOAK-SECURITY-SUITE
-docker compose -f docker-compose.quickstart.yml up -d --build
-```
-
-Open `http://localhost:3000`. The first registered user becomes the tenant admin.
-
-Migrations run automatically on backend startup. On first start you will see ~70 migration steps logged.
+When running the Go backend directly, set `BACKEND_LISTEN_ADDR=127.0.0.1:18080` to bind it to a local test port. Set the frontend's `BACKEND_INTERNAL_URL` to `http://127.0.0.1:18080` for the same run.
 
 ### Enroll the first agent
 
@@ -97,33 +83,44 @@ Use `docker-compose.yml` (the full stack) for production. It includes Kafka, Min
 
 ### 1. Configure
 
+Check out the reviewed release or deployment commit that you intend to run. Create a private environment file.
+
 ```bash
-git clone --depth 1 https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE.git
-cd XCLOAK-SECURITY-SUITE
-cp .env.example .env
+umask 077
+cp -n .env.example .env
 ```
 
-Edit `.env` — at minimum set:
+Generate separate random values with `openssl rand -hex 32`. Edit `.env` and paste the resulting values for `DB_PASSWORD`, `JWT_SECRET`, `METRICS_TOKEN`, `MINIO_SECRET_KEY`, and `GF_SECURITY_ADMIN_PASSWORD`. Set `CORS_ALLOWED_ORIGINS` and `APP_BASE_URL` to the public HTTPS URL. PostgreSQL and Grafana read initialization passwords on first boot. Use their credential rotation procedures for existing installations.
 
-```env
-DB_PASSWORD=<strong-password>
-JWT_SECRET=$(openssl rand -hex 64)
-METRICS_TOKEN=$(openssl rand -hex 32)
-CORS_ALLOWED_ORIGINS=https://xcloak.yourdomain.com
-APP_BASE_URL=https://xcloak.yourdomain.com
+For a new database, generate an administrator setup code and its digest.
+
+```bash
+setup_code=$(openssl rand -hex 24)
+printf 'Setup code %s\n' "$setup_code"
+printf 'XCLOAK_SETUP_CODE_SHA256=%s\n' "$(printf '%s' "$setup_code" | sha256sum | cut -d ' ' -f 1)"
+unset setup_code
 ```
+
+Save the code in the operator's password manager until setup succeeds. Add the `XCLOAK_SETUP_CODE_SHA256` line to `.env`. Existing deployments with an account can continue using their administrator credentials.
 
 ### 2. Start
 
 ```bash
+docker compose config --quiet
 docker compose up -d --build
 ```
 
-This starts: PostgreSQL, Redis, Kafka (KRaft mode, no Zookeeper), Kafka UI, MinIO, PgBouncer, backend, seeder, frontend, Prometheus, Grafana.
+The current Compose file starts the application and its supporting services with published ports bound to loopback. Keep administration tools on loopback and access them through local administration or a tunnel. The demo seeder is available only through the `demo-data` profile. Use a separate disposable database for sample data.
 
-### 3. TLS
+The backend defaults to a 512 MiB Go runtime memory target and a 768 MiB container limit. Set `BACKEND_MEMORY_LIMIT_MB` and `XCLOAK_BACKEND_CONTAINER_MEMORY` together when sizing for your ingestion volume. Leave room between the runtime target and the container limit for memory outside Go's runtime accounting.
 
-Terminate TLS at a reverse proxy (Caddy, nginx, Traefik) in front of port 3000 (frontend) and 8080 (API). Leave `TLS_CERT_FILE` and `TLS_KEY_FILE` empty in `.env`.
+When evaluating an older release, inspect the resolved port bindings and seeder before starting. Exclude any default seeder from a company deployment and review any administrator account created by a previous run.
+
+### 3. TLS and administrator setup
+
+Use a TLS reverse proxy in front of the frontend on port 3000 and API on port 8080. Leave `TLS_CERT_FILE` and `TLS_KEY_FILE` empty in `.env` when the proxy terminates TLS. Open `/setup` over HTTPS and use the code to create the first administrator. Once setup succeeds, sign in and invite other users from the console. Verify heartbeat and telemetry with one pilot endpoint.
+
+Route `/api/*` to port 8080 and other requests to port 3000. Preserve WebSocket upgrades on API requests and set `XCLOAK_SAME_ORIGIN_WS=true` in `.env` so Live Logs and notifications use the HTTPS proxy address.
 
 ### High availability
 
@@ -219,6 +216,18 @@ helm upgrade xcloak ./charts/xcloak -f values-prod.yaml -n xcloak
 
 Migrations run automatically in an init container on every upgrade.
 
+### Hold scheduled reports during Helm recovery
+
+Before pointing any API pod at a restored database, set the report delivery flag in the recovery release values.
+
+```yaml
+backend:
+  env:
+    RPE_REPORT_DELIVERY_ENABLED: "false"
+```
+
+Apply the values to the isolated recovery release and confirm every API replica is running with the hold before reviewing the restored schedules. **Executive → Reports** and **Compliance → Scheduled** display the worker status. The hold covers email and scheduled portal exports. Existing exports and manual downloads remain available. Change the value to `"true"` after reconciling restored runs with the relay logs, then apply the release again. The value is part of the API pod template, so changing it rolls out new pods. [Recovery checklist](self-hosted.md#back-up-upgrade-and-recover)
+
 ### High availability
 
 The backend is stateless — scale horizontally freely. Redis pub/sub (enabled by default) ensures WebSocket alerts reach clients regardless of which replica they are connected to.
@@ -252,7 +261,7 @@ backend:
 | `JWT_SECRET` | HS256 signing key — minimum 32 bytes of entropy |
 | `METRICS_TOKEN` | Bearer token for `/metrics` endpoint |
 | `CORS_ALLOWED_ORIGINS` | Frontend URL (e.g. `https://xcloak.yourdomain.com`) |
-| `APP_BASE_URL` | Base URL for password-reset and invite email links (default: `http://localhost:3000`) — **must** be set to your public URL in production |
+| `APP_BASE_URL` | Public HTTPS URL of the Suite console for password-reset and invitation links. Defaults to `http://localhost:3000` when neither URL variable is set. If `APP_URL` is set, it takes precedence. |
 
 ### Redis
 
@@ -269,7 +278,11 @@ backend:
 | `OLLAMA_URL` | Ollama base URL (if provider=ollama) |
 | `OLLAMA_MODEL` | Model name (e.g. `qwen2.5:3b`) |
 | `ANTHROPIC_API_KEY` | Anthropic API key (if provider=anthropic) |
-| `ANTHROPIC_MODEL` | Model ID (default: `claude-sonnet-4-6`) |
+| `ANTHROPIC_MODEL` | Model ID (server fallback: `claude-haiku-4-5-20251001`) |
+
+For **Endpoint AI Analysis**, configure a provider on the API server. For Ollama, use a server and model that support structured JSON generation. Set `OLLAMA_URL` to the URL reachable from the API container and set `OLLAMA_MODEL` to a model loaded on that server. For Anthropic, configure an API key and a model available to your account. Allow egress only to the provider approved for your deployment. The console shows which provider the server is configured to use. A successful assessment verifies that the server can reach it and parse its response. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+
+Before a company rollout, run an assessment on a pilot endpoint that has sent a fresh inventory. Confirm the latest attempt and evidence coverage. Then verify how the console reports a provider outage. [Assessment data handling and operator workflow](user-guide.md#endpoint-ai-analysis)
 
 ### Kafka
 
@@ -278,6 +291,13 @@ backend:
 | `KAFKA_ENABLED` | `false` | Set to `true` to enable |
 | `KAFKA_BROKERS` | `localhost:9092` | Comma-separated broker list |
 | `KAFKA_REQUIRE_ALL_ACKS` | `false` | Set `true` for `min.insync.replicas=2` clusters |
+
+
+### Splunk audit forwarding
+
+Set `KAFKA_ENABLED=true` and configure `KAFKA_BROKERS` for the backend. Configure and enable the organization's HEC destination under **Settings → Integrations**. Use a reachable HTTPS HEC base URL or full `/services/collector/event` URL and a token authorized for the intended index. XCloak validates TLS and blocks private or loopback destinations and redirects. Use the [operator guide](user-guide.md#splunk-audit-forwarding) to test HEC acceptance and inspect delivery history.
+
+The connection test sends a synthetic event directly to HEC. Verify the Kafka path separately by making a real high-risk change in a test organization and checking the corresponding `audit.*` delivery. PostgreSQL keeps the audit record independently of external forwarding. During a multi-replica upgrade, replace every audit consumer before using the changed routing. Legacy messages without a tenant stay out of external delivery.
 
 ### Elasticsearch
 
@@ -364,18 +384,18 @@ The agent reads `.env` from its working directory on startup (same precedence ru
 
 ### Migrations
 
-Migrations run automatically on backend startup via `golang-migrate`. The migration files are in `backend/database/migrations/`. There are 76 migrations as of the latest release (248 tables).
+Migrations run automatically on backend startup via `golang-migrate`. The migration files are in `xcloak-platform/backend/database/migrations/`.
 
 To run migrations manually:
 
 ```bash
-migrate -path backend/database/migrations \
+migrate -path xcloak-platform/backend/database/migrations \
         -database "postgres://xcloak:password@localhost/ngfw?sslmode=disable" up
 ```
 
 ### Row-Level Security
 
-RLS is enforced at the database level. Every query is scoped to the current tenant via `SET LOCAL app.tenant_id = $1` before execution. This is transparent to the application layer but means you **must** use PgBouncer in transaction mode (not session mode) to avoid GUC leaking across connections.
+The application sets `app.tenant_id` for scoped PostgreSQL transactions. RLS covers selected tenant tables, and enforcement requires an application role without `BYPASSRLS`. The default Compose deployment uses its database initialization role. Run one instance and database per customer for pilots and verify isolation under the actual database role before considering shared hosting. Use PgBouncer transaction pooling for deployments that enable PgBouncer.
 
 ### Partitioning
 
@@ -389,7 +409,9 @@ SELECT create_endpoint_logs_partition('2026-08-01'::DATE);
 
 ### Retention
 
-Set retention per tenant from the UI at **Settings → Log Retention**. The nightly retention job deletes logs older than the configured number of days. For partitioned data, whole-month partitions are deleted as a single fast operation when the entire partition is past the retention window.
+Set retention per tenant from the UI at **Settings → Log Retention**. The nightly retention job deletes records outside each tenant's configured window and reclaims empty partitions from prior months. Align backup retention with the customer's retention policy.
+
+Set `XCLOAK_REDACT_LOG_IDENTIFIERS=true` to mask common email addresses and parsed usernames, user IDs, and IP addresses in newly ingested log messages and normalized fields. Masking runs before log storage and log-based detection, so identifier-based rules can behave differently when enabled. Validate representative logs before enrolling systems with sensitive data and configure source-side filtering for free-form sensitive fields.
 
 ---
 
@@ -445,7 +467,7 @@ Every topic has a dedicated consumer group that runs inside the backend process.
 **FIM and YARA auto-quarantine notes:**
 - Tasks enter the `pending_approval` queue — an operator must approve before the agent acts
 - Destructive tasks that remain unapproved expire after 15 minutes (`ExpireStaleTasks`)
-- Critical FIM paths: `/bin/*`, `/sbin/*`, `/usr/bin/*`, `/usr/sbin/*`, `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/ssh/*`, `/etc/cron*`, `/etc/ld.so.preload`
+- Modified files and permission or ownership changes at configured critical paths can enqueue a quarantine review. Critical FIM paths include `/bin/*`, `/sbin/*`, `/usr/bin/*`, `/usr/sbin/*`, `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/ssh/*`, `/etc/cron*`, `/etc/ld.so.preload`
 
 ### Webhook delivery reliability
 
@@ -633,7 +655,7 @@ The Go agent has the same structured-log treatment: `InitLogger()` is called at 
 
 ```bash
 ./scripts/backup_db.sh
-# Output: backups/ngfw_YYYYMMDD_HHMMSS.sql.gz
+# Output: backups/ngfw_YYYYMMDD_HHMMSS_<suffix>.dump
 ```
 
 ### Automated daily backup
@@ -648,12 +670,15 @@ Backups are pruned after `RETENTION_DAYS` days (default: 14). Set this in `scrip
 
 ### Restore
 
+Create an empty database on a compatible PostgreSQL server. Provision the application role before loading a backup that includes its grants. Point `XCLOAK_DB_ENV_FILE` at the target credentials, then run:
+
 ```bash
-# DESTRUCTIVE — drops all tables and restores from the backup
-./scripts/restore_db.sh backups/ngfw_20260630_020000.sql.gz
+XCLOAK_DB_ENV_FILE=/path/to/restore-target.env ./scripts/restore_db.sh backups/ngfw_20260630_020000_abc123.dump
 ```
 
-Always take a fresh backup before restoring.
+The script checks that the target is empty, asks you to confirm its name, and runs the TimescaleDB restore hooks when the archive uses the extension. Use PostgreSQL client tools matching the source major version and a compatible TimescaleDB version. For a Docker deployment, set `XCLOAK_DB_CONTAINER` to the database container and use `DB_HOST=127.0.0.1` and its internal PostgreSQL port in the selected environment file. Set `XCLOAK_BACKUP_DIR` to choose the archive destination. Back up cluster-level roles separately. [TimescaleDB logical backups](https://www.tigerdata.com/docs/deploy/self-hosted/backup-and-restore/logical-backup)
+
+The restore script still accepts earlier plain PostgreSQL `.sql.gz` backups. That legacy path can replace database objects. Recover older TimescaleDB SQL dumps in a separate instance using the TimescaleDB procedure.
 
 ### Docker volume backups
 
@@ -667,12 +692,16 @@ For Kubernetes deployments, back up the PostgreSQL PersistentVolume using your s
 
 ## Upgrades
 
+### Upgrading a deployment that used the old PostgreSQL volume path
+
+The `timescale/timescaledb-ha:pg16` image writes to `/home/postgres/pgdata/data`. Earlier Compose configurations mounted the named volume at `/var/lib/postgresql/data`. Export the database **from the old running PostgreSQL container before running `compose up`, removing the container, or changing the mounted volume**. Verify that the dump can be read and restored into a separate instance and record the source database's row counts. Keep the old container or its volume and the dump until the restored database has passed those checks and the API health check. Restore the verified dump into the deployment using the corrected mount, then start the backend to run pending migrations.
+
 1. Back up the database.
 2. Pull the new backend image (or build from source).
 3. Restart the backend — migrations run automatically on startup.
 4. Check `GET /api/health/deep` to confirm all subsystems are healthy.
 
-**Rolling upgrades** — the backend is stateless. In Kubernetes, a rolling update is safe: new replicas come up (running new migrations) while old replicas continue serving. Because migrations are additive (no column drops or renames), old and new replicas can coexist during the rollout window.
+**Upgrade to session-bound credentials and tenant-scoped notifications** — use a maintenance window for deployments with multiple API replicas. Replace old replicas and let the new version apply its database migrations before reopening authentication and WebSocket traffic. Older replicas do not enforce the new session and notification boundaries. Users with pre-upgrade refresh credentials will need to sign in again when their current access credentials expire.
 
 **Migration squashing** — do not squash or remove migration files. Always add new migrations rather than editing existing ones.
 
@@ -680,7 +709,7 @@ For Kubernetes deployments, back up the PostgreSQL PersistentVolume using your s
 
 ## Tenant Provisioning
 
-XCloak supports multi-tenancy. Each tenant is an isolated environment with its own agents, alerts, rules, users, and configuration.
+XCloak scopes agents, alerts, rules, users, and configuration by tenant. Use a separate instance and database for each customer until isolation has been verified under the production database role.
 
 ### Create a tenant (platform admin only)
 
@@ -754,8 +783,8 @@ Agents built without `-ldflags` skip signature verification (development builds 
 
 ### Prerequisites
 
-- Flutter 3.24.5 and Java 21 on the build machine
-- Android SDK with a connected device or emulator (API 26+ recommended)
+- Flutter stable and Java 21 on the build machine
+- Android SDK Platform 36, NDK 27.0.12077973, and an Android test device
 - A running XCloak backend reachable from the device network
 
 ### Build the APK
@@ -767,70 +796,29 @@ flutter build apk --release
 # APK at: build/app/outputs/flutter-apk/app-release.apk
 ```
 
-> **Java compatibility**: Flutter 3.24.5 requires Java ≤ 21.
-> `flutter config --jdk-dir=/usr/lib/jvm/java-21-openjdk-amd64`
+If Flutter selects a different JDK, use `flutter config --jdk-dir=/path/to/jdk-21` before building.
 
-### Generate an enrollment token
+### Enroll and verify a device
 
-```bash
-curl -X POST http://localhost:8080/api/mdm/enrollment-tokens \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"ttl_hours": 24, "owner_email": "user@company.com"}'
-# Returns: {"token": "enrl_...", "expires_at": "..."}
+1. On the web console, open **Agents → Enroll Agent → Mobile (Android)** and generate an enrollment token. The wizard issues a one-use grant that expires after 24 hours. Copy it when issued.
+2. Install the release APK on the Android device and enter the server URL and enrollment token. Use your HTTPS address as seen from the device.
+3. Grant the monitoring notification permission when prompted. Check **MDM → Devices** for the device and **Agents** for its heartbeat. Verify that the timestamps advance during the pilot.
+
+The app reports posture and heartbeat every five minutes through `PUT /api/mdm/devices/:id/checkin` and `POST /api/agents/heartbeat`. Its foreground monitoring service polls for commands around every two minutes, logs around every ten minutes, app inventory around every thirty minutes, and threat summaries around every fifteen minutes. Timers stagger their first scheduled tick by up to thirty seconds.
+
+An operator with **Manage Agents** can block, unblock, or unenroll the device from **MDM → Devices**. To recover a revoked Android credential, issue a one-use recovery grant from the existing unenrolled device record. Use the current Android app to redeem the grant. The server retains the record and its history. [Access controls and command statuses](user-guide.md#mobile-device-management-mdm)
+
+### Verify a local Android agent over USB
+
+Run Quickstart on the laptop with its default loopback binding. Use Android Studio or Flutter to build a debug APK, connect an unlocked Android test device with USB debugging enabled, and approve the debugging prompt. From the mobile project directory, run:
+
+```sh
+flutter build apk --debug
+adb -d install build/app/outputs/flutter-apk/app-debug.apk
+adb -d reverse tcp:8080 tcp:8080
 ```
 
-### Enroll a device
-
-1. Install the APK on the Android device (`adb install app-release.apk`)
-2. Open XCloak Agent → tap **Enroll Device**
-3. Enter the Server URL and the enrollment token
-4. Tap **Enroll** — the device posts a full posture snapshot and receives an agent token
-
-On successful enrollment the backend receives: UDID, model, manufacturer, hardware, OS version, SDK int, security patch, build fingerprint, encryption status, root status, developer options, USB debugging, battery level, storage stats, RAM, network type.
-
-### MDM check-in intervals
-
-| Timer | Default | Env override |
-|-------|---------|-------------|
-| Device check-in | 5 min | not configurable on-device |
-| Command poll | 2 min | not configurable on-device |
-| Log forward | 10 min | not configurable on-device |
-| App inventory | 30 min | not configurable on-device |
-| Threat scan | 15 min | not configurable on-device |
-
-All timers apply up to 30 s of random jitter on their first tick to avoid thundering-herd on fleet-wide reboots.
-
-### Dispatch MDM commands
-
-```bash
-# Trigger an immediate posture refresh
-curl -X POST http://localhost:8080/api/mdm/devices/<device-id>/commands \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"command_type": "collect_posture"}'
-
-# Push a message to the device user
-curl -X POST http://localhost:8080/api/mdm/devices/<device-id>/commands \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"command_type": "message", "payload": {"text": "Please update your OS."}}'
-
-# Rotate the device agent token
-curl -X POST http://localhost:8080/api/mdm/devices/<device-id>/commands \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"command_type": "rotate_token"}'
-```
-
-### Unenroll a device remotely
-
-```bash
-curl -X DELETE http://localhost:8080/api/mdm/devices/<device-id> \
-  -H "Authorization: Bearer <admin-token>"
-```
-
-The device receives a 403 on its next check-in and automatically wipes its credentials from Android Keystore.
+Open the agent, allow its monitoring notification, and enter `http://127.0.0.1:8080` with a one-use Android enrollment token. Open **Agent Mode** and verify a recent check-in under **MDM → Devices** on the laptop. After the first app upload, the device's **Android apps** section shows its capture time. Reapply the USB mapping if it disappears after reconnecting the cable. Use the HTTPS deployment steps for a company pilot.
 
 ---
 
@@ -845,7 +833,7 @@ Check the migration log output. Common causes:
 To force-reset a dirty migration:
 
 ```bash
-migrate -path backend/database/migrations \
+migrate -path xcloak-platform/backend/database/migrations \
         -database "postgres://..." force <version>
 ```
 

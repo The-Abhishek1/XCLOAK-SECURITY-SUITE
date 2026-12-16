@@ -2,14 +2,42 @@ package services
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"os"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"xcloak-platform/models"
 	"xcloak-platform/repositories"
 )
+
+type SyslogListenerStatus struct {
+	Status string `json:"status"`
+	Port   int    `json:"port"`
+}
+
+var syslogUDPStatus, syslogTCPStatus atomic.Pointer[SyslogListenerStatus]
+
+func SyslogStatus() (udp, tcp SyslogListenerStatus) {
+	udp, tcp = SyslogListenerStatus{Status: "unavailable"}, SyslogListenerStatus{Status: "unavailable"}
+	if status := syslogUDPStatus.Load(); status != nil {
+		udp = *status
+	}
+	if status := syslogTCPStatus.Load(); status != nil {
+		tcp = *status
+	}
+	return udp, tcp
+}
+
+func setSyslogStatus(target *atomic.Pointer[SyslogListenerStatus], addr, status string) {
+	_, portText, _ := net.SplitHostPort(addr)
+	port, _ := strconv.Atoi(portText)
+	target.Store(&SyslogListenerStatus{Status: status, Port: port})
+}
 
 // StartSyslogReceiver starts UDP and TCP syslog listeners.
 // Bind addresses are read from SYSLOG_UDP_ADDR / SYSLOG_TCP_ADDR env vars;
@@ -25,6 +53,8 @@ func StartSyslogReceiver() {
 		tcpAddr = ":514"
 	}
 
+	setSyslogStatus(&syslogUDPStatus, udpAddr, "starting")
+	setSyslogStatus(&syslogTCPStatus, tcpAddr, "starting")
 	go listenUDP(udpAddr)
 	go listenTCP(tcpAddr)
 }
@@ -34,10 +64,12 @@ func StartSyslogReceiver() {
 func listenUDP(addr string) {
 	conn, err := net.ListenPacket("udp", addr)
 	if err != nil {
+		setSyslogStatus(&syslogUDPStatus, addr, "unavailable")
 		slog.Error("syslog: UDP bind failed (try SYSLOG_UDP_ADDR=:5514 if non-root)", "addr", addr, "err", err)
 		return
 	}
 	defer conn.Close()
+	setSyslogStatus(&syslogUDPStatus, conn.LocalAddr().String(), "listening")
 	slog.Info("syslog: UDP receiver listening", "addr", addr)
 
 	buf := make([]byte, 65536)
@@ -57,10 +89,12 @@ func listenUDP(addr string) {
 func listenTCP(addr string) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
+		setSyslogStatus(&syslogTCPStatus, addr, "unavailable")
 		slog.Error("syslog: TCP bind failed (try SYSLOG_TCP_ADDR=:5514 if non-root)", "addr", addr, "err", err)
 		return
 	}
 	defer ln.Close()
+	setSyslogStatus(&syslogTCPStatus, ln.Addr().String(), "listening")
 	slog.Info("syslog: TCP receiver listening", "addr", addr)
 
 	for {
@@ -89,35 +123,29 @@ func handleTCPConn(conn net.Conn) {
 // ── Dispatch ──────────────────────────────────────────────────────────────────
 
 func dispatchSyslogMessage(raw, srcIP string) {
-	src := repositories.GetLogSourceByIP(srcIP)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	src, err := repositories.GetLogSourceByIP(ctx, srcIP)
+	if err != nil {
+		slog.Error("syslog: looking up source", "err", err)
+		return
+	}
 	if src == nil {
 		// Unregistered source — drop silently. Operators must register devices
 		// under Settings → Log Sources before traffic is accepted.
 		return
 	}
-	if !src.Enabled {
-		return
-	}
-
-	agentID := 0
-	if src.AgentID != nil {
-		agentID = *src.AgentID
-	}
-
 	log := models.Log{
-		AgentID:     agentID,
+		AgentID:     *src.AgentID,
 		TenantID:    src.TenantID,
 		LogSource:   src.Name,
 		LogMessage:  raw,
 		CollectedAt: time.Now(),
 	}
 
-	if err := SaveLogs([]models.Log{log}); err != nil {
+	if err := SaveSourceLogs(ctx, src.ID, []models.Log{log}); err != nil && !errors.Is(err, repositories.ErrLogSourceUnavailable) {
 		slog.Error("syslog: save error", "source", src.Name, "err", err)
-		return
 	}
-
-	go repositories.BumpLogSourceEvent(src.ID)
 }
 
 // extractIP strips the port from "host:port" strings returned by net.Addr.
