@@ -140,6 +140,28 @@ BUNDLE_DIR="${TMP_DIR}/xcloak-selfhost-${VERSION}"
 
 install -m 755 "${BUNDLE_DIR}/xcloak-setup" /usr/local/bin/xcloak-setup
 
+STATE_DIR="${XCLOAK_STATE_DIR:-/opt/xcloak}"
+if [[ -f "${STATE_DIR}/settings.env" ]]; then
+  INSTALLED_VER="$(sed -n 's/^XCLOAK_RELEASE_VERSION=//p' "${STATE_DIR}/current/release.env" 2>/dev/null || true)"
+  if [[ "$INSTALLED_VER" == "$VERSION" ]]; then
+    info "XCloak ${VERSION} is already installed — ensuring services are running..."
+    "${BUNDLE_DIR}/xcloak-setup" start
+  else
+    info "Existing XCloak installation detected (${INSTALLED_VER:-unknown}) — backing up and upgrading to ${VERSION}..."
+    "${BUNDLE_DIR}/xcloak-setup" upgrade
+  fi
+  DASH_URL="$(sed -n 's/^XCLOAK_URL=//p' "${STATE_DIR}/settings.env" 2>/dev/null || printf 'https://%s' "$HOST")"
+  printf '\n'
+  printf '================================================================================\n'
+  printf '  XCloak Security Suite %s is LIVE!\n' "$VERSION"
+  printf '================================================================================\n'
+  printf '  Console URL: %s\n' "$DASH_URL"
+  printf '  Backups:     %s/backups/\n' "$STATE_DIR"
+  printf '  Manage:      sudo xcloak-setup status | backup | logs | upgrade | auto-update\n'
+  printf '================================================================================\n'
+  exit 0
+fi
+
 INSTALL_ARGS=(
   install
   --host "$HOST"
