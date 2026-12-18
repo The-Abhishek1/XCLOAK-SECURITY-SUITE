@@ -107,7 +107,7 @@ export function SigmaReplayPanel({ rules }: { rules: Array<{ id: number; title: 
             {loading ? 'Replaying…' : 'Run replay'}
           </button>
         </fieldset>
-        {error && <p className="text-xs text-red-400" role="alert">{error}</p>}
+        {error && <p className="text-xs text-[var(--red)]" role="alert">{error}</p>}
       </div>
 
       {result && (

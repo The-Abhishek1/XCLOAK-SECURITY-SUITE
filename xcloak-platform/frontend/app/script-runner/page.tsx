@@ -312,7 +312,7 @@ function EditorTab({ editScript, onSaved }: { editScript: any; onSaved: () => vo
         </div>
 
         <div className="g-card" style={{ padding: 0, overflow: 'hidden' }}>
-          <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#0d1117' }}>
+          <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--code-bg)' }}>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
               <LangPill lang={lang} />
               <span style={{ fontSize: 11, color: '#6b7280', fontFamily: 'monospace' }}>{name || 'untitled'}</span>
@@ -323,15 +323,15 @@ function EditorTab({ editScript, onSaved }: { editScript: any; onSaved: () => vo
               </ActionButton>
             </div>
           </div>
-          <div style={{ display: 'flex', background: '#0d1117', minHeight: 320, maxHeight: 500, overflow: 'auto' }}>
-            <div style={{ padding: '10px 8px', background: '#161b22', borderRight: '1px solid #30363d', minWidth: 40, textAlign: 'right', userSelect: 'none' }}>
+          <div style={{ display: 'flex', background: 'var(--code-bg)', minHeight: 320, maxHeight: 500, overflow: 'auto' }}>
+            <div style={{ padding: '10px 8px', background: 'var(--bg-1)', borderRight: '1px solid var(--border-md)', minWidth: 40, textAlign: 'right', userSelect: 'none' }}>
               {lines.map(n => <div key={n} style={{ fontSize: 11, fontFamily: 'monospace', lineHeight: '21px', color: '#6e7681' }}>{n}</div>)}
             </div>
             <textarea
               value={content}
               onChange={e => updateContent(e.target.value)}
               spellCheck={false}
-              style={{ flex: 1, background: 'transparent', border: 'none', outline: 'none', padding: '10px 12px', fontFamily: 'monospace', fontSize: 12, lineHeight: '21px', color: '#e6edf3', resize: 'none', minHeight: 320 }}
+              style={{ flex: 1, background: 'transparent', border: 'none', outline: 'none', padding: '10px 12px', fontFamily: 'monospace', fontSize: 12, lineHeight: '21px', color: 'var(--code-text)', resize: 'none', minHeight: 320 }}
               placeholder={lang === 'powershell' ? '# PowerShell script\nParam([string]$Target)\n\nWrite-Host "XCloak Script Runner"\n' : lang === 'python' ? '#!/usr/bin/env python3\nimport sys\n\ndef main():\n    print("XCloak Script Runner")\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n' : '#!/bin/bash\nset -euo pipefail\n\necho "XCloak Script Runner"\nexit 0\n'}
             />
           </div>
@@ -494,13 +494,13 @@ function ExecutionsTab({ executions, onRefresh }: { executions: any[]; onRefresh
             {detail?.stdout && (
               <div className="g-card" style={{ padding: 12 }}>
                 <div style={{ fontSize: 10, color: '#22c55e', textTransform: 'uppercase', marginBottom: 6, fontWeight: 700 }}>stdout</div>
-                <pre style={{ fontSize: 11, color: '#e6edf3', background: '#0d1117', padding: 10, borderRadius: 5, overflowX: 'auto', overflowY: 'auto', maxHeight: 220, margin: 0, fontFamily: 'monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{detail.stdout}</pre>
+                <pre style={{ fontSize: 11, color: 'var(--code-text)', background: 'var(--code-bg)', padding: 10, borderRadius: 5, overflowX: 'auto', overflowY: 'auto', maxHeight: 220, margin: 0, fontFamily: 'monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{detail.stdout}</pre>
               </div>
             )}
             {detail?.stderr && (
               <div className="g-card" style={{ padding: 12, borderLeft: '3px solid #ef4444' }}>
                 <div style={{ fontSize: 10, color: '#ef4444', textTransform: 'uppercase', marginBottom: 6, fontWeight: 700 }}>stderr</div>
-                <pre style={{ fontSize: 11, color: '#fca5a5', background: '#0d1117', padding: 10, borderRadius: 5, overflowX: 'auto', maxHeight: 120, margin: 0, fontFamily: 'monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{detail.stderr}</pre>
+                <pre style={{ fontSize: 11, color: '#fca5a5', background: 'var(--code-bg)', padding: 10, borderRadius: 5, overflowX: 'auto', maxHeight: 120, margin: 0, fontFamily: 'monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{detail.stderr}</pre>
               </div>
             )}
           </div>
@@ -595,11 +595,11 @@ function AITab({ scripts }: { scripts: any[] }) {
           </SectionCard>
         ) : (
           <div className="g-card" style={{ padding: 0, overflow: 'hidden' }}>
-            <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: '#0d1117', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--code-bg)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <LangPill lang={lang} />
               <span style={{ fontSize: 11, color: '#6b7280' }}>Paste script content here</span>
             </div>
-            <textarea value={content} onChange={e => setContent(e.target.value)} style={{ width: '100%', minHeight: 180, background: '#0d1117', border: 'none', outline: 'none', padding: 12, fontFamily: 'monospace', fontSize: 12, color: '#e6edf3', resize: 'vertical', display: 'block' }} placeholder={`# Paste your ${lang} script here…`} />
+            <textarea value={content} onChange={e => setContent(e.target.value)} style={{ width: '100%', minHeight: 180, background: 'var(--code-bg)', border: 'none', outline: 'none', padding: 12, fontFamily: 'monospace', fontSize: 12, color: 'var(--code-text)', resize: 'vertical', display: 'block' }} placeholder={`# Paste your ${lang} script here…`} />
           </div>
         )}
         <ActionButton variant="primary" icon={Brain} onClick={run} disabled={loading || (action === 'generate' ? !prompt : !content)} style={{ fontSize: 13, alignSelf: 'flex-start' }}>
@@ -610,27 +610,27 @@ function AITab({ scripts }: { scripts: any[] }) {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {result.script && (
               <div className="g-card" style={{ padding: 0, overflow: 'hidden' }}>
-                <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: '#0d1117', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--code-bg)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: 12, fontWeight: 600, color: '#22c55e' }}>Generated Script</span>
                   <LangPill lang={lang} />
                 </div>
-                <pre style={{ background: '#0d1117', padding: 12, margin: 0, fontSize: 12, color: '#e6edf3', overflowX: 'auto', maxHeight: 300, fontFamily: 'monospace', whiteSpace: 'pre-wrap' }}>{result.script}</pre>
+                <pre style={{ background: 'var(--code-bg)', padding: 12, margin: 0, fontSize: 12, color: 'var(--code-text)', overflowX: 'auto', maxHeight: 300, fontFamily: 'monospace', whiteSpace: 'pre-wrap' }}>{result.script}</pre>
               </div>
             )}
             {result.optimized_script && (
               <div className="g-card" style={{ padding: 0, overflow: 'hidden' }}>
-                <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: '#0d1117' }}>
+                <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--code-bg)' }}>
                   <span style={{ fontSize: 12, fontWeight: 600, color: '#22c55e' }}>Optimized Script</span>
                 </div>
-                <pre style={{ background: '#0d1117', padding: 12, margin: 0, fontSize: 12, color: '#e6edf3', overflowX: 'auto', maxHeight: 300, fontFamily: 'monospace', whiteSpace: 'pre-wrap' }}>{result.optimized_script}</pre>
+                <pre style={{ background: 'var(--code-bg)', padding: 12, margin: 0, fontSize: 12, color: 'var(--code-text)', overflowX: 'auto', maxHeight: 300, fontFamily: 'monospace', whiteSpace: 'pre-wrap' }}>{result.optimized_script}</pre>
               </div>
             )}
             {result.converted_script && (
               <div className="g-card" style={{ padding: 0, overflow: 'hidden' }}>
-                <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: '#0d1117' }}>
+                <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--code-bg)' }}>
                   <span style={{ fontSize: 12, fontWeight: 600, color: '#22c55e' }}>Converted to {lang}</span>
                 </div>
-                <pre style={{ background: '#0d1117', padding: 12, margin: 0, fontSize: 12, color: '#e6edf3', overflowX: 'auto', maxHeight: 300, fontFamily: 'monospace', whiteSpace: 'pre-wrap' }}>{result.converted_script}</pre>
+                <pre style={{ background: 'var(--code-bg)', padding: 12, margin: 0, fontSize: 12, color: 'var(--code-text)', overflowX: 'auto', maxHeight: 300, fontFamily: 'monospace', whiteSpace: 'pre-wrap' }}>{result.converted_script}</pre>
               </div>
             )}
             {result.description && (
@@ -1107,7 +1107,7 @@ export default function ScriptRunnerPage() {
           <ActionButton variant="primary" icon={Plus} onClick={() => openEditor(null)} style={{ fontSize: 12 }}>New Script</ActionButton>
         </div>
       }>
-      <div style={{ padding: '24px 28px', display: 'flex', flexDirection: 'column', gap: 20, height: '100%' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20, height: '100%' }}>
         <TabBar
           tabs={(Object.keys(TAB_LABELS) as Tab[]).map(t => ({
             key: t,

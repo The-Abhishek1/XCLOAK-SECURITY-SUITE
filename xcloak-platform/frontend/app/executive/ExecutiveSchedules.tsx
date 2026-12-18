@@ -124,9 +124,9 @@ export function ExecutiveSchedules() {
         {rows !== null && <ActionButton variant="ghost" disabled={pending} onClick={() => void load()}>Refresh Schedules</ActionButton>}
       </div>
       {deliveryIssue && <p role="status" className="mb-3 text-sm">{deliveryIssue}</p>}
-      {loadError && <div role="alert" className="mb-3 text-sm text-red-400">{loadError} {rows !== null && 'Showing the last loaded schedules.'} <button className="g-btn g-btn-ghost" onClick={() => void load()}>Retry</button></div>}
+      {loadError && <div role="alert" className="mb-3 text-sm text-[var(--red)]">{loadError} {rows !== null && 'Showing the last loaded schedules.'} <button className="g-btn g-btn-ghost" onClick={() => void load()}>Retry</button></div>}
       {notice && <p role="status" className="mb-3 text-sm">{notice}</p>}
-      {error && !editing && !removing && <p role="alert" className="mb-3 text-sm text-red-400">{error}</p>}
+      {error && !editing && !removing && <p role="alert" className="mb-3 text-sm text-[var(--red)]">{error}</p>}
       {rows === null && !loadError && <p className="text-sm">Loading email schedules…</p>}
       {rows !== null && <DataTable<ExecutiveSchedule> rows={rows} rowKey={row => row.id}
         emptyState={<EmptyState title="No Executive email schedules" />}
@@ -171,7 +171,7 @@ export function ExecutiveSchedules() {
     <Modal open={editing !== null} title={editing === 'new' ? 'New Executive Email Schedule' : 'Edit Executive Email Schedule'}
       onClose={() => { if (!pending) setEditing(null); }}>
       {deliveryIssue && <p className="mb-2 text-sm">{deliveryIssue} You can save the schedule as paused.</p>}
-      {error && <p role="alert" className="mb-2 text-sm text-red-400">{error}</p>}
+      {error && <p role="alert" className="mb-2 text-sm text-[var(--red)]">{error}</p>}
       <fieldset disabled={pending} className="flex flex-col gap-3">
         <label className="flex flex-col gap-1 text-xs">Schedule name
           <input className="g-input" maxLength={120} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} />
@@ -194,7 +194,7 @@ export function ExecutiveSchedules() {
     </Modal>
 
     <Modal open={removing !== null} title="Delete Executive Email Schedule" onClose={() => { if (!pending) setRemoving(null); }}>
-      {error && <p role="alert" className="mb-2 text-sm text-red-400">{error}</p>}
+      {error && <p role="alert" className="mb-2 text-sm text-[var(--red)]">{error}</p>}
       <p className="text-sm">Delete {removing?.name}? Existing PDFs stay in Compliance → History.</p>
       <div className="mt-4 flex justify-end gap-2">
         <ActionButton variant="ghost" disabled={pending} onClick={() => setRemoving(null)}>Cancel</ActionButton>

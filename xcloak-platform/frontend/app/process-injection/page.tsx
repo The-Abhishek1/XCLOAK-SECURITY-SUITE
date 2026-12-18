@@ -150,7 +150,7 @@ function ProcessesTab() {
                 { key: 'risk_score', header: 'Risk', render: (p: any) => (
                   <span>
                     <span style={{ display: 'inline-block', width: '4rem', height: '6px', borderRadius: '3px',
-                      background: `linear-gradient(to right, ${RISK_COLOR(p.risk_score)} ${p.risk_score}%, rgba(255,255,255,0.1) 0%)` }} />
+                      background: `linear-gradient(to right, ${RISK_COLOR(p.risk_score)} ${p.risk_score}%, var(--bg-3) 0%)` }} />
                     <span style={{ marginLeft: '0.4rem', fontSize: '0.8rem', color: RISK_COLOR(p.risk_score) }}>{p.risk_score}</span>
                   </span>
                 ) },
@@ -442,7 +442,7 @@ function IntelligenceTab() {
               {mitre.related?.map((r: any) => (
                 <div key={r.id} style={{
                   padding: '0.5rem 0.75rem', borderRadius: '6px', fontSize: '0.8rem',
-                  background: r.detected ? 'rgba(239,68,68,0.1)' : 'rgba(255,255,255,0.05)',
+                  background: r.detected ? 'rgba(239,68,68,0.1)' : 'var(--bg-3)',
                   border: `1px solid ${r.detected ? 'rgba(239,68,68,0.3)' : 'var(--border)'}`,
                 }}>
                   <code style={{ color: r.detected ? '#ef4444' : 'var(--text-3)' }}>{r.id}</code>
@@ -493,7 +493,7 @@ function AnalyticsTab() {
           {data.top_techniques?.map((t: any) => (
             <div key={t.technique} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
               <span style={{ minWidth: '170px', fontSize: '0.82rem' }}>{t.technique}</span>
-              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
                 <div style={{ width: `${(t.count / maxTech) * 100}%`, height: '100%', borderRadius: '4px', background: SEV_COLOR[t.severity] || '#666' }} />
               </div>
               <span style={{ fontSize: '0.8rem', minWidth: '20px', textAlign: 'right' }}>{t.count}</span>
@@ -504,7 +504,7 @@ function AnalyticsTab() {
           {data.most_targeted_processes?.map((p: any) => (
             <div key={p.process} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
               <code style={{ minWidth: '120px', fontSize: '0.8rem' }}>{p.process}</code>
-              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
                 <div style={{ width: `${(p.count / maxProc) * 100}%`, height: '100%', borderRadius: '4px', background: SEV_COLOR[p.risk] || '#666' }} />
               </div>
               <span style={{ fontSize: '0.8rem', minWidth: '20px', textAlign: 'right' }}>{p.count}</span>
@@ -518,7 +518,7 @@ function AnalyticsTab() {
           {data.most_used_apis?.map((a: any) => (
             <div key={a.api} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
               <code style={{ minWidth: '180px', fontSize: '0.78rem', color: '#818cf8' }}>{a.api}</code>
-              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
                 <div style={{ width: `${(a.count / maxAPI) * 100}%`, height: '100%', borderRadius: '4px', background: '#6366f1' }} />
               </div>
               <span style={{ fontSize: '0.8rem', minWidth: '20px', textAlign: 'right' }}>{a.count}</span>
@@ -529,7 +529,7 @@ function AnalyticsTab() {
           {data.high_risk_hosts?.map((h: any) => (
             <div key={h.hostname} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
               <span style={{ minWidth: '140px', fontSize: '0.82rem', fontFamily: 'monospace' }}>{h.hostname}</span>
-              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
                 <div style={{ width: `${h.risk}%`, height: '100%', borderRadius: '4px', background: RISK_COLOR(h.risk) }} />
               </div>
               <span style={{ fontSize: '0.8rem', color: RISK_COLOR(h.risk), minWidth: '30px', textAlign: 'right' }}>{h.risk}</span>
@@ -677,7 +677,7 @@ function ResponseTab() {
       <SectionCard title="Injection Timeline" actions={<span style={{ fontSize: '0.78rem', color: 'var(--text-3)' }}>Recent events</span>}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
           {timeline.map((e: any) => (
-            <div key={e.id} style={{ padding: '0.75rem', borderRadius: '6px', background: 'rgba(255,255,255,0.03)', borderLeft: `3px solid ${SEV_COLOR[e.severity] || '#666'}` }}>
+            <div key={e.id} style={{ padding: '0.75rem', borderRadius: '6px', background: 'var(--bg-3)', borderLeft: `3px solid ${SEV_COLOR[e.severity] || '#666'}` }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.25rem' }}>
                 <span style={{ fontWeight: 600, fontSize: '0.85rem' }}>{e.title}</span>
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-3)' }}>{timeAgo(e.created_at)}</span>
@@ -750,7 +750,7 @@ export default function ProcessInjectionPage() {
 
   return (
     <RootLayout title="Process Injection Detection" subtitle="Memory forensics, API monitoring, and injection technique detection — MITRE T1055">
-      <div style={{ padding: '1.5rem', maxWidth: '1400px', margin: '0 auto' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
         <div style={{ marginBottom: '1.5rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
           <TabBar
             tabs={tabs.map(t => ({ key: t, label: TAB_LABELS[t], icon: TAB_ICONS[t] }))}

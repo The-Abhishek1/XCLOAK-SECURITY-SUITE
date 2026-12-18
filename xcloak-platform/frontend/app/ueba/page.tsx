@@ -693,7 +693,7 @@ function UserDetailPanel({
     <div className="flex flex-col h-full overflow-y-auto" style={{ background:'var(--bg-0)' }}>
       {toast && (
         <div className="fixed bottom-4 right-4 z-50 px-4 py-2 rounded-lg text-sm font-medium shadow-xl"
-          style={{ background:'var(--accent)', color:'#000' }}>{toast}</div>
+          style={{ background:'var(--accent)', color:'var(--primary-foreground)' }}>{toast}</div>
       )}
 
       {/* Header */}
@@ -986,7 +986,7 @@ export default function UEBAPage() {
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg text-sm font-medium shadow-xl"
-          style={{ background:'var(--accent)', color:'#000' }}>{toast}</div>
+          style={{ background:'var(--accent)', color:'var(--primary-foreground)' }}>{toast}</div>
       )}
 
       <div className="space-y-4">

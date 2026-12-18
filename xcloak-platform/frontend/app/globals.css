@@ -39,6 +39,11 @@
   --yellow: #fbbf24;   --yellow-bg: rgba(251,191,36,0.10);  --yellow-border: rgba(251,191,36,0.25);
   --blue:   #38bdf8;   --blue-bg:   rgba(56,189,248,0.10);  --blue-border:   rgba(56,189,248,0.25);
   --green:  #34d399;   --green-bg:  rgba(52,211,153,0.10);  --green-border:  rgba(52,211,153,0.25);
+  --purple: #a78bfa;   --purple-bg: rgba(167,139,250,0.12); --purple-border: rgba(167,139,250,0.28);
+
+  --thead-bg:      rgba(0,0,0,0.18);
+  --code-bg:       #0a0f1a;
+  --code-text:     #e2e8f0;
 
   --shadow-glass:  0 8px 32px rgba(0,0,0,0.4), 0 0 0 1px var(--border);
   --shadow-card:   0 4px 20px rgba(0,0,0,0.3);
@@ -113,6 +118,11 @@
   --yellow: #ca8a04;   --yellow-bg: rgba(202,138,4,0.08);    --yellow-border: rgba(202,138,4,0.20);
   --blue:   #0284c7;   --blue-bg:   rgba(2,132,199,0.08);    --blue-border:   rgba(2,132,199,0.20);
   --green:  #16a34a;   --green-bg:  rgba(22,163,74,0.08);    --green-border:  rgba(22,163,74,0.20);
+  --purple: #7c3aed;   --purple-bg: rgba(124,58,237,0.08);  --purple-border: rgba(124,58,237,0.22);
+
+  --thead-bg:      rgba(15,23,42,0.04);
+  --code-bg:       #0f172a;
+  --code-text:     #e2e8f0;
 
   --shadow-glass:  0 8px 32px rgba(15,23,42,0.10), 0 0 0 1px var(--border);
   --shadow-card:   0 4px 20px rgba(15,23,42,0.07);
@@ -267,7 +277,7 @@
 
 /* ── TABLE ───────────────────────────────────────────────── */
 .g-table { background: var(--glass-bg); backdrop-filter: var(--blur-sm); -webkit-backdrop-filter: var(--blur-sm); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
-.g-thead { background: rgba(0,0,0,0.15); border-bottom: 1px solid var(--border); padding: 10px 16px; font-size: var(--text-xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-3); }
+.g-thead { background: var(--thead-bg); border-bottom: 1px solid var(--border); padding: 10px 16px; font-size: var(--text-xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-3); }
 .g-tr { border-bottom: 1px solid var(--border); padding: var(--space-3) var(--space-4); transition: background 0.12s; }
 .g-tr:hover { background: var(--accent-glow); }
 .g-tr:last-child { border-bottom: none; }

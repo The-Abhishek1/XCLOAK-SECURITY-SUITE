@@ -4,6 +4,8 @@ import '../admin/shell.dart';
 import '../services/api_client.dart';
 import '../services/background_worker.dart';
 import '../services/secure_storage.dart';
+import '../theme/xcloak_theme.dart';
+import '../widgets/xcloak_brand_hero.dart';
 import 'admin_login.dart';
 import 'agent_shell.dart';
 
@@ -101,76 +103,30 @@ class _ModeSelectState extends State<ModeSelectScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final cs   = Theme.of(context).colorScheme;
+    final xc = context.xc;
 
     return Scaffold(
-      backgroundColor: dark ? const Color(0xFF070C18) : const Color(0xFFF0F4FF),
       body: CustomScrollView(
         slivers: [
-
-          // ── Top bar ─────────────────────────────────────────────────────
-          SliverAppBar(
-            expandedHeight: 180,
-            pinned: true,
-            backgroundColor: const Color(0xFF0D1B3E),
-            flexibleSpace: FlexibleSpaceBar(
-              background: Container(
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [Color(0xFF0D1B3E), Color(0xFF1565C0), Color(0xFF0288D1)],
-                  ),
-                ),
-                child: SafeArea(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        Row(children: [
-                          Container(
-                            width: 48, height: 48,
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: .15),
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: const Icon(Icons.security, color: Colors.white, size: 26),
-                          ),
-                          const SizedBox(width: 12),
-                          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            const Text('XCloak',
-                                style: TextStyle(color: Colors.white,
-                                    fontSize: 22, fontWeight: FontWeight.w800, letterSpacing: -.3)),
-                            Text('Security Suite',
-                                style: TextStyle(color: Colors.white.withValues(alpha: .65), fontSize: 12)),
-                          ]),
-                        ]),
-                        const SizedBox(height: 12),
-                        Text('Select your mode',
-                            style: TextStyle(color: Colors.white.withValues(alpha: .7), fontSize: 13)),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+          // ── Unified XCloak Brand Header ──────────────────────────────────
+          const SliverToBoxAdapter(
+            child: XBrandHero(
+              title: 'XCloak',
+              subtitle: 'Security Suite · Select your mode',
+              icon: Icons.verified_user_outlined,
+              padding: EdgeInsets.fromLTRB(24, 30, 24, 26),
             ),
           ),
 
           // ── Mode cards ──────────────────────────────────────────────────
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
             sliver: SliverList(
               delegate: SliverChildListDelegate([
-
                 // Agent Mode card
                 _ModeCard(
                   icon: Icons.shield_outlined,
-                  iconColor: const Color(0xFF3B82F6),
-                  gradientColors: const [Color(0xFF1E3A5F), Color(0xFF1A2D50)],
-                  lightGradient: const [Color(0xFFEFF6FF), Color(0xFFDBEAFE)],
+                  accent: xc.accent,
                   title: 'Agent Mode',
                   subtitle: 'Endpoint protection for this device',
                   features: const [
@@ -180,19 +136,16 @@ class _ModeSelectState extends State<ModeSelectScreen> {
                     'No admin credentials required',
                   ],
                   badgeText: _verifyingAgent ? 'VERIFYING…' : 'ENROLLED',
-                  badgeColor: _verifyingAgent ? Colors.orange : const Color(0xFF22C55E),
+                  badgeColor: _verifyingAgent ? xc.medium : xc.success,
                   onTap: _verifyingAgent ? null : _goAgentMode,
-                  dark: dark,
                 ),
 
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
 
                 // Admin Console card
                 _ModeCard(
                   icon: Icons.admin_panel_settings_outlined,
-                  iconColor: const Color(0xFFA855F7),
-                  gradientColors: const [Color(0xFF2D1B69), Color(0xFF1E1245)],
-                  lightGradient: const [Color(0xFFF5F3FF), Color(0xFFEDE9FE)],
+                  accent: xc.ai,
                   title: 'Admin Console',
                   subtitle: 'Full platform management',
                   features: const [
@@ -202,9 +155,8 @@ class _ModeSelectState extends State<ModeSelectScreen> {
                     'Requires admin credentials',
                   ],
                   badgeText: _hasAdminSession ? 'SESSION ACTIVE' : 'REQUIRES LOGIN',
-                  badgeColor: _hasAdminSession ? const Color(0xFF22C55E) : const Color(0xFFF59E0B),
+                  badgeColor: _hasAdminSession ? xc.success : xc.medium,
                   onTap: _checkingAdminSession ? null : _goAdminMode,
-                  dark: dark,
                   sessionInfo: _hasAdminSession ? _SessionInfo(
                     email: _adminEmail,
                     role: _adminRole,
@@ -212,7 +164,7 @@ class _ModeSelectState extends State<ModeSelectScreen> {
                   ) : null,
                 ),
 
-                const SizedBox(height: 32),
+                const SizedBox(height: 28),
 
                 // Footer note
                 Center(
@@ -220,11 +172,10 @@ class _ModeSelectState extends State<ModeSelectScreen> {
                     'Agent mode only shows data for this enrolled device.\n'
                     'Admin console provides access to all platform data.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 11, color: cs.onSurface.withValues(alpha: .4),
-                        height: 1.5),
+                    style: TextStyle(fontSize: 11.5, color: xc.text3, height: 1.5),
                   ),
                 ),
-                const SizedBox(height: 40),
+                const SizedBox(height: 36),
               ]),
             ),
           ),
@@ -245,172 +196,147 @@ class _SessionInfo {
 
 class _ModeCard extends StatelessWidget {
   final IconData icon;
-  final Color iconColor;
-  final List<Color> gradientColors;
-  final List<Color> lightGradient;
+  final Color accent;
   final String title;
   final String subtitle;
   final List<String> features;
   final String badgeText;
   final Color badgeColor;
   final VoidCallback? onTap;
-  final bool dark;
   final _SessionInfo? sessionInfo;
 
   const _ModeCard({
     required this.icon,
-    required this.iconColor,
-    required this.gradientColors,
-    required this.lightGradient,
+    required this.accent,
     required this.title,
     required this.subtitle,
     required this.features,
     required this.badgeText,
     required this.badgeColor,
     required this.onTap,
-    required this.dark,
     this.sessionInfo,
   });
 
   @override
   Widget build(BuildContext context) {
-    final colors = dark ? gradientColors : lightGradient;
-    final textColor = dark ? Colors.white : const Color(0xFF1E293B);
-    final subColor  = dark ? Colors.white60 : const Color(0xFF64748B);
+    final xc = context.xc;
+    final cs = Theme.of(context).colorScheme;
 
-    return Material(
-      color: Colors.transparent,
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: accent.withValues(alpha: .32), width: 1.2),
+      ),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Ink(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: colors,
-            ),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: dark ? iconColor.withValues(alpha: .25) : iconColor.withValues(alpha: .35),
-              width: 1.5,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: iconColor.withValues(alpha: .12),
-                blurRadius: 20,
-                offset: const Offset(0, 6),
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            // Header row
+            Row(children: [
+              Container(
+                width: 44, height: 44,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: .14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: accent.withValues(alpha: .32)),
+                ),
+                child: Icon(icon, color: accent, size: 22),
               ),
-            ],
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-
-              // Header row
-              Row(children: [
-                Container(
-                  width: 48, height: 48,
-                  decoration: BoxDecoration(
-                    color: iconColor.withValues(alpha: .15),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: iconColor.withValues(alpha: .3)),
-                  ),
-                  child: Icon(icon, color: iconColor, size: 26),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(title, style: TextStyle(color: textColor,
-                        fontSize: 17, fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 2),
-                    Text(subtitle, style: TextStyle(color: subColor, fontSize: 12)),
-                  ]),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: badgeColor.withValues(alpha: .15),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: badgeColor.withValues(alpha: .4)),
-                  ),
-                  child: Text(badgeText,
-                      style: TextStyle(color: badgeColor, fontSize: 9,
-                          fontWeight: FontWeight.w700, letterSpacing: .5)),
-                ),
-              ]),
-
-              const SizedBox(height: 16),
-              Divider(color: iconColor.withValues(alpha: .15), height: 1),
-              const SizedBox(height: 14),
-
-              // Features
-              ...features.map((f) => Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Row(children: [
-                  Icon(Icons.check_circle_outline, size: 14, color: iconColor),
-                  const SizedBox(width: 8),
-                  Text(f, style: TextStyle(color: subColor, fontSize: 12)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(title, style: TextStyle(color: xc.text1,
+                      fontSize: 16.5, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 2),
+                  Text(subtitle, style: TextStyle(color: xc.text2, fontSize: 12)),
                 ]),
-              )),
-
-              // Session info
-              if (sessionInfo != null) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: .06),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(children: [
-                    const Icon(Icons.account_circle_outlined, size: 14, color: Color(0xFF22C55E)),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(sessionInfo!.email,
-                            style: const TextStyle(color: Color(0xFF22C55E),
-                                fontSize: 11, fontWeight: FontWeight.w600)),
-                        Text(sessionInfo!.role,
-                            style: TextStyle(color: subColor, fontSize: 10)),
-                      ]),
-                    ),
-                    GestureDetector(
-                      onTap: sessionInfo!.onSignOut,
-                      child: Text('Sign out',
-                          style: TextStyle(color: subColor, fontSize: 10,
-                              decoration: TextDecoration.underline)),
-                    ),
-                  ]),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: badgeColor.withValues(alpha: .14),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: badgeColor.withValues(alpha: .4)),
                 ),
-              ],
-
-              const SizedBox(height: 16),
-
-              // CTA button
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: onTap,
-                  icon: Icon(onTap == null ? Icons.hourglass_empty : Icons.arrow_forward, size: 16),
-                  label: Text(
-                    title == 'Agent Mode'
-                        ? 'Enter Agent Mode'
-                        : sessionInfo != null
-                            ? 'Resume Admin Session'
-                            : 'Login to Admin Console',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: iconColor,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                ),
+                child: Text(badgeText,
+                    style: TextStyle(color: badgeColor, fontSize: 9.5,
+                        fontWeight: FontWeight.w700, letterSpacing: .5)),
               ),
             ]),
-          ),
+
+            const SizedBox(height: 14),
+            Divider(color: xc.border, height: 1),
+            const SizedBox(height: 12),
+
+            // Features
+            ...features.map((f) => Padding(
+              padding: const EdgeInsets.only(bottom: 7),
+              child: Row(children: [
+                Icon(Icons.check_circle_outline, size: 14, color: accent),
+                const SizedBox(width: 8),
+                Expanded(child: Text(f, style: TextStyle(color: xc.text2, fontSize: 12.5))),
+              ]),
+            )),
+
+            // Session info
+            if (sessionInfo != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: xc.bg3,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: xc.border),
+                ),
+                child: Row(children: [
+                  Icon(Icons.account_circle_outlined, size: 15, color: xc.success),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(sessionInfo!.email,
+                          style: TextStyle(color: xc.success,
+                              fontSize: 11.5, fontWeight: FontWeight.w600)),
+                      Text(sessionInfo!.role,
+                          style: TextStyle(color: xc.text2, fontSize: 10.5)),
+                    ]),
+                  ),
+                  TextButton(
+                    onPressed: sessionInfo!.onSignOut,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: Text('Sign out', style: TextStyle(color: xc.text2, fontSize: 11)),
+                  ),
+                ]),
+              ),
+            ],
+
+            const SizedBox(height: 14),
+
+            // CTA button
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: onTap,
+                icon: Icon(onTap == null ? Icons.hourglass_empty : Icons.arrow_forward, size: 16),
+                label: Text(
+                  title == 'Agent Mode'
+                      ? 'Enter Agent Mode'
+                      : sessionInfo != null
+                          ? 'Resume Admin Session'
+                          : 'Login to Admin Console',
+                ),
+                style: FilledButton.styleFrom(
+                  backgroundColor: accent,
+                  foregroundColor: accent == xc.accent ? cs.onPrimary : Colors.white,
+                ),
+              ),
+            ),
+          ]),
         ),
       ),
     );

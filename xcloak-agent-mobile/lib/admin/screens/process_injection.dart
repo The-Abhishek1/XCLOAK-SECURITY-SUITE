@@ -106,7 +106,7 @@ class _ProcessInjectionState extends State<ProcessInjectionScreen> with SingleTi
         Tab(text: 'API Calls'), Tab(text: 'Threat Intel'), Tab(text: 'Timeline'),
         Tab(text: 'MITRE Map'), Tab(text: 'Analytics'),
       ]),
-      if (_loading) const Expanded(child: Center(child: CircularProgressIndicator()))
+      if (_loading) Expanded(child: xLoading())
       else Expanded(child: TabBarView(controller: _tabs, children: [
         _overviewTab(), _processesTab(), _processTreeTab(), _injectionsTab(),
         _memoryTab(), _modulesHandlesTab(), _apiCallsTab(), _threatIntelTab(),
@@ -564,8 +564,10 @@ class _ProcessInjectionState extends State<ProcessInjectionScreen> with SingleTi
   Widget _tile({required IconData icon, Color? iconColor, required String title, String? subtitle, String? trailing}) {
     return Container(
       margin: const EdgeInsets.only(bottom: 6), padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(borderRadius: BorderRadius.circular(10),
-        color: Theme.of(context).colorScheme.surfaceContainerLow),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),),
       child: Row(children: [
         Icon(icon, size: 16, color: iconColor ?? Colors.grey),
         const SizedBox(width: 10),
@@ -588,7 +590,11 @@ class _Pill extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-    decoration: BoxDecoration(color: color.withValues(alpha: .12), borderRadius: BorderRadius.circular(5)),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: .13),
+      borderRadius: BorderRadius.circular(6),
+      border: Border.all(color: color.withValues(alpha: .32)),
+    ),
     child: Text(label, style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: color)),
   );
 }

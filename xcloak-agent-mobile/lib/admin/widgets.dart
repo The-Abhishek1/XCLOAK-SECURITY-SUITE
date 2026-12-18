@@ -2,6 +2,8 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../theme/xcloak_theme.dart';
+
 // ── Color helpers ─────────────────────────────────────────────────────────────
 
 Color sevColor(String s) => switch (s.toLowerCase()) {
@@ -47,11 +49,11 @@ class SevChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = sevColor(sev);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
-        color: c.withValues(alpha: .12),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: c.withValues(alpha: .35), width: .8),
+        color: c.withValues(alpha: .13),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: c.withValues(alpha: .35), width: 1),
       ),
       child: Text(
         sev.toUpperCase(),
@@ -69,14 +71,15 @@ class StatusChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = statusColor(status);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
         color: c.withValues(alpha: .12),
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: c.withValues(alpha: .28), width: 1),
       ),
       child: Text(
         status.toUpperCase(),
-        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: c, letterSpacing: .4),
+        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: c, letterSpacing: .4),
       ),
     );
   }
@@ -109,7 +112,8 @@ class _OnlineDotState extends State<OnlineDot> with SingleTickerProviderStateMix
 
   @override
   Widget build(BuildContext context) {
-    final color = widget.online ? const Color(0xFF22C55E) : const Color(0xFF6B7280);
+    final xc = context.xc;
+    final color = widget.online ? xc.success : xc.muted;
     if (!widget.online) {
       return Container(width: 9, height: 9,
           decoration: BoxDecoration(shape: BoxShape.circle, color: color));
@@ -165,15 +169,20 @@ class XEmptyState extends StatelessWidget {
   }
 }
 
-Widget xLoading() => Center(
-  child: Column(mainAxisSize: MainAxisSize.min, children: [
-    const SizedBox(
-      width: 28, height: 28,
-      child: CircularProgressIndicator(strokeWidth: 2.5),
-    ),
-    const SizedBox(height: 12),
-    Text('Loading…', style: TextStyle(fontSize: 12, color: Colors.grey.shade500)),
-  ]),
+Widget xLoading() => Builder(
+  builder: (context) {
+    final xc = context.xc;
+    return Center(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        SizedBox(
+          width: 26, height: 26,
+          child: CircularProgressIndicator(strokeWidth: 2.4, color: xc.accent),
+        ),
+        const SizedBox(height: 12),
+        Text('Loading…', style: TextStyle(fontSize: 12, color: xc.text2)),
+      ]),
+    );
+  },
 );
 
 // ── Confirm dialog ────────────────────────────────────────────────────────────
@@ -196,14 +205,16 @@ Future<bool> xConfirm(BuildContext context, String title, String body) async =>
 
 // ── Snackbar ──────────────────────────────────────────────────────────────────
 
-void xSnack(BuildContext context, String msg, {bool error = false}) =>
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(msg),
-      backgroundColor: error ? const Color(0xFFEF4444) : null,
-      behavior: SnackBarBehavior.floating,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      duration: const Duration(seconds: 2),
-    ));
+void xSnack(BuildContext context, String msg, {bool error = false}) {
+  final xc = context.xc;
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+    content: Text(msg, style: error ? const TextStyle(color: Colors.white) : null),
+    backgroundColor: error ? xc.critical : null,
+    behavior: SnackBarBehavior.floating,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+    duration: const Duration(seconds: 2),
+  ));
+}
 
 // ── Section scaffold ──────────────────────────────────────────────────────────
 
@@ -305,15 +316,51 @@ DropdownButtonFormField<String> xDropdown(String label, String value, List<Strin
       onChanged: onChanged,
     );
 
-Widget sheetHeader(String title) => Column(children: [
-  Container(
-    width: 36, height: 4,
-    decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2)),
-  ),
-  const SizedBox(height: 14),
-  Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-  const SizedBox(height: 16),
-]);
+Widget sheetHeader(String title) => Builder(
+  builder: (context) {
+    final xc = context.xc;
+    return Column(children: [
+      Container(
+        width: 36, height: 4,
+        decoration: BoxDecoration(color: xc.borderStrong, borderRadius: BorderRadius.circular(2)),
+      ),
+      const SizedBox(height: 14),
+      Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: xc.text1)),
+      const SizedBox(height: 16),
+    ]);
+  },
+);
+
+class XCodeBlock extends StatelessWidget {
+  final String text;
+  final bool isError;
+  const XCodeBlock(this.text, {this.isError = false, super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final xc = context.xc;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isError ? xc.critical.withValues(alpha: .10) : xc.codeBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isError ? xc.critical.withValues(alpha: .35) : xc.border,
+        ),
+      ),
+      child: SelectableText(
+        text,
+        style: TextStyle(
+          fontFamily: 'monospace',
+          fontSize: 11.5,
+          height: 1.45,
+          color: isError ? xc.critical : const Color(0xFFE2E8F0),
+        ),
+      ),
+    );
+  }
+}
 
 // ── Detail sheet ──────────────────────────────────────────────────────────────
 
@@ -330,22 +377,22 @@ class KpiCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final xc = context.xc;
     return GestureDetector(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
         decoration: BoxDecoration(
-          color: cs.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: color.withValues(alpha: .2)),
+          color: xc.bg2,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: xc.border),
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Container(
               width: 30, height: 30,
               decoration: BoxDecoration(
-                color: color.withValues(alpha: .12),
+                color: color.withValues(alpha: .13),
                 borderRadius: BorderRadius.circular(8)),
               child: Icon(icon, color: color, size: 16),
             ),
@@ -354,17 +401,17 @@ class KpiCard extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
-                  color: (trend!.startsWith('-') ? const Color(0xFF22C55E) : const Color(0xFFEF4444)).withValues(alpha: .12),
+                  color: (trend!.startsWith('-') ? xc.success : xc.critical).withValues(alpha: .13),
                   borderRadius: BorderRadius.circular(6)),
                 child: Text(trend!,
                   style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700,
-                    color: trend!.startsWith('-') ? const Color(0xFF22C55E) : const Color(0xFFEF4444))),
+                    color: trend!.startsWith('-') ? xc.success : xc.critical)),
               ),
           ]),
           const SizedBox(height: 8),
           Text(value, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: color, height: 1)),
-          const SizedBox(height: 2),
-          Text(label, style: TextStyle(fontSize: 10.5, color: cs.onSurface.withValues(alpha: .5), letterSpacing: .1),
+          const SizedBox(height: 3),
+          Text(label, style: TextStyle(fontSize: 10.5, color: xc.text2, letterSpacing: .1),
             maxLines: 1, overflow: TextOverflow.ellipsis),
         ]),
       ),
@@ -380,19 +427,22 @@ class SectionTitle extends StatelessWidget {
   const SectionTitle(this.text, {this.trailing, super.key});
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 10),
-    child: Row(children: [
-      Container(width: 3, height: 14,
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.primary,
-          borderRadius: BorderRadius.circular(2))),
-      const SizedBox(width: 8),
-      Text(text, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800,
-        letterSpacing: .8, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .65))),
-      if (trailing != null) ...[const Spacer(), trailing!],
-    ]),
-  );
+  Widget build(BuildContext context) {
+    final xc = context.xc;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(children: [
+        Container(width: 3, height: 14,
+          decoration: BoxDecoration(
+            color: xc.accent,
+            borderRadius: BorderRadius.circular(2))),
+        const SizedBox(width: 8),
+        Text(text, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800,
+          letterSpacing: .8, color: xc.text2)),
+        if (trailing != null) ...[const Spacer(), trailing!],
+      ]),
+    );
+  }
 }
 
 // ── Ring gauge ────────────────────────────────────────────────────────────────
@@ -493,15 +543,18 @@ class InfoPair extends StatelessWidget {
   const InfoPair(this.label, this.value, {this.valueColor, super.key});
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 7),
-    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      SizedBox(width: 110, child: Text(label,
-        style: TextStyle(fontSize: 12, color: Colors.grey.shade500))),
-      Expanded(child: Text(value,
-        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: valueColor))),
-    ]),
-  );
+  Widget build(BuildContext context) {
+    final xc = context.xc;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 7),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SizedBox(width: 110, child: Text(label,
+          style: TextStyle(fontSize: 12, color: xc.text2))),
+        Expanded(child: Text(value,
+          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: valueColor ?? xc.text1))),
+      ]),
+    );
+  }
 }
 
 // ── Health bar ────────────────────────────────────────────────────────────────

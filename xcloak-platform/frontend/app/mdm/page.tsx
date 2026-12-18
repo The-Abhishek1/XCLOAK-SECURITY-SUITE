@@ -1144,6 +1144,7 @@ export default function MDMPage() {
   return (
     <RootLayout
       title="Mobile Device Management"
+      subtitle="Enrolled Android fleet posture, compliance policies, and remote actions"
       onRefresh={async () => {
         if (tab === 'remote') setActionHistoryRefresh(value => value + 1);
         else if (tab === 'threats') setThreatsRefresh(value => value + 1);

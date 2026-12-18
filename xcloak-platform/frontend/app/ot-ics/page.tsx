@@ -1182,7 +1182,7 @@ export default function OTICSPage() {
         </div>
       ) : undefined}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 0, height: '100%' }}>
-        <div style={{ padding: '20px 24px 0', borderBottom: '1px solid var(--border)' }}>
+        <div style={{ borderBottom: '1px solid var(--border)' }}>
           <TabBar
             tabs={(Object.keys(TAB_LABELS) as Tab[]).map(t => ({ key: t, label: TAB_LABELS[t], icon: TAB_ICONS[t] }))}
             active={tab}

@@ -232,11 +232,10 @@ class _ChatTabState extends State<_ChatTab> {
             style: FilledButton.styleFrom(
               shape: const CircleBorder(),
               padding: const EdgeInsets.all(14),
-              backgroundColor: const Color(0xFF6366F1),
             ),
             child: _sending
-              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-              : const Icon(Icons.send, size: 18, color: Colors.white),
+              ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: cs.onPrimary))
+              : Icon(Icons.send, size: 18, color: cs.onPrimary),
           ),
         ]),
       )),
@@ -602,11 +601,11 @@ class _UsersTabState extends State<_UsersTab> with AutomaticKeepAliveClientMixin
                   child: ListTile(
                     leading: CircleAvatar(
                       backgroundColor: active
-                        ? const Color(0xFF6366F1).withValues(alpha: .12)
+                        ? Theme.of(context).colorScheme.primary.withValues(alpha: .14)
                         : Colors.grey.withValues(alpha: .12),
                       child: Text((str(u['email'], 'U')[0]).toUpperCase(),
                         style: TextStyle(
-                          color: active ? const Color(0xFF6366F1) : Colors.grey,
+                          color: active ? Theme.of(context).colorScheme.primary : Colors.grey,
                           fontWeight: FontWeight.w800)),
                     ),
                     title: Text(str(u['email']), style: const TextStyle(fontWeight: FontWeight.w700)),
@@ -756,9 +755,9 @@ class _ApiKeysTabState extends State<_ApiKeysTab> with AutomaticKeepAliveClientM
                       leading: Container(
                         width: 38, height: 38,
                         decoration: BoxDecoration(
-                          color: const Color(0xFF6366F1).withValues(alpha: .1),
+                          color: Theme.of(context).colorScheme.primary.withValues(alpha: .12),
                           borderRadius: BorderRadius.circular(9)),
-                        child: const Icon(Icons.vpn_key, size: 18, color: Color(0xFF6366F1))),
+                        child: Icon(Icons.vpn_key, size: 18, color: Theme.of(context).colorScheme.primary)),
                       title: Text(str(k['name'] ?? k['label']),
                         style: const TextStyle(fontWeight: FontWeight.w700)),
                       subtitle: Text('Created ${timeAgo(k['created_at'])}  ·  ${str(k['prefix'] ?? str(k['key_prefix'] ?? 'xck_...'))}',

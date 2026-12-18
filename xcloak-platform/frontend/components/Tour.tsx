@@ -336,7 +336,7 @@ export default function Tour() {
             <button
               onClick={() => isLast ? close() : goTo(step + 1)}
               className="flex items-center gap-1 text-xs px-3.5 py-1.5 rounded-lg font-semibold hover:opacity-90 transition-opacity"
-              style={{ background: 'var(--accent)', color: '#fff', cursor: 'pointer' }}
+              style={{ background: 'var(--accent)', color: 'var(--primary-foreground)', cursor: 'pointer' }}
             >
               {isLast ? 'Done' : 'Next'} <ChevronRight className="h-3.5 w-3.5" />
             </button>

@@ -18,13 +18,6 @@ const _kBlue   = Color(0xFF3B82F6);
 const _kGreen  = Color(0xFF22C55E);
 const _kPurple = Color(0xFF8B5CF6);
 
-Color _sevColor(String sev) => switch (sev.toLowerCase()) {
-  'critical' => _kRed,
-  'high'     => _kOrange,
-  'medium'   => _kAmber,
-  _          => _kBlue,
-};
-
 class ContainerSecurityScreen extends StatefulWidget {
   final DashboardApi api;
   const ContainerSecurityScreen({super.key, required this.api});
@@ -101,7 +94,7 @@ class _ContainerSecurityState extends State<ContainerSecurityScreen> with Single
         Tab(text: 'Images'), Tab(text: 'Runtime'), Tab(text: 'RBAC & Secrets'),
         Tab(text: 'Network'), Tab(text: 'Compliance'), Tab(text: 'Intel & Paths'),
       ]),
-      if (_loading) const Expanded(child: Center(child: CircularProgressIndicator()))
+      if (_loading) Expanded(child: xLoading())
       else Expanded(child: TabBarView(controller: _tabs, children: [
         _overviewTab(), _clustersTab(), _workloadsTab(), _imagesTab(),
         _runtimeTab(), _rbacTab(), _networkTab(), _complianceTab(), _intelTab(),
@@ -158,7 +151,7 @@ class _ContainerSecurityState extends State<ContainerSecurityScreen> with Single
       else ..._timeline.take(15).map((e) {
         final m = e as Map<String,dynamic>;
         return _tile(
-          icon: Icons.bolt, iconColor: _sevColor(str(m['severity'])),
+          icon: Icons.bolt, iconColor: sevColor(str(m['severity'])),
           title: str(m['event_type']).replaceAll('_', ' '),
           subtitle: '${str(m['namespace'])}/${str(m['pod_name'])} · ${str(m['description'])}',
           trailing: timeAgo(m['created_at']),
@@ -385,12 +378,12 @@ class _ContainerSecurityState extends State<ContainerSecurityScreen> with Single
         return Container(
           margin: const EdgeInsets.only(bottom: 8), padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: _sevColor(sev).withValues(alpha: .3)), color: _sevColor(sev).withValues(alpha: .05)),
+            border: Border.all(color: sevColor(sev).withValues(alpha: .3)), color: sevColor(sev).withValues(alpha: .05)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Expanded(child: Text(str(a['alert_type']).replaceAll('_', ' '),
                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700))),
-              _Pill(label: sev.toUpperCase(), color: _sevColor(sev)),
+              _Pill(label: sev.toUpperCase(), color: sevColor(sev)),
             ]),
             const SizedBox(height: 4),
             Text('${str(a['namespace'])}/${str(a['pod_name'])} · ${str(a['container_name'])}',
@@ -451,12 +444,12 @@ class _ContainerSecurityState extends State<ContainerSecurityScreen> with Single
         return Container(
           margin: const EdgeInsets.only(bottom: 8), padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: _sevColor(sev).withValues(alpha: .3)), color: _sevColor(sev).withValues(alpha: .05)),
+            border: Border.all(color: sevColor(sev).withValues(alpha: .3)), color: sevColor(sev).withValues(alpha: .05)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Expanded(child: Text('${str(m['kind'])} · ${str(m['name'])}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                 maxLines: 1, overflow: TextOverflow.ellipsis)),
-              _Pill(label: sev.toUpperCase(), color: _sevColor(sev)),
+              _Pill(label: sev.toUpperCase(), color: sevColor(sev)),
             ]),
             const SizedBox(height: 4),
             Text('${str(m['subject'])} · ${str(m['finding_type']).replaceAll('_', ' ')}',
@@ -506,7 +499,7 @@ class _ContainerSecurityState extends State<ContainerSecurityScreen> with Single
         return Container(
           margin: const EdgeInsets.only(bottom: 8), padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: _sevColor(sev).withValues(alpha: .3)), color: _sevColor(sev).withValues(alpha: .05)),
+            border: Border.all(color: sevColor(sev).withValues(alpha: .3)), color: sevColor(sev).withValues(alpha: .05)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Expanded(child: Text(str(m['violation_type']).replaceAll('_', ' '),
@@ -568,7 +561,7 @@ class _ContainerSecurityState extends State<ContainerSecurityScreen> with Single
       else ...violations.map((v) {
         final m = v as Map<String,dynamic>;
         final sev = str(m['severity']);
-        return _tile(icon: Icons.report_problem_outlined, iconColor: _sevColor(sev),
+        return _tile(icon: Icons.report_problem_outlined, iconColor: sevColor(sev),
           title: '${str(m['kind'])} ${str(m['workload'])}',
           subtitle: str(m['violation_type']).replaceAll('_', ' '),
           trailing: str(m['action']));
@@ -608,7 +601,7 @@ class _ContainerSecurityState extends State<ContainerSecurityScreen> with Single
           child: Text('No excessive/wildcard RBAC bindings found', style: TextStyle(color: Colors.grey)))
       else ...riskRbac.map((rb) {
         final m = rb as Map<String,dynamic>;
-        return _tile(icon: Icons.key_off, iconColor: _sevColor(str(m['severity'])),
+        return _tile(icon: Icons.key_off, iconColor: sevColor(str(m['severity'])),
           title: '${str(m['kind'])} ${str(m['name'])}', subtitle: str(m['subject']),
           trailing: str(m['finding_type']).replaceAll('_', ' '));
       }),
@@ -697,8 +690,10 @@ class _ContainerSecurityState extends State<ContainerSecurityScreen> with Single
   Widget _tile({required IconData icon, Color? iconColor, required String title, String? subtitle, String? trailing}) {
     return Container(
       margin: const EdgeInsets.only(bottom: 6), padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(borderRadius: BorderRadius.circular(10),
-        color: Theme.of(context).colorScheme.surfaceContainerLow),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),),
       child: Row(children: [
         Icon(icon, size: 16, color: iconColor ?? Colors.grey),
         const SizedBox(width: 10),
@@ -721,7 +716,11 @@ class _Pill extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-    decoration: BoxDecoration(color: color.withValues(alpha: .12), borderRadius: BorderRadius.circular(5)),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: .13),
+      borderRadius: BorderRadius.circular(6),
+      border: Border.all(color: color.withValues(alpha: .32)),
+    ),
     child: Text(label, style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: color)),
   );
 }

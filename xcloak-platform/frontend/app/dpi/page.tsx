@@ -1207,7 +1207,7 @@ export default function DPIPage() {
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg text-sm font-medium shadow-xl"
-          style={{ background: 'var(--accent)', color: '#000' }}>{toast}</div>
+          style={{ background: 'var(--accent)', color: 'var(--primary-foreground)' }}>{toast}</div>
       )}
 
       <div className="space-y-4">

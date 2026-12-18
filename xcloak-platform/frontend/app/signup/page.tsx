@@ -4,9 +4,9 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   ShieldCheck, Building2, User, Mail, Lock, Eye, EyeOff,
-  AlertCircle, ArrowLeft, ArrowRight, Check, Sun, Moon,
+  AlertCircle, ArrowLeft, ArrowRight, Check,
 } from 'lucide-react';
-import { useTheme } from '@/context/ThemeContext';
+import { AuthShell } from '@/components/layout/AuthShell';
 
 type Step = 1 | 2;
 
@@ -22,7 +22,6 @@ function slugify(s: string): string {
 
 export default function SignupPage() {
   const router = useRouter();
-  const { theme, toggle } = useTheme();
 
   const [step, setStep]         = useState<Step>(1);
   const [loading, setLoading]   = useState(false);
@@ -101,65 +100,34 @@ export default function SignupPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center relative overflow-hidden"
-      style={{ background: 'var(--bg-0)' }}>
-      <div className="bg-mesh" />
-      <div className="grid-bg fixed inset-0 z-0 opacity-20" />
-
-      <div className="fixed z-0 pointer-events-none"
-        style={{ top: '8%', left: '3%', width: 500, height: 500, borderRadius: '50%',
-          background: 'radial-gradient(circle, rgba(34,211,238,0.07) 0%, transparent 70%)',
-          filter: 'blur(40px)' }} />
-      <div className="fixed z-0 pointer-events-none"
-        style={{ bottom: '8%', right: '3%', width: 400, height: 400, borderRadius: '50%',
-          background: 'radial-gradient(circle, rgba(14,165,233,0.05) 0%, transparent 70%)',
-          filter: 'blur(40px)' }} />
-
-      <button onClick={toggle}
-        className="fixed top-4 right-4 z-20 flex h-9 w-9 items-center justify-center rounded-lg transition-colors"
-        style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
-        {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-      </button>
-
-      <div className="relative z-10 w-full max-w-[440px] px-4">
-        <div className="g-panel p-8">
-          {/* Logo */}
-          <div className="flex flex-col items-center mb-7">
-            <div className="relative mb-4">
-              <div className="flex h-14 w-14 items-center justify-center rounded-2xl"
-                style={{ background: 'var(--accent-glow)', border: '1px solid var(--accent-border)',
-                  boxShadow: '0 0 30px var(--accent-glow)' }}>
-                <ShieldCheck className="h-7 w-7" style={{ color: 'var(--accent)' }} />
+    <AuthShell
+      title="XCloak Security Suite"
+      subtitle="Create your organization"
+      maxWidthClass="max-w-[440px]"
+      footer="XCloak Security Suite · Enterprise Edition"
+    >
+      {/* Step indicator */}
+      <div className="flex items-center gap-2 mb-6">
+        {([1, 2] as Step[]).map((n, i) => (
+          <div key={n} className="flex items-center gap-2 flex-1">
+            <div className="flex items-center gap-2">
+              <div className="flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold shrink-0 transition-all"
+                style={{
+                  background: step > n ? 'var(--green)' : step === n ? 'var(--accent)' : 'var(--bg-0)',
+                  border: step >= n ? 'none' : '1px solid var(--border)',
+                  color: step >= n ? 'var(--primary-foreground)' : 'var(--text-3)',
+                }}>
+                {step > n ? <Check className="h-3 w-3" /> : n}
               </div>
+              <span className="text-[11px] font-medium whitespace-nowrap"
+                style={{ color: step === n ? 'var(--text-1)' : 'var(--text-3)' }}>
+                {n === 1 ? 'Organization' : 'Admin Account'}
+              </span>
             </div>
-            <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-1)' }}>
-              XCloak <span style={{ color: 'var(--accent)' }}>SOC</span>
-            </h1>
-            <p className="text-xs mt-1" style={{ color: 'var(--text-2)' }}>Create your organization</p>
+            {i < 1 && <div className="flex-1 h-px mx-1" style={{ background: 'var(--border)' }} />}
           </div>
-
-          {/* Step indicator */}
-          <div className="flex items-center gap-2 mb-6">
-            {([1, 2] as Step[]).map((n, i) => (
-              <div key={n} className="flex items-center gap-2 flex-1">
-                <div className="flex items-center gap-2">
-                  <div className="flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold shrink-0 transition-all"
-                    style={{
-                      background: step > n ? 'var(--green)' : step === n ? 'var(--accent)' : 'var(--bg-0)',
-                      border: step >= n ? 'none' : '1px solid var(--border)',
-                      color: step >= n ? '#fff' : 'var(--text-3)',
-                    }}>
-                    {step > n ? <Check className="h-3 w-3" /> : n}
-                  </div>
-                  <span className="text-[11px] font-medium whitespace-nowrap"
-                    style={{ color: step === n ? 'var(--text-1)' : 'var(--text-3)' }}>
-                    {n === 1 ? 'Organization' : 'Admin Account'}
-                  </span>
-                </div>
-                {i < 1 && <div className="flex-1 h-px mx-1" style={{ background: 'var(--border)' }} />}
-              </div>
-            ))}
-          </div>
+        ))}
+      </div>
 
           {/* ── Step 1: Org ── */}
           {step === 1 && (
@@ -306,13 +274,7 @@ export default function SignupPage() {
               </button>
             </form>
           )}
-
-          <p className="mt-5 text-center text-[11px]" style={{ color: 'var(--text-3)' }}>
-            XCloak Security Suite · Enterprise Edition
-          </p>
-        </div>
-      </div>
-    </div>
+    </AuthShell>
   );
 }
 

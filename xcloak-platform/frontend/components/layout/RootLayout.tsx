@@ -361,7 +361,7 @@ function DemoBadge() {
       rel="noopener noreferrer"
       title="Demo mode — visit xcloak.tech for full access"
       className="flex items-center gap-1 rounded-full px-2 py-1 shrink-0 transition-opacity hover:opacity-80"
-      style={{ background: 'rgba(250,204,21,0.15)', border: '1px solid rgba(250,204,21,0.4)', color: '#ca8a04' }}
+      style={{ background: 'var(--yellow-bg)', border: '1px solid var(--yellow-border)', color: 'var(--yellow)' }}
     >
       <FlaskConical className="h-3 w-3" />
       <span className="hidden md:inline text-[10px] font-bold uppercase tracking-wide whitespace-nowrap">Demo</span>

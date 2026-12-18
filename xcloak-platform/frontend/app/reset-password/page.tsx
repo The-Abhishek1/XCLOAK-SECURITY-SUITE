@@ -2,7 +2,8 @@
 
 import { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ShieldCheck, Lock, Eye, EyeOff, AlertCircle, CheckCircle } from 'lucide-react';
+import { Lock, Eye, EyeOff, AlertCircle, CheckCircle } from 'lucide-react';
+import { AuthShell } from '@/components/layout/AuthShell';
 
 export default function ResetPasswordPage() {
   return (
@@ -52,20 +53,8 @@ function ResetPasswordContent() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center"
-      style={{ background: 'var(--bg-0)' }}>
-      <div className="w-full max-w-[400px] px-4">
-        <div className="g-panel p-8">
-          <div className="flex flex-col items-center mb-6">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl mb-3"
-              style={{ background: 'var(--accent-glow)', border: '1px solid var(--accent-border)' }}>
-              <ShieldCheck className="h-7 w-7" style={{ color: 'var(--accent)' }} />
-            </div>
-            <h1 className="text-xl font-bold" style={{ color: 'var(--text-1)' }}>Set New Password</h1>
-            <p className="text-xs mt-1" style={{ color: 'var(--text-3)' }}>XCloak Security Suite</p>
-          </div>
-
-          {success ? (
+    <AuthShell title="Set New Password" subtitle="XCloak Security Suite">
+      {success ? (
             <div className="text-center space-y-3">
               <CheckCircle className="h-12 w-12 mx-auto" style={{ color: 'var(--green)' }} />
               <p className="text-sm font-semibold" style={{ color: 'var(--green)' }}>
@@ -119,8 +108,6 @@ function ResetPasswordContent() {
               </button>
             </form>
           )}
-        </div>
-      </div>
-    </div>
+    </AuthShell>
   );
 }

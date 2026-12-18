@@ -45,7 +45,7 @@ export function DataTable<T>({ columns, rows, rowKey, onRowClick, rowStyle, load
     <div className={`g-table overflow-x-auto ${className}`}>
       <table className="w-full border-collapse">
         <thead>
-          <tr style={{ background: 'rgba(0,0,0,0.15)', borderBottom: '1px solid var(--border)' }}>
+          <tr style={{ background: 'var(--thead-bg)', borderBottom: '1px solid var(--border)' }}>
             {columns.map(col => (
               <th
                 key={col.key}

@@ -358,9 +358,9 @@ function TableView({ logs, search, hiddenCols, selected, bookmarked, onSelect, o
           <div key={l.id || i}
             className="flex items-center gap-0 cursor-pointer hover:bg-opacity-50 transition-colors"
             style={{
-              background: isSelected ? 'var(--accent-glow)' : i % 2 === 0 ? 'transparent' : 'rgba(255,255,255,0.02)',
+              background: isSelected ? 'var(--accent-glow)' : i % 2 === 0 ? 'transparent' : 'var(--thead-bg)',
               borderLeft: `2px solid ${isSelected ? 'var(--accent)' : 'transparent'}`,
-              borderBottom: '1px solid rgba(255,255,255,0.03)',
+              borderBottom: '1px solid var(--border)',
             }}
             onClick={() => onSelect(l)}
             onContextMenu={e => onContextMenu(e, l)}

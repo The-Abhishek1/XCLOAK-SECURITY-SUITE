@@ -885,7 +885,7 @@ function IntelligenceTab() {
                   {aiResult.cli_commands.map((cmd: any, i: number) => (
                     <div key={i} className="g-card p-2 mb-1 space-y-0.5">
                       <div className="text-[10px] text-[var(--accent)]">{cmd.provider?.toUpperCase()} · {cmd.description}</div>
-                      <div className="text-xs font-mono text-[var(--text-1)] bg-black/20 px-2 py-1 rounded">{cmd.command}</div>
+                      <div className="text-xs font-mono text-[var(--text-1)] bg-[var(--bg-3)] px-2 py-1 rounded">{cmd.command}</div>
                     </div>
                   ))}
                 </div>
@@ -1068,7 +1068,7 @@ export default function CloudSecurityPage() {
 
   return (
     <RootLayout title="Cloud Security" subtitle="CSPM · CIEM · CWPP · Multi-Cloud Asset Security">
-      <div style={{ padding: '24px 28px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
         <div style={{ borderBottom: '1px solid var(--border)', paddingBottom: 4 }}>
           <TabBar
             tabs={TABS.map(t => ({ key: t.id, label: t.label, icon: t.icon }))}

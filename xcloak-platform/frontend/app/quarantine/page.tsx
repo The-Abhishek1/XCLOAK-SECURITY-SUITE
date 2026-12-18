@@ -977,7 +977,7 @@ export default function QuarantinePage() {
           <ActionButton variant="ghost" icon={RefreshCw} onClick={refreshAll} style={{ fontSize: 12 }}>Refresh</ActionButton>
         </div>
       }>
-      <div style={{ padding: '24px 28px', display: 'flex', flexDirection: 'column', gap: 20, height: '100%' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20, height: '100%' }}>
         <TabBar
           tabs={(Object.keys(TAB_LABELS) as Tab[]).map(t => ({
             key: t,

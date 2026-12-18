@@ -12,6 +12,9 @@ import '../services/enrollment_service.dart';
 import '../services/posture_collector.dart';
 import '../services/secure_storage.dart';
 import '../services/threat_detector.dart';
+import '../theme/theme_controller.dart';
+import '../theme/xcloak_theme.dart';
+import '../widgets/xcloak_brand_hero.dart';
 import 'mode_select.dart';
 import 'setup_screen.dart';
 
@@ -104,25 +107,16 @@ class _AgentShellState extends State<AgentShell> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: cs.surface,
-        surfaceTintColor: Colors.transparent,
-        title: Row(children: [
-          Container(
-            width: 30, height: 30,
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(colors: [Color(0xFF1565C0), Color(0xFF0288D1)]),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Icon(Icons.security, color: Colors.white, size: 16),
-          ),
-          const SizedBox(width: 10),
-          const Text('XCloak Agent',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, letterSpacing: -.2)),
-        ]),
+        title: const XAppBarBrand(title: 'XCloak Agent'),
         actions: [
+          IconButton(
+            icon: Icon(isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined, size: 20),
+            tooltip: isDark ? 'Switch to light mode' : 'Switch to dark mode',
+            onPressed: () => ThemeController.instance.toggle(context),
+          ),
           IconButton(
             icon: const Icon(Icons.grid_view_rounded),
             tooltip: 'Mode Selection',
@@ -1958,8 +1952,8 @@ class _SectionLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Text(text,
-    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800,
-      letterSpacing: 1.1, color: Colors.grey));
+    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800,
+      letterSpacing: 1.1, color: context.xc.text2));
 }
 
 class _InfoRow extends StatelessWidget {
@@ -1970,7 +1964,7 @@ class _InfoRow extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 6),
     child: Row(children: [
-      Text(label, style: const TextStyle(fontSize: 12.5, color: Colors.grey)),
+      Text(label, style: TextStyle(fontSize: 12.5, color: context.xc.text2)),
       const SizedBox(width: 8),
       Expanded(child: Text(value,
         style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),

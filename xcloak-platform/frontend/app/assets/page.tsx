@@ -1259,6 +1259,7 @@ export default function AssetsPage() {
   return (
     <RootLayout
       title="Assets & CMDB"
+      subtitle="Inventory, ownership, criticality, and exposure across all managed assets"
       onRefresh={loadAll}
       actions={
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>

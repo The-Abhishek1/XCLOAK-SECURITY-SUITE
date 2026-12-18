@@ -90,7 +90,9 @@ services:
       # AGENT_RELEASE_SIGNING_KEY: ""
       # AGENT_RELEASE_PUBLIC_KEY: ""
       # AGENT_RELEASE_CI_TOKEN: ""
-      SKIP_LICENSE_CHECK: "true"
+      SKIP_LICENSE_CHECK: "${SKIP_LICENSE_CHECK:-true}"
+      LICENSE_PUBLIC_KEY: "${LICENSE_PUBLIC_KEY:-}"
+      LICENSE_SIGNING_KEY: "${LICENSE_SIGNING_KEY:-}"
       # AI — Ollama (local) by default; set ANTHROPIC_API_KEY + LLM_PROVIDER=anthropic to use Claude
       LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}

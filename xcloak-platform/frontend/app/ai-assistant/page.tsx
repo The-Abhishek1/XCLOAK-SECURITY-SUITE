@@ -40,7 +40,7 @@ function MarkdownBlock({ content }: { content: string }) {
       {lines.map((line, i) => {
         if (line.startsWith('### ')) return <h3 key={i} style={{ color: 'var(--accent)', margin: '12px 0 6px', fontSize: 14 }}>{line.slice(4)}</h3>;
         if (line.startsWith('## ')) return <h2 key={i} style={{ color: 'var(--text-1)', margin: '14px 0 8px', fontSize: 16, fontWeight: 700 }}>{line.slice(3)}</h2>;
-        if (line.startsWith('# ')) return <h1 key={i} style={{ color: 'var(--text-1)', margin: '14px 0 8px', fontSize: 18, fontWeight: 700 }}>{line.slice(2)}</h1>;
+        if (line.startsWith('# ')) return <h2 key={i} style={{ color: 'var(--text-1)', margin: '14px 0 8px', fontSize: 18, fontWeight: 700 }}>{line.slice(2)}</h2>;
         if (line.startsWith('---')) return <hr key={i} style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '8px 0' }} />;
         if (line.startsWith('- ') || line.startsWith('→ ') || line.match(/^\d+\. /)) {
           return <p key={i} style={{ margin: '3px 0', paddingLeft: 16, color: 'var(--text-2)' }}>{line}</p>;

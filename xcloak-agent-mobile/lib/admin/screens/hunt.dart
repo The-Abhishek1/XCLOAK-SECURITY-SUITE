@@ -1929,7 +1929,7 @@ class _VulnerabilitiesState extends State<VulnerabilitiesScreen> {
                         style: const TextStyle(fontSize: 11, color: Colors.grey)),
                     ]),
                     trailing: status == 'open' ? PopupMenuButton<String>(
-                      child: SevChip(sev),
+                      icon: const Icon(Icons.more_vert, size: 20),
                       onSelected: (action) async {
                         final ok = await widget.api.vmFindingAction(id, action);
                         if (context.mounted) xSnack(context, ok ? 'Updated' : 'Failed', error: !ok);
@@ -2455,9 +2455,9 @@ class _ScriptRunnerState extends State<ScriptRunnerScreen> {
                       leading: Container(
                         padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF6366F1).withValues(alpha: .1),
+                          color: Theme.of(context).colorScheme.primary.withValues(alpha: .12),
                           borderRadius: BorderRadius.circular(8)),
-                        child: const Icon(Icons.terminal, color: Color(0xFF6366F1), size: 20),
+                        child: Icon(Icons.terminal, color: Theme.of(context).colorScheme.primary, size: 20),
                       ),
                       title: Text(str(s['label']),
                         style: const TextStyle(fontWeight: FontWeight.w700)),
@@ -2466,7 +2466,6 @@ class _ScriptRunnerState extends State<ScriptRunnerScreen> {
                       trailing: FilledButton(
                         onPressed: () => _run(s),
                         style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFF6366F1),
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8)),
                         child: const Text('Run', style: TextStyle(fontSize: 12.5)),
                       ),
@@ -2523,30 +2522,12 @@ class _ScriptRunnerState extends State<ScriptRunnerScreen> {
             if (stdout.isNotEmpty) ...[
               const SizedBox(height: 10),
               const SectionTitle('Output'),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: .06),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: SelectableText(stdout,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5)),
-              ),
+              XCodeBlock(stdout),
             ],
             if (stderr.isNotEmpty) ...[
               const SizedBox(height: 10),
               const SectionTitle('Error Output'),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEF4444).withValues(alpha: .08),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: SelectableText(stderr,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5, color: Color(0xFFEF4444))),
-              ),
+              XCodeBlock(stderr, isError: true),
             ],
             if (stdout.isEmpty && stderr.isEmpty)
               const Padding(

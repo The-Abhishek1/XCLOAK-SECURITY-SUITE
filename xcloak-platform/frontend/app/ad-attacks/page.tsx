@@ -34,7 +34,7 @@ function RiskBar({ score }: { score: number }) {
   const color = score >= 80 ? '#ef4444' : score >= 60 ? '#f97316' : score >= 40 ? '#eab308' : '#22c55e';
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-      <div style={{ flex: 1, height: 5, background: 'rgba(255,255,255,0.08)', borderRadius: 3 }}>
+      <div style={{ flex: 1, height: 5, background: 'var(--bg-3)', borderRadius: 3 }}>
         <div style={{ width: `${score}%`, height: '100%', background: color, borderRadius: 3 }} />
       </div>
       <span style={{ fontSize: 11, color, fontWeight: 600, minWidth: 24 }}>{score}</span>
@@ -301,7 +301,7 @@ function AuthTab() {
             { label: 'RDP', status: 'ok', note: 'NLA required' }, { label: 'SMB', status: 'fail', note: 'No signing' },
             { label: 'WinRM', status: 'ok', note: 'HTTPS' }, { label: 'VPN', status: 'ok', note: 'MFA enabled' },
           ].map(a => (
-            <div key={a.label} style={{ padding: '8px 14px', borderRadius: 8, background: 'rgba(255,255,255,0.03)', border: `1px solid ${a.status === 'fail' ? 'rgba(220,38,38,0.3)' : a.status === 'warn' ? 'rgba(234,88,12,0.3)' : 'var(--border)'}` }}>
+            <div key={a.label} style={{ padding: '8px 14px', borderRadius: 8, background: 'var(--bg-3)', border: `1px solid ${a.status === 'fail' ? 'rgba(220,38,38,0.3)' : a.status === 'warn' ? 'rgba(234,88,12,0.3)' : 'var(--border)'}` }}>
               <div style={{ fontSize: 12, fontWeight: 600 }}>{a.label}</div>
               <div style={{ fontSize: 10, color: a.status === 'fail' ? '#f87171' : a.status === 'warn' ? '#fb923c' : '#4ade80', marginTop: 2 }}>{a.note}</div>
             </div>
@@ -329,7 +329,7 @@ function AuthTab() {
           { key: 'source_computer', header: 'Source Computer', render: (e: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{e.source_computer}</span> },
           { key: 'source_ip', header: 'Source IP', render: (e: any) => <span style={{ fontFamily: 'monospace', fontSize: 11, color: 'var(--text-3)' }}>{e.source_ip}</span> },
           { key: 'target', header: 'Target', render: (e: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{e.target}</span> },
-          { key: 'auth_type', header: 'Auth', render: (e: any) => <code style={{ fontSize: 10, background: 'rgba(255,255,255,0.05)', padding: '1px 5px', borderRadius: 3 }}>{e.auth_type}</code> },
+          { key: 'auth_type', header: 'Auth', render: (e: any) => <code style={{ fontSize: 10, background: 'var(--bg-3)', padding: '1px 5px', borderRadius: 3 }}>{e.auth_type}</code> },
           { key: 'status', header: 'Status', render: (e: any) => <SevBadge v={e.status === 'open' ? 'high' : e.status === 'investigating' ? 'medium' : 'clean'} /> },
           { key: 'time', header: 'Time', render: (e: any) => <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{timeAgo(e.created_at)}</span> },
         ]}
@@ -388,7 +388,7 @@ function AttacksTab() {
               { key: 'source_user', header: 'Source User', render: (a: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{a.source_user}</span> },
               { key: 'source_computer', header: 'Source Computer', render: (a: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{a.source_computer}</span> },
               { key: 'target', header: 'Target', render: (a: any) => <span style={{ fontSize: 11, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{a.target}</span> },
-              { key: 'mitre', header: 'MITRE', render: (a: any) => <code style={{ fontSize: 10, background: 'rgba(255,255,255,0.05)', padding: '1px 5px', borderRadius: 3 }}>{a.mitre_technique}</code> },
+              { key: 'mitre', header: 'MITRE', render: (a: any) => <code style={{ fontSize: 10, background: 'var(--bg-3)', padding: '1px 5px', borderRadius: 3 }}>{a.mitre_technique}</code> },
               { key: 'status', header: 'Status', render: (a: any) => <SevBadge v={a.status === 'open' ? 'critical' : a.status === 'investigating' ? 'medium' : 'clean'} /> },
               { key: 'time', header: 'Time', render: (a: any) => <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{timeAgo(a.created_at)}</span> },
             ]}
@@ -405,7 +405,7 @@ function AttacksTab() {
             </div>
             <div style={{ display: 'flex', gap: 6, marginBottom: 12 }}>
               <SevBadge v={selected.severity} />
-              <code style={{ fontSize: 10, background: 'rgba(255,255,255,0.05)', padding: '2px 8px', borderRadius: 3 }}>{selected.mitre_technique}</code>
+              <code style={{ fontSize: 10, background: 'var(--bg-3)', padding: '2px 8px', borderRadius: 3 }}>{selected.mitre_technique}</code>
             </div>
             {[
               { label: 'Source User', val: selected.source_user },
@@ -522,7 +522,7 @@ function LateralTab() {
               <div style={{ fontSize: 11, color: 'var(--text-3)', marginBottom: 16 }}>{tierRow.desc}</div>
               <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
                 {tierRow.assets.map((a: any) => (
-                  <div key={a.name} style={{ padding: '8px 14px', background: 'rgba(255,255,255,0.03)', borderRadius: 6, border: '1px solid var(--border)' }}>
+                  <div key={a.name} style={{ padding: '8px 14px', background: 'var(--bg-3)', borderRadius: 6, border: '1px solid var(--border)' }}>
                     <div style={{ fontSize: 13, fontWeight: 700, color: tierRow.color }}>{a.count}</div>
                     <div style={{ fontSize: 11, color: 'var(--text-2)' }}>{a.name}</div>
                   </div>
@@ -547,7 +547,7 @@ function LateralTab() {
               {f.affected?.length > 0 && (
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {f.affected.map((a: string, i: number) => (
-                    <code key={i} style={{ fontSize: 10, background: 'rgba(255,255,255,0.05)', padding: '2px 8px', borderRadius: 3 }}>{a}</code>
+                    <code key={i} style={{ fontSize: 10, background: 'var(--bg-3)', padding: '2px 8px', borderRadius: 3 }}>{a}</code>
                   ))}
                 </div>
               )}
@@ -603,7 +603,7 @@ function IntelligenceTab() {
           <SectionCard title="IOC Matches" className="flex-1">
             <div style={{ minWidth: 260 }}>
               {(ti.ioc_matches || []).map((ioc: any) => (
-                <div key={ioc.value} style={{ marginBottom: 10, padding: '8px 10px', background: 'rgba(255,255,255,0.03)', borderRadius: 6, border: '1px solid var(--border)' }}>
+                <div key={ioc.value} style={{ marginBottom: 10, padding: '8px 10px', background: 'var(--bg-3)', borderRadius: 6, border: '1px solid var(--border)' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <code style={{ fontSize: 11 }}>{ioc.value}</code>
                     <span style={{ fontSize: 11, fontWeight: 700, color: '#ef4444' }}>{ioc.hits} hits</span>
@@ -619,7 +619,7 @@ function IntelligenceTab() {
       {sub === 'timeline' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {timeline.map((ev: any) => (
-            <div key={ev.id} style={{ display: 'flex', gap: 14, alignItems: 'flex-start', padding: '12px 16px', background: 'rgba(255,255,255,0.02)', borderRadius: 8, borderLeft: `3px solid ${ev.severity === 'critical' ? '#ef4444' : ev.severity === 'high' ? '#f97316' : '#eab308'}` }}>
+            <div key={ev.id} style={{ display: 'flex', gap: 14, alignItems: 'flex-start', padding: '12px 16px', background: 'var(--thead-bg)', borderRadius: 8, borderLeft: `3px solid ${ev.severity === 'critical' ? '#ef4444' : ev.severity === 'high' ? '#f97316' : '#eab308'}` }}>
               <div style={{ flex: 1 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                   <span style={{ fontSize: 12, fontWeight: 700, textTransform: 'capitalize', color: ATTACK_COLOR[ev.event_type] || 'var(--text-1)' }}>{ev.event_type?.replace(/_/g, ' ')}</span>
@@ -659,7 +659,7 @@ function IntelligenceTab() {
                   {aiRes.verdict && <div style={{ marginBottom: 10 }}><SevBadge v={aiRes.verdict === 'confirmed_attack' ? 'critical' : aiRes.verdict === 'suspicious' ? 'high' : 'clean'} /></div>}
                   {aiRes.attack_technique && <div style={{ fontSize: 12, fontWeight: 600, color: '#ef4444', marginBottom: 8 }}>{aiRes.attack_technique}</div>}
                   {aiRes.explanation && <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6, marginBottom: 12 }}>{aiRes.explanation}</p>}
-                  {aiRes.mitre_technique && <code style={{ fontSize: 11, background: 'rgba(255,255,255,0.05)', padding: '2px 8px', borderRadius: 3, display: 'inline-block', marginBottom: 12 }}>{aiRes.mitre_technique}</code>}
+                  {aiRes.mitre_technique && <code style={{ fontSize: 11, background: 'var(--bg-3)', padding: '2px 8px', borderRadius: 3, display: 'inline-block', marginBottom: 12 }}>{aiRes.mitre_technique}</code>}
                   {aiRes.recommended_actions && (
                     <div>
                       <div style={{ fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase' as const, marginBottom: 6 }}>Recommended Actions</div>
@@ -707,7 +707,7 @@ function IntelligenceTab() {
                     {(g.nodes || []).find((n: any) => n.id === e.source)?.label}
                   </span>
                 ) },
-                { key: 'label', header: 'Relationship', render: (e: any) => <code style={{ fontSize: 10, background: 'rgba(255,255,255,0.05)', padding: '2px 8px', borderRadius: 3 }}>{e.label}</code> },
+                { key: 'label', header: 'Relationship', render: (e: any) => <code style={{ fontSize: 10, background: 'var(--bg-3)', padding: '2px 8px', borderRadius: 3 }}>{e.label}</code> },
                 { key: 'target', header: 'Target', render: (e: any) => (
                   <span style={{ fontFamily: 'monospace', fontSize: 11, color: NODE_COLOR[(g.nodes || []).find((n: any) => n.id === e.target)?.type] || 'var(--text-1)', fontWeight: 600 }}>
                     {(g.nodes || []).find((n: any) => n.id === e.target)?.label}
@@ -770,7 +770,7 @@ function AnalyticsTab() {
                       <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{t.type}</span>
                       <span style={{ fontSize: 12, fontWeight: 600 }}>{t.count}</span>
                     </div>
-                    <div style={{ height: 4, background: 'rgba(255,255,255,0.05)', borderRadius: 2 }}>
+                    <div style={{ height: 4, background: 'var(--bg-3)', borderRadius: 2 }}>
                       <div style={{ width: `${(t.count / maxAttack) * 100}%`, height: '100%', background: '#ef4444', borderRadius: 2 }} />
                     </div>
                   </div>
@@ -867,7 +867,7 @@ function ResponseTab() {
             <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-3)', textTransform: 'uppercase' as const, marginBottom: 8 }}>Highest-Risk Privileged Identities</div>
             {riskIdentities.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No admin/service accounts found.</div>}
             {riskIdentities.map((u: any) => (
-              <div key={u.sam_account} style={{ marginBottom: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.03)', borderRadius: 6, border: '1px solid var(--border)' }}>
+              <div key={u.sam_account} style={{ marginBottom: 8, padding: '8px 10px', background: 'var(--bg-3)', borderRadius: 6, border: '1px solid var(--border)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <code style={{ fontSize: 11, fontWeight: 600 }}>{u.sam_account}</code>
                   <span style={{ fontSize: 11, fontWeight: 700, color: u.risk_score >= 80 ? '#ef4444' : u.risk_score >= 60 ? '#f97316' : '#22c55e' }}>{u.risk_score}</span>
@@ -880,7 +880,7 @@ function ResponseTab() {
             <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-3)', textTransform: 'uppercase' as const, marginBottom: 8 }}>Computers with Unconstrained Delegation</div>
             {riskComputers.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>None found.</div>}
             {riskComputers.map((cmp: any) => (
-              <div key={cmp.name} style={{ marginBottom: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.03)', borderRadius: 6, border: '1px solid var(--border)' }}>
+              <div key={cmp.name} style={{ marginBottom: 8, padding: '8px 10px', background: 'var(--bg-3)', borderRadius: 6, border: '1px solid var(--border)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <code style={{ fontSize: 11, fontWeight: 600 }}>{cmp.name}</code>
                   <span style={{ fontSize: 11, fontWeight: 700, color: cmp.risk_score >= 80 ? '#ef4444' : cmp.risk_score >= 60 ? '#f97316' : '#22c55e' }}>{cmp.risk_score}</span>
@@ -895,7 +895,7 @@ function ResponseTab() {
           <div style={{ minWidth: 340 }}>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 16 }}>
               {ACTIONS.map(a => (
-                <button key={a.id} onClick={() => setAction(a.id)} style={{ textAlign: 'left' as const, padding: '10px 12px', borderRadius: 8, border: `1px solid ${action === a.id ? a.color : 'var(--border)'}`, background: action === a.id ? `${a.color}22` : 'rgba(255,255,255,0.02)', cursor: 'pointer', transition: 'all 0.2s' }}>
+                <button key={a.id} onClick={() => setAction(a.id)} style={{ textAlign: 'left' as const, padding: '10px 12px', borderRadius: 8, border: `1px solid ${action === a.id ? a.color : 'var(--border)'}`, background: action === a.id ? `${a.color}22` : 'var(--thead-bg)', cursor: 'pointer', transition: 'all 0.2s' }}>
                   <div style={{ fontWeight: 600, fontSize: 12, color: action === a.id ? a.color : 'var(--text-1)' }}>{a.label}</div>
                   <div style={{ fontSize: 10, color: 'var(--text-3)', marginTop: 2 }}>{a.desc}</div>
                 </button>
@@ -982,7 +982,7 @@ export default function ADAttacksPage() {
   return (
     <RootLayout title="Active Directory Security"
       subtitle="Identity attack detection, Kerberos analysis, credential attack monitoring, and AD hygiene assessment.">
-    <div style={{ padding: '24px 28px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <div style={{ borderBottom: '1px solid var(--border)', paddingBottom: 4 }}>
         <TabBar
           tabs={visibleTabs.map(t => ({ key: t, label: TAB_LABELS[t], icon: TAB_ICONS[t] }))}

@@ -313,7 +313,7 @@ function LibraryTab({ reports, canManage, loaded, loadError, onRefresh, onEdit }
       />}
 
       <Modal open={!!removing} onClose={() => { if (!deleting) setRemoving(null); }} title="Delete Report">
-        {error && <p role="alert" className="mb-2 text-sm text-red-400">{error}</p>}
+        {error && <p role="alert" className="mb-2 text-sm text-[var(--red)]">{error}</p>}
         <p className="text-sm">Delete {removing?.name}? Active schedules for this report will pause. Existing exports stay in History.</p>
         <div className="mt-3 flex justify-end gap-2">
           <ActionButton disabled={deleting} onClick={() => setRemoving(null)}>Cancel</ActionButton>
@@ -519,7 +519,7 @@ function ScheduledTab({ schedules, reports, canManage, workerEnabled, smtpStatus
 
       <Modal open={showForm} onClose={() => { if (!pending) setShowForm(false); }} title={editing ? 'Edit Schedule' : 'New Schedule'} maxWidth={520}>
         <div className="flex flex-col gap-3">
-          {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+          {error && <p role="alert" className="text-sm text-[var(--red)]">{error}</p>}
           {deliveryIssue && <p className="text-sm">{deliveryIssue}</p>}
           {editing ? <p className="text-sm">{editing.report_name}</p> :
             <label className="flex flex-col gap-1 text-xs">Report
@@ -569,7 +569,7 @@ function ScheduledTab({ schedules, reports, canManage, workerEnabled, smtpStatus
       </Modal>
 
       <Modal open={!!removing} onClose={() => { if (!pending) setRemoving(null); }} title="Delete Schedule" maxWidth={420}>
-        {error && <p role="alert" className="mb-2 text-sm text-red-400">{error}</p>}
+        {error && <p role="alert" className="mb-2 text-sm text-[var(--red)]">{error}</p>}
         <p className="text-sm">Stop future runs of {removing?.report_name}? Existing exports remain in History.</p>
         <div className="mt-4 flex justify-end gap-2">
           <ActionButton variant="ghost" disabled={pending} onClick={() => setRemoving(null)}>Cancel</ActionButton>

@@ -1053,7 +1053,7 @@ function SettingsEnterpriseInner() {
                   </p>
 
                   {d.billing?.license?.in_grace_period && (
-                    <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+                    <div className="mb-4 rounded-lg px-4 py-3 text-sm" style={{ background: 'var(--yellow-bg)', border: '1px solid var(--yellow-border)', color: 'var(--yellow)' }}>
                       License grace period active — {d.billing.license.grace_days_left} day(s) remaining. Activate a valid key under Licensing or upgrade below to avoid enrollment limits.
                     </div>
                   )}

@@ -5,6 +5,8 @@ import '../admin/api.dart';
 import '../admin/shell.dart';
 import '../services/api_client.dart';
 import '../services/secure_storage.dart';
+import '../theme/xcloak_theme.dart';
+import '../widgets/xcloak_brand_hero.dart';
 import 'mode_select.dart';
 import 'setup_screen.dart';
 
@@ -237,7 +239,7 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
 
   Widget _buildTOTPHeader() {
     return Row(children: [
-      const Icon(Icons.gpp_maybe_outlined, size: 20, color: Color(0xFF1565C0)),
+      Icon(Icons.gpp_maybe_outlined, size: 20, color: context.xc.accent),
       const SizedBox(width: 8),
       const Expanded(
         child: Text('Two-factor authentication required',
@@ -247,9 +249,10 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
   }
 
   Widget _buildTOTPCodeField() {
+    final cs = Theme.of(context).colorScheme;
     return Column(children: [
       Text('Enter the 6-digit code from your authenticator app.',
-        style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .6))),
+        style: TextStyle(fontSize: 12.5, color: context.xc.text2)),
       const SizedBox(height: 16),
       TextFormField(
         controller: _totpCtrl,
@@ -260,16 +263,15 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
         onFieldSubmitted: (_) => _completeTOTP(),
       ),
       const SizedBox(height: 12),
-      FilledButton.icon(
-        onPressed: _loading ? null : _completeTOTP,
-        icon: _loading
-            ? const SizedBox(width: 16, height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-            : const Icon(Icons.login, size: 18),
-        label: Text(_loading ? 'Verifying…' : 'Verify & Sign In'),
-        style: FilledButton.styleFrom(
-          backgroundColor: const Color(0xFF1565C0),
-          minimumSize: const Size(double.infinity, 48),
+      SizedBox(
+        width: double.infinity,
+        child: FilledButton.icon(
+          onPressed: _loading ? null : _completeTOTP,
+          icon: _loading
+              ? SizedBox(width: 16, height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: cs.onPrimary))
+              : const Icon(Icons.login, size: 18),
+          label: Text(_loading ? 'Verifying…' : 'Verify & Sign In'),
         ),
       ),
     ]);
@@ -277,69 +279,37 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
 
   @override
   Widget build(BuildContext context) {
-    final cs   = Theme.of(context).colorScheme;
-    final dark = Theme.of(context).brightness == Brightness.dark;
+    final cs = Theme.of(context).colorScheme;
+    final xc = context.xc;
 
     return Scaffold(
-      backgroundColor: dark ? const Color(0xFF0A0F1E) : const Color(0xFFF0F4FF),
       body: CustomScrollView(
         slivers: [
-
-          // ── Hero header ──────────────────────────────────────────────────
+          // ── Unified XCloak Brand Header ──────────────────────────────────
           SliverToBoxAdapter(
-            child: Container(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xFF1A237E), Color(0xFF283593), Color(0xFF1565C0)],
+            child: XBrandHero(
+              title: 'Admin Console',
+              subtitle: 'XCloak Security Suite',
+              icon: Icons.admin_panel_settings_outlined,
+              padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
+              footer: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: xc.medium.withValues(alpha: .14),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: xc.medium.withValues(alpha: .38)),
                 ),
-              ),
-              child: SafeArea(
-                bottom: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 32, 24, 28),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Row(children: [
-                      Container(
-                        width: 44, height: 44,
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: .15),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: const Icon(Icons.admin_panel_settings, color: Colors.white, size: 24),
-                      ),
-                      const SizedBox(width: 12),
-                      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        const Text('Admin Console',
-                            style: TextStyle(color: Colors.white, fontSize: 18,
-                                fontWeight: FontWeight.w700)),
-                        Text('XCloak Security Platform',
-                            style: TextStyle(color: Colors.white.withValues(alpha: .65), fontSize: 12)),
-                      ]),
-                    ]),
-                    const SizedBox(height: 20),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.amber.withValues(alpha: .15),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.amber.withValues(alpha: .4)),
-                      ),
-                      child: Row(children: [
-                        Icon(Icons.lock_outline, color: Colors.amber.shade300, size: 14),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Restricted access. Only authorized platform administrators may log in. '
-                            'All attempts are logged and audited.',
-                            style: TextStyle(color: Colors.amber.shade200, fontSize: 11),
-                          ),
-                        ),
-                      ]),
+                child: Row(children: [
+                  Icon(Icons.lock_outline, color: xc.medium, size: 14),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Restricted access. Only authorized platform administrators may log in. '
+                      'All attempts are logged and audited.',
+                      style: TextStyle(color: Color(0xFFFDE68A), fontSize: 11),
                     ),
-                  ]),
-                ),
+                  ),
+                ]),
               ),
             ),
           ),
@@ -357,21 +327,23 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
 
                 // Tab bar
                 Container(
+                  padding: const EdgeInsets.all(3),
                   decoration: BoxDecoration(
-                    color: dark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0),
+                    color: xc.bg3,
                     borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: xc.border),
                   ),
                   child: TabBar(
                     controller: _tabs,
                     onTap: (_) => setState(() => _error = null),
                     indicator: BoxDecoration(
                       color: cs.primary,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(9),
                     ),
                     indicatorSize: TabBarIndicatorSize.tab,
-                    labelColor: Colors.white,
-                    unselectedLabelColor: cs.onSurface.withValues(alpha: .55),
-                    labelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    labelColor: cs.onPrimary,
+                    unselectedLabelColor: xc.text2,
+                    labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                     dividerColor: Colors.transparent,
                     tabs: const [
                       Tab(icon: Icon(Icons.password, size: 16), text: 'Email & Password'),
@@ -455,16 +427,15 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
                             validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
                           ),
                           const SizedBox(height: 24),
-                          FilledButton.icon(
-                            onPressed: _loading ? null : _signInWithPassword,
-                            icon: _loading
-                                ? const SizedBox(width: 16, height: 16,
-                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                                : const Icon(Icons.login, size: 18),
-                            label: Text(_loading ? 'Signing in…' : 'Sign In as Admin'),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF1565C0),
-                              minimumSize: const Size(double.infinity, 48),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              onPressed: _loading ? null : _signInWithPassword,
+                              icon: _loading
+                                  ? SizedBox(width: 16, height: 16,
+                                      child: CircularProgressIndicator(strokeWidth: 2, color: cs.onPrimary))
+                                  : const Icon(Icons.login, size: 18),
+                              label: Text(_loading ? 'Signing in…' : 'Sign In as Admin'),
                             ),
                           ),
                         ]),
@@ -523,16 +494,15 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
                             ]),
                           ),
                           const SizedBox(height: 24),
-                          FilledButton.icon(
-                            onPressed: _loading ? null : _signInWithApiKey,
-                            icon: _loading
-                                ? const SizedBox(width: 16, height: 16,
-                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                                : const Icon(Icons.key, size: 18),
-                            label: Text(_loading ? 'Verifying…' : 'Connect with API Key'),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF1565C0),
-                              minimumSize: const Size(double.infinity, 48),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              onPressed: _loading ? null : _signInWithApiKey,
+                              icon: _loading
+                                  ? SizedBox(width: 16, height: 16,
+                                      child: CircularProgressIndicator(strokeWidth: 2, color: cs.onPrimary))
+                                  : const Icon(Icons.key, size: 18),
+                              label: Text(_loading ? 'Verifying…' : 'Connect with API Key'),
                             ),
                           ),
                         ]),

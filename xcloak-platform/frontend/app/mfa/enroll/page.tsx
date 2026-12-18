@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { MFAEnrollment } from '@/components/auth/MFAEnrollment';
 import { RecoveryCodes } from '@/components/auth/RecoveryCodes';
+import { AuthShell } from '@/components/layout/AuthShell';
 import { authAPI, type MFAChange } from '@/lib/api';
 import { logout } from '@/lib/auth';
 
@@ -22,12 +23,12 @@ export default function EnrollMFAPage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center px-4">
-      <div className="g-panel w-full max-w-lg space-y-5 p-6">
-        <h1 className="text-xl font-bold" style={{ color: 'var(--text-1)' }}>Set up your authenticator</h1>
-        <p className="text-sm" style={{ color: 'var(--text-2)' }}>
-          Your organization requires multi-factor authentication before you can use the console.
-        </p>
+    <AuthShell
+      title="Set up your authenticator"
+      subtitle="Multi-factor authentication required by your organization"
+      maxWidthClass="max-w-lg"
+    >
+      <div className="space-y-5">
         {result?.recovery_codes?.length ? (
           <RecoveryCodes codes={result.recovery_codes} onDone={() => finish(result.reauthentication_required)}
             doneLabel={result.reauthentication_required ? 'Return to sign in' : 'Continue to dashboard'} />
@@ -37,15 +38,15 @@ export default function EnrollMFAPage() {
             else finish(data.reauthentication_required);
           }} />
         ) : status === 'loading' ? (
-          <p role="status">Checking MFA status…</p>
+          <p role="status" className="text-sm text-center" style={{ color: 'var(--text-2)' }}>Checking MFA status…</p>
         ) : (
           <div className="space-y-2">
-            <p role="alert">Could not load MFA status.</p>
-            <button className="g-btn g-btn-ghost" onClick={() => window.location.reload()}>Try again</button>
+            <p role="alert" className="text-sm" style={{ color: 'var(--red)' }}>Could not load MFA status.</p>
+            <button className="g-btn g-btn-ghost w-full justify-center" onClick={() => window.location.reload()}>Try again</button>
           </div>
         )}
-        {!result && <button className="g-btn g-btn-ghost" onClick={logout}>Sign out</button>}
+        {!result && <button className="g-btn g-btn-ghost w-full justify-center" onClick={logout}>Sign out</button>}
       </div>
-    </main>
+    </AuthShell>
   );
 }

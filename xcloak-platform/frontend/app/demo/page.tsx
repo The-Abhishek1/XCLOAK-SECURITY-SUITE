@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ShieldCheck, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
+import { AuthShell } from '@/components/layout/AuthShell';
 
 export default function DemoPage() {
   const router = useRouter();
@@ -24,32 +25,30 @@ export default function DemoPage() {
   }, [router]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center" style={{ background: 'var(--bg-1)' }}>
-      <div className="flex flex-col items-center gap-4 text-center">
-        <ShieldCheck className="h-12 w-12" style={{ color: 'var(--accent)' }} />
+    <AuthShell title="XCloak Security Suite" subtitle="Interactive Live Demo">
+      <div className="flex flex-col items-center gap-3 text-center">
         {error ? (
-          <div>
+          <div className="space-y-4 w-full">
             <p className="text-sm font-medium" style={{ color: 'var(--red)' }}>{error}</p>
             <button
               onClick={() => router.push('/login')}
-              className="mt-4 text-sm underline"
-              style={{ color: 'var(--text-2)' }}
+              className="g-btn g-btn-ghost w-full justify-center"
             >
               Back to login
             </button>
           </div>
         ) : (
           <>
-            <p className="text-lg font-semibold" style={{ color: 'var(--text-1)' }}>
+            <p className="text-base font-semibold" style={{ color: 'var(--text-1)' }}>
               Starting live demo…
             </p>
-            <p className="text-sm" style={{ color: 'var(--text-3)' }}>
+            <p className="text-xs" style={{ color: 'var(--text-3)' }}>
               Setting up your read-only session
             </p>
-            <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--accent)' }} />
+            <Loader2 className="h-5 w-5 animate-spin mt-1" style={{ color: 'var(--accent)' }} />
           </>
         )}
       </div>
-    </div>
+    </AuthShell>
   );
 }

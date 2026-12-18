@@ -1591,7 +1591,7 @@ function AgentDetail({ agentId }: { agentId: number }) {
                 </div>
 
                 {/* Terminal output */}
-                <div className="rounded-xl overflow-hidden" style={{ background: '#0d1117', border: '1px solid #30363d' }}>
+                <div className="rounded-xl overflow-hidden" style={{ background: 'var(--code-bg)', border: '1px solid var(--border-md)' }}>
                   <div className="flex items-center gap-2 px-4 py-2 border-b" style={{ borderColor: '#30363d' }}>
                     <span className="h-3 w-3 rounded-full" style={{ background: '#f85149' }} />
                     <span className="h-3 w-3 rounded-full" style={{ background: '#fb923c' }} />

@@ -1025,7 +1025,7 @@ export default function SigmaRulesPage() {
                           <div key={t.technique} title={`${t.technique}: ${t.name} — ${t.rules} rule(s)`}
                             className="text-[9px] font-mono rounded px-1.5 py-0.5 cursor-default"
                             style={{
-                              background: t.enabled > 0 ? 'rgba(52,211,153,0.15)' : 'rgba(255,255,255,0.04)',
+                              background: t.enabled > 0 ? 'rgba(52,211,153,0.15)' : 'var(--bg-3)',
                               border: `1px solid ${t.enabled > 0 ? 'rgba(52,211,153,0.4)' : 'var(--border)'}`,
                               color: t.enabled > 0 ? 'var(--green)' : 'var(--text-3)',
                             }}>

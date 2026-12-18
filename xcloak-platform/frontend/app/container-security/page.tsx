@@ -31,7 +31,7 @@ function RiskBar({ score }: { score: number }) {
   const color = score >= 80 ? '#ef4444' : score >= 60 ? '#f97316' : score >= 40 ? '#eab308' : '#22c55e';
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-      <div style={{ flex: 1, height: 6, background: 'rgba(255,255,255,0.08)', borderRadius: 3 }}>
+      <div style={{ flex: 1, height: 6, background: 'var(--bg-3)', borderRadius: 3 }}>
         <div style={{ width: `${score}%`, height: '100%', background: color, borderRadius: 3, transition: 'width 0.4s' }} />
       </div>
       <span style={{ fontSize: 12, color, fontWeight: 600, minWidth: 28 }}>{score}</span>
@@ -302,7 +302,7 @@ function RuntimeTab() {
             { key: 'severity', header: 'Severity', render: (a: any) => <SevBadge v={a.severity} /> },
             { key: 'pod_name', header: 'Pod', render: (a: any) => <span style={{ fontFamily: 'monospace', fontSize: 11, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{a.pod_name}</span> },
             { key: 'namespace', header: 'Namespace', render: (a: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{a.namespace}</span> },
-            { key: 'mitre', header: 'MITRE', render: (a: any) => <code style={{ fontSize: 10, background: 'rgba(255,255,255,0.05)', padding: '1px 5px', borderRadius: 3 }}>{a.mitre_technique}</code> },
+            { key: 'mitre', header: 'MITRE', render: (a: any) => <code style={{ fontSize: 10, background: 'var(--bg-3)', padding: '1px 5px', borderRadius: 3 }}>{a.mitre_technique}</code> },
             { key: 'status', header: 'Status', render: (a: any) => <SevBadge v={a.status === 'open' ? 'critical' : a.status === 'investigating' ? 'medium' : 'clean'} /> },
             { key: 'time', header: 'Time', render: (a: any) => <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{timeAgo(a.created_at)}</span> },
           ]}
@@ -415,7 +415,7 @@ function RBACTab() {
             { key: 'name', header: 'Name', render: (np: any) => <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600 }}>{np.name}</span> },
             { key: 'namespace', header: 'Namespace', render: (np: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{np.namespace}</span> },
             { key: 'direction', header: 'Direction', render: (np: any) => <span style={{ fontSize: 11 }}>{np.direction}</span> },
-            { key: 'pod_selector', header: 'Pod Selector', render: (np: any) => <code style={{ fontSize: 10, background: 'rgba(255,255,255,0.05)', padding: '1px 5px', borderRadius: 3 }}>{np.pod_selector}</code> },
+            { key: 'pod_selector', header: 'Pod Selector', render: (np: any) => <code style={{ fontSize: 10, background: 'var(--bg-3)', padding: '1px 5px', borderRadius: 3 }}>{np.pod_selector}</code> },
             { key: 'peer', header: 'Peer', render: (np: any) => <span style={{ fontSize: 11 }}>{np.peer}</span> },
             { key: 'port', header: 'Port', render: (np: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{np.port}</span> },
             { key: 'status', header: 'Status', render: (np: any) => <SevBadge v={np.status === 'active' ? 'clean' : np.status === 'warn' ? 'medium' : np.status === 'missing' ? 'high' : 'clean'} /> },
@@ -471,7 +471,7 @@ function IntelligenceTab() {
         <SectionCard title="Malicious Images" className="flex-1">
           <div style={{ minWidth: 260 }}>
             {(ti.malicious_images || []).map((img: any) => (
-              <div key={img.image + img.tag} style={{ marginBottom: 10, padding: '8px 10px', background: 'rgba(255,255,255,0.03)', borderRadius: 6, border: '1px solid var(--border)' }}>
+              <div key={img.image + img.tag} style={{ marginBottom: 10, padding: '8px 10px', background: 'var(--bg-3)', borderRadius: 6, border: '1px solid var(--border)' }}>
                 <code style={{ fontSize: 11, fontWeight: 600, color: '#ef4444' }}>{img.image}:{img.tag}</code>
                 <div style={{ fontSize: 10, color: 'var(--text-3)', marginTop: 2 }}>{img.registry}</div>
               </div>
@@ -497,7 +497,7 @@ function IntelligenceTab() {
         <SectionCard title="IOC Matches (Blocked Images)" className="flex-1">
           <div style={{ minWidth: 260 }}>
             {(ti.ioc_matches || []).map((ioc: any) => (
-              <div key={ioc.value} style={{ marginBottom: 10, padding: '8px 10px', background: 'rgba(255,255,255,0.03)', borderRadius: 6, border: '1px solid var(--border)' }}>
+              <div key={ioc.value} style={{ marginBottom: 10, padding: '8px 10px', background: 'var(--bg-3)', borderRadius: 6, border: '1px solid var(--border)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <code style={{ fontSize: 11 }}>{ioc.value}</code>
                   <span style={{ fontSize: 11, fontWeight: 700, color: '#ef4444' }}>{ioc.hits} hits</span>
@@ -536,7 +536,7 @@ function IntelligenceTab() {
                   <div style={{ marginBottom: 10 }}>
                     <div style={{ fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase' as const, marginBottom: 4 }}>MITRE ATT&CK</div>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {aiRes.mitre_techniques.map((t: string) => <code key={t} style={{ fontSize: 10, background: 'rgba(255,255,255,0.05)', padding: '2px 6px', borderRadius: 3 }}>{t}</code>)}
+                      {aiRes.mitre_techniques.map((t: string) => <code key={t} style={{ fontSize: 10, background: 'var(--bg-3)', padding: '2px 6px', borderRadius: 3 }}>{t}</code>)}
                     </div>
                   </div>
                 )}
@@ -558,7 +558,7 @@ function IntelligenceTab() {
         <SectionCard title="Security Timeline" className="flex-1">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 400, overflowY: 'auto', minWidth: 320 }}>
             {timeline.map((ev: any) => (
-              <div key={ev.id} style={{ padding: '10px 12px', background: 'rgba(255,255,255,0.02)', borderRadius: 6, borderLeft: `3px solid ${ev.severity === 'critical' ? '#ef4444' : ev.severity === 'high' ? '#f97316' : ev.severity === 'medium' ? '#eab308' : '#22c55e'}` }}>
+              <div key={ev.id} style={{ padding: '10px 12px', background: 'var(--thead-bg)', borderRadius: 6, borderLeft: `3px solid ${ev.severity === 'critical' ? '#ef4444' : ev.severity === 'high' ? '#f97316' : ev.severity === 'medium' ? '#eab308' : '#22c55e'}` }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                   <span style={{ fontSize: 12, fontWeight: 600, textTransform: 'capitalize' }}>{ev.event_type?.replace(/_/g, ' ')}</span>
                   <SevBadge v={ev.severity} />
@@ -651,7 +651,7 @@ function AnalyticsTab() {
                   <span style={{ fontSize: 12, color: 'var(--text-2)', textTransform: 'capitalize' }}>{t.type?.replace(/_/g, ' ')}</span>
                   <span style={{ fontSize: 12, fontWeight: 600 }}>{t.count}</span>
                 </div>
-                <div style={{ height: 4, background: 'rgba(255,255,255,0.05)', borderRadius: 2 }}>
+                <div style={{ height: 4, background: 'var(--bg-3)', borderRadius: 2 }}>
                   <div style={{ width: `${(t.count / maxAlertType) * 100}%`, height: '100%', background: 'var(--accent)', borderRadius: 2 }} />
                 </div>
               </div>
@@ -748,7 +748,7 @@ function ResponseTab() {
             <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-3)', textTransform: 'uppercase' as const, marginBottom: 8 }}>Highest-Risk Pods</div>
             {riskPods.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No privileged/root/host-network pods found.</div>}
             {riskPods.map((p: any) => (
-              <div key={p.namespace + p.name} style={{ marginBottom: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.03)', borderRadius: 6, border: '1px solid var(--border)' }}>
+              <div key={p.namespace + p.name} style={{ marginBottom: 8, padding: '8px 10px', background: 'var(--bg-3)', borderRadius: 6, border: '1px solid var(--border)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <code style={{ fontSize: 11, fontWeight: 600 }}>{p.namespace}/{p.name}</code>
                   <RiskBar score={p.risk_score} />
@@ -763,7 +763,7 @@ function ResponseTab() {
             <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-3)', textTransform: 'uppercase' as const, marginBottom: 8 }}>RBAC Excessive Permissions</div>
             {riskRBAC.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No excessive-permission RBAC findings.</div>}
             {riskRBAC.map((r: any, i: number) => (
-              <div key={i} style={{ marginBottom: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.03)', borderRadius: 6, border: '1px solid var(--border)' }}>
+              <div key={i} style={{ marginBottom: 8, padding: '8px 10px', background: 'var(--bg-3)', borderRadius: 6, border: '1px solid var(--border)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <code style={{ fontSize: 11, fontWeight: 600 }}>{r.kind}/{r.name}</code>
                   <SevBadge v={r.severity} />
@@ -795,7 +795,7 @@ function ResponseTab() {
           <div style={{ minWidth: 340 }}>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 16 }}>
               {ACTIONS.map(a => (
-                <button key={a.id} onClick={() => setAction(a.id)} style={{ textAlign: 'left' as const, padding: '10px 12px', borderRadius: 8, border: `1px solid ${action === a.id ? a.color : 'var(--border)'}`, background: action === a.id ? `${a.color}22` : 'rgba(255,255,255,0.02)', cursor: 'pointer', transition: 'all 0.2s' }}>
+                <button key={a.id} onClick={() => setAction(a.id)} style={{ textAlign: 'left' as const, padding: '10px 12px', borderRadius: 8, border: `1px solid ${action === a.id ? a.color : 'var(--border)'}`, background: action === a.id ? `${a.color}22` : 'var(--thead-bg)', cursor: 'pointer', transition: 'all 0.2s' }}>
                   <div style={{ fontWeight: 600, fontSize: 12, color: action === a.id ? a.color : 'var(--text-1)' }}>{a.label}</div>
                   <div style={{ fontSize: 10, color: 'var(--text-3)', marginTop: 2 }}>{a.desc}</div>
                 </button>
@@ -886,7 +886,7 @@ export default function ContainerSecurityPage() {
   return (
     <RootLayout title="Container & Kubernetes Security"
       subtitle="Runtime protection, image scanning, RBAC analysis, and compliance for containerized workloads.">
-    <div style={{ padding: '24px 28px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <div style={{ borderBottom: '1px solid var(--border)', paddingBottom: 4 }}>
         <TabBar
           tabs={visibleTabs.map(t => ({ key: t, label: TAB_LABELS[t], icon: TAB_ICONS[t] }))}

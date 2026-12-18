@@ -4,9 +4,9 @@ export function showToast(message: string, variant: 'info' | 'success' | 'error'
   if (existing) existing.remove();
 
   const colors = {
-    info: { bg: '#1e293b', border: '#3b82f6', text: '#e2e8f0' },
-    success: { bg: '#052e16', border: '#16a34a', text: '#dcfce7' },
-    error: { bg: '#450a0a', border: '#dc2626', text: '#fee2e2' },
+    info: { bg: 'var(--bg-2)', border: 'var(--accent-border)', text: 'var(--text-1)' },
+    success: { bg: 'var(--bg-2)', border: 'var(--green-border)', text: 'var(--green)' },
+    error: { bg: 'var(--bg-2)', border: 'var(--red-border)', text: 'var(--red)' },
   }[variant];
 
   const el = document.createElement('div');

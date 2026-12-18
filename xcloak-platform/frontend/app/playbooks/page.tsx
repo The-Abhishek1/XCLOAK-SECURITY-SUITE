@@ -182,7 +182,7 @@ function WorkflowCanvas({ workflow, onChange }: { workflow: WFState; onChange: (
         onClick={() => { setSelectedId(null); }}
         style={{
           flex: 1, position: 'relative', overflow: 'auto',
-          backgroundImage: 'radial-gradient(circle, rgba(255,255,255,0.06) 1px, transparent 1px)',
+          backgroundImage: 'radial-gradient(circle, var(--border-md) 1px, transparent 1px)',
           backgroundSize: '24px 24px',
           cursor: dragging ? 'grabbing' : 'default',
           outline: 'none', minWidth: 0,
@@ -227,7 +227,7 @@ function WorkflowCanvas({ workflow, onChange }: { workflow: WFState; onChange: (
               <div onClick={e => handleInputPort(e, node.id)} onMouseDown={e => e.stopPropagation()} style={{
                 position: 'absolute', top: -7, left: '50%', transform: 'translateX(-50%)',
                 width: 14, height: 14, borderRadius: '50%', zIndex: 20, cursor: 'pointer',
-                background: connectingFrom && connectingFrom !== node.id ? col : '#12121e',
+                background: connectingFrom && connectingFrom !== node.id ? col : 'var(--bg-2)',
                 border: `2px solid ${col}`,
               }} />
               {/* Body */}
@@ -243,7 +243,7 @@ function WorkflowCanvas({ workflow, onChange }: { workflow: WFState; onChange: (
               <div onClick={e => handleOutputPort(e, node.id)} onMouseDown={e => e.stopPropagation()} style={{
                 position: 'absolute', bottom: -7, left: '50%', transform: 'translateX(-50%)',
                 width: 14, height: 14, borderRadius: '50%', zIndex: 20, cursor: 'pointer',
-                background: isConn ? '#a855f7' : '#12121e',
+                background: isConn ? '#a855f7' : 'var(--bg-2)',
                 border: `2px solid ${isConn ? '#a855f7' : col}`,
               }} />
             </div>
@@ -520,7 +520,7 @@ function BuilderTab({ playbook, onSelectPlaybook }: { playbook: any; onSelectPla
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
       {/* Builder toolbar */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.75rem 1rem', background: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px solid var(--border)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.75rem 1rem', background: 'var(--bg-3)', borderRadius: '8px', border: '1px solid var(--border)' }}>
         <div>
           <div style={{ fontWeight: 600 }}>{playbook.name}</div>
           <div style={{ display: 'flex', gap: '0.4rem', marginTop: '2px', alignItems: 'center' }}>
@@ -541,7 +541,7 @@ function BuilderTab({ playbook, onSelectPlaybook }: { playbook: any; onSelectPla
           <div style={{ fontWeight: 600, marginBottom: '0.5rem', fontSize: '0.85rem' }}>Version History</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
             {versions.map((v: any) => (
-              <div key={v.version} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.4rem 0.5rem', background: 'rgba(255,255,255,0.04)', borderRadius: '4px', fontSize: '0.78rem' }}>
+              <div key={v.version} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.4rem 0.5rem', background: 'var(--bg-3)', borderRadius: '4px', fontSize: '0.78rem' }}>
                 <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                   <code style={{ color: '#818cf8' }}>v{v.version}</code>
                   <span style={{ color: 'var(--text-3)' }}>{v.author}</span>
@@ -736,7 +736,7 @@ function AnalyticsTab() {
           {data.most_used?.map((pb: any) => (
             <div key={pb.name} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.55rem' }}>
               <span style={{ minWidth: '140px', fontSize: '0.8rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pb.name}</span>
-              <div style={{ flex: 1, height: '7px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+              <div style={{ flex: 1, height: '7px', borderRadius: '4px', background: 'var(--bg-3)' }}>
                 <div style={{ width: `${(pb.runs / 128) * 100}%`, height: '100%', borderRadius: '4px', background: '#6366f1' }} />
               </div>
               <span style={{ fontSize: '0.78rem', minWidth: '28px', textAlign: 'right' }}>{pb.runs}</span>
@@ -748,7 +748,7 @@ function AnalyticsTab() {
           {data.failed_steps?.map((s: any) => (
             <div key={s.step} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.55rem' }}>
               <span style={{ minWidth: '120px', fontSize: '0.8rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.step}</span>
-              <div style={{ flex: 1, height: '7px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+              <div style={{ flex: 1, height: '7px', borderRadius: '4px', background: 'var(--bg-3)' }}>
                 <div style={{ width: `${(s.count / 8) * 100}%`, height: '100%', borderRadius: '4px', background: '#ef4444' }} />
               </div>
               <span style={{ fontSize: '0.75rem', color: '#ef4444', minWidth: '20px' }}>{s.count}</span>
@@ -788,14 +788,14 @@ function TemplatesTab({ onInstall }: { onInstall: (t: any) => void }) {
             <div style={{ fontSize: '1.6rem' }}>{t.icon}</div>
             <div style={{ display: 'flex', gap: '0.3rem' }}>
               <span style={{ fontSize: '0.68rem', background: 'rgba(99,102,241,0.1)', color: '#818cf8', padding: '1px 5px', borderRadius: '3px' }}>{t.node_count} nodes</span>
-              <span style={{ fontSize: '0.68rem', background: 'rgba(255,255,255,0.06)', color: 'var(--text-3)', padding: '1px 5px', borderRadius: '3px' }}>~{t.estimated_time_s}s</span>
+              <span style={{ fontSize: '0.68rem', background: 'var(--bg-3)', color: 'var(--text-3)', padding: '1px 5px', borderRadius: '3px' }}>~{t.estimated_time_s}s</span>
             </div>
           </div>
           <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{t.name}</div>
           <div style={{ fontSize: '0.78rem', color: 'var(--text-3)', lineHeight: 1.5 }}>{t.description}</div>
           <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '0.68rem', background: `${APPROVAL_COLORS[t.approval_policy] || '#666'}18`, color: APPROVAL_COLORS[t.approval_policy] || '#666', padding: '1px 5px', borderRadius: '3px' }}>{t.approval_policy?.replace(/_/g, ' ')}</span>
-            <code style={{ fontSize: '0.68rem', color: 'var(--text-3)', background: 'rgba(255,255,255,0.06)', padding: '1px 5px', borderRadius: '3px' }}>{t.trigger}</code>
+            <code style={{ fontSize: '0.68rem', color: 'var(--text-3)', background: 'var(--bg-3)', padding: '1px 5px', borderRadius: '3px' }}>{t.trigger}</code>
           </div>
           <ActionButton variant="primary" disabled={installing === t.id} onClick={() => install(t)} style={{ marginTop: 'auto', fontSize: '0.78rem', justifyContent: 'center' }}>
             {installing === t.id ? 'Installing…' : '+ Use Template'}
@@ -1050,7 +1050,7 @@ export default function PlaybooksPage() {
           <ActionButton variant="ghost" icon={X} onClick={() => setSelectedPlaybook(null)} style={{ padding: '3px 6px' }} />
         </div>
       ) : undefined}>
-      <div style={{ padding: '1.5rem', maxWidth: '1400px', margin: '0 auto' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
         <div style={{ marginBottom: '1.5rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
           <TabBar
             tabs={tabs.map(t => ({

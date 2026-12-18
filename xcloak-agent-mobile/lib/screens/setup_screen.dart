@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import '../services/api_client.dart';
 import '../services/background_worker.dart';
 import '../services/enrollment_service.dart';
+import '../theme/xcloak_theme.dart';
+import '../widgets/xcloak_brand_hero.dart';
 import 'admin_login.dart';
 import 'mode_select.dart';
 
@@ -77,44 +79,12 @@ class _SetupScreenState extends State<SetupScreen> {
         slivers: [
 
           // ── Hero header ──────────────────────────────────────────────────
-          SliverToBoxAdapter(
-            child: Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    const Color(0xFF0D47A1),
-                    const Color(0xFF1565C0),
-                    const Color(0xFF0288D1),
-                  ],
-                ),
-              ),
-              child: SafeArea(
-                bottom: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(28, 40, 28, 36),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Container(
-                      width: 56, height: 56,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: .18),
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: const Icon(Icons.security, color: Colors.white, size: 30),
-                    ),
-                    const SizedBox(height: 20),
-                    const Text('XCloak',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 28, fontWeight: FontWeight.w800, letterSpacing: -.3,
-                        )),
-                    const SizedBox(height: 4),
-                    Text('Endpoint Security Agent',
-                        style: TextStyle(color: Colors.white.withValues(alpha: .75), fontSize: 14)),
-                  ]),
-                ),
-              ),
+          const SliverToBoxAdapter(
+            child: XBrandHero(
+              title: 'XCloak',
+              subtitle: 'Endpoint Security Agent & SOC Console',
+              icon: Icons.verified_user_outlined,
+              padding: EdgeInsets.fromLTRB(24, 34, 24, 30),
             ),
           ),
 
@@ -209,9 +179,9 @@ class _SetupScreenState extends State<SetupScreen> {
                     FilledButton.icon(
                       onPressed: _loading ? null : _enroll,
                       icon: _loading
-                          ? const SizedBox(
+                          ? SizedBox(
                               width: 18, height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              child: CircularProgressIndicator(strokeWidth: 2, color: cs.onPrimary),
                             )
                           : const Icon(Icons.check_rounded),
                       label: Text(_loading ? 'Enrolling…' : 'Enroll Device'),
@@ -226,16 +196,12 @@ class _SetupScreenState extends State<SetupScreen> {
                               ),
                       icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
                       label: const Text('Admin Console Sign-In'),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
                     ),
                     const SizedBox(height: 12),
                     Text(
                       'Your data stays on your server. XCloak never sends telemetry externally.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 11, color: cs.onSurface.withValues(alpha: .35)),
+                      style: TextStyle(fontSize: 11, color: context.xc.text3),
                     ),
                   ],
                 ),

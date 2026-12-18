@@ -54,7 +54,7 @@ export function Pagination({ page, totalPages, total, perPage, onPage }: Paginat
               style={{
                 background: p === page ? 'var(--accent)' : 'var(--glass-bg)',
                 border: `1px solid ${p === page ? 'var(--accent)' : 'var(--border)'}`,
-                color: p === page ? '#fff' : 'var(--text-2)',
+                color: p === page ? 'var(--primary-foreground)' : 'var(--text-2)',
               }}>
               {p}
             </button>

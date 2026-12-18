@@ -672,7 +672,7 @@ export default function TimelinePage() {
               Filters
               {activeFilterCount > 0 && (
                 <span className="absolute -top-1 -right-1 h-4 w-4 rounded-full text-[9px] font-bold flex items-center justify-center"
-                  style={{ background: 'var(--accent)', color: '#000' }}>
+                  style={{ background: 'var(--accent)', color: 'var(--primary-foreground)' }}>
                   {activeFilterCount}
                 </span>
               )}

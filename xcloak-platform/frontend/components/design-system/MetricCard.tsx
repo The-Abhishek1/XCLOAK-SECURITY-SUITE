@@ -42,7 +42,7 @@ export function MetricCard({ label, value, sub, color, icon: Icon, pulse, delta,
 
   if (layout === 'icon-chip') {
     const chipContent = (
-      <div className="g-card p-4 flex items-start gap-3 h-full">
+      <div className="g-card p-4 flex items-start gap-3 h-full flex-1 min-w-[150px]">
         {Icon && (
           <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
             style={{ background: `color-mix(in srgb, ${color || 'var(--accent)'} 15%, transparent)` }}>
@@ -56,12 +56,12 @@ export function MetricCard({ label, value, sub, color, icon: Icon, pulse, delta,
         </div>
       </div>
     );
-    return href ? <Link href={href} className="h-full block">{chipContent}</Link> : chipContent;
+    return href ? <Link href={href} className="h-full flex-1 min-w-[150px] block">{chipContent}</Link> : chipContent;
   }
 
   const content = (
     <div
-      className={`g-card relative overflow-hidden h-full transition-all hover:border-accent ${compact ? 'p-3' : 'p-4'} flex flex-col gap-2`}
+      className={`g-card relative overflow-hidden h-full flex-1 min-w-[150px] transition-all hover:border-[var(--accent-border)] ${compact ? 'p-3' : 'p-4'} flex flex-col gap-2`}
     >
       {pulse && (
         <span
@@ -89,5 +89,5 @@ export function MetricCard({ label, value, sub, color, icon: Icon, pulse, delta,
     </div>
   );
 
-  return href ? <Link href={href} className="h-full block">{content}</Link> : content;
+  return href ? <Link href={href} className="h-full flex-1 min-w-[150px] block">{content}</Link> : content;
 }

@@ -425,7 +425,7 @@ function ClusterDetailPanel({ clusterId, initialTab, canManage, canSuppress, onC
             </div>
           )}
 
-          {(innerTab === 'timeline' || innerTab === 'graph') && viewError && <p role="alert" className="text-xs text-red-400">{viewError}</p>}
+          {(innerTab === 'timeline' || innerTab === 'graph') && viewError && <p role="alert" className="text-xs text-[var(--red)]">{viewError}</p>}
 
           {innerTab === 'timeline' && !viewError && <ObservedTimeline events={timeline} />}
 
@@ -517,7 +517,7 @@ function ClusterDetailPanel({ clusterId, initialTab, canManage, canSuppress, onC
                 <button disabled={!!actionLoading} type="submit" className="g-btn g-btn-primary text-xs">Merge</button>
               </form>
             )}
-            {actionError && <p role="alert" className="w-full text-xs text-red-400">{actionError}</p>}
+            {actionError && <p role="alert" className="w-full text-xs text-[var(--red)]">{actionError}</p>}
           </div>
         )}
       </div>
@@ -610,7 +610,7 @@ function ObservedTimeline({ events }: { events: TimelineEvent[] | null }) {
               {new Date(event.time).toLocaleString()}
             </time>
             {sevBadge(event.severity)}
-            {event.mitre_technique && <span className="font-mono text-[10px] text-amber-300">{event.mitre_technique}</span>}
+            {event.mitre_technique && <span className="font-mono text-[10px] text-[var(--yellow)]">{event.mitre_technique}</span>}
           </div>
           <p className="text-xs font-medium mt-0.5" style={{ color: 'var(--text-1)' }}>{event.rule_name}</p>
           <p className="text-[11px]" style={{ color: 'var(--text-3)' }}>
@@ -669,7 +669,7 @@ function ClusterEvidenceView({ clusters, view, revision }: {
               ))}
             </select>
           </label>
-          {error ? <p role="alert" className="text-xs text-red-400">{error}</p> :
+          {error ? <p role="alert" className="text-xs text-[var(--red)]">{error}</p> :
             view === 'chain' ? <ObservedTimeline events={timeline} /> :
               graph ? <ClusterGraphSVG nodes={graph.nodes} edges={graph.edges} /> : <p role="status" className="text-xs">Loading graph…</p>}
         </>
@@ -1026,8 +1026,8 @@ export default function ClustersPage() {
       }>
 
       {notice && <p role="status" className="g-card mb-3 px-3 py-2 text-xs">{notice}</p>}
-      {actionError && <p role="alert" className="g-card mb-3 px-3 py-2 text-xs text-red-400">{actionError}</p>}
-      {loadError && <p role="alert" className="g-card mb-3 px-3 py-2 text-xs text-red-400">{loadError}</p>}
+      {actionError && <p role="alert" className="g-card mb-3 px-3 py-2 text-xs text-[var(--red)]">{actionError}</p>}
+      {loadError && <p role="alert" className="g-card mb-3 px-3 py-2 text-xs text-[var(--red)]">{loadError}</p>}
       {loadingTab && <p role="status" className="mb-2 text-xs">Loading alert clusters…</p>}
 
       {selectedId !== null && (

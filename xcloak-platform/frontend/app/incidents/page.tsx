@@ -516,7 +516,7 @@ function IncidentDetail({
     <div className="fixed inset-0 z-50 overflow-y-auto" style={{ background:'var(--bg-0)' }}>
       {toast && (
         <div className="fixed bottom-4 right-4 z-[60] px-4 py-2 rounded-lg text-sm font-medium shadow-xl"
-          style={{ background:'var(--accent)', color:'#000' }}>{toast}</div>
+          style={{ background:'var(--accent)', color:'var(--primary-foreground)' }}>{toast}</div>
       )}
 
       {/* ── Header ── */}
@@ -525,7 +525,7 @@ function IncidentDetail({
         <button onClick={onClose} className="g-btn g-btn-ghost text-xs shrink-0"><ChevronLeft className="h-4 w-4" /> Back</button>
         <div className="h-4 w-px shrink-0" style={{ background:'var(--border)' }} />
         <SevDot sev={incident.severity} />
-        <h1 className="text-sm font-semibold truncate flex-1" style={{ color:'var(--text-1)' }}>{incident.title}</h1>
+        <h2 className="text-sm font-semibold truncate flex-1" style={{ color:'var(--text-1)' }}>{incident.title}</h2>
         <div className="flex items-center gap-2 shrink-0">
           <button onClick={copyID} className="g-btn g-btn-ghost text-xs">
             <span className="font-mono text-[10px]" style={{ color:'var(--text-3)' }}>INC-{incident.id}</span>
@@ -920,7 +920,7 @@ function IncidentDetail({
                 <div key={`ai-${i}`} className="flex gap-3 rounded-lg px-3 py-2.5"
                   style={{ background:'var(--accent-glow)', border:'1px solid var(--accent-border)' }}>
                   <span className="shrink-0 h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold"
-                    style={{ background:'var(--accent)', color:'#000' }}>
+                    style={{ background:'var(--accent)', color:'var(--primary-foreground)' }}>
                     {i+1}
                   </span>
                   <p className="text-xs leading-relaxed" style={{ color:'var(--text-2)' }}>{s}</p>
@@ -1225,7 +1225,7 @@ export default function IncidentsPage() {
       {incidentLinkError && <p role="alert" className="g-card p-3 mb-3 text-xs">{incidentLinkError}</p>}
       {toast && (
         <div role="status" className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg text-sm font-medium shadow-xl"
-          style={{ background:'var(--accent)', color:'#000' }}>{toast}</div>
+          style={{ background:'var(--accent)', color:'var(--primary-foreground)' }}>{toast}</div>
       )}
 
       <div className="space-y-4">

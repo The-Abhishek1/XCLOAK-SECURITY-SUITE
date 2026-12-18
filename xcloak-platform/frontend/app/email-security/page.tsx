@@ -1085,7 +1085,7 @@ export default function EmailSecurityPage() {
 
   return (
     <RootLayout title="Email Security" subtitle="Phishing · BEC · Malware · URL Analysis · DMARC · Campaign Detection">
-      <div style={{ padding: '24px 28px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
         <div style={{ borderBottom: '1px solid var(--border)', paddingBottom: 4 }}>
           <TabBar
             tabs={TABS.map(t => ({ key: t.id, label: t.label, icon: t.icon }))}

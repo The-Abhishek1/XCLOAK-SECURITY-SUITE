@@ -295,7 +295,7 @@ export function ReportBuilder({ report, templates, categories, canManage, loadin
       </SectionCard>
 
       <Modal open={showTemplate} title="Save Template" onClose={() => { if (!pending) setShowTemplate(false); }}>
-        {error && <p className="mb-2 text-sm text-red-400" role="alert">{error}</p>}
+        {error && <p className="mb-2 text-sm text-[var(--red)]" role="alert">{error}</p>}
         <label className="flex flex-col gap-1 text-xs">Template name
           <input className="g-input" maxLength={120} value={templateName} onChange={event => setTemplateName(event.target.value)} />
         </label>
@@ -310,7 +310,7 @@ export function ReportBuilder({ report, templates, categories, canManage, loadin
         </div>
       </Modal>
       <Modal open={!!removing} title="Delete Template" onClose={() => { if (!pending) setRemoving(null); }}>
-        {error && <p className="mb-2 text-sm text-red-400" role="alert">{error}</p>}
+        {error && <p className="mb-2 text-sm text-[var(--red)]" role="alert">{error}</p>}
         <p className="text-sm">Delete {removing?.name} from the template library? Saved reports keep their own layouts.</p>
         <div className="mt-3 flex justify-end gap-2">
           <ActionButton disabled={pending} onClick={() => setRemoving(null)}>Cancel</ActionButton>

@@ -279,7 +279,7 @@ function BehavioralTab() {
       <SectionCard title="Behavioral Detections">
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
           {(behavioral?.detections || []).map((d: any) => (
-            <div key={d.id} style={{ padding: '1rem', background: 'rgba(255,255,255,0.03)', borderRadius: '6px', borderLeft: `3px solid ${SEV_COLOR[d.severity] || '#666'}` }}>
+            <div key={d.id} style={{ padding: '1rem', background: 'var(--bg-3)', borderRadius: '6px', borderLeft: `3px solid ${SEV_COLOR[d.severity] || '#666'}` }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
                 <span style={{ fontWeight: 600 }}>{d.rule}</span>
                 <div style={{ display: 'flex', gap: '0.5rem', fontSize: '0.78rem' }}>
@@ -349,7 +349,7 @@ function MITRETab() {
             <div style={{ fontSize: '0.75rem', color: 'var(--text-3)' }}>{detected}/{total} techniques detected</div>
           </div>
         </div>
-        <div style={{ marginTop: '0.75rem', height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+        <div style={{ marginTop: '0.75rem', height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
           <div style={{ width: `${(detected / total) * 100}%`, height: '100%', borderRadius: '4px', background: '#3b82f6' }} />
         </div>
       </div>
@@ -377,7 +377,7 @@ function MITRETab() {
             {expanded === t.id && t.sub_techniques?.length > 0 && (
               <div style={{ borderTop: '1px solid var(--border)', background: 'rgba(0,0,0,0.15)' }}>
                 {t.sub_techniques.map((st: any) => (
-                  <div key={st.id} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.6rem 1rem 0.6rem 2rem', borderBottom: '1px solid rgba(255,255,255,0.04)', opacity: st.detected ? 1 : 0.5 }}>
+                  <div key={st.id} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.6rem 1rem 0.6rem 2rem', borderBottom: '1px solid var(--border)', opacity: st.detected ? 1 : 0.5 }}>
                     <code style={{ fontSize: '0.75rem', color: st.detected ? '#ef4444' : 'var(--text-3)', minWidth: '80px' }}>{st.id}</code>
                     <span style={{ fontSize: '0.82rem', flex: 1 }}>{st.name}</span>
                     {st.detected
@@ -457,7 +457,7 @@ function AnalyticsTab() {
           {analytics.top_techniques?.map((t: any) => (
             <div key={t.technique} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
               <span style={{ minWidth: '160px', fontSize: '0.82rem' }}>{t.technique}</span>
-              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
                 <div style={{ width: `${(t.count / maxTech) * 100}%`, height: '100%', borderRadius: '4px', background: SEV_COLOR[t.severity] || '#666' }} />
               </div>
               <span style={{ fontSize: '0.8rem', minWidth: '20px', textAlign: 'right' }}>{t.count}</span>
@@ -468,7 +468,7 @@ function AnalyticsTab() {
           {analytics.most_targeted_endpoints?.map((e: any) => (
             <div key={e.hostname} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
               <span style={{ minWidth: '130px', fontSize: '0.82rem', fontFamily: 'monospace' }}>{e.hostname}</span>
-              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
                 <div style={{ width: `${e.risk}%`, height: '100%', borderRadius: '4px', background: e.risk >= 90 ? '#ef4444' : e.risk >= 70 ? '#f97316' : '#eab308' }} />
               </div>
               <span style={{ fontSize: '0.8rem', color: e.risk >= 90 ? '#ef4444' : 'var(--text-2)', minWidth: '25px', textAlign: 'right' }}>{e.risk}</span>
@@ -483,7 +483,7 @@ function AnalyticsTab() {
             <div key={c.control} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
               <span style={{ minWidth: '160px', fontSize: '0.82rem' }}>{c.control}</span>
               <span style={{ width: '80px', fontSize: '0.75rem', background: `${STATUS_COLOR[c.status] || '#666'}18`, color: STATUS_COLOR[c.status] || '#666', padding: '1px 6px', borderRadius: '3px', textAlign: 'center' }}>{c.status}</span>
-              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
                 <div style={{ width: `${c.coverage}%`, height: '100%', borderRadius: '4px', background: c.coverage >= 80 ? '#22c55e' : c.coverage >= 50 ? '#eab308' : '#ef4444' }} />
               </div>
               <span style={{ fontSize: '0.8rem', minWidth: '35px', textAlign: 'right' }}>{c.coverage}%</span>
@@ -717,7 +717,7 @@ export default function DefenseEvasionPage() {
   return (
     <RootLayout title="Defense Evasion Detection"
       subtitle="Security control monitoring, tamper detection, AMSI/log/process evasion — MITRE TA0005">
-      <div style={{ padding: '1.5rem', maxWidth: '1400px', margin: '0 auto' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
         <div style={{ marginBottom: '1.5rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
           <TabBar
             tabs={tabs.map(t => ({ key: t, label: TAB_LABELS[t], icon: TAB_ICONS[t] }))}

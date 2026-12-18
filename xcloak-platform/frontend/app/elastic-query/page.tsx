@@ -284,7 +284,7 @@ function HitRow({ hit, idx, hiddenCols, allCols }: {
               <div className="grid grid-cols-2 gap-0 max-h-80 overflow-y-auto">
                 {flat.map(([k,v],i) => (
                   <div key={k} className="flex items-start gap-2 px-3 py-1.5 text-[11px]"
-                    style={{ background:i%2===0?'transparent':'rgba(255,255,255,0.01)', borderBottom:'1px solid var(--border)' }}>
+                    style={{ background:i%2===0?'transparent':'var(--thead-bg)', borderBottom:'1px solid var(--border)' }}>
                     <span className="font-mono shrink-0 w-40 truncate" style={{ color:'var(--text-3)' }} title={k}>{k}</span>
                     <span className="font-mono break-all" style={{ color:'var(--text-1)' }}>{v}</span>
                   </div>
@@ -848,7 +848,7 @@ export default function ElasticQueryPage() {
                   {LIB_FOLDERS.map(f => (
                     <button key={f} onClick={() => setLibFolder(f)}
                       className="text-[9px] px-2 py-0.5 rounded-full transition-colors"
-                      style={{ background:libFolder===f?'var(--accent)':'var(--glass-bg)', color:libFolder===f?'#000':'var(--text-3)', border:'1px solid var(--border)' }}>
+                      style={{ background:libFolder===f?'var(--accent)':'var(--glass-bg)', color:libFolder===f?'var(--primary-foreground)':'var(--text-3)', border:'1px solid var(--border)' }}>
                       {f}
                     </button>
                   ))}
@@ -1235,7 +1235,7 @@ export default function ElasticQueryPage() {
                 </thead>
                 <tbody>
                   {indices.map(idx => (
-                    <tr key={idx.index} className="hover:bg-[rgba(255,255,255,0.02)] transition-colors"
+                    <tr key={idx.index} className="hover:bg-[var(--glass-hover)] transition-colors"
                       style={{ borderBottom:'1px solid var(--border)' }}>
                       <td className="px-4 py-2.5">
                         <span className="h-2 w-2 rounded-full inline-block" style={{ background:hColor(idx.health) }} />
@@ -1329,7 +1329,7 @@ export default function ElasticQueryPage() {
                 {(['curl','python','js'] as const).map(l => (
                   <button key={l} onClick={() => setRestLang(l)}
                     className="text-xs px-3 py-1 rounded-lg transition-colors"
-                    style={{ background:restLang===l?'var(--accent)':'var(--glass-bg)', color:restLang===l?'#000':'var(--text-2)', border:'1px solid var(--border)' }}>
+                    style={{ background:restLang===l?'var(--accent)':'var(--glass-bg)', color:restLang===l?'var(--primary-foreground)':'var(--text-2)', border:'1px solid var(--border)' }}>
                     {l === 'js' ? 'JavaScript' : l === 'python' ? 'Python' : 'cURL'}
                   </button>
                 ))}

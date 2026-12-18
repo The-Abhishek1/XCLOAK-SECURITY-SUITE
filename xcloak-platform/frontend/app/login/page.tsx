@@ -7,6 +7,7 @@ import QRCode from 'qrcode';
 import { ShieldCheck, Eye, EyeOff, Lock, User, AlertCircle, Mail, UserPlus, KeyRound, ArrowLeft, Building2, Loader2 } from 'lucide-react';
 import { useTheme } from '@/context/ThemeContext';
 import { Sun, Moon } from 'lucide-react';
+import { AuthShell, XCloakBrandMark } from '@/components/layout/AuthShell';
 import { ssoAPI } from '@/lib/api';
 import { RecoveryCodes } from '@/components/auth/RecoveryCodes';
 
@@ -84,10 +85,7 @@ function DemoOnlyLanding() {
       {/* Top bar */}
       <div className="relative z-10 flex items-center justify-between px-6 py-4">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg"
-            style={{ background: 'var(--accent-glow)', border: '1px solid var(--accent-border)' }}>
-            <ShieldCheck className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-          </div>
+          <XCloakBrandMark size={32} />
           <span className="text-sm font-bold tracking-tight" style={{ color: 'var(--text-1)' }}>
             XCloak <span style={{ color: 'var(--accent)' }}>Security Suite</span>
           </span>
@@ -109,11 +107,7 @@ function DemoOnlyLanding() {
       <div className="relative z-10 flex flex-col items-center text-center px-4 pt-10 pb-8">
         {/* Logo */}
         <div className="relative mb-6">
-          <div className="absolute inset-0 rounded-3xl" style={{ background: 'var(--accent-glow)', filter: 'blur(20px)', transform: 'scale(1.4)' }} />
-          <div className="relative flex h-20 w-20 items-center justify-center rounded-3xl"
-            style={{ background: 'var(--accent-glow)', border: '1px solid var(--accent-border)', boxShadow: '0 0 50px rgba(34,211,238,0.2)' }}>
-            <ShieldCheck className="h-10 w-10" style={{ color: 'var(--accent)' }} />
-          </div>
+          <XCloakBrandMark size={76} />
         </div>
 
         <div className="inline-flex items-center gap-2 rounded-full px-3 py-1 mb-4 text-[10px] font-semibold uppercase tracking-widest"
@@ -136,7 +130,7 @@ function DemoOnlyLanding() {
           className="flex items-center gap-2 px-8 py-3.5 rounded-xl text-sm font-bold transition-all active:scale-95"
           style={{
             background: launching ? 'var(--accent-glow)' : 'var(--accent)',
-            color: launching ? 'var(--accent)' : '#000',
+            color: launching ? 'var(--accent)' : 'var(--primary-foreground)',
             border: '1px solid var(--accent-border)',
             boxShadow: '0 0 30px rgba(34,211,238,0.3)',
           }}
@@ -209,7 +203,6 @@ function DemoOnlyLanding() {
 function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { theme, toggle } = useTheme();
   const [tab, setTab]           = useState<Tab>('login');
   const [canRegister, setCanRegister] = useState(false);
   const [showPass, setShowPass]  = useState(false);
@@ -432,36 +425,13 @@ function LoginContent() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center relative overflow-hidden"
-      style={{ background: 'var(--bg-0)' }}>
-      <div className="bg-mesh" />
-      <div className="grid-bg fixed inset-0 z-0 opacity-20" />
-
-      <div className="fixed z-0 pointer-events-none" style={{ top: '8%', left: '3%', width: 500, height: 500, borderRadius: '50%', background: 'radial-gradient(circle, rgba(34,211,238,0.07) 0%, transparent 70%)', filter: 'blur(40px)' }} />
-      <div className="fixed z-0 pointer-events-none" style={{ bottom: '8%', right: '3%', width: 400, height: 400, borderRadius: '50%', background: 'radial-gradient(circle, rgba(14,165,233,0.05) 0%, transparent 70%)', filter: 'blur(40px)' }} />
-
-      <button onClick={toggle} className="fixed top-4 right-4 z-20 flex h-9 w-9 items-center justify-center rounded-lg transition-colors"
-        style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
-        {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-      </button>
-
-      <div className="relative z-10 w-full max-w-[420px] px-4">
-        <div className="g-panel p-8">
-          {/* Logo */}
-          <div className="flex flex-col items-center mb-7">
-            <div className="relative mb-4">
-              <div className="flex h-14 w-14 items-center justify-center rounded-2xl"
-                style={{ background: 'var(--accent-glow)', border: '1px solid var(--accent-border)', boxShadow: '0 0 30px var(--accent-glow)' }}>
-                <ShieldCheck className="h-7 w-7" style={{ color: 'var(--accent)' }} />
-              </div>
-            </div>
-            <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-1)' }}>
-              XCloak <span style={{ color: 'var(--accent)' }}>SOC</span>
-            </h1>
-            <p className="text-xs mt-1" style={{ color: 'var(--text-2)' }}>Enterprise Security Operations</p>
-          </div>
-
-          {/* ── 2FA step ── */}
+    <AuthShell
+      title="XCloak Security Suite"
+      subtitle="Enterprise Security Operations"
+      maxWidthClass="max-w-[420px]"
+      footer="XCloak Security Suite · Enterprise Edition"
+    >
+      {/* ── 2FA step ── */}
           {recovery?.stage === 'complete' ? (
             <div className="space-y-3">
               <SuccessMsg msg="Authenticator replaced. Wait for a fresh code before signing in again." />
@@ -728,14 +698,7 @@ function LoginContent() {
               )}
             </>
           )}
-
-
-          <p className="mt-4 text-center text-[11px]" style={{ color: 'var(--text-3)' }}>
-            XCloak Security Suite · Enterprise Edition
-          </p>
-        </div>
-      </div>
-    </div>
+    </AuthShell>
   );
 }
 

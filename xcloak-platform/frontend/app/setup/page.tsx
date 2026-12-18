@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { ShieldCheck } from 'lucide-react';
+import { AuthShell } from '@/components/layout/AuthShell';
 
 const fields = [
   { name: 'organization', label: 'Organization name', type: 'text', autoComplete: 'organization', maxLength: 120, required: true },
@@ -66,28 +66,24 @@ export default function ServerSetupPage() {
   }
 
   return (
-    <main className="min-h-screen px-5 py-10 flex items-center justify-center" style={{ background: 'var(--bg-0)' }}>
-      <section className="relative w-full max-w-lg rounded-2xl border p-6 sm:p-8 space-y-5"
-        style={{ background: 'var(--bg-1)', borderColor: 'var(--border)', color: 'var(--text-1)' }}>
-        <div className="flex items-center gap-3">
-          <ShieldCheck aria-hidden="true" className="h-8 w-8" style={{ color: 'var(--accent)' }} />
-          <div>
-            <p className="text-sm" style={{ color: 'var(--text-2)' }}>XCloak Security Suite {release}</p>
-            <h1 className="text-2xl font-bold">Set up your server</h1>
-          </div>
-        </div>
-        {state === 'loading' && <p role="status">Checking setup status…</p>}
+    <AuthShell
+      title="Set up your server"
+      subtitle={`XCloak Security Suite${release ? ` ${release}` : ''}`}
+      maxWidthClass="max-w-lg"
+    >
+      <div className="space-y-5">
+        {state === 'loading' && <p role="status" className="text-sm text-center" style={{ color: 'var(--text-2)' }}>Checking setup status…</p>}
         {state === 'unavailable' && (
           <>
-            <p role="alert">Setup is temporarily unavailable. Check that the server is running.</p>
-            <button className="g-btn g-btn-ghost" onClick={() => window.location.reload()}>Retry</button>
+            <p role="alert" className="text-sm" style={{ color: 'var(--red)' }}>Setup is temporarily unavailable. Check that the server is running.</p>
+            <button className="g-btn g-btn-ghost w-full justify-center" onClick={() => window.location.reload()}>Retry</button>
           </>
         )}
-        {state === 'disabled' && <Link className="g-btn g-btn-ghost" href="/login">Go to sign in</Link>}
+        {state === 'disabled' && <Link className="g-btn g-btn-ghost w-full justify-center" href="/login">Go to sign in</Link>}
         {state === 'complete' && (
           <>
-            <p role="status">Server setup is complete. Sign in to enroll your first endpoint.</p>
-            <Link className="g-btn g-btn-primary" href="/login?next=%2Fagents%2Fonboard">Sign in</Link>
+            <p role="status" className="text-sm" style={{ color: 'var(--text-2)' }}>Server setup is complete. Sign in to enroll your first endpoint.</p>
+            <Link className="g-btn g-btn-primary w-full justify-center py-2.5" href="/login?next=%2Fagents%2Fonboard">Sign in</Link>
           </>
         )}
         {state === 'ready' && (
@@ -98,19 +94,19 @@ export default function ServerSetupPage() {
             <form onSubmit={submit} className="space-y-3">
               {fields.map(({ label, hint, required, ...input }) => (
                 <label key={input.name} className="block space-y-1 text-sm">
-                  <span>{label}</span>
+                  <span className="text-xs font-medium" style={{ color: 'var(--text-2)' }}>{label}</span>
                   <input {...input} required={required} spellCheck={false} className="g-input w-full" />
-                  {hint && <span className="block text-xs" style={{ color: 'var(--text-2)' }}>{hint}</span>}
+                  {hint && <span className="block text-xs" style={{ color: 'var(--text-3)' }}>{hint}</span>}
                 </label>
               ))}
               {error && <p role="alert" className="text-sm" style={{ color: 'var(--red)' }}>{error}</p>}
-              <button type="submit" disabled={submitting} className="g-btn g-btn-primary w-full">
+              <button type="submit" disabled={submitting} className="g-btn g-btn-primary w-full justify-center py-2.5 text-sm font-semibold">
                 {submitting ? 'Creating administrator…' : 'Create administrator'}
               </button>
             </form>
           </>
         )}
-      </section>
-    </main>
+      </div>
+    </AuthShell>
   );
 }

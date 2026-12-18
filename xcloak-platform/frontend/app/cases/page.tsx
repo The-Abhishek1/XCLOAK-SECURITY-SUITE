@@ -221,7 +221,7 @@ function CasesTab({ selectedCase, onSelect, onUpdated, onRefresh, canWrite, refr
                 <div style={{ fontSize: '0.75rem', color: 'var(--text-3)', marginBottom: '0.5rem' }}>{t.description}</div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem' }}>
                   {t.tasks?.slice(0, 3).map((task: string) => (
-                    <span key={task} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: '0.68rem', color: 'var(--text-3)', background: 'rgba(255,255,255,0.06)', padding: '1px 5px', borderRadius: '3px' }}>
+                    <span key={task} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: '0.68rem', color: 'var(--text-3)', background: 'var(--bg-3)', padding: '1px 5px', borderRadius: '3px' }}>
                       <Check style={{ width: 9, height: 9 }} /> {task}
                     </span>
                   ))}
@@ -379,7 +379,7 @@ function TasksTab({ caseId, caseTitle, canWrite }: { caseId: number | null; case
       </div>
 
       {tasks.length > 0 && (
-        <div style={{ height: '6px', borderRadius: '3px', background: 'rgba(255,255,255,0.08)' }}>
+        <div style={{ height: '6px', borderRadius: '3px', background: 'var(--bg-3)' }}>
           <div style={{ width: `${(done / tasks.length) * 100}%`, height: '100%', borderRadius: '3px', background: '#22c55e', transition: 'width 0.3s' }} />
         </div>
       )}
@@ -570,7 +570,7 @@ function EvidenceTab({ caseId, caseTitle, canWrite }: { caseId: number | null; c
                 try {
                   const chain = JSON.parse(selected.custody_chain || '[]');
                   return chain.map((e: any, i: number) => (
-                    <div key={i} style={{ padding: '0.4rem 0.5rem', background: 'rgba(255,255,255,0.04)', borderRadius: '4px', marginBottom: '0.35rem', fontSize: '0.75rem' }}>
+                    <div key={i} style={{ padding: '0.4rem 0.5rem', background: 'var(--bg-3)', borderRadius: '4px', marginBottom: '0.35rem', fontSize: '0.75rem' }}>
                       <div style={{ fontWeight: 600 }}>{e.action}</div>
                       <div style={{ color: 'var(--text-3)' }}>{e.from} → {e.to}</div>
                       <div style={{ color: 'var(--text-3)' }}>{timeAgo(e.timestamp)}</div>
@@ -749,7 +749,7 @@ function AnalyticsTab() {
           {data.by_severity?.map((s: any) => (
             <div key={s.severity} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
               <span style={{ minWidth: '70px', fontSize: '0.82rem', color: SEV_COLOR[s.severity] }}>{s.severity}</span>
-              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
                 <div style={{ width: `${(s.count / 8) * 100}%`, height: '100%', borderRadius: '4px', background: SEV_COLOR[s.severity] }} />
               </div>
               <span style={{ fontSize: '0.8rem', minWidth: '20px', textAlign: 'right' }}>{s.count}</span>
@@ -760,7 +760,7 @@ function AnalyticsTab() {
           {data.by_analyst?.map((a: any) => (
             <div key={a.analyst} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
               <span style={{ minWidth: '80px', fontSize: '0.82rem', fontFamily: 'monospace' }}>{a.analyst}</span>
-              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
                 <div style={{ width: `${(a.count / 14) * 100}%`, height: '100%', borderRadius: '4px', background: '#6366f1' }} />
               </div>
               <span style={{ fontSize: '0.8rem', minWidth: '20px', textAlign: 'right' }}>{a.count}</span>
@@ -774,7 +774,7 @@ function AnalyticsTab() {
           {data.avg_resolution_hours?.map((r: any) => (
             <div key={r.severity} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
               <span style={{ minWidth: '70px', fontSize: '0.82rem', color: SEV_COLOR[r.severity] }}>{r.severity}</span>
-              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+              <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
                 <div style={{ width: `${(r.hours / 48) * 100}%`, height: '100%', borderRadius: '4px', background: SEV_COLOR[r.severity] }} />
               </div>
               <span style={{ fontSize: '0.8rem', minWidth: '30px', textAlign: 'right', color: 'var(--text-3)' }}>{r.hours}h</span>
@@ -787,7 +787,7 @@ function AnalyticsTab() {
               {data.sla_compliance}%
             </div>
             <div style={{ fontSize: '0.78rem', color: 'var(--text-3)', marginTop: '0.25rem' }}>Overall SLA compliance rate</div>
-            <div style={{ marginTop: '0.75rem', height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.08)' }}>
+            <div style={{ marginTop: '0.75rem', height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
               <div style={{ width: `${data.sla_compliance}%`, height: '100%', borderRadius: '4px', background: data.sla_compliance >= 80 ? '#22c55e' : '#eab308' }} />
             </div>
           </div>
@@ -1022,7 +1022,7 @@ function ResponseTab({ selectedCase, canWrite }: { selectedCase: any; canWrite: 
             <>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '0.75rem', maxHeight: '300px', overflowY: 'auto' }}>
                 {comments.map((cm: any) => (
-                  <div key={cm.id} style={{ padding: '0.75rem', background: 'rgba(255,255,255,0.04)', borderRadius: '6px', borderLeft: '3px solid rgba(99,102,241,0.4)' }}>
+                  <div key={cm.id} style={{ padding: '0.75rem', background: 'var(--bg-3)', borderRadius: '6px', borderLeft: '3px solid rgba(99,102,241,0.4)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.25rem', fontSize: '0.78rem' }}>
                       <span style={{ fontWeight: 600, color: 'var(--accent)' }}>{cm.author}</span>
                       <span style={{ color: 'var(--text-3)' }}>{timeAgo(cm.created_at)}</span>
@@ -1083,7 +1083,7 @@ export default function CasesPage() {
           <ActionButton aria-label="Clear selected case" variant="ghost" icon={X} onClick={() => setSelectedCase(null)} style={{ padding: '3px 6px' }} />
         </div>
       ) : undefined}>
-      <div style={{ padding: '1.5rem', maxWidth: '1400px', margin: '0 auto' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
         <div role="group" aria-label="Case views" style={{ marginBottom: '1.5rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
           <TabBar
             tabs={tabs.map(t => ({ key: t, label: TAB_LABELS[t], icon: TAB_ICONS[t] }))}

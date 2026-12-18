@@ -545,7 +545,7 @@ function TableView({ logs, search, onPivot, selected, onSelect, onCtxMenu }: {
         const isSel = selected?.id === l.id;
         return (
           <div key={l.id} role="row" tabIndex={0} className="flex items-center cursor-pointer transition-colors"
-            style={{ background: isSel ? 'var(--accent-glow)' : i % 2 === 0 ? 'transparent' : 'rgba(255,255,255,0.01)', borderLeft: `2px solid ${isSel ? 'var(--accent)' : 'transparent'}`, borderBottom: '1px solid rgba(255,255,255,0.03)' }}
+            style={{ background: isSel ? 'var(--accent-glow)' : i % 2 === 0 ? 'transparent' : 'var(--thead-bg)', borderLeft: `2px solid ${isSel ? 'var(--accent)' : 'transparent'}`, borderBottom: '1px solid var(--border)' }}
             onClick={() => onSelect(l)} onKeyDown={e => {
               if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(l); }
             }} onContextMenu={e => onCtxMenu(e, l)}>
@@ -1465,7 +1465,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
                     {TIME_RANGES.map(r => (
                       <button key={r.value} title={r.value === 'today' || r.value === 'yesterday' ? 'UTC calendar day' : undefined} onClick={() => setTimeRange(r.value)}
                         className="px-2 py-1 text-[10px] font-medium transition-colors whitespace-nowrap"
-                        style={{ background: timeRange === r.value ? 'var(--accent)' : 'transparent', color: timeRange === r.value ? '#000' : 'var(--text-3)', borderRight: '1px solid var(--border)' }}>
+                        style={{ background: timeRange === r.value ? 'var(--accent)' : 'transparent', color: timeRange === r.value ? 'var(--primary-foreground)' : 'var(--text-3)', borderRight: '1px solid var(--border)' }}>
                         {r.label}
                       </button>
                     ))}

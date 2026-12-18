@@ -4,6 +4,9 @@ import '../screens/admin_login.dart';
 import '../screens/mode_select.dart';
 import '../screens/setup_screen.dart';
 import '../services/secure_storage.dart';
+import '../theme/theme_controller.dart';
+import '../theme/xcloak_theme.dart';
+import '../widgets/xcloak_brand_hero.dart';
 import 'api.dart';
 import 'screens/cloud_security.dart';
 import 'screens/ad_security.dart';
@@ -120,10 +123,10 @@ const _nav = [
 
 // Bottom quick-nav items (most critical for SOC mobile)
 const _quickNav = [
-  (0,  Icons.dashboard,       'Dashboard'),
-  (5,  Icons.notifications,   'Alerts'),
-  (33, Icons.folder_special,  'Cases'),
-  (50, Icons.smart_toy,       'AI'),
+  (0,  Icons.dashboard_outlined,      Icons.dashboard,      'Dashboard'),
+  (5,  Icons.notifications_outlined,  Icons.notifications,  'Alerts'),
+  (33, Icons.folder_special_outlined, Icons.folder_special, 'Cases'),
+  (50, Icons.smart_toy_outlined,      Icons.smart_toy,      'AI'),
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -138,7 +141,6 @@ class AdminApp extends StatefulWidget {
 
 class _AdminAppState extends State<AdminApp> {
   int    _sel        = 0;
-  bool   _darkMode   = false;
   int    _alertBadge = 0;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   String? _adminEmail;
@@ -307,31 +309,10 @@ class _AdminAppState extends State<AdminApp> {
 
   @override
   Widget build(BuildContext context) {
-    final brightness = _darkMode ? Brightness.dark : Brightness.light;
-    final cs = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF1565C0), brightness: brightness);
+    final xc = context.xc;
+    final isDark = ThemeController.instance.isDark(context);
 
-    return Theme(
-      data: ThemeData(
-        colorScheme: cs, useMaterial3: true,
-        brightness: brightness,
-        cardTheme: CardThemeData(
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: _darkMode ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0))),
-          margin: EdgeInsets.zero),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: _darkMode ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14)),
-        appBarTheme: AppBarTheme(
-          centerTitle: false, elevation: 0, scrolledUnderElevation: 1,
-          backgroundColor: _darkMode ? const Color(0xFF0F172A) : null),
-        scaffoldBackgroundColor: _darkMode ? const Color(0xFF0F172A) : null,
-      ),
-      child: Scaffold(
+    return Scaffold(
       key: _scaffoldKey,
       appBar: AppBar(
         leading: IconButton(
@@ -339,25 +320,15 @@ class _AdminAppState extends State<AdminApp> {
           onPressed: () => _scaffoldKey.currentState?.openDrawer(),
         ),
         titleSpacing: 0,
-        title: Row(children: [
-          Container(
-            width: 26, height: 26,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(7),
-              color: cs.primary.withValues(alpha: .12),
-            ),
-            child: Icon(Icons.admin_panel_settings, color: cs.primary, size: 15),
-          ),
-          const SizedBox(width: 8),
-          Expanded(child: Text(_title,
-            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-            overflow: TextOverflow.ellipsis)),
-        ]),
+        title: XAppBarBrand(
+          title: _title,
+          icon: Icons.admin_panel_settings_outlined,
+        ),
         actions: [
           IconButton(
-            icon: Icon(_darkMode ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
-            tooltip: 'Toggle Theme',
-            onPressed: () => setState(() => _darkMode = !_darkMode),
+            icon: Icon(isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
+            tooltip: isDark ? 'Switch to light theme' : 'Switch to dark theme',
+            onPressed: () => ThemeController.instance.toggle(context),
           ),
           IconButton(
             icon: const Icon(Icons.refresh_outlined),
@@ -384,10 +355,13 @@ class _AdminAppState extends State<AdminApp> {
       body: Column(children: [
         if (_billingBanner != null)
           MaterialBanner(
-            backgroundColor: const Color(0xFFFEF3C7),
-            leading: const Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706)),
-            content: Text(_billingBanner!,
-              style: const TextStyle(fontSize: 12, color: Color(0xFF92400E))),
+            backgroundColor: xc.medium.withValues(alpha: isDark ? .14 : .12),
+            dividerColor: xc.medium.withValues(alpha: .35),
+            leading: Icon(Icons.warning_amber_rounded, color: xc.medium),
+            content: Text(
+              _billingBanner!,
+              style: TextStyle(fontSize: 12, color: xc.text1, fontWeight: FontWeight.w500),
+            ),
             actions: [
               TextButton(
                 onPressed: () => setState(() => _billingBanner = null),
@@ -399,6 +373,7 @@ class _AdminAppState extends State<AdminApp> {
       ]),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _quickIdx < 0 ? 0 : _quickIdx,
+        indicatorColor: _quickIdx < 0 ? Colors.transparent : null,
         onDestinationSelected: (i) {
           setState(() => _sel = _quickNav[i].$1);
           if (_quickNav[i].$1 == 5) _pollAlertCount();
@@ -407,15 +382,20 @@ class _AdminAppState extends State<AdminApp> {
           for (int i = 0; i < _quickNav.length; i++)
             NavigationDestination(
               icon: i == 1 && _alertBadge > 0
-                ? Badge(
-                    label: Text(_alertBadge > 99 ? '99+' : '$_alertBadge'),
-                    child: Icon(_quickNav[i].$2))
-                : Icon(_quickNav[i].$2),
-              label: _quickNav[i].$3,
+                  ? Badge(
+                      label: Text(_alertBadge > 99 ? '99+' : '$_alertBadge'),
+                      child: Icon(_quickNav[i].$2))
+                  : Icon(_quickNav[i].$2),
+              selectedIcon: i == 1 && _alertBadge > 0
+                  ? Badge(
+                      label: Text(_alertBadge > 99 ? '99+' : '$_alertBadge'),
+                      child: Icon(_quickIdx == i ? _quickNav[i].$3 : _quickNav[i].$2))
+                  : Icon(_quickIdx == i ? _quickNav[i].$3 : _quickNav[i].$2),
+              label: _quickNav[i].$4,
             ),
         ],
       ),
-    ));
+    );
   }
 }
 
@@ -499,58 +479,39 @@ class _AdminDrawerState extends State<_AdminDrawer> {
     return Drawer(
       child: Column(children: [
         // ── Header ───────────────────────────────────────────────────────
-        Container(
-          padding: const EdgeInsets.fromLTRB(16, 52, 16, 16),
-          width: double.infinity,
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft, end: Alignment.bottomRight,
-              colors: [cs.primary, cs.primary.withBlue(200)],
-            ),
-          ),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Container(
-                width: 46, height: 46,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.white.withValues(alpha: .2),
-                  border: Border.all(color: Colors.white.withValues(alpha: .3)),
-                ),
-                child: const Icon(Icons.admin_panel_settings, color: Colors.white, size: 24),
-              ),
-              const SizedBox(width: 12),
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('XCloak Admin',
-                  style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800)),
-                const Text('Security Suite',
-                  style: TextStyle(color: Colors.white70, fontSize: 11)),
-              ]),
-            ]),
-            if (widget.adminEmail != null) ...[
-              const SizedBox(height: 12),
-              Row(children: [
-                const Icon(Icons.person_outline, color: Colors.white70, size: 14),
-                const SizedBox(width: 6),
-                Expanded(child: Text(widget.adminEmail!,
-                  style: const TextStyle(color: Colors.white, fontSize: 12),
-                  overflow: TextOverflow.ellipsis)),
-              ]),
-            ],
-            if (widget.adminRole != null) ...[
-              const SizedBox(height: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: .15),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Colors.white.withValues(alpha: .3)),
-                ),
-                child: Text(widget.adminRole!.toUpperCase(),
-                  style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: .8)),
-              ),
-            ],
-          ]),
+        XBrandHero(
+          title: 'XCloak Admin',
+          subtitle: 'Security Suite',
+          icon: Icons.admin_panel_settings_outlined,
+          showThemeToggle: false,
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
+          footer: (widget.adminEmail != null || widget.adminRole != null)
+              ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  if (widget.adminEmail != null)
+                    Row(children: [
+                      const Icon(Icons.person_outline, color: Color(0xFF94A3B8), size: 14),
+                      const SizedBox(width: 6),
+                      Expanded(child: Text(widget.adminEmail!,
+                        style: const TextStyle(color: Color(0xFFE2E8F0), fontSize: 12),
+                        overflow: TextOverflow.ellipsis)),
+                    ]),
+                  if (widget.adminRole != null) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF22D3EE).withValues(alpha: .14),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: const Color(0xFF22D3EE).withValues(alpha: .4)),
+                      ),
+                      child: Text(widget.adminRole!.toUpperCase(),
+                        style: const TextStyle(
+                          color: Color(0xFF22D3EE), fontSize: 10,
+                          fontWeight: FontWeight.w700, letterSpacing: .8)),
+                    ),
+                  ],
+                ])
+              : null,
         ),
 
         // ── Search ───────────────────────────────────────────────────────

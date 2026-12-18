@@ -954,7 +954,8 @@ class _AgentDetailState extends State<AgentDetailScreen> with SingleTickerProvid
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(10)),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant)),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Icon(icon, size: 16, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .5)),
         const SizedBox(width: 10),
