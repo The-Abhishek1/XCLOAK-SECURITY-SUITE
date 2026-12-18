@@ -930,12 +930,10 @@ func GetSMECompliance(c *gin.Context) {
 	var passedControls, failedControls int
 	db.QueryRow(`SELECT COUNT(*) FILTER (WHERE assessment_status='passed'), COUNT(*) FILTER (WHERE assessment_status='failed')
 		FROM fce_controls WHERE tenant_id=$1`, tid).Scan(&passedControls, &failedControls)
-	var openFindings int
-	db.QueryRow(`SELECT COUNT(*) FROM fce_remediations WHERE tenant_id=$1 AND status NOT IN ('closed','cancelled')`, tid).Scan(&openFindings)
-
-	remediationProgress := 0
-	if total := passedControls + failedControls; total > 0 {
-		remediationProgress = passedControls * 100 / total
+	stats, err := getFCERemediationStats(c.Request.Context(), tid)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load remediation totals"})
+		return
 	}
 
 	// No policy-violation tracking exists anywhere in this codebase that is
@@ -945,8 +943,8 @@ func GetSMECompliance(c *gin.Context) {
 		"compliance_score": compScore, "passed_controls": passedControls,
 		"failed_controls": failedControls, "framework_count": frameworkCount,
 		"audit_readiness":      compScore,
-		"open_findings":        openFindings,
-		"remediation_progress": remediationProgress,
+		"open_findings":        stats.Open,
+		"remediation_progress": stats.progress(),
 		"frameworks":           frameworks,
 	})
 }

@@ -135,6 +135,13 @@ api.interceptors.response.use(
       }
     }
 
+    if (error.response?.status === 402 && typeof window !== 'undefined') {
+      const code = error.response.data?.error;
+      if (code === 'subscription_required' && !window.location.pathname.startsWith('/settings')) {
+        window.location.replace('/settings?tab=billing');
+      }
+    }
+
     if (error.response?.status === 401 && typeof window !== 'undefined') {
       const onPublicPage = onPublicAuthPage();
       const challenge = error.response.headers?.['www-authenticate'] === 'Bearer';
@@ -428,11 +435,6 @@ export const tasksAPI = {
   reject:             (id: number, reason: string) => api.post(`/tasks/${id}/reject`, { reason }),
 };
 
-export const quarantineAPI = {
-  getAll:     ()                                 => api.get('/quarantine').catch(() => ({ data: [] })),
-  quarantine: (data: any)                        => api.post('/quarantine', data),
-  remove:     (id: number, restore = false)      => api.delete(`/quarantine/${id}`, { data: { restore } }),
-};
 
 export const threatFeedsAPI = {
   getAll:  ()                    => api.get('/threat-feeds').catch(() => ({ data: [] })),
@@ -552,6 +554,21 @@ export type ReportNotification = {
   delivery_attempt_id?: string;
 };
 
+export type ReportDashboard = {
+  total_reports: number;
+  scheduled_reports: number;
+  generated_today: number;
+  failed_reports: number;
+  report_templates: number;
+  shared_reports: number;
+  export_history: number;
+  storage_bytes: number;
+  recent_executions: Pick<ReportExecution, 'execution_id' | 'report_name' | 'status' | 'started_at'>[];
+  by_category: { category: string; count: number }[];
+  upcoming_schedules: { schedule_id: string; report_name: string; frequency: string; next_run_at: string }[];
+  can_export_audit: boolean;
+};
+
 export type ReportAnalytics = {
   total_executions: number;
   success_executions: number;
@@ -566,7 +583,7 @@ export type ReportAnalytics = {
 };
 
 export const rpeAPI = {
-  getDashboard:          ()                            => api.get('/rpe/dashboard').catch(() => ({ data: null })),
+  getDashboard:          ()                            => api.get<ReportDashboard>('/rpe/dashboard'),
   getBuilderOptions:     ()                            => api.get<{ can_manage: boolean }>('/rpe/builder-options'),
   preview:              (data: { name: string; layout: unknown }) => api.post('/rpe/preview', data),
   getReports:            (params?: any)                => api.get('/rpe/reports', { params }),
@@ -661,15 +678,10 @@ export const complianceAPI = {
 };
 
 export const exportAPI = {
-  alertsCSV:       () => `${api.defaults.baseURL}/export/alerts`,
-  incidentsCSV:    () => `${api.defaults.baseURL}/export/incidents`,
-  vulnsCSV:        () => `${api.defaults.baseURL}/export/vulnerabilities`,
-  auditJSON:       () => `${api.defaults.baseURL}/export/audit`,
+  download: (kind: 'alerts' | 'incidents' | 'vulnerabilities' | 'audit') =>
+    api.get<Blob>(`/export/${kind}`, { responseType: 'blob' }),
 };
 
-export const cveAPI = {
-  lookup: (cveId: string) => api.get(`/cve/${cveId}`),
-};
 
 export const stteAPI = {
   getOrg:              ()          => api.get('/stte/org').catch(() => ({ data: null })),
@@ -833,6 +845,10 @@ export const billingAPI = {
   getSubscription:   ()                              => api.get('/billing/subscription'),
   getPlans:          ()                              => api.get('/billing/plans'),
   requestUpgrade:    (plan: string, message?: string) => api.post('/billing/request-upgrade', { plan, message: message ?? '' }),
+  createCheckout:    (plan: string, purchaseType?: 'saas' | 'self_hosted') =>
+    api.post('/billing/checkout', { plan, purchase_type: purchaseType ?? '' }),
+  createPortal:      ()                              => api.post('/billing/portal', {}),
+  getInvoices:       ()                              => api.get('/billing/invoices').catch(() => ({ data: { invoices: [] } })),
 };
 
 export const ssoAPI = {
@@ -840,13 +856,6 @@ export const ssoAPI = {
 };
 
 
-export const assetsAPI = {
-  getAll:   ()                          => api.get('/assets'),
-  getByID:  (id: number)               => api.get(`/assets/${id}`),
-  create:   (data: any)                => api.post('/assets', data),
-  update:   (id: number, data: any)    => api.put(`/assets/${id}`, data),
-  delete:   (id: number)               => api.delete(`/assets/${id}`),
-};
 
 export const cmdbAPI = {
   getDashboard:          ()                    => api.get('/ace/dashboard').catch(() => ({ data: null })),
@@ -903,15 +912,7 @@ export const scheduledReportsAPI = {
   delete:   (id: number)               => api.delete(`/scheduled-reports/${id}`),
 };
 
-export const vulnQueueAPI = {
-  getQueue:       (params?: Record<string, any>) => api.get('/vulns/priority-queue', { params }),
-  updateStatus:   (id: number, status: string, notes: string) => api.patch(`/vulns/${id}/patch-status`, { status, notes }),
-  refresh:        () => api.post('/vulns/refresh-priorities'),
-};
 
-export const socAPI = {
-  getMetrics: (range?: string) => api.get('/soc/metrics', { params: range ? { range } : {} }),
-};
 
 export const investigateAPI = {
   getContext: (alertID: number) => api.get(`/alerts/${alertID}/investigate`),
@@ -989,7 +990,7 @@ export const dpiAPI = {
   getSummary:           ()                            => api.get('/dpi/summary'),
   getOverview:          (hours = 24)                  => api.get('/dpi/overview', { params: { hours } }).catch(() => ({ data: null })),
   getSessions:          (params?: { proto?: string; hours?: number; limit?: number }) =>
-                          api.get('/dpi/sessions', { params }).catch(() => ({ data: null })),
+                          api.get('/dpi/sessions', { params }),
   getHTTPInspection:    (params?: { q?: string; hours?: number; limit?: number }) =>
                           api.get('/dpi/http-inspection', { params }).catch(() => ({ data: null })),
   getDNSInspection:     (hours = 24)                  => api.get('/dpi/dns-inspection', { params: { hours } }).catch(() => ({ data: null })),
@@ -1059,9 +1060,6 @@ export const securityPolicyAPI = {
   update: (data: any) => api.put('/security-policy', data),
 };
 
-export const feedSyncAPI = {
-  getLog: (feedID: number) => api.get(`/threat-feeds/${feedID}/sync-log`),
-};
 
 export type MDMELegacyAction = {
   action_id: string;
@@ -1911,12 +1909,6 @@ export const suppressionAPI = {
   remove:  (id: number)                    => api.delete(`/suppression/rules/${id}`),
 };
 
-export const scriptAPI = {
-  getTemplates: ()               => api.get('/scripts/templates').catch(() => ({ data: [] })),
-  getHistory:   (params?: any)   => api.get('/scripts/history', { params }).catch(() => ({ data: [] })),
-  getResult:    (taskId: string) => api.get(`/scripts/result/${taskId}`),
-  run:          (data: any)      => api.post('/scripts/run', data),
-};
 
 export const schedulerAPI = {
   getAll:  ()                              => api.get('/scheduler/tasks').catch(() => ({ data: [] })),
@@ -1951,31 +1943,132 @@ export const steAPI = {
     api.post<unknown>('/ste/report', { report_type: type, days }, { signal, timeout: 20000 }),
 };
 
-export const frameworkComplianceAPI = {
-  getAll:    () => api.get('/framework-compliance').catch(() => ({ data: [] })),
-  getByName: (name: string) => api.get(`/framework-compliance/${name}`).catch(() => ({ data: null })),
+
+export type FrameworkControl = {
+  id: number;
+  framework_id: string;
+  control_id: string;
+  name: string;
+  category: string;
+  priority: string;
+  assessment_status: string;
+  risk_level: string;
+  owner: string | null;
+  evidence_count: number;
+  requirement: string | null;
+  notes: string | null;
+  last_reviewed_at: string | null;
+  reviewed_by: string | null;
+};
+
+export type FrameworkEvidence = {
+  id: number;
+  framework_id: string;
+  control_id: string | null;
+  name: string;
+  description: string | null;
+  evidence_type: string;
+  file_name: string | null;
+  file_size_bytes: number;
+  file_hash: string | null;
+  has_file: boolean;
+  source: string | null;
+  uploaded_by: string;
+  verified: boolean;
+  verified_by: string | null;
+  verified_at: string | null;
+  expires_at: string | null;
+};
+
+export type FrameworkEvidenceInput = {
+  framework_id: string;
+  control_id: string;
+  name: string;
+  description: string;
+  evidence_type: string;
+  source: string;
+};
+
+export type FrameworkRemediationStatus = 'open' | 'in_progress' | 'in_review' | 'verified' | 'closed' | 'cancelled';
+
+export type FrameworkRemediationDetails = {
+  priority: string;
+  assigned_to: string;
+  assigned_team: string;
+  due_date: string;
+  notes: string;
+};
+
+export type FrameworkRemediation = {
+  id: number;
+  framework_id: string;
+  control_id: string;
+  control_name: string;
+  title: string;
+  description: string | null;
+  priority: string;
+  status: string;
+  assigned_to: string | null;
+  assigned_team: string | null;
+  due_date: string | null;
+  notes: string | null;
+  verified_by: string | null;
+  verified_at: string | null;
+  closed_at: string | null;
+  verification_status: string;
+  overdue: boolean;
+  revision: number;
+  allowed_statuses: FrameworkRemediationStatus[];
+};
+
+export type FrameworkNotification = {
+  id: number;
+  event_type: string;
+  title: string;
+  message: string;
+  severity: string;
+  framework_id: string | null;
+  control_id: string | null;
+  read: boolean;
+  created_at: string | null;
 };
 
 export const fceAPI = {
-  getDashboard:          ()                             => api.get('/fce/dashboard').catch(() => ({ data: null })),
+  getDashboard:          ()                             => api.get('/fce/dashboard'),
   getFrameworks:         (params?: any)                 => api.get('/fce/frameworks', { params }).catch(() => ({ data: [] })),
   createFramework:       (data: any)                    => api.post('/fce/frameworks', data),
   updateFramework:       (id: number, data: any)        => api.patch(`/fce/frameworks/${id}`, data),
   deleteFramework:       (id: number)                   => api.delete(`/fce/frameworks/${id}`),
-  getControls:           (params?: any)                 => api.get('/fce/controls', { params }).catch(() => ({ data: [] })),
+  getControls: (params: { framework_id?: string; status?: string; risk_level?: string; search?: string; limit: number; after_id?: string }, signal: AbortSignal) =>
+    api.get<FrameworkControl[]>('/fce/controls', { params, signal }),
+  createControl: (data: { framework_id: string; control_id: string; name: string; requirement: string; risk_level: string }) =>
+    api.post('/fce/controls', data),
   updateControl:         (id: number, data: any)        => api.patch(`/fce/controls/${id}`, data),
-  getEvidence:           (params?: any)                 => api.get('/fce/evidence', { params }).catch(() => ({ data: [] })),
-  addEvidence:           (data: any)                    => api.post('/fce/evidence', data),
-  deleteEvidence:        (id: number)                   => api.delete(`/fce/evidence/${id}`),
-  getGaps:               (params?: any)                 => api.get('/fce/gaps', { params }).catch(() => ({ data: { gaps: [], total_gaps: 0 } })),
-  getAssessments:        ()                             => api.get('/fce/assessments').catch(() => ({ data: [] })),
+  getEvidence: (params: { framework_id?: string; before_id?: string }, signal?: AbortSignal) =>
+    api.get<FrameworkEvidence[]>('/fce/evidence', { params, signal }),
+  addEvidence: (data: FrameworkEvidenceInput, file?: File) => {
+    if (!file) return api.post('/fce/evidence', data);
+    const form = new FormData();
+    form.set('metadata', JSON.stringify(data));
+    form.set('file', file);
+    return api.post('/fce/evidence', form, { headers: { 'Content-Type': 'multipart/form-data' } });
+  },
+  downloadEvidence: (id: number) => api.get<Blob>(`/fce/evidence/${id}/download`, { responseType: 'blob' }),
+  verifyEvidence: (id: number, verified: boolean) => api.patch(`/fce/evidence/${id}/verification`, { verified }),
+  deleteEvidence: (id: number) => api.delete(`/fce/evidence/${id}`),
+  getGaps:               (params?: any)                 => api.get('/fce/gaps', { params }),
+  getAssessments:        ()                             => api.get('/fce/assessments'),
   runAssessment:         (data: any)                    => api.post('/fce/assessments', data),
-  getRemediations:       (params?: any)                 => api.get('/fce/remediations', { params }).catch(() => ({ data: [] })),
-  createRemediation:     (data: any)                    => api.post('/fce/remediations', data),
-  updateRemediation:     (id: number, data: any)        => api.patch(`/fce/remediations/${id}`, data),
-  getNotifications:      ()                             => api.get('/fce/notifications').catch(() => ({ data: [] })),
-  markNotificationsRead: ()                             => api.patch('/fce/notifications/read', {}),
-  getAnalytics:          ()                             => api.get('/fce/analytics').catch(() => ({ data: null })),
+  getRemediations: (params: { status?: string; framework_id?: string; before_id?: string }, signal?: AbortSignal) =>
+    api.get<FrameworkRemediation[]>('/fce/remediations', { params, signal }),
+  createRemediation: (data: { framework_id: string; control_id: string; title: string; description: string } & FrameworkRemediationDetails) =>
+    api.post<{ id: number; remediation_id: string }>('/fce/remediations', data),
+  updateRemediation: (id: number, data: Partial<FrameworkRemediationDetails> & { status?: FrameworkRemediationStatus; expected_revision: number }) =>
+    api.patch(`/fce/remediations/${id}`, data),
+  getNotifications: (beforeId: string | undefined, signal: AbortSignal) =>
+    api.get<FrameworkNotification[]>('/fce/notifications', { params: { before_id: beforeId }, signal }),
+  markNotificationsRead: (ids: number[]) => api.patch<{ ok: boolean }>('/fce/notifications/read', { ids }),
+  getAnalytics:          ()                             => api.get('/fce/analytics'),
   getAudit:              ()                             => api.get('/fce/audit').catch(() => ({ data: [] })),
   ai:                    (data: any)                    => api.post('/fce/ai', data),
 };

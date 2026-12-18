@@ -52,20 +52,20 @@ const TABS = [
 ];
 
 const SIDEBAR: Record<string, { key: string; label: string }[]> = {
-  dashboard: [{ key: 'overview',     label: 'Tenant Dashboard' }],
-  tenants:   [{ key: 'directory',    label: 'Tenant Directory' }, { key: 'config', label: 'Tenant Configuration' },
-              { key: 'live',         label: 'Live Tenants' },
-              { key: 'isolation',    label: 'Data Isolation' }, { key: 'deployment', label: 'Deployment Mode' }],
-  licenses:  [{ key: 'rbac',         label: 'Users & RBAC' }, { key: 'modules', label: 'Module Management' }],
-  usage:     [{ key: 'resources',    label: 'Resource Allocation' },
-              { key: 'subscription', label: 'Subscription & Licensing' }, { key: 'billing', label: 'Billing' }],
+  dashboard: [{ key: 'saas-subscriptions', label: 'Live SaaS & MRR' }, { key: 'overview', label: 'Reference Overview' }],
+  tenants:   [{ key: 'live',         label: 'Live Tenants' }, { key: 'deployment', label: 'Deployment Mode' },
+              { key: 'agent-releases', label: 'Agent Releases' }, { key: 'isolation', label: 'Data Isolation' },
+              { key: 'directory',    label: 'Reference Directory' }, { key: 'config', label: 'Reference Config' }],
+  licenses:  [{ key: 'license-keys', label: 'License Keys (Live)' }, { key: 'rbac', label: 'Users & RBAC' }, { key: 'modules', label: 'Module Management' }],
+  usage:     [{ key: 'saas-subscriptions', label: 'Live Subscriptions' }, { key: 'resources', label: 'Resource Allocation' },
+              { key: 'subscription', label: 'Reference Subscription' }, { key: 'billing', label: 'Reference Billing' }],
   reports:   [{ key: 'analytics',    label: 'Usage Analytics' }, { key: 'health', label: 'Tenant Health' },
               { key: 'ai',           label: 'AI Assistant' }, { key: 'audit', label: 'Audit Trail' }],
 };
 
 const DEFAULT_SECTION: Record<string, string> = {
-  dashboard: 'overview', tenants: 'directory', licenses: 'rbac',
-  usage: 'resources', reports: 'analytics',
+  dashboard: 'saas-subscriptions', tenants: 'live', licenses: 'license-keys',
+  usage: 'saas-subscriptions', reports: 'analytics',
 };
 
 // ── constants ─────────────────────────────────────────────────────────────────
@@ -125,14 +125,25 @@ const AI_PROMPTS = [
 // ── component ─────────────────────────────────────────────────────────────────
 
 export default function PlatformPage() {
-  const [tab, setTab]             = useState('dashboard');
-  const [section, setSection]     = useState('overview');
+  const [tab, setTab]             = useState('tenants');
+  const [section, setSection]     = useState('live');
   const [dashboard, setDashboard] = useState<any>(null);
   const [tenants, setTenants]     = useState<any[]>([]);
   const [analytics, setAnalytics] = useState<any>(null);
   const [platformHealth, setPlatformHealth] = useState<any>(null);
   const [audit, setAudit]         = useState<any[]>([]);
-  const [reports, setReports]     = useState<any>(null);
+
+  // Live License Keys, SaaS Subscriptions, and Agent Releases state
+  const [licenseKeys, setLicenseKeys]     = useState<any[]>([]);
+  const [mintedToken, setMintedToken]     = useState<string>('');
+  const [newLic, setNewLic]               = useState({
+    customer_name: '', customer_email: '', tier: 'pro',
+    agent_limit: 500, user_limit: 50, expires_at: new Date(Date.now() + 365 * 86400 * 1000).toISOString().slice(0, 10), notes: '',
+  });
+  const [saasStats, setSaasStats]         = useState<any>(null);
+  const [saasSubs, setSaasSubs]           = useState<any[]>([]);
+  const [agentReleases, setAgentReleases] = useState<any[]>([]);
+  const [newRelease, setNewRelease]       = useState({ platform: 'linux-amd64', version: '', sha256: '', download_url: '' });
 
   const [selectedTenant, setSelectedTenant] = useState<any>(null);
   const [tenantDetail, setTenantDetail]     = useState<any>(null);
@@ -195,7 +206,84 @@ export default function PlatformPage() {
       .catch((err: any) => realFail(err, 'Failed to load live tenants.'));
   }, []);
 
+  const loadLicenseKeys = useCallback(() => {
+    platformAPI.getLicenseKeys()
+      .then(r => setLicenseKeys(Array.isArray(r.data) ? r.data : []))
+      .catch((err: any) => realFail(err, 'Failed to load license keys.'));
+  }, []);
+
+  const loadSaasData = useCallback(() => {
+    Promise.all([
+      platformAPI.getSaasStats().catch(() => ({ data: null })),
+      platformAPI.getAllSubscriptions().catch(() => ({ data: [] })),
+    ]).then(([st, sb]) => {
+      setSaasStats(st.data);
+      setSaasSubs(Array.isArray(sb.data) ? sb.data : []);
+    });
+  }, []);
+
+  const loadAgentReleases = useCallback(() => {
+    platformAPI.getReleases()
+      .then(r => setAgentReleases(Array.isArray(r.data) ? r.data : (r.data?.releases ?? [])))
+      .catch((err: any) => realFail(err, 'Failed to load agent releases.'));
+  }, []);
+
   useEffect(() => { if (access === 'allowed' && section === 'live') loadRealTenants(); }, [access, section, loadRealTenants]);
+  useEffect(() => { if (access === 'allowed' && section === 'license-keys') loadLicenseKeys(); }, [access, section, loadLicenseKeys]);
+  useEffect(() => { if (access === 'allowed' && section === 'saas-subscriptions') loadSaasData(); }, [access, section, loadSaasData]);
+  useEffect(() => { if (access === 'allowed' && section === 'agent-releases') loadAgentReleases(); }, [access, section, loadAgentReleases]);
+
+  const handleGenerateLicense = async () => {
+    if (!newLic.customer_name.trim()) return;
+    setSaving(true);
+    try {
+      const { data } = await platformAPI.generateLicenseKey({
+        ...newLic,
+        expires_at: new Date(newLic.expires_at + 'T23:59:59Z').toISOString(),
+      });
+      setMintedToken(data?.token || data?.license_key || '');
+      setRealMsg('License key generated — copy it now.');
+      loadLicenseKeys();
+    } catch (err: any) { realFail(err, 'Failed to generate license key (is LICENSE_SIGNING_KEY configured?).'); }
+    finally { setSaving(false); }
+  };
+
+  const handleRevokeLicense = async (keyID: string) => {
+    if (!window.confirm(`Revoke license key ${keyID}?`)) return;
+    try {
+      await platformAPI.revokeLicenseKey(keyID, 'Revoked by platform admin');
+      setRealMsg(`Revoked ${keyID}`);
+      loadLicenseKeys();
+    } catch (err: any) { realFail(err, 'Failed to revoke license key.'); }
+  };
+
+  const handleRegenerateLicense = async (keyID: string) => {
+    try {
+      const { data } = await platformAPI.regenerateLicenseToken(keyID);
+      setMintedToken(data?.token || '');
+      setRealMsg(`Regenerated token for ${keyID}`);
+    } catch (err: any) { realFail(err, 'Failed to regenerate license token.'); }
+  };
+
+  const handleUpdateSub = async (tenantID: number, plan: string, status: string) => {
+    try {
+      await platformAPI.updateSubscription(tenantID, { plan, status });
+      setRealMsg(`Updated tenant #${tenantID} to ${plan} (${status}).`);
+      loadSaasData();
+    } catch (err: any) { realFail(err, 'Failed to update subscription.'); }
+  };
+
+  const handlePublishRelease = async () => {
+    if (!newRelease.version || !newRelease.download_url) return;
+    setSaving(true);
+    try {
+      await platformAPI.publishRelease(newRelease);
+      setNewRelease({ platform: 'linux-amd64', version: '', sha256: '', download_url: '' });
+      setRealMsg('Agent release published.');
+      loadAgentReleases();
+    } catch (err: any) { realFail(err, 'Failed to publish agent release.'); }
+    finally { setSaving(false); }
+  };
 
   const createRealTenant = () => {
     platformAPI.createTenant(newRealTenant.name, newRealTenant.slug, newRealTenant.admin_username, newRealTenant.admin_email)
@@ -247,13 +335,12 @@ export default function PlatformPage() {
 
   const loadAll = useCallback(async () => {
     if (access !== 'allowed') return;
-    const [dash, tList, anal, ph, aud, rpts, caps] = await Promise.all([
+    const [dash, tList, anal, ph, aud, caps] = await Promise.all([
       tneAPI.getDashboard(),
       tneAPI.getTenants(),
       tneAPI.getAnalytics(),
       tneAPI.getPlatformHealth(),
       tneAPI.getAudit(),
-      tneAPI.getReports(),
       platformAPI.getCapabilities().catch(() => ({ data: null })),
     ]);
     setDashboard(dash.data);
@@ -261,7 +348,6 @@ export default function PlatformPage() {
     setAnalytics(anal.data);
     setPlatformHealth(ph.data);
     setAudit(Array.isArray(aud.data) ? aud.data : []);
-    setReports(rpts.data);
     setCapabilities(caps.data);
   }, [access]);
 
@@ -865,6 +951,166 @@ export default function PlatformPage() {
         </div>
       );
 
+      // ── LIVE LICENSE KEYS ──────────────────────────────────────────────────
+      case 'license-keys': return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <h2 style={{ margin: 0, color: 'var(--text-1)', fontSize: 16 }}>Self-Hosted License Keys</h2>
+              <p style={{ margin: '2px 0 0', color: 'var(--text-3)', fontSize: 12 }}>Issue, regenerate, and revoke Ed25519 signed xlk_v1.* keys for paying self-hosted customers.</p>
+            </div>
+            {realMsg && <span style={{ color: 'var(--accent)', fontSize: 12 }}>{realMsg}</span>}
+          </div>
+
+          {mintedToken && (
+            <SectionCard title="Generated License Key (Copy & Send to Customer)">
+              <div className="flex items-center gap-2">
+                <code style={{ flex: 1, fontSize: 11, wordBreak: 'break-all', padding: 8, background: 'var(--bg-2)', borderRadius: 6 }}>{mintedToken}</code>
+                <ActionButton variant="primary" onClick={() => { navigator.clipboard?.writeText(mintedToken); setRealMsg('Copied license key to clipboard.'); }}>Copy</ActionButton>
+                <ActionButton variant="ghost" onClick={() => setMintedToken('')}>Dismiss</ActionButton>
+              </div>
+            </SectionCard>
+          )}
+
+          <SectionCard title="Issue New License Key">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3">
+              <input className="g-input" placeholder="Customer / Company Name" value={newLic.customer_name} onChange={e => setNewLic({ ...newLic, customer_name: e.target.value })} />
+              <input className="g-input" type="email" placeholder="Customer Email" value={newLic.customer_email} onChange={e => setNewLic({ ...newLic, customer_email: e.target.value })} />
+              <select className="g-input" value={newLic.tier} onChange={e => {
+                const t = e.target.value;
+                const limits: Record<string, [number, number]> = { starter: [25, 5], growth: [100, 15], pro: [500, 50], enterprise: [-1, -1] };
+                const [ag, us] = limits[t] ?? [500, 50];
+                setNewLic({ ...newLic, tier: t, agent_limit: ag, user_limit: us });
+              }}>
+                <option value="starter">Starter (25 agents / 5 users)</option>
+                <option value="growth">Growth (100 agents / 15 users)</option>
+                <option value="pro">Pro (500 agents / 50 users)</option>
+                <option value="enterprise">Enterprise (Unlimited)</option>
+              </select>
+              <input className="g-input" type="number" placeholder="Agent limit (-1 unlimited)" value={newLic.agent_limit} onChange={e => setNewLic({ ...newLic, agent_limit: parseInt(e.target.value || '0', 10) })} />
+              <input className="g-input" type="number" placeholder="User limit (-1 unlimited)" value={newLic.user_limit} onChange={e => setNewLic({ ...newLic, user_limit: parseInt(e.target.value || '0', 10) })} />
+              <input className="g-input" type="date" value={newLic.expires_at} onChange={e => setNewLic({ ...newLic, expires_at: e.target.value })} />
+            </div>
+            <div className="flex gap-2">
+              <input className="g-input" style={{ flex: 1 }} placeholder="Invoice / PO / notes (optional)" value={newLic.notes} onChange={e => setNewLic({ ...newLic, notes: e.target.value })} />
+              <ActionButton variant="primary" icon={KeyRound} disabled={saving || !newLic.customer_name.trim()} onClick={handleGenerateLicense}>
+                {saving ? 'Issuing…' : 'Generate Signed Key'}
+              </ActionButton>
+            </div>
+          </SectionCard>
+
+          <SectionCard title="Issued Keys" padded={false}>
+            <DataTable<any>
+              rows={licenseKeys}
+              rowKey={(k: any) => k.key_id}
+              emptyState={<EmptyState title="No license keys issued yet" message="Generate a signed key above or connect Stripe/Paddle webhooks." />}
+              columns={[
+                { key: 'key_id', header: 'Key ID', render: (k: any) => <span style={{ fontFamily: 'monospace', fontSize: 12 }}>{k.key_id}</span> },
+                { key: 'customer', header: 'Customer', render: (k: any) => <div><div style={{ fontWeight: 600 }}>{k.customer_name}</div><div style={{ fontSize: 11, color: 'var(--text-3)' }}>{k.customer_email}</div></div> },
+                { key: 'tier', header: 'Tier', render: (k: any) => pill(k.tier) },
+                { key: 'limits', header: 'Limits', render: (k: any) => <span style={{ fontSize: 12 }}>{k.agent_limit === -1 ? '∞' : k.agent_limit} agents · {k.user_limit === -1 ? '∞' : k.user_limit} users</span> },
+                { key: 'expires', header: 'Expires', render: (k: any) => <span style={{ fontSize: 12 }}>{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : '—'}</span> },
+                { key: 'status', header: 'Status', render: (k: any) => k.revoked_at ? pill('suspended') : pill('active') },
+                { key: 'actions', header: 'Actions', render: (k: any) => (
+                  <div className="flex gap-1.5">
+                    {!k.revoked_at && (
+                      <>
+                        <ActionButton variant="ghost" style={{ fontSize: 11, padding: '3px 8px' }} onClick={() => handleRegenerateLicense(k.key_id)}>Re-copy Token</ActionButton>
+                        <ActionButton variant="ghost" style={{ fontSize: 11, padding: '3px 8px', color: '#ef4444' }} onClick={() => handleRevokeLicense(k.key_id)}>Revoke</ActionButton>
+                      </>
+                    )}
+                  </div>
+                ) },
+              ]}
+            />
+          </SectionCard>
+        </div>
+      );
+
+      // ── LIVE SAAS SUBSCRIPTIONS & MRR ──────────────────────────────────────
+      case 'saas-subscriptions': return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <h2 style={{ margin: 0, color: 'var(--text-1)', fontSize: 16 }}>Live SaaS Subscriptions &amp; MRR</h2>
+              <p style={{ margin: '2px 0 0', color: 'var(--text-3)', fontSize: 12 }}>Real subscription records across all tenants on this deployment.</p>
+            </div>
+            {realMsg && <span style={{ color: 'var(--accent)', fontSize: 12 }}>{realMsg}</span>}
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            <MetricCard label="MRR (USD)" value={`$${(saasStats?.mrr ?? 0).toLocaleString()}`} />
+            <MetricCard label="Total Tenants" value={saasStats?.total_tenants ?? saasSubs.length} />
+            <MetricCard label="Active Paid" value={saasStats?.active_tenants ?? 0} />
+            <MetricCard label="In Trial" value={saasStats?.trial_tenants ?? 0} />
+            <MetricCard label="Suspended" value={saasStats?.suspended_tenants ?? 0} />
+          </div>
+
+          <SectionCard title="Tenant Subscriptions" padded={false}>
+            <DataTable<any>
+              rows={saasSubs}
+              rowKey={(s: any) => s.tenant_id}
+              emptyState={<EmptyState title="No subscriptions recorded" />}
+              columns={[
+                { key: 'tenant_id', header: 'Tenant #', render: (s: any) => <span style={{ fontFamily: 'monospace' }}>#{s.tenant_id}</span> },
+                { key: 'plan', header: 'Plan', render: (s: any) => (
+                  <select className="g-input" style={{ fontSize: 12, padding: '2px 6px' }} value={s.plan_name} onChange={e => handleUpdateSub(s.tenant_id, e.target.value, s.status)}>
+                    {['trial', 'starter', 'growth', 'pro', 'enterprise'].map(p => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                ) },
+                { key: 'status', header: 'Status', render: (s: any) => (
+                  <select className="g-input" style={{ fontSize: 12, padding: '2px 6px' }} value={s.status} onChange={e => handleUpdateSub(s.tenant_id, s.plan_name, e.target.value)}>
+                    {['trial', 'active', 'suspended', 'cancelled'].map(st => <option key={st} value={st}>{st}</option>)}
+                  </select>
+                ) },
+                { key: 'price', header: 'Monthly', render: (s: any) => <span>${s.price_monthly ?? 0}</span> },
+                { key: 'limits', header: 'Quotas', render: (s: any) => <span style={{ fontSize: 12 }}>{s.max_agents === -1 ? '∞' : s.max_agents} agents · {s.max_users === -1 ? '∞' : s.max_users} users</span> },
+                { key: 'trial_ends', header: 'Trial / Period End', render: (s: any) => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{s.current_period_end ? new Date(s.current_period_end).toLocaleDateString() : s.trial_ends_at ? new Date(s.trial_ends_at).toLocaleDateString() : '—'}</span> },
+              ]}
+            />
+          </SectionCard>
+        </div>
+      );
+
+      // ── AGENT RELEASES ─────────────────────────────────────────────────────
+      case 'agent-releases': return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <h2 style={{ margin: 0, color: 'var(--text-1)', fontSize: 16 }}>Published Agent Releases</h2>
+            {realMsg && <span style={{ color: 'var(--accent)', fontSize: 12 }}>{realMsg}</span>}
+          </div>
+          <SectionCard title="Publish Agent Release">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+              <select className="g-input" value={newRelease.platform} onChange={e => setNewRelease({ ...newRelease, platform: e.target.value })}>
+                <option value="linux-amd64">linux-amd64</option>
+                <option value="linux-arm64">linux-arm64</option>
+                <option value="windows-amd64">windows-amd64</option>
+                <option value="android">android</option>
+              </select>
+              <input className="g-input" placeholder="Version (e.g. 0.5.0)" value={newRelease.version} onChange={e => setNewRelease({ ...newRelease, version: e.target.value })} />
+              <input className="g-input" placeholder="Download URL (GitHub Release asset URL)" value={newRelease.download_url} onChange={e => setNewRelease({ ...newRelease, download_url: e.target.value })} />
+              <input className="g-input" placeholder="SHA-256 checksum (64 hex chars)" value={newRelease.sha256} onChange={e => setNewRelease({ ...newRelease, sha256: e.target.value })} />
+            </div>
+            <ActionButton variant="primary" disabled={saving || !newRelease.version || !newRelease.download_url} onClick={handlePublishRelease}>
+              Publish Release
+            </ActionButton>
+          </SectionCard>
+          <SectionCard title="Release Catalog" padded={false}>
+            <DataTable<any>
+              rows={agentReleases}
+              rowKey={(r: any, i: number) => `${r.platform}-${r.version}-${i}`}
+              emptyState={<EmptyState title="No agent releases registered" />}
+              columns={[
+                { key: 'platform', header: 'Platform', render: (r: any) => pill(r.platform) },
+                { key: 'version', header: 'Version', render: (r: any) => <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{r.version}</span> },
+                { key: 'url', header: 'Download URL', render: (r: any) => <a href={r.download_url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)', fontSize: 12 }}>{r.download_url}</a> },
+                { key: 'sha256', header: 'SHA-256', render: (r: any) => <span style={{ fontFamily: 'monospace', fontSize: 11, color: 'var(--text-3)' }}>{(r.sha256 || '').slice(0, 16)}…</span> },
+              ]}
+            />
+          </SectionCard>
+        </div>
+      );
+
       // ── USERS & RBAC ───────────────────────────────────────────────────────
       case 'rbac': return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -880,8 +1126,7 @@ export default function PlatformPage() {
               <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
                 <MetricCard label="Active Users"   value={tenantUsage?.current?.active_users ?? '—'} />
                 <MetricCard label="Max Users"      value={tenantResources?.max_users ?? '—'} sub="license limit" />
-                <MetricCard label="MFA Coverage"   value="92%" />
-                <MetricCard label="SSO"            value={selectedTenant.plan !== 'community' ? 'Configured' : 'Not Available'} />
+                <MetricCard label="SSO"            value={selectedTenant.plan !== 'community' ? 'Available' : 'Not Available'} />
               </div>
 
               <SectionCard title="Tenant Administrators">
@@ -895,25 +1140,6 @@ export default function PlatformPage() {
                     <div style={{ color: 'var(--text-1)', marginTop: 4 }}>{selectedTenant.admin_email ?? '—'}</div>
                   </div>
                 </div>
-              </SectionCard>
-
-              <SectionCard title="RBAC Roles" padded={false}>
-                <DataTable<any>
-                  rows={[
-                    { role: 'Platform Admin', users: 1, perms: 'Full platform access' },
-                    { role: 'SOC Manager', users: 3, perms: 'All SIEM, cases, playbooks, reports' },
-                    { role: 'SOC Analyst', users: 12, perms: 'SIEM, alerts, cases, threat intel' },
-                    { role: 'Threat Hunter', users: 2, perms: 'SIEM, EDR, threat intel, scripts' },
-                    { role: 'Compliance Auditor', users: 2, perms: 'Reports, compliance, read-only' },
-                    { role: 'Read Only', users: 4, perms: 'Dashboards and reports only' },
-                  ]}
-                  rowKey={(r: any) => r.role}
-                  columns={[
-                    { key: 'role', header: 'Role', render: (r: any) => <span style={{ fontWeight: 500 }}>{r.role}</span> },
-                    { key: 'users', header: 'Users', render: (r: any) => <span style={{ color: 'var(--text-2)' }}>{r.users}</span> },
-                    { key: 'perms', header: 'Permissions', render: (r: any) => <span style={{ color: 'var(--text-3)', fontSize: 12 }}>{r.perms}</span> },
-                  ]}
-                />
               </SectionCard>
             </>
           )}

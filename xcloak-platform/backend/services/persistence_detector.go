@@ -96,7 +96,7 @@ func detectScheduledTasks(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' IN ('4698','4702')
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 500
 	`, tenantID)
 	if err != nil {
@@ -162,7 +162,7 @@ func detectNewServices(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' = '7045'
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 500
 	`, tenantID)
 	if err != nil {
@@ -225,7 +225,7 @@ func detectRegistryPersistence(tenantID int) {
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' IN ('4657','13')
 		  AND el.parsed_fields->>'registry_key' IS NOT NULL
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 1000
 	`, tenantID)
 	if err != nil {
@@ -306,7 +306,7 @@ func detectLinuxPersistence(tenantID int) {
 		SELECT el.agent_id, el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '5 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND el.parsed_fields->>'event_id' IS NULL
 		LIMIT 5000
 	`, tenantID)

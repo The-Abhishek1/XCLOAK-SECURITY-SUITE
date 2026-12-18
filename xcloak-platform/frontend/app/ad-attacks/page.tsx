@@ -262,9 +262,9 @@ function IdentityTab() {
               </div>
             ))}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
-              <ActionButton variant="ghost" style={{ fontSize: 11 }}>View Timeline</ActionButton>
-              <ActionButton variant="ghost" style={{ fontSize: 11 }}>Open Incident</ActionButton>
-              <ActionButton variant="danger" style={{ fontSize: 11 }}>Disable Account</ActionButton>
+              <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign(`/timeline?q=${encodeURIComponent(selected.sam_account || selected.display_name || '')}`)}>View Timeline</ActionButton>
+              <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign('/incidents')}>Open Incident</ActionButton>
+              <ActionButton variant="danger" style={{ fontSize: 11 }} onClick={async () => { await adSecurityAPI.respond({ action: 'disable_account', target: selected.sam_account || selected.display_name, user_id: selected.id }); }}>Disable Account</ActionButton>
             </div>
           </div>
         )}
@@ -421,9 +421,9 @@ function AttacksTab() {
             ))}
             <div style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.5, borderTop: '1px solid var(--border)', paddingTop: 10, marginTop: 6 }}>{selected.description}</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
-              <ActionButton variant="ghost" style={{ fontSize: 11 }}>View Timeline</ActionButton>
-              <ActionButton variant="ghost" style={{ fontSize: 11 }}>Open Hunt</ActionButton>
-              <ActionButton variant="danger" style={{ fontSize: 11 }}>Disable User</ActionButton>
+              <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign(`/timeline?q=${encodeURIComponent(selected.source_user || selected.target_host || '')}`)}>View Timeline</ActionButton>
+              <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign('/hunt')}>Open Hunt</ActionButton>
+              <ActionButton variant="danger" style={{ fontSize: 11 }} onClick={async () => { await adSecurityAPI.respond({ action: 'disable_account', target: selected.source_user || selected.target_host }); }}>Disable User</ActionButton>
             </div>
           </div>
         )}

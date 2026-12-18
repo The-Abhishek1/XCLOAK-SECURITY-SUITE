@@ -299,6 +299,7 @@ func writeTOTPLockout(c *gin.Context) {
 }
 
 func recordTOTPFailure(c *gin.Context, claims auth.UserClaims, limit, lockMinutes int) bool {
+	services.LogTenantEvent(claims.TenantID, "TOTP_VERIFY_FAIL", "ip:"+c.ClientIP(), claims.Username)
 	err := repositories.RecordTOTPFailure(c.Request.Context(), claims.UserID, claims.TenantID, claims.SessionVersion, limit, lockMinutes)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

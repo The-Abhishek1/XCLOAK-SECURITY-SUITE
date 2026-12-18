@@ -92,14 +92,14 @@ func detectImpossibleTravel(tenantID int) {
 			SELECT el.agent_id,
 			       el.parsed_fields->>'user'   AS username,
 			       el.parsed_fields->>'src_ip' AS src_ip,
-			       el.created_at               AS login_time
+			       el.collected_at               AS login_time
 			FROM endpoint_logs el
 			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 			WHERE el.parsed_fields->>'auth_result' = 'success'
 			  AND el.parsed_fields->>'user'   IS NOT NULL
 			  AND el.parsed_fields->>'src_ip' IS NOT NULL
-			  AND el.created_at > NOW() - INTERVAL '`+itWindow+`'
-			ORDER BY el.parsed_fields->>'user', el.created_at
+			  AND el.collected_at > NOW() - INTERVAL '`+itWindow+`'
+			ORDER BY el.parsed_fields->>'user', el.collected_at
 		`, tenantID)
 		if err != nil {
 			return err

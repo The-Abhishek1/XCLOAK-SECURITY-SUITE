@@ -134,7 +134,7 @@ class _AlertsState extends State<AlertsScreen> {
             selected: _sevFilter,
             onSelect: (v) { setState(() => _sevFilter = v); _load(); },
             chips: [
-              ('All', '', _alerts.length),
+              ('All', '', _sevCounts.values.fold<int>(0, (sum, n) => sum + n)),
               ...['critical','high','medium','low','info']
                 .where((s) => (_sevCounts[s] ?? 0) > 0)
                 .map((s) => (_kSevLabel(s), s, _sevCounts[s])),
@@ -360,9 +360,25 @@ class _AlertDetailSheetState extends State<_AlertDetailSheet> {
   Future<void> _triage() async {
     final id = widget.alert['id'] as int? ?? 0;
     setState(() => _triaging = true);
-    await widget.api.triageAlert(id);
+    final res = await widget.api.triageAlertDetail(id);
     if (!mounted) return;
-    setState(() { _triaging = false; _aiAnalysis = 'AI triage initiated — check AI Assistant for results.'; });
+    if (res == null) {
+      setState(() {
+        _triaging = false;
+        _aiAnalysis = 'AI triage unavailable — check AI provider settings.';
+      });
+      return;
+    }
+    final summary = str(res['ai_summary'] ?? res['summary'] ?? res['analysis'] ?? res['message'], '');
+    final action  = str(res['ai_action'] ?? res['recommended_action'] ?? res['recommendation'], '');
+    final parts   = <String>[
+      if (summary.isNotEmpty) summary,
+      if (action.isNotEmpty) 'Recommended action: $action',
+    ];
+    setState(() {
+      _triaging = false;
+      _aiAnalysis = parts.isNotEmpty ? parts.join('\n\n') : 'AI triage completed.';
+    });
   }
 
   @override
@@ -992,7 +1008,10 @@ class _NBAState extends State<NBAScreen> {
     if (_anomalies.isEmpty) {
       return RefreshIndicator(
         onRefresh: _load,
-        child: const XEmptyState('No network anomalies', icon: Icons.lan_outlined));
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [SizedBox(height: 120), XEmptyState('No network anomalies', icon: Icons.lan_outlined)],
+        ));
     }
     return Column(children: [
       Padding(
@@ -1192,7 +1211,10 @@ class _DeepInspectionState extends State<DeepInspectionScreen> with SingleTicker
     final ov = _overview;
     if (ov == null) {
       return RefreshIndicator(onRefresh: _loadOverview,
-        child: const XEmptyState('DPI overview unavailable', icon: Icons.search_off));
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [SizedBox(height: 120), XEmptyState('DPI overview unavailable', icon: Icons.search_off)],
+        ));
     }
     final breakdown = (ov['finding_breakdown'] as List?) ?? [];
     return RefreshIndicator(
@@ -1287,7 +1309,10 @@ class _DeepInspectionState extends State<DeepInspectionScreen> with SingleTicker
     if (_loadingSessions) return xLoading();
     if (_sessions.isEmpty) {
       return RefreshIndicator(onRefresh: _loadSessions,
-        child: const XEmptyState('No active DPI sessions', icon: Icons.hub_outlined));
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [SizedBox(height: 120), XEmptyState('No active DPI sessions', icon: Icons.hub_outlined)],
+        ));
     }
     return RefreshIndicator(
       onRefresh: _loadSessions,
@@ -1346,7 +1371,10 @@ class _DeepInspectionState extends State<DeepInspectionScreen> with SingleTicker
 
     if (combined.isEmpty) {
       return RefreshIndicator(onRefresh: _loadFilesDlp,
-        child: const XEmptyState('No file or DLP findings', icon: Icons.shield_outlined));
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [SizedBox(height: 120), XEmptyState('No file or DLP findings', icon: Icons.shield_outlined)],
+        ));
     }
     return RefreshIndicator(
       onRefresh: _loadFilesDlp,
@@ -1394,7 +1422,10 @@ class _DeepInspectionState extends State<DeepInspectionScreen> with SingleTicker
     if (_loadingProto) return xLoading();
     if (_protoAnomalies.isEmpty) {
       return RefreshIndicator(onRefresh: _loadProtoAnomalies,
-        child: const XEmptyState('No protocol anomalies', icon: Icons.rule_folder_outlined));
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [SizedBox(height: 120), XEmptyState('No protocol anomalies', icon: Icons.rule_folder_outlined)],
+        ));
     }
     return RefreshIndicator(
       onRefresh: _loadProtoAnomalies,
@@ -1477,7 +1508,10 @@ class _ClustersState extends State<ClustersScreen> {
     if (_clusters.isEmpty) {
       return RefreshIndicator(
         onRefresh: _load,
-        child: const XEmptyState('No alert clusters', icon: Icons.hub_outlined));
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [SizedBox(height: 120), XEmptyState('No alert clusters', icon: Icons.hub_outlined)],
+        ));
     }
     return Column(children: [
       Padding(

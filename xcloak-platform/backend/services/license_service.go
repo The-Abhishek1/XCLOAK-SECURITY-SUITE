@@ -283,14 +283,58 @@ func RevokeLicenseKey(keyID, reason string) error {
 	return nil
 }
 
+// DefaultLicensePublicKey may be baked into release binaries via
+// -ldflags "-X xcloak-platform/services.DefaultLicensePublicKey=<base64url>"
+// so self-hosted instances can verify signed xlk_v1.* license tokens completely
+// offline with zero external phone-home.
+var DefaultLicensePublicKey string
+
+// FeaturesForTier returns the canonical feature entitlements for a tier name
+// across both self-hosted licenses and Cloud SaaS subscriptions.
+func FeaturesForTier(tier string) []string {
+	switch tier {
+	case "enterprise":
+		return []string{"siem", "edr", "dpi", "yara", "soar", "cmdb", "mdm", "ai_assistant",
+			"threat_intel", "compliance", "pdf_reports", "executive_reports", "api_keys",
+			"sso", "mfa", "backup", "custom_roles", "unlimited_agents"}
+	case "pro", "professional":
+		return []string{"siem", "edr", "dpi", "yara", "soar", "cmdb", "mdm", "ai_assistant",
+			"threat_intel", "compliance", "pdf_reports", "executive_reports", "api_keys",
+			"sso", "mfa", "backup", "custom_roles"}
+	case "growth":
+		return []string{"siem", "edr", "dpi", "yara", "soar", "cmdb", "mdm", "ai_assistant",
+			"threat_intel", "compliance", "pdf_reports", "api_keys", "mfa"}
+	case "starter":
+		return []string{"siem", "edr", "dpi", "yara", "pdf_reports", "api_keys", "mfa"}
+	default:
+		return []string{"siem", "edr", "mfa"}
+	}
+}
+
+// TierDefaults returns default (agentLimit, userLimit, retentionDays) for a tier.
+func TierDefaults(tier string) (int, int, int) {
+	switch tier {
+	case "enterprise":
+		return -1, -1, 730
+	case "pro", "professional":
+		return 500, 50, 365
+	case "growth":
+		return 100, 15, 180
+	case "starter":
+		return 25, 5, 90
+	default:
+		return 10, 3, 30
+	}
+}
+
 // RegenerateLicenseToken re-signs the claim stored for the given key_id.
 // Use this if the customer loses their key.
 func RegenerateLicenseToken(keyID string) (string, error) {
 	var r LicenseKeyRecord
 	err := database.DB.QueryRow(`
-		SELECT key_id, customer_name, tier, agent_limit, user_limit, expires_at, revoked_at
+		SELECT key_id, customer_name, tier, agent_limit, user_limit, expires_at, revoked_at, created_at
 		FROM license_keys WHERE key_id = $1`, keyID).
-		Scan(&r.KeyID, &r.CustomerName, &r.Tier, &r.AgentLimit, &r.UserLimit, &r.ExpiresAt, &r.RevokedAt)
+		Scan(&r.KeyID, &r.CustomerName, &r.Tier, &r.AgentLimit, &r.UserLimit, &r.ExpiresAt, &r.RevokedAt, &r.CreatedAt)
 	if err != nil {
 		return "", errors.New("license key not found")
 	}
@@ -346,10 +390,13 @@ func licensePrivateKey() ([]byte, error) {
 }
 
 func licensePublicKey() ([]byte, error) {
-	// Try explicit public key first, then derive from the seed.
+	// Try explicit env key first, then compiled-in DefaultLicensePublicKey, then derive from seed.
 	pub := os.Getenv("LICENSE_PUBLIC_KEY")
 	if pub == "" {
 		pub = os.Getenv("AGENT_RELEASE_PUBLIC_KEY")
+	}
+	if pub == "" {
+		pub = DefaultLicensePublicKey
 	}
 	if pub != "" {
 		b, err := base64.RawURLEncoding.DecodeString(pub)

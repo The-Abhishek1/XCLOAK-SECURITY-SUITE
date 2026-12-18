@@ -62,7 +62,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version-file: xcloak-platform/backend/go.mod
           cache-dependency-path: xcloak-platform/backend/go.sum
 
       - name: go vet
@@ -86,4 +86,5 @@ jobs:
           TEST_DB_URL: postgres://xcloak:xcloak_ci_password@localhost:5432/xcloak_operator_test?sslmode=disable
         run: |
           PGPASSWORD="$DB_PASSWORD" createdb -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" xcloak_operator_test
-          go test -tags integration -race -count=1 -timeout 180s ./routes
+          # Race instrumentation adds significant time to production-cost password hashing.
+          go test -tags integration -race -count=1 -timeout 300s ./routes

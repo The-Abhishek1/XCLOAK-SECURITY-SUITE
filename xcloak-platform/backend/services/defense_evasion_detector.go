@@ -157,7 +157,7 @@ func detectEvasionSigs(tenantID int) {
 		       el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '5 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND (
 		       el.parsed_fields->>'event_id' IN ('1','4688')
 		    OR el.log_message ILIKE '%amsi%'
@@ -227,7 +227,7 @@ func detectEvasionEventIDs(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' IN ('1102','104','4719')
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 100
 	`, tenantID)
 	if err != nil {

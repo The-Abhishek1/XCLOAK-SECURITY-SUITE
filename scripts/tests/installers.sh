@@ -50,24 +50,24 @@ cp -- "$scratch/quickstart/.env.quickstart" "$scratch/first.env"
 setup_code=$(bash "$scratch/quickstart/install.sh" setup-code)
 [[ "$setup_code" =~ ^[a-f0-9]{48}$ ]]
 setup_hash=$(printf '%s' "$setup_code" | sha256sum)
-rg -q "setup digest ${setup_hash%% *}" "$DOCKER_TRACE"
+grep -Fq "setup digest ${setup_hash%% *}" "$DOCKER_TRACE"
 bash "$scratch/quickstart/install.sh" stop
 bash "$scratch/quickstart/install.sh" start >/dev/null
 cmp "$scratch/first.env" "$scratch/quickstart/.env.quickstart"
 [[ "$(bash "$scratch/quickstart/install.sh" setup-code)" == "$setup_code" ]]
 [[ "$(stat -c '%a' "$scratch/quickstart/.quickstart-setup-code")" == 600 ]]
 [[ "$(stat -c '%a' "$scratch/quickstart/.env.quickstart")" == 600 ]]
-rg -q -- 'up --detach --no-build --wait' "$DOCKER_TRACE"
-rg -q -- '--env-file .env.quickstart stop' "$DOCKER_TRACE"
+grep -Fq -- 'up --detach --no-build --wait' "$DOCKER_TRACE"
+grep -Fq -- '--env-file .env.quickstart stop' "$DOCKER_TRACE"
 if OLD_DATABASE=1 bash "$scratch/old/install.sh" install > "$scratch/error" 2>&1; then
   echo 'Old database migration guard failed' >&2
   exit 1
 fi
-rg -q 'Export the existing PostgreSQL database' "$scratch/error"
+grep -Fq 'Export the existing PostgreSQL database' "$scratch/error"
 [[ ! -e "$scratch/old/.env.quickstart" ]]
 OLD_BACKEND=1 bash "$scratch/old/install.sh" install >/dev/null
-rg -q "JWT_SECRET='previous-session-secret'" "$scratch/old/.env.quickstart"
-rg -q "METRICS_TOKEN='previous-metrics-token'" "$scratch/old/.env.quickstart"
+grep -Fq "JWT_SECRET='previous-session-secret'" "$scratch/old/.env.quickstart"
+grep -Fq "METRICS_TOKEN='previous-metrics-token'" "$scratch/old/.env.quickstart"
 
 cd -- "$scratch/backup"
 cp -- "$root/deploy/self-hosted/"{compose.yaml,Caddyfile,init-role.sh} .
@@ -89,21 +89,21 @@ if "$root/deploy/self-hosted/xcloak-setup" restore "$PWD" > "$scratch/error" 2>&
   echo 'Altered backup was accepted' >&2
   exit 1
 fi
-rg -q 'Backup checksum verification failed' "$scratch/error"
+grep -Fq 'Backup checksum verification failed' "$scratch/error"
 [[ ! -e "$XCLOAK_STATE_DIR/settings.env" ]]
 mv -- "$scratch/original" database.dump
 if FAIL_RESTORE=1 "$root/deploy/self-hosted/xcloak-setup" restore "$PWD" > "$scratch/error" 2>&1; then
   echo 'Failed database restore reported success' >&2
   exit 1
 fi
-rg -q 'Database restore failed' "$scratch/error"
-rg -qx 'XCLOAK_REPORT_DELIVERY_ENABLED=false' "$XCLOAK_STATE_DIR/settings.env"
-[[ "$(rg -c '^XCLOAK_REPORT_DELIVERY_ENABLED=' "$XCLOAK_STATE_DIR/settings.env")" == 1 ]]
+grep -Fq 'Database restore failed' "$scratch/error"
+grep -Fqx 'XCLOAK_REPORT_DELIVERY_ENABLED=false' "$XCLOAK_STATE_DIR/settings.env"
+[[ "$(grep -c '^XCLOAK_REPORT_DELIVERY_ENABLED=' "$XCLOAK_STATE_DIR/settings.env")" == 1 ]]
 if "$root/deploy/self-hosted/xcloak-setup" start > "$scratch/error" 2>&1; then
   echo 'An incomplete restore was allowed to start' >&2
   exit 1
 fi
-rg -q 'Restore did not finish' "$scratch/error"
+grep -Fq 'Restore did not finish' "$scratch/error"
 "$root/deploy/self-hosted/xcloak-setup" logs
 
 mkdir "$scratch/agent-assets" "$scratch/systemd" "$scratch/agent-state"
@@ -121,10 +121,10 @@ bash "$root/scripts/package-self-hosted.sh" v0.0.1-fixture example/project "$key
 mkdir "$scratch/bundle/unpacked"
 tar -xzf "$scratch/bundle/xcloak-selfhost-v0.0.1-fixture.tar.gz" -C "$scratch/bundle/unpacked"
 bundle_docs="$scratch/bundle/unpacked/xcloak-selfhost-v0.0.1-fixture"
-rg -q 'agent-deployment.md#what-the-agent-collects' "$bundle_docs/README.md"
-rg -q 'README.md#enroll-endpoints' "$bundle_docs/agent-deployment.md"
-rg -q 'example/project/blob/v0.0.1-fixture/docs/deployment-guide.md#splunk-audit-forwarding' "$bundle_docs/README.md"
-rg -q 'example/project/blob/v0.0.1-fixture/docs/user-guide.md#scheduled-reports' "$bundle_docs/README.md"
+grep -Fq 'agent-deployment.md#what-the-agent-collects' "$bundle_docs/README.md"
+grep -Fq 'README.md#enroll-endpoints' "$bundle_docs/agent-deployment.md"
+grep -Fq 'example/project/blob/v0.0.1-fixture/docs/deployment-guide.md#splunk-audit-forwarding' "$bundle_docs/README.md"
+grep -Fq 'example/project/blob/v0.0.1-fixture/docs/user-guide.md#scheduled-reports' "$bundle_docs/README.md"
 # Exercise the release bundle's control flow with the existing Docker fixture.
 printf '#!/bin/sh\nexit 0\n' > "$scratch/bin/curl"
 printf '#!/bin/sh\nexit 0\n' > "$scratch/bin/ss"
@@ -142,21 +142,21 @@ bash "$root/scripts/package-self-hosted.sh" v0.0.2-fixture example/project "$key
 tar -xzf "$scratch/bundle/xcloak-selfhost-v0.0.2-fixture.tar.gz" -C "$scratch/bundle/unpacked"
 next_bundle="$scratch/bundle/unpacked/xcloak-selfhost-v0.0.2-fixture"
 "$next_bundle/xcloak-setup" upgrade >/dev/null
-rg -qx 'XCLOAK_RELEASE_VERSION=v0.0.2-fixture' "$XCLOAK_STATE_DIR/current/release.env"
+grep -Fqx 'XCLOAK_RELEASE_VERSION=v0.0.2-fixture' "$XCLOAK_STATE_DIR/current/release.env"
 cmp "$scratch/original-bundle-settings" "$XCLOAK_STATE_DIR/settings.env"
 [[ "$("$next_bundle/xcloak-setup" setup-code)" == "$bundle_code" ]]
 backups=("$XCLOAK_STATE_DIR/backups/"*/)
 [[ "${#backups[@]}" == 1 ]]
 snapshot=${backups[0]}
 (cd -- "$snapshot" && sha256sum --check --status SHA256SUMS)
-rg -qx 'XCLOAK_RELEASE_VERSION=v0.0.1-fixture' "$snapshot/release.env"
+grep -Fqx 'XCLOAK_RELEASE_VERSION=v0.0.1-fixture' "$snapshot/release.env"
 
 export XCLOAK_STATE_DIR="$scratch/bundle-restored"
 "$bundle_docs/xcloak-setup" restore "$snapshot" --project xcloak-restore-fixture >/dev/null
 [[ ! -e "$XCLOAK_STATE_DIR/.restore-in-progress" ]]
-rg -qx 'XCLOAK_PROJECT=xcloak-restore-fixture' "$XCLOAK_STATE_DIR/settings.env"
-rg -qx 'XCLOAK_REPORT_DELIVERY_ENABLED=false' "$XCLOAK_STATE_DIR/settings.env"
-rg -qx 'XCLOAK_RELEASE_VERSION=v0.0.1-fixture' "$XCLOAK_STATE_DIR/current/release.env"
+grep -Fqx 'XCLOAK_PROJECT=xcloak-restore-fixture' "$XCLOAK_STATE_DIR/settings.env"
+grep -Fqx 'XCLOAK_REPORT_DELIVERY_ENABLED=false' "$XCLOAK_STATE_DIR/settings.env"
+grep -Fqx 'XCLOAK_RELEASE_VERSION=v0.0.1-fixture' "$XCLOAK_STATE_DIR/current/release.env"
 [[ "$("$bundle_docs/xcloak-setup" setup-code)" == "$bundle_code" ]]
 
 openssl dgst -sha256 -binary "$scratch/agent-assets/$asset" > "$scratch/test-digest"
@@ -179,20 +179,20 @@ chmod +x "$scratch/bin/"{id,systemctl,curl,journalctl,getent}
 agent_env="$scratch/agent-config/agent.env"
 agent_unit="$scratch/systemd/xcloak-agent.service"
 bash "$scratch/agent-install" --server https://qa.example.test --assets "$scratch/agent-assets" >/dev/null
-rg -qx 'XCLOAK_AUTH_LOG_SOURCE=auto' "$agent_env"
-if rg -q 'SupplementaryGroups=' "$agent_unit"; then
+grep -Fqx 'XCLOAK_AUTH_LOG_SOURCE=auto' "$agent_env"
+if grep -Fq 'SupplementaryGroups=' "$agent_unit"; then
   printf '%s\n' 'The default installer granted journal access.' >&2
   exit 1
 fi
 bash "$scratch/agent-install" --auth-log-source journal --assets "$scratch/agent-assets" >/dev/null
-rg -qx 'XCLOAK_AUTH_LOG_SOURCE=journal' "$agent_env"
-rg -qx 'SupplementaryGroups=systemd-journal' "$agent_unit"
+grep -Fqx 'XCLOAK_AUTH_LOG_SOURCE=journal' "$agent_env"
+grep -Fqx 'SupplementaryGroups=systemd-journal' "$agent_unit"
 bash "$scratch/agent-install" --assets "$scratch/agent-assets" >/dev/null
-rg -qx 'XCLOAK_AUTH_LOG_SOURCE=journal' "$agent_env"
-rg -qx 'SupplementaryGroups=systemd-journal' "$agent_unit"
+grep -Fqx 'XCLOAK_AUTH_LOG_SOURCE=journal' "$agent_env"
+grep -Fqx 'SupplementaryGroups=systemd-journal' "$agent_unit"
 bash "$scratch/agent-install" --auth-log-source file --assets "$scratch/agent-assets" >/dev/null
-rg -qx 'XCLOAK_AUTH_LOG_SOURCE=file' "$agent_env"
-if rg -q 'SupplementaryGroups=' "$agent_unit"; then
+grep -Fqx 'XCLOAK_AUTH_LOG_SOURCE=file' "$agent_env"
+if grep -Fq 'SupplementaryGroups=' "$agent_unit"; then
   printf '%s\n' 'Switching to files left journal access enabled.' >&2
   exit 1
 fi
@@ -200,8 +200,8 @@ if bash "$scratch/agent-install" --auth-log-source invalid --assets "$scratch/ag
   printf '%s\n' 'The installer accepted an invalid authentication log source.' >&2
   exit 1
 fi
-rg -q 'Authentication log source must be auto, file, or journal' "$scratch/error"
-rg -qx 'XCLOAK_AUTH_LOG_SOURCE=file' "$agent_env"
+grep -Fq 'Authentication log source must be auto, file, or journal' "$scratch/error"
+grep -Fqx 'XCLOAK_AUTH_LOG_SOURCE=file' "$agent_env"
 bash "$scratch/agent-install" --auth-log-source auto --assets "$scratch/agent-assets" >/dev/null
-rg -qx 'XCLOAK_AUTH_LOG_SOURCE=auto' "$agent_env"
+grep -Fqx 'XCLOAK_AUTH_LOG_SOURCE=auto' "$agent_env"
 printf 'Installer regression checks passed.\n'

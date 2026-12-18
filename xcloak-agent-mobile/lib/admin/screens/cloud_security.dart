@@ -39,6 +39,9 @@ class _CloudSecurityState extends State<CloudSecurityScreen> with SingleTickerPr
   @override
   void initState() { super.initState(); _load(); }
 
+  @override
+  void dispose() { _tabs.dispose(); super.dispose(); }
+
   Future<void> _load() async {
     setState(() => _loading = true);
     final r = await Future.wait([

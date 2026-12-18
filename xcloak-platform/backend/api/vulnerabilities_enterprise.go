@@ -134,10 +134,55 @@ func createVMTables() {
 	)`)
 }
 
+// syncEndpointVulnsToVM copies newly discovered real endpoint CVEs from the
+// vulnerabilities table into vm_findings so /vulnerabilities reflects live
+// agent OSV scans automatically.
+func syncEndpointVulnsToVM(tid int) {
+	if database.DB == nil {
+		return
+	}
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO vm_findings (
+				tenant_id, cve_id, cvss_score, severity, description, product,
+				affected_versions, status, asset_id, asset_name, asset_ip,
+				risk_score, scan_type, detected_at
+			)
+			SELECT
+				$1,
+				COALESCE(NULLIF(v.cve_id, ''), 'VULN-' || v.id::text),
+				COALESCE(v.cvss_score, 0),
+				LOWER(COALESCE(NULLIF(v.severity, ''), 'medium')),
+				COALESCE(v.description, ''),
+				COALESCE(v.package_name, ''),
+				COALESCE(v.package_version, ''),
+				'open',
+				v.agent_id,
+				COALESCE(a.hostname, 'agent-' || v.agent_id::text),
+				COALESCE(a.ip, ''),
+				COALESCE(v.cvss_score, 5.0) * 10,
+				'osv_agent',
+				COALESCE(v.detected_at, NOW())
+			FROM vulnerabilities v
+			JOIN agents a ON a.id = v.agent_id
+			WHERE a.tenant_id = $1
+			  AND NOT EXISTS (
+				SELECT 1 FROM vm_findings f
+				WHERE f.tenant_id = $1
+				  AND f.asset_id = v.agent_id
+				  AND f.cve_id = COALESCE(NULLIF(v.cve_id, ''), 'VULN-' || v.id::text)
+				  AND f.product = COALESCE(v.package_name, '')
+			  )
+		`, tid)
+		return err
+	})
+}
+
 // GetVMDashboard — GET /api/vm/dashboard
 func GetVMDashboard(c *gin.Context) {
 	createVMTables()
 	tid := tenantIDFromContext(c)
+	syncEndpointVulnsToVM(tid)
 	type Stats struct {
 		Total             int     `json:"total"`
 		Critical          int     `json:"critical"`
@@ -193,6 +238,7 @@ func GetVMDashboard(c *gin.Context) {
 func GetVMInventory(c *gin.Context) {
 	createVMTables()
 	tid := tenantIDFromContext(c)
+	syncEndpointVulnsToVM(tid)
 	limit := parseLimit(c, 100)
 	q := `SELECT id,cve_id,cvss_score,epss_score,epss_percentile,kev_listed,severity,vendor,product,affected_versions,patch_available,actively_exploited,exploit_available,status,asset_name,asset_ip,internet_facing,asset_criticality,risk_score,scan_type,detected_at,published_at
 		FROM vm_findings WHERE tenant_id=$1`
@@ -786,7 +832,6 @@ func PostVMPatchAction(c *gin.Context) {
 // established fix shape for this exact fabrication pattern this phase.
 func GetVMCompliance(c *gin.Context) {
 	createVMTables()
-	createFCETables()
 	tid := tenantIDFromContext(c)
 	db := database.DB
 

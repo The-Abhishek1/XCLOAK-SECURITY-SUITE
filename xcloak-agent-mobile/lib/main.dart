@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'admin/api.dart';
+import 'admin/shell.dart';
 import 'screens/mode_select.dart';
 import 'screens/setup_screen.dart';
 import 'services/background_worker.dart';
@@ -100,6 +102,7 @@ class _EntryPoint extends StatefulWidget {
 class _EntryPointState extends State<_EntryPoint> {
   bool _resolved = false;
   bool _enrolled = false;
+  DashboardApi? _adminApi;
 
   @override
   void initState() {
@@ -109,8 +112,16 @@ class _EntryPointState extends State<_EntryPoint> {
 
   Future<void> _resolve() async {
     final enrolled = await SecureStore.isEnrolled();
+    DashboardApi? adminApi;
+    if (!enrolled) {
+      adminApi = await DashboardApi.createFromSession();
+    }
     if (!mounted) return;
-    setState(() { _enrolled = enrolled; _resolved = true; });
+    setState(() {
+      _enrolled = enrolled;
+      _adminApi = adminApi;
+      _resolved = true;
+    });
   }
 
   @override
@@ -118,6 +129,8 @@ class _EntryPointState extends State<_EntryPoint> {
     if (!_resolved) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-    return _enrolled ? const ModeSelectScreen() : const SetupScreen();
+    if (_enrolled) return const ModeSelectScreen();
+    if (_adminApi != null) return AdminApp(api: _adminApi!);
+    return const SetupScreen();
   }
 }

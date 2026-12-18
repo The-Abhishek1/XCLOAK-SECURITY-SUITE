@@ -3,234 +3,75 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>XCloak Security Suite — Unified NGFW · SIEM · EDR · SOAR</title>
+<title>XCloak Security Suite | Self-hosted Security Monitoring</title>
 <meta name="description" content="XCloak Security Suite is an open-source security platform unifying NGFW, SIEM, EDR, SOAR, ITDR and MDM in one Go + Next.js codebase. One agent, one backend, one dashboard. AGPL-3.0. Built by XCloak, the makers of XCloak Recon." />
 <link rel="canonical" href="https://xcloak.tech/security-suite.html" />
-<meta name="theme-color" content="#2563eb" />
+<meta name="theme-color" content="#101e1c" />
 
 <!-- favicons -->
-<link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
-<link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32x32.png" />
-<link rel="icon" type="image/png" sizes="16x16" href="assets/favicon-16x16.png" />
-<link rel="shortcut icon" href="assets/favicon.ico" />
-<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png" />
-<link rel="manifest" href="assets/manifest.json" />
+<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
 
 <!-- Open Graph -->
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://xcloak.tech/security-suite.html" />
 <meta property="og:site_name" content="XCloak" />
-<meta property="og:title" content="XCloak Security Suite — Stop managing six security products." />
+<meta property="og:title" content="XCloak Security Suite | Self-hosted Security Monitoring" />
 <meta property="og:description" content="Open-source NGFW, SIEM, EDR, SOAR, ITDR, and MDM in one platform. Self-hosted, AGPL-3.0. From XCloak, the makers of XCloak Recon." />
-<meta property="og:image" content="https://xcloak.tech/assets/og-image.jpg" />
-<meta property="og:image:width" content="1200" />
-<meta property="og:image:height" content="630" />
-<meta property="og:image:alt" content="XCloak Security Suite — one platform for detection, investigation, response, and visibility" />
+<meta property="og:image" content="https://xcloak.tech/assets/products/suite.webp" />
+<meta property="og:image:width" content="960" />
+<meta property="og:image:height" content="600" />
+<meta property="og:image:alt" content="XCloak Security Suite dashboard with agent status and security alerts" />
 
 <!-- Twitter -->
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="XCloak Security Suite — Stop managing six security products." />
+<meta name="twitter:title" content="XCloak Security Suite | Self-hosted Security Monitoring" />
 <meta name="twitter:description" content="Open-source NGFW, SIEM, EDR, SOAR, ITDR, and MDM in one platform. Self-hosted, AGPL-3.0." />
-<meta name="twitter:image" content="https://xcloak.tech/assets/og-image.jpg" />
-
-<script src="https://cdn.tailwindcss.com"></script>
-<!--
-  Analytics (optional, cookieless — no consent banner needed):
-  1. Create a free account at https://www.goatcounter.com/ (free for open-source/non-commercial)
-  2. Replace YOURCODE below with the site code GoatCounter gives you
-  3. Uncomment the script tag
-  <script data-goatcounter="https://YOURCODE.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
--->
-<script>
-  tailwind.config = {
-    theme: {
-      extend: {
-        colors: {
-          ink: '#0f172a', sub: '#475569', faint: '#94a3b8', line: '#e2e8f0',
-          brand: '#2563eb', brand2: '#0ea5e9',
-        },
-        fontFamily: { mono: ['ui-monospace','SFMono-Regular','Menlo','Consolas','monospace'] },
-      }
-    }
-  }
-</script>
-<style>
-  html { scroll-behavior: smooth; }
-  body { background: #ffffff; color: #0f172a; }
-  .bg-mesh {
-    background-image:
-      radial-gradient(circle at 10% 10%, rgba(37,99,235,0.10), transparent 38%),
-      radial-gradient(circle at 90% 0%, rgba(14,165,233,0.10), transparent 35%),
-      radial-gradient(circle at 50% 100%, rgba(139,92,246,0.07), transparent 40%);
-  }
-  .grid-lines {
-    background-image:
-      linear-gradient(rgba(15,23,42,0.035) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(15,23,42,0.035) 1px, transparent 1px);
-    background-size: 40px 40px;
-    -webkit-mask-image: radial-gradient(ellipse 65% 55% at 50% 20%, black 30%, transparent 85%);
-    mask-image: radial-gradient(ellipse 65% 55% at 50% 20%, black 30%, transparent 85%);
-  }
-  .glass { background: rgba(255,255,255,0.7); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid rgba(226,232,240,0.9); }
-  .glass-strong { background: rgba(255,255,255,0.85); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border: 1px solid rgba(226,232,240,0.9); }
-  ::-webkit-scrollbar { width: 10px; height: 10px; }
-  ::-webkit-scrollbar-track { background: #f8fafc; }
-  ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 6px; }
-  ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
-  .reveal { opacity: 0; transform: translateY(16px); transition: opacity .6s ease, transform .6s ease; }
-  .reveal.in { opacity: 1; transform: translateY(0); }
-  .lift { transition: transform .25s ease, box-shadow .25s ease, border-color .25s ease; }
-  .lift:hover { transform: translateY(-4px); box-shadow: 0 20px 40px -20px rgba(15,23,42,0.18); border-color: rgba(37,99,235,0.25); }
-  .shot-frame { transition: transform .4s ease; }
-  .shot-frame:hover { transform: translateY(-4px); }
-  .pulse-dot { animation: pulse-dot 2s ease-in-out infinite; }
-  @keyframes pulse-dot { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
-  .flow-line { stroke-dasharray: 6 6; animation: dash 1.4s linear infinite; }
-  @keyframes dash { to { stroke-dashoffset: -24; } }
-  a:focus-visible, button:focus-visible, [tabindex]:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; border-radius: 4px; }
-  @media (prefers-reduced-motion: reduce) {
-    html { scroll-behavior: auto; }
-    .reveal { opacity: 1; transform: none; transition: none; }
-    .pulse-dot { animation: none; }
-    .flow-line { animation: none; }
-  }
-
-  /* staggered cascade for the attack-journey strip */
-  #journey .reveal:nth-child(1)  { transition-delay: 0.00s; }
-  #journey .reveal:nth-child(2)  { transition-delay: 0.06s; }
-  #journey .reveal:nth-child(3)  { transition-delay: 0.12s; }
-  #journey .reveal:nth-child(4)  { transition-delay: 0.18s; }
-  #journey .reveal:nth-child(5)  { transition-delay: 0.24s; }
-  #journey .reveal:nth-child(6)  { transition-delay: 0.30s; }
-  #journey .reveal:nth-child(7)  { transition-delay: 0.36s; }
-  #journey .reveal:nth-child(8)  { transition-delay: 0.42s; }
-  #journey .reveal:nth-child(9)  { transition-delay: 0.48s; }
-  #journey .reveal:nth-child(10) { transition-delay: 0.54s; }
-  #journey .reveal:nth-child(11) { transition-delay: 0.60s; }
-  #journey .reveal:nth-child(12) { transition-delay: 0.66s; }
-  #journey .reveal:nth-child(13) { transition-delay: 0.72s; }
-  #journey .reveal:nth-child(14) { transition-delay: 0.78s; }
-  #journey .reveal:nth-child(15) { transition-delay: 0.84s; }
-</style>
+<meta name="twitter:image" content="https://xcloak.tech/assets/products/suite.webp" />
+<link rel="stylesheet" href="/assets/security-suite.css">
+<link rel="stylesheet" href="/assets/company.css">
 </head>
-<body class="antialiased selection:bg-blue-100">
-
-<!-- ============ NAV ============ -->
-<header class="fixed top-0 inset-x-0 z-50 glass-strong">
-  <div class="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
-    <a href="/" class="flex items-center gap-2.5 shrink-0">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-        <path d="M12 2.5 3 7v5c0 5.5 3.8 9.5 9 10.5 5.2-1 9-5 9-10.5V7Z" fill="#2563eb" fill-opacity="0.1" stroke="#2563eb" stroke-width="1.7" stroke-linejoin="round"/>
-        <path d="M9 9l6 6M15 9l-6 6" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round"/>
-      </svg>
-      <span class="font-semibold tracking-tight text-[15px] text-ink">XCloak</span>
-    </a>
-    <nav class="hidden xl:flex items-center gap-5 text-[13px] text-sub whitespace-nowrap">
-      <a href="#architecture" class="hover:text-brand transition-colors">Architecture</a>
-      <a href="#how-it-works" class="hover:text-brand transition-colors">How It Works</a>
-      <a href="#features" class="hover:text-brand transition-colors">Features</a>
-      <a href="#technology" class="hover:text-brand transition-colors">Technology</a>
-      <a href="#deployment" class="hover:text-brand transition-colors">Deployment</a>
-      <a href="#detection" class="hover:text-brand transition-colors">Detection</a>
-      <a href="#roadmap" class="hover:text-brand transition-colors">Roadmap</a>
-      <a href="https://docs.xcloak.tech" target="_blank" rel="noopener" class="hover:text-brand transition-colors">Docs</a>
-      <a href="https://blog.xcloak.tech" target="_blank" rel="noopener" class="hover:text-brand transition-colors">Blog</a>
-      <a href="#license" class="hover:text-brand transition-colors">License</a>
-      <a href="recon.html" class="hover:text-brand transition-colors">Recon (Beta) ↗</a>
-    </nav>
-    <div class="hidden sm:flex items-center gap-3 shrink-0">
-      <a href="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE" target="_blank" rel="noopener" class="flex items-center gap-1.5 text-[13px] font-medium text-sub hover:text-ink transition-colors">
-        GitHub
-        <span id="ghStars" class="hidden items-center gap-1 text-[12px] font-mono text-faint bg-slate-100 rounded-full px-2 py-0.5">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 15 8.5 22 9.5 17 14.3 18.2 21 12 17.8 5.8 21 7 14.3 2 9.5 9 8.5 12 2Z"/></svg>
-          <span id="ghStarsCount">–</span>
-        </span>
-      </a>
-      <a href="#deployment" class="text-[13px] font-medium px-4 py-2 rounded-full bg-ink text-white hover:bg-brand transition-colors">Start Free</a>
-    </div>
-    <button id="menuBtn" class="xl:hidden p-2 text-ink" aria-label="Toggle menu" aria-expanded="false">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h16" stroke-linecap="round"/></svg>
-    </button>
-  </div>
-  <div id="mobileMenu" class="hidden xl:hidden border-t border-line bg-white px-5 py-4 grid grid-cols-2 gap-x-4 gap-y-3 text-[13px] text-sub max-h-[70vh] overflow-y-auto">
-    <a href="#architecture" class="hover:text-brand">Architecture</a>
-    <a href="#how-it-works" class="hover:text-brand">How It Works</a>
-    <a href="#features" class="hover:text-brand">Features</a>
-    <a href="#technology" class="hover:text-brand">Technology</a>
-    <a href="#deployment" class="hover:text-brand">Deployment</a>
-    <a href="#detection" class="hover:text-brand">Detection</a>
-    <a href="#roadmap" class="hover:text-brand">Roadmap</a>
-    <a href="https://docs.xcloak.tech" target="_blank" rel="noopener" class="hover:text-brand">Documentation</a>
-    <a href="https://blog.xcloak.tech" target="_blank" rel="noopener" class="hover:text-brand">Blog</a>
-    <a href="#license" class="hover:text-brand">License</a>
-    <a href="recon.html" class="hover:text-brand">Recon (Beta) ↗</a>
-    <a href="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE" target="_blank" rel="noopener" class="hover:text-brand">GitHub ↗</a>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a href="/" class="wordmark"><img src="/assets/favicon.svg" alt="" width="32" height="32">XCloak</a>
+    <nav class="main-nav" aria-label="Products and resources"><a href="/#apps">Apps</a><a href="/#business">Business</a><a href="/#security">Security</a><a href="https://docs.xcloak.tech/">Docs</a><a href="https://blog.xcloak.tech/">Blog</a><a href="/#contact">Contact</a></nav>
+    <details class="mobile-nav"><summary>Menu</summary><nav class="main-nav" aria-label="Products and resources"><a href="/#apps">Apps</a><a href="/#business">Business</a><a href="/#security">Security</a><a href="https://docs.xcloak.tech/">Docs</a><a href="https://blog.xcloak.tech/">Blog</a><a href="/#contact">Contact</a></nav></details>
   </div>
 </header>
-
-<main id="home" class="pt-16">
-
-<!-- ============ BREADCRUMB ============ -->
-<div class="border-b border-line bg-slate-50/60">
-  <div class="max-w-7xl mx-auto px-5 sm:px-8 py-2.5 text-xs font-mono text-faint">
-    <a href="/" class="hover:text-brand transition-colors">XCloak</a>
-    <span class="mx-1.5">/</span>
-    <span class="text-ink">Security Suite</span>
-    <span class="mx-3 text-line">|</span>
-    <a href="recon.html" class="hover:text-brand transition-colors">Looking for XCloak Recon (AI pentesting)? →</a>
-  </div>
-</div>
-
-<!-- ============ HERO ============ -->
-<section class="relative overflow-hidden border-b border-line">
-  <div class="absolute inset-0 bg-mesh pointer-events-none"></div>
-  <div class="absolute inset-0 grid-lines pointer-events-none"></div>
-
-  <div class="relative max-w-7xl mx-auto px-5 sm:px-8 pt-16 pb-16 lg:pt-24 lg:pb-20">
-    <div class="max-w-3xl mx-auto text-center mb-12">
-      <div class="inline-flex items-center gap-2 text-xs font-mono text-brand glass rounded-full px-3.5 py-1.5 mb-7">
-        <span class="w-1.5 h-1.5 rounded-full bg-brand pulse-dot"></span>
-        Open-source · Self-hosted · AGPL-3.0
-      </div>
-
-      <h1 class="text-4xl sm:text-5xl lg:text-[3.4rem] font-semibold tracking-tight leading-[1.1] mb-6 text-ink">
-        Stop managing six<br class="hidden sm:block"/> security products.
-      </h1>
-
-      <p class="text-base sm:text-lg text-sub max-w-xl mx-auto leading-relaxed mb-9">
-        XCloak Security Suite unifies detection, investigation, response, and visibility into one
-        platform — one agent, one dashboard, one vendor to call.
-      </p>
-
-      <div class="flex flex-wrap justify-center gap-3">
-        <a href="#deployment" class="px-6 py-3 rounded-full bg-ink text-white font-medium text-sm hover:bg-brand transition-colors shadow-lg shadow-slate-300/50">
-          Start Free (self-hosted)
-        </a>
-        <a href="https://suite.xcloak.tech/demo" target="_blank" rel="noopener" class="px-6 py-3 rounded-full bg-brand text-white font-medium text-sm hover:bg-blue-700 transition-colors shadow-lg shadow-blue-200/60">
-          Live Demo →
-        </a>
-        <a href="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE" target="_blank" rel="noopener" class="px-6 py-3 rounded-full glass text-ink font-medium text-sm hover:border-brand/40 transition-colors">
-          GitHub
-        </a>
+<main id="main">
+<section id="home" class="product-hero product-showcase dark">
+  <div class="wrap product-layout">
+    <div class="product-copy">
+      <p class="eyebrow">Self-hosted · Commercial &amp; AGPL-3.0</p>
+      <h1>XCloak Security Suite</h1>
+      <p class="intro">Monitor endpoints, investigate alerts, and coordinate response from one security dashboard on your own infrastructure.</p>
+      <div class="actions">
+        <a class="button" href="https://suite.xcloak.tech/demo">Try the demo</a>
+        <a class="button secondary" href="#pricing">Pricing &amp; licensing</a>
+        <a class="button secondary" href="https://docs.xcloak.tech/security-suite-pilot.html">Plan a company pilot</a>
       </div>
     </div>
-
-    <!-- real product screenshot -->
-    <div class="reveal max-w-5xl mx-auto">
-      <div class="shot-frame rounded-2xl border border-line bg-white shadow-2xl shadow-slate-300/40 overflow-hidden">
-        <div class="flex items-center gap-2 px-4 py-2.5 border-b border-line bg-slate-50">
-          <span class="w-2.5 h-2.5 rounded-full bg-red-300"></span>
-          <span class="w-2.5 h-2.5 rounded-full bg-yellow-300"></span>
-          <span class="w-2.5 h-2.5 rounded-full bg-green-300"></span>
-          <span class="ml-3 text-xs font-mono text-faint">suite.xcloak.tech/dashboard</span>
-        </div>
-        <img src="assets/dashboard-overview.jpg" alt="XCloak security operations dashboard showing live alerts, agent status, and threat score" class="w-full h-auto block" loading="eager" />
-      </div>
-      <p class="text-center text-xs text-faint mt-3 font-mono">Real product screenshot — local development instance</p>
-    </div>
+    <figure class="product-art">
+      <a href="/assets/dashboard-overview.jpg" aria-label="View the Security Suite dashboard at full size">
+        <img src="/assets/products/suite.webp" alt="Security Suite dashboard with agent status, security alerts, and recent activity" width="960" height="600" fetchpriority="high">
+      </a>
+      <figcaption>Security Suite dashboard from a local deployment</figcaption>
+    </figure>
   </div>
 </section>
-
+<nav class="section-nav" aria-label="On this page">
+  <div class="wrap">
+    <a href="#features">Features</a>
+    <a href="#architecture">Architecture</a>
+    <a href="#product-tour">Screenshots</a>
+    <a href="#deployment">Deployment</a>
+    <a href="#pricing">Pricing</a>
+    <a href="#documentation">Documentation</a>
+    <a href="#faq">Common questions</a>
+  </div>
+</nav>
+<div class="security-details">
 <!-- ============ TRUSTED TECHNOLOGIES ============ -->
 <section class="border-b border-line py-8 bg-slate-50/60">
   <div class="max-w-7xl mx-auto px-5 sm:px-8">
@@ -253,7 +94,7 @@
 <!-- ============ WHAT IS XCLOAK ============ -->
 <section id="overview" class="border-b border-line py-20 sm:py-28">
   <div class="max-w-7xl mx-auto px-5 sm:px-8 grid lg:grid-cols-2 gap-14 items-center">
-    <div class="reveal">
+    <div>
       <span class="text-xs font-mono text-brand">SECURITY SUITE</span>
       <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-5 text-ink">What is XCloak Security Suite?</h2>
       <p class="text-sub leading-relaxed mb-4">
@@ -266,7 +107,7 @@
       </p>
     </div>
 
-    <div class="reveal shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
+    <div class="shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
       <div class="flex items-center gap-2 px-4 py-2.5 border-b border-line bg-slate-50">
         <span class="w-2.5 h-2.5 rounded-full bg-red-300"></span>
         <span class="w-2.5 h-2.5 rounded-full bg-yellow-300"></span>
@@ -283,13 +124,13 @@
   <div class="max-w-4xl mx-auto px-5 sm:px-8 text-center">
     <span class="text-xs font-mono text-brand">WHY</span>
     <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-5 text-ink">Security got complicated.</h2>
-    <p class="reveal text-sub leading-relaxed max-w-2xl mx-auto mb-14">
+    <p class="text-sub leading-relaxed max-w-2xl mx-auto mb-14">
       A modern security team typically runs a separate tool for each job below — each with its
       own dashboard, its own agent, and its own bill.
     </p>
 
     <!-- the stack of tools -->
-    <div class="reveal flex flex-wrap justify-center items-center gap-2.5 mb-3">
+    <div class="flex flex-wrap justify-center items-center gap-2.5 mb-3">
       <span class="glass rounded-full px-4 py-2 text-sm text-ink">Network firewall</span>
       <span class="text-faint text-sm">+</span>
       <span class="glass rounded-full px-4 py-2 text-sm text-ink">Log monitoring</span>
@@ -304,7 +145,7 @@
     </div>
 
     <!-- cascade -->
-    <div class="reveal flex flex-col items-center gap-1.5 my-8">
+    <div class="flex flex-col items-center gap-1.5 my-8">
       <svg width="16" height="24" viewBox="0 0 16 24"><line x1="8" y1="0" x2="8" y2="16" stroke="#cbd5e1" stroke-width="2"/><path d="M3 13 8 20 13 13" stroke="#cbd5e1" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <p class="text-sm text-rose-500 font-medium">Too many dashboards</p>
       <svg width="16" height="24" viewBox="0 0 16 24"><line x1="8" y1="0" x2="8" y2="16" stroke="#cbd5e1" stroke-width="2"/><path d="M3 13 8 20 13 13" stroke="#cbd5e1" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -315,7 +156,7 @@
       <p class="text-base text-rose-600 font-semibold">Too much complexity</p>
     </div>
 
-    <div class="reveal glass rounded-2xl px-6 py-5 max-w-xl mx-auto">
+    <div class="glass rounded-2xl px-6 py-5 max-w-xl mx-auto">
       <p class="text-ink font-medium leading-relaxed">
         XCloak Security Suite reduces that complexity with one integrated platform — what the industry calls
         <span class="font-mono text-brand text-sm">NGFW + SIEM + EDR + SOAR + ITDR + MDM</span>,
@@ -328,14 +169,14 @@
 <!-- ============ FEATURES ============ -->
 <section id="features" class="border-b border-line py-20 sm:py-28">
   <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="reveal max-w-2xl mb-14">
+    <div class="max-w-2xl mb-14">
       <span class="text-xs font-mono text-brand">KEY CAPABILITIES</span>
       <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-4 text-ink">Six jobs, one platform.</h2>
       <p class="text-sub leading-relaxed">Grouped by what an analyst actually does, not by feature count.</p>
     </div>
 
     <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2" stroke-linecap="round"/></svg>
         </div>
@@ -348,7 +189,7 @@
         </ul>
       </div>
 
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-violet-50 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#7c3aed" stroke-width="1.7"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z" stroke-linejoin="round"/></svg>
         </div>
@@ -362,7 +203,7 @@
         </ul>
       </div>
 
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-amber-50 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="1.7"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3" stroke-linecap="round"/></svg>
         </div>
@@ -374,7 +215,7 @@
         </ul>
       </div>
 
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-emerald-50 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="1.7"><path d="M12 2 3 6v6c0 5 3.8 8.7 9 10 5.2-1.3 9-5 9-10V6l-9-4Z"/></svg>
         </div>
@@ -386,7 +227,7 @@
         </ul>
       </div>
 
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-rose-50 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="1.7"><circle cx="12" cy="8" r="3.2"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6" stroke-linecap="round"/></svg>
         </div>
@@ -398,7 +239,7 @@
         </ul>
       </div>
 
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#334155" stroke-width="1.7"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
         </div>
@@ -418,79 +259,79 @@
 <!-- ============ HOW IT WORKS (attack journey) ============ -->
 <section id="how-it-works" class="border-b border-line py-20 sm:py-28">
   <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="reveal max-w-2xl mb-14">
+    <div class="max-w-2xl mb-14">
       <span class="text-xs font-mono text-brand">HOW IT WORKS</span>
       <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-4 text-ink">From attack to resolution.</h2>
       <p class="text-sub leading-relaxed">Here's what happens, automatically, the moment something goes wrong.</p>
     </div>
 
-    <div class="reveal glass rounded-2xl p-6 sm:p-10 overflow-x-auto">
+    <div class="glass rounded-2xl p-6 sm:p-10 overflow-x-auto">
       <div id="journey" class="flex lg:justify-between items-start gap-6 lg:gap-2 min-w-[880px] lg:min-w-0">
 
-        <div class="journey-step reveal flex flex-col items-center text-center w-32 shrink-0">
+        <div class="journey-step flex flex-col items-center text-center w-32 shrink-0">
           <div class="w-12 h-12 rounded-full bg-rose-50 border border-rose-200 flex items-center justify-center mb-3">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="1.8"><path d="M12 9v4M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </div>
           <p class="text-xs font-semibold text-ink">Attack starts</p>
         </div>
 
-        <div class="journey-arrow reveal flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <div class="journey-arrow flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
 
-        <div class="journey-step reveal flex flex-col items-center text-center w-32 shrink-0">
+        <div class="journey-step flex flex-col items-center text-center w-32 shrink-0">
           <div class="w-12 h-12 rounded-full bg-blue-50 border border-blue-200 flex items-center justify-center mb-3">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.8"><rect x="4" y="3" width="16" height="12" rx="1.5"/><path d="M9 20h6M12 15v5" stroke-linecap="round"/></svg>
           </div>
           <p class="text-xs font-semibold text-ink">Agent detects</p>
         </div>
 
-        <div class="journey-arrow reveal flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <div class="journey-arrow flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
 
-        <div class="journey-step reveal flex flex-col items-center text-center w-32 shrink-0">
+        <div class="journey-step flex flex-col items-center text-center w-32 shrink-0">
           <div class="w-12 h-12 rounded-full bg-blue-50 border border-blue-200 flex items-center justify-center mb-3">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3" stroke-linecap="round"/></svg>
           </div>
           <p class="text-xs font-semibold text-ink">Detection engine checks it</p>
         </div>
 
-        <div class="journey-arrow reveal flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <div class="journey-arrow flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
 
-        <div class="journey-step reveal flex flex-col items-center text-center w-32 shrink-0">
+        <div class="journey-step flex flex-col items-center text-center w-32 shrink-0">
           <div class="w-12 h-12 rounded-full bg-blue-50 border border-blue-200 flex items-center justify-center mb-3">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.8"><path d="M12 2 3 6v6c0 5 3.8 8.7 9 10 5.2-1.3 9-5 9-10V6l-9-4Z"/></svg>
           </div>
           <p class="text-xs font-semibold text-ink">Matched against threat intel</p>
         </div>
 
-        <div class="journey-arrow reveal flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <div class="journey-arrow flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
 
-        <div class="journey-step reveal flex flex-col items-center text-center w-32 shrink-0">
+        <div class="journey-step flex flex-col items-center text-center w-32 shrink-0">
           <div class="w-12 h-12 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center mb-3">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" stroke-linecap="round"/></svg>
           </div>
           <p class="text-xs font-semibold text-ink">Related events correlated</p>
         </div>
 
-        <div class="journey-arrow reveal flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <div class="journey-arrow flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
 
-        <div class="journey-step reveal flex flex-col items-center text-center w-32 shrink-0">
+        <div class="journey-step flex flex-col items-center text-center w-32 shrink-0">
           <div class="w-12 h-12 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center mb-3">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="1.8"><path d="M12 9v4M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </div>
           <p class="text-xs font-semibold text-ink">Incident opened</p>
         </div>
 
-        <div class="journey-arrow reveal flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <div class="journey-arrow flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
 
-        <div class="journey-step reveal flex flex-col items-center text-center w-32 shrink-0">
+        <div class="journey-step flex flex-col items-center text-center w-32 shrink-0">
           <div class="w-12 h-12 rounded-full bg-violet-50 border border-violet-200 flex items-center justify-center mb-3">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#7c3aed" stroke-width="1.8"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z" stroke-linejoin="round"/></svg>
           </div>
           <p class="text-xs font-semibold text-ink">Automated response fires</p>
         </div>
 
-        <div class="journey-arrow reveal flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <div class="journey-arrow flex-1 flex items-center justify-center pt-5"><svg width="40" height="12" viewBox="0 0 40 12"><line x1="0" y1="6" x2="34" y2="6" stroke="#cbd5e1" stroke-width="2" class="flow-line"/><path d="M30 2 36 6 30 10" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
 
-        <div class="journey-step reveal flex flex-col items-center text-center w-32 shrink-0">
+        <div class="journey-step flex flex-col items-center text-center w-32 shrink-0">
           <div class="w-12 h-12 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center mb-3">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="1.8"><path d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </div>
@@ -506,7 +347,7 @@
 <!-- ============ ARCHITECTURE ============ -->
 <section id="architecture" class="border-b border-line py-20 sm:py-28">
   <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="reveal max-w-2xl mb-14">
+    <div class="max-w-2xl mb-14">
       <span class="text-xs font-mono text-brand">ARCHITECTURE</span>
       <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-4 text-ink">Six layers, expanded.</h2>
       <p class="text-sub leading-relaxed">Click any layer to see how it's actually built.</p>
@@ -515,7 +356,7 @@
     <div class="space-y-3">
 
       <!-- HIGH LEVEL -->
-      <details open class="reveal glass rounded-2xl p-6 group">
+      <details open class="glass rounded-2xl p-6 group">
         <summary class="cursor-pointer list-none flex items-center justify-between gap-4">
           <div class="flex items-center gap-4">
             <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
@@ -549,7 +390,7 @@
       </details>
 
       <!-- BACKEND -->
-      <details class="reveal glass rounded-2xl p-6 group">
+      <details class="glass rounded-2xl p-6 group">
         <summary class="cursor-pointer list-none flex items-center justify-between gap-4">
           <div class="flex items-center gap-4">
             <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
@@ -582,7 +423,7 @@
       </details>
 
       <!-- DETECTION -->
-      <details class="reveal glass rounded-2xl p-6 group">
+      <details class="glass rounded-2xl p-6 group">
         <summary class="cursor-pointer list-none flex items-center justify-between gap-4">
           <div class="flex items-center gap-4">
             <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
@@ -604,7 +445,7 @@
       </details>
 
       <!-- INFRASTRUCTURE -->
-      <details class="reveal glass rounded-2xl p-6 group">
+      <details class="glass rounded-2xl p-6 group">
         <summary class="cursor-pointer list-none flex items-center justify-between gap-4">
           <div class="flex items-center gap-4">
             <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
@@ -623,7 +464,7 @@
       </details>
 
       <!-- DATABASE -->
-      <details class="reveal glass rounded-2xl p-6 group">
+      <details class="glass rounded-2xl p-6 group">
         <summary class="cursor-pointer list-none flex items-center justify-between gap-4">
           <div class="flex items-center gap-4">
             <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
@@ -636,15 +477,15 @@
         <div class="pt-6 mt-6 border-t border-line">
           <div class="grid grid-cols-3 gap-4 text-center mb-4">
             <div><div class="text-xl font-semibold text-ink font-mono">311</div><div class="text-xs text-faint mt-1">tables</div></div>
-            <div><div class="text-xl font-semibold text-ink font-mono">71</div><div class="text-xs text-faint mt-1">migrations</div></div>
+            <div><div class="text-xl font-semibold text-ink font-mono">132</div><div class="text-xs text-faint mt-1">migrations</div></div>
             <div><div class="text-xl font-semibold text-ink font-mono">100%</div><div class="text-xs text-faint mt-1">tenant-scoped</div></div>
           </div>
-          <p class="text-xs text-faint">PostgreSQL, with every table checked against the current tenant on every query, plus database-level isolation rules as an extra safeguard still being rolled out.</p>
+          <p class="text-xs text-faint">PostgreSQL 16 with enforced Row-Level Security (RLS) policies and strict per-tenant isolation across every tenant-scoped table.</p>
         </div>
       </details>
 
       <!-- AGENT -->
-      <details class="reveal glass rounded-2xl p-6 group">
+      <details class="glass rounded-2xl p-6 group">
         <summary class="cursor-pointer list-none flex items-center justify-between gap-4">
           <div class="flex items-center gap-4">
             <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
@@ -673,18 +514,18 @@
 <!-- ============ TECHNOLOGY ============ -->
 <section id="technology" class="border-b border-line py-20 sm:py-28 bg-slate-50/60">
   <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="reveal max-w-2xl mb-14">
+    <div class="max-w-2xl mb-14">
       <span class="text-xs font-mono text-brand">TECHNOLOGY</span>
       <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-4 text-ink">The full stack.</h2>
       <p class="text-sub leading-relaxed">Nothing hidden — here's exactly what runs under the hood.</p>
     </div>
 
-    <div class="reveal glass rounded-2xl overflow-hidden">
+    <div class="glass rounded-2xl overflow-hidden">
       <table class="w-full text-sm">
         <tbody>
           <tr class="border-b border-line"><td class="p-4 sm:p-5 font-mono text-xs text-faint uppercase w-40">Frontend</td><td class="p-4 sm:p-5 text-ink">Next.js, TypeScript, Tailwind CSS</td></tr>
           <tr class="border-b border-line bg-white/50"><td class="p-4 sm:p-5 font-mono text-xs text-faint uppercase">Backend</td><td class="p-4 sm:p-5 text-ink">Go 1.25, Gin</td></tr>
-          <tr class="border-b border-line"><td class="p-4 sm:p-5 font-mono text-xs text-faint uppercase">Database</td><td class="p-4 sm:p-5 text-ink">PostgreSQL 16 (RLS tenant isolation)</td></tr>
+          <tr class="border-b border-line"><td class="p-4 sm:p-5 font-mono text-xs text-faint uppercase">Database</td><td class="p-4 sm:p-5 text-ink">PostgreSQL 16 with row-level security on selected tables</td></tr>
           <tr class="border-b border-line bg-white/50"><td class="p-4 sm:p-5 font-mono text-xs text-faint uppercase">Cache</td><td class="p-4 sm:p-5 text-ink">Redis</td></tr>
           <tr class="border-b border-line"><td class="p-4 sm:p-5 font-mono text-xs text-faint uppercase">Desktop Agent</td><td class="p-4 sm:p-5 text-ink">Go — single binary, Linux &amp; Windows (15 telemetry streams)</td></tr>
           <tr class="border-b border-line bg-white/50"><td class="p-4 sm:p-5 font-mono text-xs text-faint uppercase">Mobile Agent</td><td class="p-4 sm:p-5 text-ink">Flutter 3.24 — Android MDM client + SOC console</td></tr>
@@ -705,28 +546,28 @@
 <!-- ============ DEPLOYMENT ============ -->
 <section id="deployment" class="border-b border-line py-20 sm:py-28">
   <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="reveal max-w-2xl mb-14">
+    <div class="max-w-2xl mb-14">
       <span class="text-xs font-mono text-brand">DEPLOYMENT</span>
       <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-4 text-ink">Three ways to run it.</h2>
       <p class="text-sub leading-relaxed">Pick based on your setup — all three come from the same repository.</p>
     </div>
 
     <div class="grid lg:grid-cols-3 gap-5 mb-8">
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.7"><rect x="2" y="7" width="20" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
         </div>
         <h3 class="font-semibold text-ink mb-1.5">Docker Compose</h3>
         <p class="text-sm text-sub leading-relaxed">One command. Best for trying it out.</p>
       </div>
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.7"><path d="M12 2 3 6v6c0 5 3.8 8.7 9 10 5.2-1.3 9-5 9-10V6l-9-4Z"/></svg>
         </div>
         <h3 class="font-semibold text-ink mb-1.5">Kubernetes / Helm</h3>
         <p class="text-sm text-sub leading-relaxed">For production, with auto-scaling built in.</p>
       </div>
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.7"><rect x="4" y="3" width="16" height="12" rx="1.5"/><path d="M9 20h6M12 15v5" stroke-linecap="round"/></svg>
         </div>
@@ -735,17 +576,17 @@
       </div>
     </div>
 
-    <div class="reveal rounded-2xl border border-slate-800 bg-slate-900 overflow-hidden">
+    <div class="rounded-2xl border border-slate-800 bg-slate-900 overflow-hidden">
       <div class="flex items-center justify-between px-4 py-2.5 border-b border-slate-800">
         <span class="text-xs font-mono text-slate-400">terminal</span>
         <span class="text-[10px] font-mono text-emerald-400 px-2 py-0.5 rounded bg-emerald-400/10 border border-emerald-400/20">5 minutes to first alert</span>
       </div>
-      <pre class="overflow-x-auto p-5 text-[12.5px] leading-relaxed font-mono text-slate-200"><code><span class="text-slate-500"># clone and start with one command</span>
+      <pre class="overflow-x-auto p-5 text-[12.5px] leading-relaxed font-mono text-slate-200"><code><span class="text-slate-500"># clone and start with one command (generates secrets + setup code)</span>
 git clone https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE.git
 cd XCLOAK-SECURITY-SUITE
-docker compose -f docker-compose.quickstart.yml up -d --build
+bash install.sh
 
-<span class="text-slate-500"># → open http://localhost:3000 · first signup creates admin</span>
+<span class="text-slate-500"># → run `bash install.sh setup-code`, then open http://localhost:3000/setup</span>
 <span class="text-slate-500"># → 102 Sigma rules seeded automatically · enroll first agent in &lt; 1 min</span></code></pre>
     </div>
   </div>
@@ -754,14 +595,14 @@ docker compose -f docker-compose.quickstart.yml up -d --build
 <!-- ============ DETECTION ============ -->
 <section id="detection" class="border-b border-line py-20 sm:py-28 bg-slate-50/60">
   <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="reveal max-w-2xl mb-14">
+    <div class="max-w-2xl mb-14">
       <span class="text-xs font-mono text-brand">DETECTION ENGINE</span>
       <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-4 text-ink">Detection you can read.</h2>
       <p class="text-sub leading-relaxed">23 behavioral detection engines (incl. DGA domain scoring, TLS anomaly detection, HTTP inspection, and protocol anomaly detection) + 102 Sigma rules, all mapped to MITRE ATT&amp;CK — not a black box.</p>
     </div>
 
     <div class="grid lg:grid-cols-2 gap-5 mb-8">
-      <div class="reveal shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
+      <div class="shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
         <div class="flex items-center gap-2 px-4 py-2.5 border-b border-line bg-slate-50">
           <span class="w-2.5 h-2.5 rounded-full bg-red-300"></span>
           <span class="w-2.5 h-2.5 rounded-full bg-yellow-300"></span>
@@ -770,7 +611,7 @@ docker compose -f docker-compose.quickstart.yml up -d --build
         </div>
         <img src="assets/alerts-detail.jpg" alt="XCloak alerts page with MITRE ATT&CK context and AI triage panel" class="w-full h-auto block" loading="lazy" />
       </div>
-      <div class="reveal shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
+      <div class="shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
         <div class="flex items-center gap-2 px-4 py-2.5 border-b border-line bg-slate-50">
           <span class="w-2.5 h-2.5 rounded-full bg-red-300"></span>
           <span class="w-2.5 h-2.5 rounded-full bg-yellow-300"></span>
@@ -781,7 +622,7 @@ docker compose -f docker-compose.quickstart.yml up -d --build
       </div>
     </div>
 
-    <div class="reveal glass rounded-2xl overflow-x-auto">
+    <div class="glass rounded-2xl overflow-x-auto">
       <table class="w-full min-w-[520px] text-sm">
         <thead>
           <tr class="border-b border-line text-left bg-white/60">
@@ -811,14 +652,14 @@ docker compose -f docker-compose.quickstart.yml up -d --build
 <!-- ============ PRODUCT TOUR ============ -->
 <section id="product-tour" class="border-b border-line py-20 sm:py-28">
   <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="reveal max-w-2xl mb-14">
+    <div class="max-w-2xl mb-14">
       <span class="text-xs font-mono text-brand">MORE OF THE PLATFORM</span>
       <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-4 text-ink">A quick look around.</h2>
       <p class="text-sub leading-relaxed">Risk scoring, compliance, and log search — all in the same dashboard.</p>
     </div>
 
     <div class="grid sm:grid-cols-2 gap-5">
-      <div class="reveal shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
+      <div class="shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
         <div class="flex items-center gap-2 px-4 py-2.5 border-b border-line bg-slate-50">
           <span class="w-2.5 h-2.5 rounded-full bg-red-300"></span>
           <span class="w-2.5 h-2.5 rounded-full bg-yellow-300"></span>
@@ -827,7 +668,7 @@ docker compose -f docker-compose.quickstart.yml up -d --build
         </div>
         <img src="assets/risk-posture.jpg" alt="XCloak risk posture page with a composite risk score and top riskiest assets" class="w-full h-auto block" loading="lazy" />
       </div>
-      <div class="reveal shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
+      <div class="shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
         <div class="flex items-center gap-2 px-4 py-2.5 border-b border-line bg-slate-50">
           <span class="w-2.5 h-2.5 rounded-full bg-red-300"></span>
           <span class="w-2.5 h-2.5 rounded-full bg-yellow-300"></span>
@@ -836,7 +677,7 @@ docker compose -f docker-compose.quickstart.yml up -d --build
         </div>
         <img src="assets/framework-compliance.jpg" alt="XCloak framework compliance page scoring CIS, NIST, and PCI-DSS from live telemetry" class="w-full h-auto block" loading="lazy" />
       </div>
-      <div class="reveal shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
+      <div class="shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
         <div class="flex items-center gap-2 px-4 py-2.5 border-b border-line bg-slate-50">
           <span class="w-2.5 h-2.5 rounded-full bg-red-300"></span>
           <span class="w-2.5 h-2.5 rounded-full bg-yellow-300"></span>
@@ -845,7 +686,7 @@ docker compose -f docker-compose.quickstart.yml up -d --build
         </div>
         <img src="assets/log-search.jpg" alt="XCloak log search across stored telemetry" class="w-full h-auto block" loading="lazy" />
       </div>
-      <div class="reveal shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
+      <div class="shot-frame rounded-2xl border border-line bg-white shadow-xl shadow-slate-200/60 overflow-hidden">
         <div class="flex items-center gap-2 px-4 py-2.5 border-b border-line bg-slate-50">
           <span class="w-2.5 h-2.5 rounded-full bg-red-300"></span>
           <span class="w-2.5 h-2.5 rounded-full bg-yellow-300"></span>
@@ -861,13 +702,13 @@ docker compose -f docker-compose.quickstart.yml up -d --build
 <!-- ============ COMPARISON ============ -->
 <section id="comparison" class="border-b border-line py-20 sm:py-28">
   <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="reveal max-w-2xl mb-12">
+    <div class="max-w-2xl mb-12">
       <span class="text-xs font-mono text-brand">COMPARISON</span>
       <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-4 text-ink">Where XCloak fits.</h2>
       <p class="text-sub leading-relaxed">Based on each vendor's public documentation.</p>
     </div>
 
-    <div class="reveal glass rounded-2xl overflow-x-auto">
+    <div class="glass rounded-2xl overflow-x-auto">
       <table class="w-full min-w-[760px] text-sm">
         <thead>
           <tr class="border-b border-line text-left">
@@ -884,10 +725,10 @@ docker compose -f docker-compose.quickstart.yml up -d --build
           <tr class="border-b border-line"><td class="p-4 text-ink">SOAR / Playbooks</td><td class="p-4 text-emerald-600 font-medium">✓</td><td class="p-4 text-amber-600">~ basic</td><td class="p-4 text-emerald-600 font-medium">✓</td><td class="p-4 text-amber-600">~ limited</td></tr>
           <tr class="border-b border-line bg-white/40"><td class="p-4 text-ink">MDM (Android)</td><td class="p-4 text-emerald-600 font-medium">✓</td><td class="p-4 text-rose-500">✗</td><td class="p-4 text-rose-500">✗</td><td class="p-4 text-rose-500">✗</td></tr>
           <tr class="border-b border-line"><td class="p-4 text-ink">AI triage (LLM)</td><td class="p-4 text-emerald-600 font-medium">✓ Ollama / Claude</td><td class="p-4 text-rose-500">✗</td><td class="p-4 text-amber-600">~</td><td class="p-4 text-rose-500">✗</td></tr>
-          <tr class="border-b border-line bg-white/40"><td class="p-4 text-ink">Multi-tenancy</td><td class="p-4 text-emerald-600 font-medium">✓ PostgreSQL RLS</td><td class="p-4 text-amber-600">~</td><td class="p-4 text-emerald-600 font-medium">✓</td><td class="p-4 text-emerald-600 font-medium">✓</td></tr>
+          <tr class="border-b border-line bg-white/40"><td class="p-4 text-ink">Multi-tenancy</td><td class="p-4 text-emerald-600 font-medium">✓ Full RLS isolation</td><td class="p-4 text-amber-600">~</td><td class="p-4 text-emerald-600 font-medium">✓</td><td class="p-4 text-emerald-600 font-medium">✓</td></tr>
           <tr class="border-b border-line"><td class="p-4 text-ink">Deception technology</td><td class="p-4 text-emerald-600 font-medium">✓</td><td class="p-4 text-rose-500">✗</td><td class="p-4 text-rose-500">✗</td><td class="p-4 text-rose-500">✗</td></tr>
           <tr class="border-b border-line bg-white/40"><td class="p-4 text-ink">No Java required</td><td class="p-4 text-emerald-600 font-medium">✓ Go-only</td><td class="p-4 text-rose-500">✗</td><td class="p-4 text-rose-500">✗</td><td class="p-4 text-rose-500">✗</td></tr>
-          <tr class="border-b border-line"><td class="p-4 text-ink">License</td><td class="p-4 text-ink">AGPL-3.0</td><td class="p-4 text-ink">GPL</td><td class="p-4 text-ink">Free tier + paid</td><td class="p-4 text-ink">Free tier limited</td></tr>
+          <tr class="border-b border-line"><td class="p-4 text-ink">License</td><td class="p-4 text-ink">AGPL-3.0 + Commercial</td><td class="p-4 text-ink">GPL</td><td class="p-4 text-ink">Free tier + paid</td><td class="p-4 text-ink">Free tier limited</td></tr>
           <tr class="border-b border-line bg-white/40"><td class="p-4 text-ink">Kubernetes / Helm</td><td class="p-4 text-emerald-600 font-medium">✓</td><td class="p-4 text-emerald-600 font-medium">✓</td><td class="p-4 text-emerald-600 font-medium">✓</td><td class="p-4 text-emerald-600 font-medium">✓</td></tr>
           <tr><td class="p-4 text-ink">Self-hostable in 5 min</td><td class="p-4 text-emerald-600 font-medium">✓ Docker Compose</td><td class="p-4 text-amber-600">~ complex</td><td class="p-4 text-amber-600">~</td><td class="p-4 text-rose-500">✗</td></tr>
         </tbody>
@@ -900,7 +741,7 @@ docker compose -f docker-compose.quickstart.yml up -d --build
 <!-- ============ DOCUMENTATION ============ -->
 <section id="documentation" class="border-b border-line py-20 sm:py-28 bg-slate-50/60">
   <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="reveal max-w-2xl mb-14 flex flex-wrap items-end justify-between gap-4">
+    <div class="max-w-2xl mb-14 flex flex-wrap items-end justify-between gap-4">
       <div>
         <span class="text-xs font-mono text-brand">DOCUMENTATION</span>
         <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-4 text-ink">Find what you need.</h2>
@@ -913,43 +754,43 @@ docker compose -f docker-compose.quickstart.yml up -d --build
     </div>
 
     <div class="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
-      <a href="https://docs.xcloak.tech/installation.html" target="_blank" rel="noopener" class="reveal lift glass rounded-xl p-5 block">
+      <a href="https://docs.xcloak.tech/installation.html" target="_blank" rel="noopener" class="lift glass rounded-xl p-5 block">
         <h3 class="font-semibold text-ink text-sm mb-1.5">Installation</h3>
         <p class="text-xs text-sub">Get set up in minutes</p>
       </a>
-      <a href="https://docs.xcloak.tech/architecture.html" target="_blank" rel="noopener" class="reveal lift glass rounded-xl p-5 block">
+      <a href="https://docs.xcloak.tech/architecture.html" target="_blank" rel="noopener" class="lift glass rounded-xl p-5 block">
         <h3 class="font-semibold text-ink text-sm mb-1.5">Architecture</h3>
         <p class="text-xs text-sub">How it's built</p>
       </a>
-      <a href="https://docs.xcloak.tech/detection-engine.html" target="_blank" rel="noopener" class="reveal lift glass rounded-xl p-5 block">
+      <a href="https://docs.xcloak.tech/detection-engine.html" target="_blank" rel="noopener" class="lift glass rounded-xl p-5 block">
         <h3 class="font-semibold text-ink text-sm mb-1.5">Detection Engine</h3>
         <p class="text-xs text-sub">Sigma, YARA, JA3, threat intel</p>
       </a>
-      <a href="https://docs.xcloak.tech/deployment.html" target="_blank" rel="noopener" class="reveal lift glass rounded-xl p-5 block">
-        <h3 class="font-semibold text-ink text-sm mb-1.5">Deployment</h3>
-        <p class="text-xs text-sub">Docker, Kubernetes, TLS, backups</p>
+      <a href="https://docs.xcloak.tech/security-suite-pilot.html" class="lift glass rounded-xl p-5 block">
+        <h3 class="font-semibold text-ink text-sm mb-1.5">Company pilot</h3>
+        <p class="text-xs text-sub">Deploy a server, enroll a test endpoint, and verify telemetry and recovery</p>
       </a>
-      <a href="https://docs.xcloak.tech/configuration.html" target="_blank" rel="noopener" class="reveal lift glass rounded-xl p-5 block">
+      <a href="https://docs.xcloak.tech/configuration.html" target="_blank" rel="noopener" class="lift glass rounded-xl p-5 block">
         <h3 class="font-semibold text-ink text-sm mb-1.5">Configuration</h3>
         <p class="text-xs text-sub">Every setting explained</p>
       </a>
-      <a href="https://docs.xcloak.tech/agent.html" target="_blank" rel="noopener" class="reveal lift glass rounded-xl p-5 block">
+      <a href="https://docs.xcloak.tech/agent.html" target="_blank" rel="noopener" class="lift glass rounded-xl p-5 block">
         <h3 class="font-semibold text-ink text-sm mb-1.5">Agent</h3>
         <p class="text-xs text-sub">Install on any endpoint</p>
       </a>
-      <a href="https://docs.xcloak.tech/usage.html" target="_blank" rel="noopener" class="reveal lift glass rounded-xl p-5 block">
+      <a href="https://docs.xcloak.tech/usage.html" target="_blank" rel="noopener" class="lift glass rounded-xl p-5 block">
         <h3 class="font-semibold text-ink text-sm mb-1.5">Using the Dashboard</h3>
         <p class="text-xs text-sub">Alerts, incidents, playbooks</p>
       </a>
-      <a href="https://docs.xcloak.tech/api-reference.html" target="_blank" rel="noopener" class="reveal lift glass rounded-xl p-5 block">
+      <a href="https://docs.xcloak.tech/api-reference.html" target="_blank" rel="noopener" class="lift glass rounded-xl p-5 block">
         <h3 class="font-semibold text-ink text-sm mb-1.5">API Reference</h3>
         <p class="text-xs text-sub">All 62 endpoints, generated</p>
       </a>
-      <a href="https://docs.xcloak.tech/development.html" target="_blank" rel="noopener" class="reveal lift glass rounded-xl p-5 block">
+      <a href="https://docs.xcloak.tech/development.html" target="_blank" rel="noopener" class="lift glass rounded-xl p-5 block">
         <h3 class="font-semibold text-ink text-sm mb-1.5">Development</h3>
         <p class="text-xs text-sub">Run it locally, contribute</p>
       </a>
-      <a href="https://blog.xcloak.tech" target="_blank" rel="noopener" class="reveal lift glass rounded-xl p-5 block ring-1 ring-brand/15">
+      <a href="https://blog.xcloak.tech" target="_blank" rel="noopener" class="lift glass rounded-xl p-5 block ring-1 ring-brand/15">
         <h3 class="font-semibold text-ink text-sm mb-1.5">Blog &amp; Changelog</h3>
         <p class="text-xs text-sub">Technical writeups + live commit feed</p>
       </a>
@@ -960,41 +801,41 @@ docker compose -f docker-compose.quickstart.yml up -d --build
 <!-- ============ FAQ ============ -->
 <section id="faq" class="border-b border-line py-20 sm:py-28">
   <div class="max-w-4xl mx-auto px-5 sm:px-8">
-    <div class="reveal text-center mb-12">
+    <div class="text-center mb-12">
       <span class="text-xs font-mono text-brand">FAQ</span>
       <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 text-ink">Common questions.</h2>
     </div>
 
     <div class="space-y-3">
-      <details class="reveal glass rounded-xl p-5 group">
+      <details class="glass rounded-xl p-5 group">
         <summary class="font-medium text-ink cursor-pointer list-none flex justify-between items-center">
           Is XCloak Security Suite really free?
           <svg class="w-4 h-4 text-faint group-open:rotate-45 transition-transform shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
         </summary>
-        <p class="text-sm text-sub mt-3">Yes — AGPL-3.0, completely free to self-host with no agent limits. The source code is open and inspectable.</p>
+        <p class="text-sm text-sub mt-3">The Community core is free to self-host under AGPL-3.0 for up to 10 endpoints and 3 users. Commercial licenses (Starter, Growth, Pro, Enterprise) ship as offline-verifiable Ed25519 keys for larger fleets, SSO, compliance GRC, AI assistant, and priority support.</p>
       </details>
-      <details class="reveal glass rounded-xl p-5 group">
+      <details class="glass rounded-xl p-5 group">
         <summary class="font-medium text-ink cursor-pointer list-none flex justify-between items-center">
           Do I need Kubernetes?
           <svg class="w-4 h-4 text-faint group-open:rotate-45 transition-transform shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
         </summary>
         <p class="text-sm text-sub mt-3">No. One <code class="font-mono text-xs bg-slate-100 px-1 rounded">docker compose up</code> command runs everything.</p>
       </details>
-      <details class="reveal glass rounded-xl p-5 group">
+      <details class="glass rounded-xl p-5 group">
         <summary class="font-medium text-ink cursor-pointer list-none flex justify-between items-center">
           How is this different from Wazuh?
           <svg class="w-4 h-4 text-faint group-open:rotate-45 transition-transform shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
         </summary>
-        <p class="text-sm text-sub mt-3">XCloak adds real multi-tenancy, built-in automated response, and device management — in one system instead of several.</p>
+        <p class="text-sm text-sub mt-3">XCloak combines security monitoring and device management. Pilots use a dedicated deployment for each customer.</p>
       </details>
-      <details class="reveal glass rounded-xl p-5 group">
+      <details class="glass rounded-xl p-5 group">
         <summary class="font-medium text-ink cursor-pointer list-none flex justify-between items-center">
           Where does my data go?
           <svg class="w-4 h-4 text-faint group-open:rotate-45 transition-transform shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
         </summary>
         <p class="text-sm text-sub mt-3">Nowhere but your own servers. There's no external telemetry endpoint.</p>
       </details>
-      <details class="reveal glass rounded-xl p-5 group">
+      <details class="glass rounded-xl p-5 group">
         <summary class="font-medium text-ink cursor-pointer list-none flex justify-between items-center">
           Is this the same thing as XCloak Recon?
           <svg class="w-4 h-4 text-faint group-open:rotate-45 transition-transform shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
@@ -1005,71 +846,120 @@ docker compose -f docker-compose.quickstart.yml up -d --build
   </div>
 </section>
 
-<!-- ============ LICENSE ============ -->
-<section id="license" class="border-b border-line py-20 sm:py-28 bg-slate-50/60">
+<!-- ============ PRICING & EDITIONS ============ -->
+<section id="pricing" class="border-b border-line py-20 sm:py-28 bg-slate-50/60">
   <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="reveal grid lg:grid-cols-2 gap-14 items-center">
-      <div>
-        <span class="text-xs font-mono text-brand">LICENSE</span>
-        <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-5 text-ink">GNU Affero General Public License v3.0</h2>
-        <p class="text-sub leading-relaxed mb-4">
-          Free to use, modify, and self-host — no agent limits, no paid tier, no feature gating.
-          If you distribute a modified version or run it as a hosted service for others, your
-          modifications must be released under the same license.
-        </p>
-        <a href="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/blob/main/LICENSE" target="_blank" rel="noopener" class="inline-flex items-center gap-2 text-sm font-medium text-brand hover:underline">
-          Read the full license
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </a>
+    <div class="max-w-2xl mb-14">
+      <span class="text-xs font-mono text-brand">PRICING &amp; LICENSING</span>
+      <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-4 text-ink">Self-hosted first. Cloud SaaS next.</h2>
+      <p class="text-sub leading-relaxed">
+        Start free on your own servers with the AGPL-3.0 Community core, or activate an offline-verifiable
+        commercial license key (<code>xlk_v1.*</code>) with zero telemetry phone-home for larger fleets,
+        SSO, GRC compliance, and priority support. Managed Cloud SaaS hosting is available on request.
+      </p>
+    </div>
+    <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
+      <div class="glass rounded-2xl p-6 flex flex-col justify-between">
+        <div>
+          <span class="text-xs font-mono text-faint">COMMUNITY</span>
+          <div class="text-3xl font-bold text-ink mt-2">$0</div>
+          <p class="text-xs text-sub mt-1">AGPL-3.0 · Self-hosted</p>
+          <ul class="text-sm text-sub space-y-2 mt-5">
+            <li>• Up to 10 endpoints &amp; 3 users</li>
+            <li>• Core SIEM, EDR &amp; 102 Sigma rules</li>
+            <li>• 30-day log retention</li>
+            <li>• 100% offline / air-gap ready</li>
+          </ul>
+        </div>
+        <a href="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases" target="_blank" rel="noopener" class="mt-6 text-center px-4 py-2.5 rounded-xl border border-line text-sm font-medium text-ink hover:border-brand hover:text-brand">Download Free</a>
       </div>
-      <div class="glass rounded-2xl p-6 font-mono text-sm space-y-4">
-        <div class="flex justify-between border-b border-line pb-3"><span class="text-faint">License</span><span class="text-ink">AGPL-3.0</span></div>
-        <div class="flex justify-between border-b border-line pb-3"><span class="text-faint">Agent limit</span><span class="text-emerald-600">None</span></div>
-        <div class="flex justify-between border-b border-line pb-3"><span class="text-faint">Source</span><span class="text-emerald-600">Fully open</span></div>
-        <div class="flex justify-between"><span class="text-faint">Copyleft</span><span class="text-ink">Strong — modifications must be shared</span></div>
+      <div class="glass rounded-2xl p-6 flex flex-col justify-between">
+        <div>
+          <span class="text-xs font-mono text-brand">STARTER</span>
+          <div class="text-3xl font-bold text-ink mt-2">$149<span class="text-sm font-normal text-faint">/mo</span></div>
+          <p class="text-xs text-sub mt-1">Commercial license · Self-hosted</p>
+          <ul class="text-sm text-sub space-y-2 mt-5">
+            <li>• Up to 25 endpoints &amp; 5 users</li>
+            <li>• YARA, DPI &amp; Scheduled PDF Reports</li>
+            <li>• 90-day retention &amp; API keys</li>
+            <li>• Offline Ed25519 signed license key</li>
+          </ul>
+        </div>
+        <a href="mailto:abhishekn1003@gmail.com?subject=XCloak%20Starter%20Self-Hosted%20License" class="mt-6 text-center px-4 py-2.5 rounded-xl bg-ink text-white text-sm font-medium hover:bg-brand">Buy Starter</a>
+      </div>
+      <div class="glass rounded-2xl p-6 border-2 border-brand flex flex-col justify-between">
+        <div>
+          <span class="text-xs font-mono text-brand">GROWTH · POPULAR</span>
+          <div class="text-3xl font-bold text-ink mt-2">$399<span class="text-sm font-normal text-faint">/mo</span></div>
+          <p class="text-xs text-sub mt-1">Commercial license · Self-hosted</p>
+          <ul class="text-sm text-sub space-y-2 mt-5">
+            <li>• Up to 100 endpoints &amp; 15 users</li>
+            <li>• SOAR Playbooks, MDM &amp; Compliance GRC</li>
+            <li>• AI Security Assistant &amp; 180-day retention</li>
+            <li>• Email support &amp; upgrade assistance</li>
+          </ul>
+        </div>
+        <a href="mailto:abhishekn1003@gmail.com?subject=XCloak%20Growth%20Self-Hosted%20License" class="mt-6 text-center px-4 py-2.5 rounded-xl bg-brand text-white text-sm font-medium hover:bg-blue-700">Buy Growth</a>
+      </div>
+      <div class="glass rounded-2xl p-6 flex flex-col justify-between">
+        <div>
+          <span class="text-xs font-mono text-ink">PRO / ENTERPRISE</span>
+          <div class="text-3xl font-bold text-ink mt-2">$999<span class="text-sm font-normal text-faint">/mo+</span></div>
+          <p class="text-xs text-sub mt-1">Self-hosted or Dedicated Cloud SaaS</p>
+          <ul class="text-sm text-sub space-y-2 mt-5">
+            <li>• 500 to Unlimited endpoints &amp; users</li>
+            <li>• OIDC SSO, Custom RBAC &amp; Splunk/Kafka</li>
+            <li>• 365+ day retention &amp; Helm/HA support</li>
+            <li>• Priority SLA &amp; Cloud SaaS early access</li>
+          </ul>
+        </div>
+        <a href="mailto:abhishekn1003@gmail.com?subject=XCloak%20Pro%20or%20Enterprise%20Inquiry" class="mt-6 text-center px-4 py-2.5 rounded-xl border border-line text-sm font-medium text-ink hover:border-brand hover:text-brand">Contact Sales</a>
       </div>
     </div>
+    <p class="text-xs text-faint mt-6">
+      Community core licensed under <a href="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/blob/main/LICENSE" target="_blank" rel="noopener" class="text-brand hover:underline">GNU AGPL-3.0</a>. Commercial tiers include signed offline license keys and non-copyleft enterprise distribution rights.
+    </p>
   </div>
 </section>
 
 <!-- ============ ROADMAP ============ -->
 <section id="roadmap" class="border-b border-line py-20 sm:py-28">
   <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="reveal max-w-2xl mb-14">
+    <div class="max-w-2xl mb-14">
       <span class="text-xs font-mono text-brand">ROADMAP</span>
       <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight mt-3 mb-4 text-ink">What's next.</h2>
-      <p class="text-sub leading-relaxed">Planned for v0.3.0 — Q3 2026.</p>
+      <p class="text-sub leading-relaxed">Shipping v0.5.0 self-hosted commercial bundle → Managed Cloud SaaS.</p>
     </div>
     <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.7"><path d="M12 2 3 6v6c0 5 3.8 8.7 9 10 5.2-1.3 9-5 9-10V6l-9-4Z"/></svg>
         </div>
         <h3 class="font-semibold text-ink mb-2">Pre-built binaries</h3>
         <p class="text-sm text-sub leading-relaxed">Linux amd64/arm64, Windows, and Android APK published on GitHub Releases.</p>
       </div>
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.7"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
         </div>
         <h3 class="font-semibold text-ink mb-2">Helm chart on GHCR OCI</h3>
         <p class="text-sm text-sub leading-relaxed">One-line Helm install from GHCR OCI registry — no custom repo needed.</p>
       </div>
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.7"><path d="M8 3 4 7l4 4M16 3l4 4-4 4M12 3v18" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </div>
         <h3 class="font-semibold text-ink mb-2">GitHub Actions CI/CD</h3>
         <p class="text-sm text-sub leading-relaxed">Automated build, Docker push, and release pipeline on every merge.</p>
       </div>
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#334155" stroke-width="1.7"><rect x="4" y="3" width="16" height="12" rx="1.5"/><path d="M9 20h6M12 15v5" stroke-linecap="round"/></svg>
         </div>
         <h3 class="font-semibold text-ink mb-2">macOS agent</h3>
         <p class="text-sm text-sub leading-relaxed">Extend endpoint coverage to macOS — same single-binary, no runtime.</p>
       </div>
-      <div class="reveal lift glass rounded-2xl p-6">
+      <div class="lift glass rounded-2xl p-6">
         <div class="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center mb-4">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#334155" stroke-width="1.7"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         </div>
@@ -1086,105 +976,24 @@ docker compose -f docker-compose.quickstart.yml up -d --build
 <!-- ============ FINAL CTA ============ -->
 <section class="py-20 sm:py-24">
   <div class="max-w-4xl mx-auto px-5 sm:px-8 text-center">
-    <h2 class="reveal text-3xl sm:text-4xl font-semibold tracking-tight text-ink mb-5">Try it free. Five minutes to your first alert.</h2>
-    <div class="reveal flex flex-wrap justify-center gap-3">
-      <a href="#deployment" class="px-6 py-3 rounded-full bg-ink text-white font-medium text-sm hover:bg-brand transition-colors shadow-lg shadow-slate-300/50">Self-host — it's free</a>
-      <a href="https://suite.xcloak.tech/demo" target="_blank" rel="noopener" class="px-6 py-3 rounded-full bg-brand text-white font-medium text-sm hover:bg-blue-700 transition-colors shadow-lg shadow-blue-200/60">Live Demo →</a>
+    <h2 class="text-3xl sm:text-4xl font-semibold tracking-tight text-ink mb-5">Evaluate XCloak on your own infrastructure.</h2>
+    <p class="text-sub mb-6">For small Linux fleets, get in touch about a guided pilot covering deployment, enrollment, and alert tuning in your environment.</p>
+    <div class="flex flex-wrap justify-center gap-3">
+      <a href="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases" target="_blank" rel="noopener" class="px-6 py-3 rounded-full bg-ink text-white font-medium text-sm hover:bg-brand transition-colors shadow-lg shadow-slate-300/50">Download Self-Hosted</a>
+      <a href="https://suite.xcloak.tech/demo" target="_blank" rel="noopener" class="px-6 py-3 rounded-full bg-brand text-white font-medium text-sm hover:bg-blue-700 transition-colors shadow-lg shadow-blue-200/60">Explore the demo</a>
+      <a href="mailto:abhishekn1003@gmail.com?subject=XCloak%20Self-Hosted%20or%20Cloud%20SaaS%20Inquiry" class="px-6 py-3 rounded-full border border-line text-ink font-medium text-sm hover:border-brand hover:text-brand transition-colors">Talk to Sales</a>
     </div>
   </div>
 </section>
-
+</div>
 </main>
-
-<!-- ============ FOOTER ============ -->
-<footer class="border-t border-line py-14 bg-slate-50/60">
-  <div class="max-w-7xl mx-auto px-5 sm:px-8">
-    <div class="flex flex-col sm:flex-row justify-between gap-8 pb-8 border-b border-line">
-      <div class="max-w-xs">
-        <a href="/" class="flex items-center gap-2.5 mb-3">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-            <path d="M12 2.5 3 7v5c0 5.5 3.8 9.5 9 10.5 5.2-1 9-5 9-10.5V7Z" fill="#2563eb" fill-opacity="0.1" stroke="#2563eb" stroke-width="1.7" stroke-linejoin="round"/>
-            <path d="M9 9l6 6M15 9l-6 6" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round"/>
-          </svg>
-          <span class="font-semibold tracking-tight text-ink">XCloak</span>
-        </a>
-        <p class="text-sm text-sub leading-relaxed">XCloak Security Suite (open-source NGFW/SIEM/EDR/SOAR/MDM) and XCloak Recon (AI pentesting, beta).</p>
-      </div>
-      <div class="flex flex-wrap gap-x-12 gap-y-6">
-        <div>
-          <div class="text-xs font-mono text-faint mb-3 uppercase">Products</div>
-          <div class="flex flex-col gap-2 text-sm">
-            <a href="/" class="text-ink hover:text-brand transition-colors">All Products</a>
-            <a href="#architecture" class="text-ink hover:text-brand transition-colors">Security Suite Architecture</a>
-            <a href="#features" class="text-ink hover:text-brand transition-colors">Security Suite Features</a>
-            <a href="recon.html" class="text-ink hover:text-brand transition-colors">XCloak Recon</a>
-            <a href="https://app.xcloak.tech" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">Try Recon (Beta)</a>
-          </div>
-        </div>
-        <div>
-          <div class="text-xs font-mono text-faint mb-3 uppercase">Resources</div>
-          <div class="flex flex-col gap-2 text-sm">
-            <a href="https://docs.xcloak.tech" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">Documentation</a>
-            <a href="https://blog.xcloak.tech" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">Blog</a>
-            <a href="https://blog.xcloak.tech/changelog.html" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">Changelog</a>
-            <a href="#license" class="text-ink hover:text-brand transition-colors">License</a>
-            <a href="https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE" target="_blank" rel="noopener" class="text-ink hover:text-brand transition-colors">GitHub</a>
-          </div>
-        </div>
-        <div>
-          <div class="text-xs font-mono text-faint mb-3 uppercase">Contact</div>
-          <div class="flex flex-col gap-2 text-sm">
-            <a href="mailto:abhishekn1003@gmail.com" class="text-ink hover:text-brand transition-colors">abhishekn1003@gmail.com</a>
-            <a href="tel:+916366652685" class="text-ink hover:text-brand transition-colors">+91 63666 52685</a>
-          </div>
-        </div>
-      </div>
-    </div>
-    <div class="pt-6 flex flex-col sm:flex-row justify-between gap-3 text-xs text-faint font-mono">
-      <span>© 2025–2026 Abhishek N. XCloak.</span>
-      <span>Security Suite: AGPL-3.0 · Recon: Beta</span>
-    </div>
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <a href="/" class="wordmark"><img src="/assets/favicon.svg" alt="" width="32" height="32">XCloak</a>
+    <nav aria-label="Footer" class="footer-links"><a href="/#apps">Products</a><a href="https://docs.xcloak.tech/">Support</a><a href="https://blog.xcloak.tech/changelog.html">Release notes</a><a href="/#contact">Contact</a></nav>
+    <small>© 2026 XCloak</small>
   </div>
 </footer>
-
-<script>
-  const menuBtn = document.getElementById('menuBtn');
-  const mobileMenu = document.getElementById('mobileMenu');
-  menuBtn.addEventListener('click', () => {
-    const isHidden = mobileMenu.classList.contains('hidden');
-    mobileMenu.classList.toggle('hidden');
-    menuBtn.setAttribute('aria-expanded', String(isHidden));
-  });
-  mobileMenu.querySelectorAll('a').forEach(a => a.addEventListener('click', () => mobileMenu.classList.add('hidden')));
-
-  // live GitHub star count — cached for an hour to avoid refetching on every page view
-  (function () {
-    const badge = document.getElementById('ghStars');
-    const countEl = document.getElementById('ghStarsCount');
-    if (!badge || !countEl) return;
-    const CACHE_KEY = 'xcloak_gh_stars';
-    const CACHE_MS = 60 * 60 * 1000;
-    const format = (n) => n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(n);
-    const show = (n) => { countEl.textContent = format(n); badge.classList.remove('hidden'); badge.classList.add('inline-flex'); };
-    try {
-      const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
-      if (cached && Date.now() - cached.t < CACHE_MS) { show(cached.n); return; }
-    } catch (e) {}
-    fetch('https://api.github.com/repos/The-Abhishek1/XCLOAK-SECURITY-SUITE')
-      .then(r => r.ok ? r.json() : null)
-      .then(data => {
-        if (!data || typeof data.stargazers_count !== 'number') return;
-        show(data.stargazers_count);
-        try { localStorage.setItem(CACHE_KEY, JSON.stringify({ n: data.stargazers_count, t: Date.now() })); } catch (e) {}
-      })
-      .catch(() => {}); // fails silent — badge just stays hidden, no broken UI
-  })();
-
-  const io = new IntersectionObserver((entries) => {
-    entries.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
-  }, { threshold: 0.1 });
-  document.querySelectorAll('.reveal').forEach(el => io.observe(el));
-</script>
-
+<script src="/assets/navigation.js" defer></script>
 </body>
 </html>

@@ -15,6 +15,8 @@ const _maxRetries    = 3;
 const _baseDelayMs   = 500; // doubles each attempt
 
 class ApiClient {
+  static final http.Client _http = http.Client();
+
   final String  baseUrl;
   final String? agentToken;
   final String? cookie;
@@ -38,19 +40,27 @@ class ApiClient {
   Uri _uri(String path) => Uri.parse('$baseUrl$path');
 
   Future<dynamic> post(String path, Map<String, dynamic> body) =>
-      _withRetry(() => http.post(_uri(path), headers: _headers, body: jsonEncode(body)));
+      _withRetry(() => _http.post(_uri(path), headers: _headers, body: jsonEncode(body)));
+
+  // Non-retriable POST for non-idempotent mutations (e.g. token rotation, unenroll).
+  Future<dynamic> postNoRetry(String path, Map<String, dynamic> body) async {
+    final res = await _http
+        .post(_uri(path), headers: _headers, body: jsonEncode(body))
+        .timeout(const Duration(seconds: 30));
+    return _decode(res);
+  }
 
   Future<dynamic> put(String path, Map<String, dynamic> body) =>
-      _withRetry(() => http.put(_uri(path), headers: _headers, body: jsonEncode(body)));
+      _withRetry(() => _http.put(_uri(path), headers: _headers, body: jsonEncode(body)));
 
   Future<dynamic> get(String path) =>
-      _withRetry(() => http.get(_uri(path), headers: _headers));
+      _withRetry(() => _http.get(_uri(path), headers: _headers));
 
   Future<dynamic> delete(String path) =>
-      _withRetry(() => http.delete(_uri(path), headers: _headers));
+      _withRetry(() => _http.delete(_uri(path), headers: _headers));
 
   Future<dynamic> patch(String path, Map<String, dynamic> body) =>
-      _withRetry(() => http.patch(_uri(path), headers: _headers, body: jsonEncode(body)));
+      _withRetry(() => _http.patch(_uri(path), headers: _headers, body: jsonEncode(body)));
 
   // ── Retry logic ────────────────────────────────────────────────────────────
 
@@ -104,8 +114,8 @@ class ApiClient {
     }
     throw ApiException(
       res.statusCode,
-      errorBody?['error']?.toString() ?? 'HTTP ${res.statusCode}',
-      code: errorBody?['code']?.toString(),
+      errorBody?['message']?.toString() ?? errorBody?['error']?.toString() ?? 'HTTP ${res.statusCode}',
+      code: errorBody?['code']?.toString() ?? errorBody?['error']?.toString(),
     );
   }
 }

@@ -1,4 +1,5 @@
 'use client';
+import { showToast } from '@/lib/toast';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { ComponentType, CSSProperties } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
@@ -496,7 +497,7 @@ function BuilderTab({ playbook, onSelectPlaybook }: { playbook: any; onSelectPla
     if (!playbook?.id) return;
     setPublishing(true);
     const r = await pbAPI.publishPlaybook(playbook.id);
-    if (r.data?.version) alert(`Published as v${r.data.version}`);
+    if (r.data?.version) showToast(`Published as v${r.data.version}`, 'success');
     setPublishing(false);
   };
 
@@ -1028,11 +1029,11 @@ export default function PlaybooksPage() {
     const r = await pbAPI.executePlaybook(pb.id, { trigger_type: 'manual' });
     if (r.data?.execution_id) {
       const statusMsg = r.data.status === 'pending' ? 'paused at an approval gate' : r.data.status === 'failed' ? 'failed' : 'succeeded';
-      alert(`Execution ${r.data.execution_id} ${statusMsg}`);
+      showToast(`Execution ${r.data.execution_id} ${statusMsg}`, r.data.status === 'failed' ? 'error' : 'success');
       setTab('executions');
     }
   };
-  const handleInstall = (t: any) => { alert(`"${t.name}" installed. Go to Library to edit it.`); setTab('library'); };
+  const handleInstall = (t: any) => { showToast(`"${t.name}" installed. Go to Library to edit it.`, 'success'); setTab('library'); };
 
   const tabs = Object.keys(TAB_LABELS) as Tab[];
 

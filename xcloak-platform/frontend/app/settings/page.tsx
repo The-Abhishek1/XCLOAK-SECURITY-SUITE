@@ -7,7 +7,7 @@ import { APIKeyManagement } from '@/components/settings/APIKeyManagement';
 import { RecoveryCodes } from '@/components/auth/RecoveryCodes';
 import {
   stteAPI, usersAPI, auditAPI, customRolesAPI, type SplunkSettings,
-  sessionsAPI, securityPolicyAPI, integrationsAPI, notificationsAPI, authAPI,
+  sessionsAPI, securityPolicyAPI, integrationsAPI, notificationsAPI, authAPI, billingAPI,
 } from '@/lib/api';
 import { MFAEnrollment } from '@/components/auth/MFAEnrollment';
 import { useUser } from '@/context/UserContext';
@@ -91,7 +91,7 @@ const TOP_TABS = [
 
 const SIDEBAR: Record<string, { key: string; label: string }[]> = {
   general: [
-    { key: 'organization', label: 'Organization' }, { key: 'users', label: 'Users & RBAC' },
+    { key: 'organization', label: 'Organization' }, { key: 'profile', label: 'My Profile' }, { key: 'users', label: 'Users & RBAC' },
   ],
   security: [
     { key: 'authentication', label: 'Authentication' }, { key: 'agents', label: 'Agents' },
@@ -103,15 +103,15 @@ const SIDEBAR: Record<string, { key: string; label: string }[]> = {
     { key: 'ai-models', label: 'Models' }, { key: 'ai-guardrails', label: 'Guardrails' }, { key: 'ai-usage', label: 'Usage Limits' },
   ],
   system: [
+    { key: 'billing', label: 'Billing & Plan' }, { key: 'licensing', label: 'Licensing' },
     { key: 'backup', label: 'Backup & Recovery' }, { key: 'api-management', label: 'API Management' },
-    { key: 'updates', label: 'Updates' }, { key: 'licensing', label: 'Licensing' },
-    { key: 'audit', label: 'Audit Trail' },
+    { key: 'updates', label: 'Updates' }, { key: 'audit', label: 'Audit Trail' },
   ],
 };
 
 const DEFAULT_SECTION: Record<string, string> = {
   general: 'organization', security: 'authentication',
-  integrations: 'integrations', ai: 'ai-models', system: 'backup',
+  integrations: 'integrations', ai: 'ai-models', system: 'billing',
 };
 
 /* ── main component ───────────────────────────────────────────────────────── */
@@ -126,8 +126,27 @@ export default function SettingsEnterprise() {
 function SettingsEnterpriseInner() {
   const { profile: user } = useUser();
   const searchParams = useSearchParams();
-  const [topTab, setTopTab]   = useState(() => searchParams.get('mfa_setup') === '1' ? 'security' : 'general');
-  const [section, setSection] = useState(() => searchParams.get('mfa_setup') === '1' ? 'authentication' : 'organization');
+  const resolveRouteTab = (sp: ReturnType<typeof useSearchParams>): [string, string] => {
+    if (sp.get('mfa_setup') === '1') return ['security', 'authentication'];
+    const tab = (sp.get('tab') || '').toLowerCase();
+    if (tab === 'profile') return ['general', 'profile'];
+    if (tab === 'users') return ['general', 'users'];
+    if (tab === 'security' || tab === 'authentication') return ['security', 'authentication'];
+    if (tab === 'billing') return ['system', 'billing'];
+    if (tab === 'licensing' || tab === 'license') return ['system', 'licensing'];
+    if (tab === 'integrations') return ['integrations', 'integrations'];
+    return ['general', 'organization'];
+  };
+  const [initTop, initSection] = resolveRouteTab(searchParams);
+  const [topTab, setTopTab]   = useState(initTop);
+  const [section, setSection] = useState(initSection);
+  useEffect(() => {
+    const [t, s] = resolveRouteTab(searchParams);
+    if (searchParams.get('tab') || searchParams.get('mfa_setup')) {
+      setTopTab(t);
+      setSection(s);
+    }
+  }, [searchParams]);
   const [data, setData]       = useState<any>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving]   = useState(false);
@@ -154,6 +173,17 @@ function SettingsEnterpriseInner() {
   const [licKey, setLicKey] = useState('');
   const [activating, setActivating] = useState(false);
 
+  // profile & password forms
+  const [profileEmail, setProfileEmail] = useState('');
+  const [curPassword, setCurPassword]   = useState('');
+  const [newPassword, setNewPassword]   = useState('');
+  const [confirmPass, setConfirmPass]   = useState('');
+  const [billingBusy, setBillingBusy]   = useState('');
+
+  useEffect(() => {
+    if (user?.email) setProfileEmail(user.email);
+  }, [user?.email]);
+
   // integration test
   const [testingIntg, setTestingIntg] = useState('');
 
@@ -173,7 +203,7 @@ function SettingsEnterpriseInner() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     const [orgRes, spRes, agCfgRes, liRes, intgRes, usersRes, rolesRes,
-      sessRes, auditRes, backupRes, updRes, aiRes, notifRes, stteAuditRes, mfaStatusRes] = await Promise.all([
+      sessRes, auditRes, backupRes, updRes, aiRes, notifRes, stteAuditRes, mfaStatusRes, billingSubRes, billingPlansRes] = await Promise.all([
       stteAPI.getOrg(),
       securityPolicyAPI.get().catch(() => ({ data: null })),
       stteAPI.getAgentsConfig(),
@@ -189,6 +219,8 @@ function SettingsEnterpriseInner() {
       notificationsAPI.getEmailRules().catch(() => ({ data: [] })),
       stteAPI.getAudit(),
       authAPI.get2FAStatus().catch(() => ({ data: null })),
+      billingAPI.getSubscription().catch(() => ({ data: null })),
+      billingAPI.getPlans().catch(() => ({ data: [] })),
     ]);
     setMyMfaEnabled(mfaStatusRes?.data?.enabled ?? null);
     setMyMfaRequired(mfaStatusRes?.data?.mfa_required === true);
@@ -214,6 +246,8 @@ function SettingsEnterpriseInner() {
       aiProviders:aiData?.providers ?? [],
       notifRules: Array.isArray(notifRes?.data) ? notifRes.data : [],
       stteAudit:  Array.isArray(stteAuditRes?.data) ? stteAuditRes.data : [],
+      billing:    billingSubRes?.data ?? null,
+      plans:      Array.isArray(billingPlansRes?.data) ? billingPlansRes.data : [],
     });
     setLoading(false);
   }, []);
@@ -272,6 +306,59 @@ function SettingsEnterpriseInner() {
     try { await stteAPI.updateOrg(org); flash('Organization settings saved.'); }
     catch (err: any) { fail(err, 'Failed to save organization settings.'); }
     finally { setSaving(false); }
+  }
+
+  async function saveProfile() {
+    setSaving(true);
+    try {
+      await authAPI.updateProfile({ email: profileEmail.trim() });
+      flash('Profile updated.');
+    } catch (err: any) { fail(err, 'Failed to update profile.'); }
+    finally { setSaving(false); }
+  }
+
+  async function savePassword() {
+    if (!curPassword || !newPassword) { flash('Enter your current and new password.', true); return; }
+    if (newPassword !== confirmPass) { flash('New passwords do not match.', true); return; }
+    setSaving(true);
+    try {
+      await authAPI.changePassword({ current_password: curPassword, new_password: newPassword });
+      setCurPassword(''); setNewPassword(''); setConfirmPass('');
+      flash('Password changed successfully.');
+    } catch (err: any) { fail(err, 'Failed to change password.'); }
+    finally { setSaving(false); }
+  }
+
+  async function startCheckout(planName: string) {
+    setBillingBusy(planName);
+    try {
+      const mode = d.billing?.mode === 'saas' ? 'saas' : 'self_hosted';
+      const { data: res } = await billingAPI.createCheckout(planName, mode);
+      if (res?.checkout_url) {
+        window.location.assign(res.checkout_url);
+        return;
+      }
+      flash('Checkout session created.');
+    } catch (err: any) {
+      if (err?.response?.status === 501) {
+        try {
+          const { data: reqRes } = await billingAPI.requestUpgrade(planName, `Requested ${planName} from console`);
+          flash(reqRes?.message || 'Upgrade request submitted.');
+        } catch (reqErr: any) { fail(reqErr, 'Failed to submit upgrade request.'); }
+      } else {
+        fail(err, 'Failed to start checkout.');
+      }
+    } finally { setBillingBusy(''); }
+  }
+
+  async function openBillingPortal() {
+    setBillingBusy('portal');
+    try {
+      const { data: res } = await billingAPI.createPortal();
+      if (res?.portal_url) { window.location.assign(res.portal_url); return; }
+      flash('Billing portal is not configured yet.', true);
+    } catch (err: any) { fail(err, 'Could not open billing portal.'); }
+    finally { setBillingBusy(''); }
   }
 
   async function saveSecPolicy() {
@@ -442,6 +529,38 @@ function SettingsEnterpriseInner() {
                     </div>
                   </SectionCard>
                   <SaveBar onSave={saveOrg} saving={saving} />
+                </div>
+              )}
+
+              {/* ════════════════════════ MY PROFILE ════════════════════ */}
+              {section === 'profile' && (
+                <div style={{ maxWidth: 640 }}>
+                  <h2 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-1)', marginBottom: 4 }}>My Profile</h2>
+                  <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>Manage your account details and password.</p>
+                  <SectionCard title="Account Details" className="mb-5">
+                    <Field label="Username">
+                      <span style={{ fontSize: 13, fontFamily: 'monospace', color: 'var(--text-1)' }}>{user?.username ?? '—'}</span>
+                    </Field>
+                    <Field label="Role">
+                      {pill(user?.role ?? 'viewer')}
+                    </Field>
+                    <Field label="Email Address" hint="Used for alerts, reports, and password recovery">
+                      <input className="g-input" type="email" value={profileEmail} onChange={e => setProfileEmail(e.target.value)} style={{ width: 260 }} />
+                    </Field>
+                    <SaveBar onSave={saveProfile} saving={saving} label="Update Profile" />
+                  </SectionCard>
+                  <SectionCard title="Change Password">
+                    <Field label="Current Password">
+                      <input className="g-input" type="password" value={curPassword} onChange={e => setCurPassword(e.target.value)} style={{ width: 260 }} />
+                    </Field>
+                    <Field label="New Password" hint="Must satisfy organization password policy">
+                      <input className="g-input" type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} style={{ width: 260 }} />
+                    </Field>
+                    <Field label="Confirm New Password">
+                      <input className="g-input" type="password" value={confirmPass} onChange={e => setConfirmPass(e.target.value)} style={{ width: 260 }} />
+                    </Field>
+                    <SaveBar onSave={savePassword} saving={saving} label="Change Password" />
+                  </SectionCard>
                 </div>
               )}
 
@@ -899,44 +1018,132 @@ function SettingsEnterpriseInner() {
               {section === 'ai-usage' && (
                 <div style={{ maxWidth: 700 }}>
                   <h2 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-1)', marginBottom: 4 }}>Usage Limits</h2>
-                  <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>Set per-role message limits and monthly token budgets.</p>
-                  <p style={{ color: 'var(--text-3)', fontSize: 12, marginTop: -12, marginBottom: 'var(--space-4)', fontStyle: 'italic' }}>
-                    Example values for illustration — no per-role usage metering exists yet, so these are not live-configured or enforced.
+                  <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>Live AI budget and token guardrails configured for this workspace.</p>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-5">
+                    <MetricCard label="Monthly AI Budget" value={aiGuard.monthly_budget_usd ? `$${aiGuard.monthly_budget_usd}` : 'Unset'} />
+                    <MetricCard label="Max Tokens / Request" value={aiGuard.max_tokens_per_request ?? 'Default'} />
+                    <MetricCard label="Configured Providers" value={(d.aiProviders ?? []).length} />
+                  </div>
+                  <SectionCard title="Active AI Providers" padded={false}>
+                    <DataTable<any>
+                      rows={d.aiProviders ?? []}
+                      rowKey={(p: any, i: number) => p.id ?? p.provider ?? i}
+                      emptyState={<EmptyState title="No AI provider configured" message="Configure Anthropic or Ollama under AI → Models." />}
+                      columns={[
+                        { key: 'provider', header: 'Provider', render: (p: any) => <span style={{ fontWeight: 600 }}>{p.provider ?? p.name}</span> },
+                        { key: 'model', header: 'Model', render: (p: any) => <span style={{ fontFamily: 'monospace', fontSize: 12, color: 'var(--accent)' }}>{p.model ?? '—'}</span> },
+                        { key: 'status', header: 'Status', render: (p: any) => pill(p.enabled ? 'enabled' : 'disabled') },
+                      ]}
+                    />
+                  </SectionCard>
+                  <div className="mt-4">
+                    <ActionButton variant="ghost" onClick={() => setSection('ai-guardrails')}>Edit Budgets & Guardrails</ActionButton>
+                  </div>
+                </div>
+              )}
+
+              {/* ════════════════════════ BILLING & PLAN ════════════════ */}
+              {section === 'billing' && (
+                <div style={{ maxWidth: 860 }}>
+                  <h2 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-1)', marginBottom: 4 }}>Billing &amp; Plan</h2>
+                  <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>
+                    {d.billing?.mode === 'saas'
+                      ? 'Manage your Cloud SaaS subscription, seat/agent quotas, and invoices.'
+                      : 'Self-hosted deployment: view live seat/agent usage and purchase or renew a commercial license key.'}
                   </p>
-                  <SectionCard padded={false}>
-                    <DataTable<any>
-                      rows={[
-                        { role: 'admin',    msgs: 'Unlimited', tokens: 'Unlimited', budget: '$0 (no limit)' },
-                        { role: 'analyst',  msgs: '500',       tokens: '2,000,000',  budget: '$100' },
-                        { role: 'manager',  msgs: '200',       tokens: '1,000,000',  budget: '$50' },
-                        { role: 'viewer',   msgs: '50',        tokens: '100,000',    budget: '$10' },
-                      ]}
-                      rowKey={(r: any) => r.role}
-                      columns={[
-                        { key: 'role', header: 'Role', render: (r: any) => pill(r.role) },
-                        { key: 'msgs', header: 'Daily Messages', render: (r: any) => <span style={{ fontWeight: 600 }}>{r.msgs}</span> },
-                        { key: 'tokens', header: 'Monthly Tokens', render: (r: any) => <span style={{ color: 'var(--text-2)' }}>{r.tokens}</span> },
-                        { key: 'budget', header: 'Monthly Budget (USD)', render: (r: any) => <span style={{ color: 'var(--text-2)' }}>{r.budget}</span> },
-                      ]}
-                    />
+
+                  {d.billing?.license?.in_grace_period && (
+                    <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+                      License grace period active — {d.billing.license.grace_days_left} day(s) remaining. Activate a valid key under Licensing or upgrade below to avoid enrollment limits.
+                    </div>
+                  )}
+
+                  <SectionCard className="mb-5">
+                    <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span style={{ fontSize: 20, fontWeight: 700, color: 'var(--text-1)' }}>
+                            {d.billing?.mode === 'saas'
+                              ? (d.billing?.subscription?.plan_display_name ?? 'Free Trial')
+                              : `${(d.license?.tier ?? 'community').toUpperCase()} Self-Hosted`}
+                          </span>
+                          {pill(d.billing?.mode === 'saas' ? (d.billing?.subscription?.status ?? 'trial') : (d.license?.tier ?? 'community'))}
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 4 }}>
+                          Deployment mode: <strong>{d.billing?.mode === 'saas' ? 'Cloud SaaS' : 'Self-Hosted'}</strong> · Provider: <strong>{d.billing?.billing_provider ?? 'manual'}</strong>
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        {d.billing?.portal_enabled && (
+                          <ActionButton variant="ghost" disabled={billingBusy === 'portal'} onClick={openBillingPortal}>
+                            {billingBusy === 'portal' ? 'Opening…' : 'Manage Billing & Invoices'}
+                          </ActionButton>
+                        )}
+                        {d.billing?.mode !== 'saas' && (
+                          <ActionButton variant="ghost" onClick={() => setSection('licensing')}>Activate License Key</ActionButton>
+                        )}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <MetricCard
+                        variant="compact"
+                        label="Enrolled Agents"
+                        value={`${d.billing?.usage?.agent_count ?? d.license?.agents_used ?? 0} / ${
+                          (d.billing?.mode === 'saas' ? d.billing?.subscription?.max_agents : d.license?.agents_total) === -1
+                            ? 'Unlimited'
+                            : (d.billing?.mode === 'saas' ? (d.billing?.subscription?.max_agents ?? 10) : (d.license?.agents_total ?? 10))
+                        }`}
+                      />
+                      <MetricCard
+                        variant="compact"
+                        label="Active Users"
+                        value={`${d.billing?.usage?.user_count ?? d.license?.seats_used ?? 0} / ${
+                          (d.billing?.mode === 'saas' ? d.billing?.subscription?.max_users : d.license?.seats_total) === -1
+                            ? 'Unlimited'
+                            : (d.billing?.mode === 'saas' ? (d.billing?.subscription?.max_users ?? 3) : (d.license?.seats_total ?? 3))
+                        }`}
+                      />
+                      <MetricCard variant="compact" label="Active IOCs" value={d.billing?.usage?.ioc_count ?? 0} />
+                    </div>
                   </SectionCard>
-                  <SectionCard title="Model Routing by Mode" subtitle="Example values — no per-mode fallback routing exists yet" padded={false} className="mt-4">
-                    <DataTable<any>
-                      rows={[
-                        { mode: 'General Chat',          primary: 'claude-sonnet-4-6',  fallback: 'gpt-4o-mini' },
-                        { mode: 'Investigation',         primary: 'claude-sonnet-4-6',  fallback: 'gpt-4o' },
-                        { mode: 'Automation',            primary: 'claude-sonnet-4-6',  fallback: 'gpt-4o' },
-                        { mode: 'Executive Assistant',   primary: 'claude-sonnet-4-6',  fallback: 'gemini-1.5-pro' },
-                        { mode: 'Threat Intelligence',   primary: 'claude-sonnet-4-6',  fallback: 'llama3.1:70b (local)' },
-                      ]}
-                      rowKey={(r: any) => r.mode}
-                      columns={[
-                        { key: 'mode', header: 'Mode', render: (r: any) => <span style={{ fontWeight: 600 }}>{r.mode}</span> },
-                        { key: 'primary', header: 'Primary Model', render: (r: any) => <span style={{ color: 'var(--accent)', fontFamily: 'monospace', fontSize: 12 }}>{r.primary}</span> },
-                        { key: 'fallback', header: 'Fallback', render: (r: any) => <span style={{ color: 'var(--text-3)', fontFamily: 'monospace', fontSize: 12 }}>{r.fallback}</span> },
-                      ]}
-                    />
-                  </SectionCard>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {(d.plans ?? []).filter((p: any) => p.name !== 'trial').map((p: any) => {
+                      const isCurrent = d.billing?.mode === 'saas'
+                        ? d.billing?.subscription?.plan_name === p.name
+                        : d.license?.tier === p.name;
+                      return (
+                        <SectionCard key={p.name} className="flex flex-col justify-between">
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <span style={{ fontWeight: 700, fontSize: 15, color: 'var(--text-1)' }}>{p.display_name}</span>
+                              {isCurrent && pill('active')}
+                            </div>
+                            <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--accent)', margin: '8px 0' }}>
+                              {p.name === 'enterprise' ? 'Custom' : `$${p.price_monthly}/mo`}
+                            </div>
+                            <ul style={{ fontSize: 12, color: 'var(--text-2)', listStyle: 'none', padding: 0, margin: '8px 0 16px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                              <li>• {p.max_agents === -1 ? 'Unlimited agents' : `Up to ${p.max_agents} agents`}</li>
+                              <li>• {p.max_users === -1 ? 'Unlimited users' : `Up to ${p.max_users} users`}</li>
+                            </ul>
+                          </div>
+                          {p.name === 'enterprise' ? (
+                            <ActionButton variant="ghost" disabled={billingBusy === 'enterprise'} onClick={() => startCheckout('enterprise')}>
+                              Contact Sales
+                            </ActionButton>
+                          ) : (
+                            <ActionButton
+                              variant={isCurrent ? 'ghost' : 'primary'}
+                              disabled={isCurrent || billingBusy === p.name}
+                              onClick={() => startCheckout(p.name)}
+                            >
+                              {isCurrent ? 'Current Plan' : billingBusy === p.name ? 'Redirecting…' : d.billing?.checkout_enabled ? `Upgrade to ${p.display_name}` : `Request ${p.display_name}`}
+                            </ActionButton>
+                          )}
+                        </SectionCard>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -998,8 +1205,8 @@ function SettingsEnterpriseInner() {
                           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                             {pill(b.status)}
                             <ActionButton variant="ghost" icon={RotateCcw} style={{ fontSize: 11, padding: '4px 10px' }}
-                              onClick={() => alert('Restore is not available: running pg_restore against the live shared database from this UI would be destructive and is not supported. Contact an operator to restore from a backup file directly.')}>
-                              Restore
+                              onClick={() => flash('Run `sudo ./xcloak-setup restore <backup-file>` on the host server to restore safely into a clean database.')}>
+                              CLI Restore Info
                             </ActionButton>
                           </div>
                         </div>
@@ -1047,7 +1254,9 @@ function SettingsEnterpriseInner() {
                       </div>
                       <div style={{ textAlign: 'right' }}>
                         {d.updates?.update_available ? (
-                          <ActionButton variant="primary" icon={Download}>Install Update v{d.updates?.latest_version}</ActionButton>
+                          <ActionButton variant="primary" icon={Download} onClick={() => window.open('https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases', '_blank', 'noopener,noreferrer')}>
+                            Download v{d.updates?.latest_version}
+                          </ActionButton>
                         ) : (
                           <div className="flex items-center gap-1.5 justify-end" style={{ fontSize: 13, color: 'var(--green)', fontWeight: 600 }}>
                             <CheckCircle2 className="h-3.5 w-3.5" /> Up to date
@@ -1099,12 +1308,12 @@ function SettingsEnterpriseInner() {
 
                     <div className="grid grid-cols-2 gap-3 mb-4">
                       {[
-                        { label: 'Seats Used',     value: `${d.license?.seats_used ?? 0} / ${d.license?.seats_total ?? 5}` },
-                        { label: 'Agents Used',    value: `${d.license?.agents_used ?? 0} / ${d.license?.agents_total ?? 25}` },
-                        { label: 'Valid From',     value: d.license?.valid_from ?? '—' },
-                        { label: 'Valid Until',    value: d.license?.valid_until ?? '—' },
+                        { label: 'Seats Used',     value: `${d.license?.seats_used ?? 0} / ${d.license?.seats_total === -1 ? 'Unlimited' : (d.license?.seats_total ?? 3)}` },
+                        { label: 'Agents Used',    value: `${d.license?.agents_used ?? 0} / ${d.license?.agents_total === -1 ? 'Unlimited' : (d.license?.agents_total ?? 10)}` },
+                        { label: 'Valid From',     value: d.license?.valid_from ? new Date(d.license.valid_from).toLocaleDateString() : '—' },
+                        { label: 'Valid Until',    value: d.license?.valid_until ? new Date(d.license.valid_until).toLocaleDateString() : '—' },
                         { label: 'Issued To',      value: d.license?.issued_to ?? '—' },
-                        { label: 'Activated At',   value: d.license?.activated_at ? new Date(d.license.activated_at).toLocaleDateString() : '—' },
+                        { label: 'Enforcement',    value: d.license?.enforcement ? (d.license?.valid ? 'Verified' : d.license?.in_grace_period ? `Grace (${d.license.grace_days_left}d)` : 'Community cap') : 'Unrestricted' },
                       ].map((item, i) => (
                         <MetricCard key={i} variant="compact" label={item.label} value={item.value} />
                       ))}
@@ -1125,13 +1334,13 @@ function SettingsEnterpriseInner() {
 
                   <SectionCard title="Activate License Key">
                     <div className="flex gap-2.5">
-                      <input className="g-input" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" value={licKey} onChange={e => setLicKey(e.target.value)} style={{ flex: 1, fontFamily: 'monospace' }} />
+                      <input className="g-input" placeholder="xlk_v1.<signed-claim>.<signature>" value={licKey} onChange={e => setLicKey(e.target.value)} style={{ flex: 1, fontFamily: 'monospace' }} />
                       <ActionButton variant="primary" icon={CheckCircle2} disabled={activating || !licKey} onClick={activateLicense}>
                         {activating ? 'Activating…' : 'Activate'}
                       </ActionButton>
                     </div>
                     <p style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 10 }}>
-                      Contact sales@xcloak.io to obtain an Enterprise license key or upgrade your current plan.
+                      Paste your signed <code>xlk_v1.*</code> key to activate offline, or email <a href="mailto:sales@xcloak.tech" style={{ color: 'var(--accent)' }}>sales@xcloak.tech</a> to purchase a self-hosted commercial license.
                     </p>
                   </SectionCard>
                 </div>

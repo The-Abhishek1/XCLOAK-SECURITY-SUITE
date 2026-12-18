@@ -1,4 +1,5 @@
 'use client';
+import { showToast } from '@/lib/toast';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
@@ -210,7 +211,7 @@ function QueueTab({ items, onRefresh, selected, onSelect }: {
       setShowAssignForm(false);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to assign');
+      showToast(err?.response?.data?.error || 'Failed to assign', 'error');
     }
   };
 
@@ -221,7 +222,7 @@ function QueueTab({ items, onRefresh, selected, onSelect }: {
       setShowActionForm(false);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to record action');
+      showToast(err?.response?.data?.error || 'Failed to record action', 'error');
     }
   };
 
@@ -231,7 +232,7 @@ function QueueTab({ items, onRefresh, selected, onSelect }: {
       await vqAPI.verify(selected.id, { pass, notes: '' });
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to record verification');
+      showToast(err?.response?.data?.error || 'Failed to record verification', 'error');
     }
   };
 
@@ -243,7 +244,7 @@ function QueueTab({ items, onRefresh, selected, onSelect }: {
       loadDeps(selected.id);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to add blocker');
+      showToast(err?.response?.data?.error || 'Failed to add blocker', 'error');
     }
   };
 
@@ -254,7 +255,7 @@ function QueueTab({ items, onRefresh, selected, onSelect }: {
       setShowBulk(false);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Bulk action failed');
+      showToast(err?.response?.data?.error || 'Bulk action failed', 'error');
     }
   };
 
@@ -444,9 +445,8 @@ function QueueTab({ items, onRefresh, selected, onSelect }: {
                         )}
                         <ActionButton variant="ghost" onClick={loadAI} style={{ fontSize: 12 }}>AI Guidance</ActionButton>
                         <ActionButton variant="ghost" onClick={() => { setShowBlocker(true); setPanel('dependencies'); }} style={{ fontSize: 12 }}>Add Blocker</ActionButton>
-                        <ActionButton variant="ghost" style={{ fontSize: 12 }}>Create Ticket</ActionButton>
-                        <ActionButton variant="ghost" style={{ fontSize: 12 }}>Create Incident</ActionButton>
-                        <ActionButton variant="ghost" style={{ fontSize: 12 }}>Notify Owner</ActionButton>
+                        <ActionButton variant="ghost" onClick={() => window.location.assign('/cases')} style={{ fontSize: 12 }}>Open Case</ActionButton>
+                        <ActionButton variant="ghost" onClick={() => window.location.assign('/incidents')} style={{ fontSize: 12 }}>Create Incident</ActionButton>
                       </div>
                     ) : (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -468,14 +468,10 @@ function QueueTab({ items, onRefresh, selected, onSelect }: {
                       </div>
                     )}
                   </SectionCard>
-                  <SectionCard title="Integration Actions">
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      <ActionButton variant="ghost" style={{ fontSize: 11 }}>Jira</ActionButton>
-                      <ActionButton variant="ghost" style={{ fontSize: 11 }}>ServiceNow</ActionButton>
-                      <ActionButton variant="ghost" style={{ fontSize: 11 }}>Azure DevOps</ActionButton>
-                      <ActionButton variant="ghost" style={{ fontSize: 11 }}>GitHub Issues</ActionButton>
-                      <ActionButton variant="ghost" style={{ fontSize: 11 }}>Email</ActionButton>
-                      <ActionButton variant="ghost" style={{ fontSize: 11 }}>Webhook</ActionButton>
+                  <SectionCard title="Integrations & Notifications">
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <ActionButton variant="ghost" onClick={() => window.location.assign('/settings?tab=integrations')} style={{ fontSize: 11 }}>Configure Webhooks &amp; Integrations</ActionButton>
+                      <ActionButton variant="ghost" onClick={() => window.location.assign('/vulnerabilities')} style={{ fontSize: 11 }}>Open Unified Vulnerabilities</ActionButton>
                     </div>
                   </SectionCard>
                 </div>
@@ -840,7 +836,7 @@ function ReportsTab() {
               <div style={{ fontWeight: 700, fontSize: 15 }}>{result.title}</div>
               <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 2 }}>Generated {new Date(result.generated_at).toLocaleString()} · {result.classification}</div>
             </div>
-            <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }}>Export PDF</ActionButton>
+            <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }} onClick={() => window.print()}>Print / Save PDF</ActionButton>
           </div>
           <div className="g-card" style={{ padding: 12, marginBottom: 16, borderLeft: '3px solid var(--accent)' }}>
             <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>Executive Summary</div>
@@ -944,7 +940,7 @@ export default function VulnQueuePage() {
                   await vqAPI.updateException(id, { status: 'approved' });
                   vqAPI.getExceptions().then(r => setExceptions(r.data || []));
                 } catch (err: any) {
-                  alert(err?.response?.data?.error || 'Failed to approve exception');
+                  showToast(err?.response?.data?.error || 'Failed to approve exception', 'error');
                 }
               }}
               onDelete={async id => {
@@ -952,7 +948,7 @@ export default function VulnQueuePage() {
                   await vqAPI.deleteException(id);
                   setExceptions(ex => ex.filter(e => e.id !== id));
                 } catch (err: any) {
-                  alert(err?.response?.data?.error || 'Failed to delete exception');
+                  showToast(err?.response?.data?.error || 'Failed to delete exception', 'error');
                 }
               }}
               onCreate={async form => {
@@ -960,7 +956,7 @@ export default function VulnQueuePage() {
                   await vqAPI.createException(form);
                   vqAPI.getExceptions().then(r => setExceptions(r.data || []));
                 } catch (err: any) {
-                  alert(err?.response?.data?.error || 'Failed to create exception');
+                  showToast(err?.response?.data?.error || 'Failed to create exception', 'error');
                 }
               }}
             />

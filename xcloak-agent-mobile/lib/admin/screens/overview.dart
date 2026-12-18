@@ -525,8 +525,13 @@ class _AgentCard extends StatelessWidget {
   const _AgentCard({required this.agent, required this.api, required this.onAction});
 
   bool get _online => str(agent['status']) == 'online';
-  int  get _health => (agent['health_score'] ?? agent['risk_score'] ?? 85) is num
-    ? (agent['health_score'] ?? agent['risk_score'] ?? 85).toInt() : 85;
+  int get _health {
+    final hs = agent['health_score'];
+    if (hs is num) return hs.toInt().clamp(0, 100);
+    final rs = agent['risk_score'];
+    if (rs is num) return (100 - rs.toInt()).clamp(0, 100);
+    return _online ? 100 : 0;
+  }
 
   @override
   Widget build(BuildContext context) {

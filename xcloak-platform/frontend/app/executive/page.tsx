@@ -1,4 +1,5 @@
 'use client';
+import { showToast } from '@/lib/toast';
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
@@ -629,7 +630,7 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
       await executiveAPI.generateReport(form);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to generate report');
+      showToast(err?.response?.data?.error || 'Failed to generate report', 'error');
     }
     setGenerating(false);
   }

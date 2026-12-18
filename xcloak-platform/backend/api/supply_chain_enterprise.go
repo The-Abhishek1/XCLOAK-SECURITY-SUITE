@@ -780,7 +780,6 @@ func GetSCAnalytics(c *gin.Context) {
 // GetSCCompliance — GET /api/supply-chain/compliance
 func GetSCCompliance(c *gin.Context) {
 	createSupplyChainTables()
-	createFCETables()
 	tid := tenantIDFromContext(c)
 
 	type fwRow struct {

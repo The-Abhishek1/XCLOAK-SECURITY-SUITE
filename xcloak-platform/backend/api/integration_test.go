@@ -178,9 +178,9 @@ func TestGetDashboard(t *testing.T) {
 func TestGetCases(t *testing.T) {
 	setupIntegration(t)
 	testenv.LoadFixtures(t, database.DB)
-	w := doGet(t, GetCases)
+	w := doGet(t, GetCasesEnt)
 	if w.Code != http.StatusOK {
-		t.Errorf("GetCases: status = %d; body: %s", w.Code, w.Body.String())
+		t.Errorf("GetCasesEnt: status = %d; body: %s", w.Code, w.Body.String())
 	}
 }
 

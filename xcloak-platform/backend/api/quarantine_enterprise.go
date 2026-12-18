@@ -86,13 +86,15 @@ func GetQEDashboard(c *gin.Context) {
 			tx.QueryRow(`SELECT COUNT(*) FROM qe_items WHERE tenant_id=$1`+where, append([]interface{}{tid}, args...)...).Scan(&n)
 			return n
 		}
+		var realFiles int
+		tx.QueryRow(`SELECT COUNT(*) FROM quarantined_files q JOIN agents a ON a.id = q.agent_id WHERE a.tenant_id = $1`, tid).Scan(&realFiles)
 		result["quarantined_endpoints"] = count(` AND asset_type='endpoint' AND status='active'`)
-		result["quarantined_files"] = count(` AND asset_type='file' AND status='active'`)
+		result["quarantined_files"] = count(` AND asset_type='file' AND status='active'`) + realFiles
 		result["quarantined_processes"] = count(` AND asset_type='process' AND status='active'`)
 		result["quarantined_users"] = count(` AND asset_type='user' AND status='active'`)
 		result["quarantined_emails"] = count(` AND asset_type='email' AND status='active'`)
 		result["quarantined_network_connections"] = count(` AND asset_type='network' AND status='active'`)
-		result["active_quarantine_sessions"] = count(` AND status='active'`)
+		result["active_quarantine_sessions"] = count(` AND status='active'`) + realFiles
 		result["released_assets"] = count(` AND status='released'`)
 		result["pending_approvals"] = count(` AND approval_status='pending'`)
 		result["expiring_soon"] = count(` AND expires_at IS NOT NULL AND expires_at < NOW() + INTERVAL '24 hours' AND status='active'`)
@@ -155,6 +157,41 @@ func GetQEQueue(c *gin.Context) {
 				"approval_status": appSt, "evidence_collected": evCol,
 				"expires_at": expiresAt, "created_at": createdAt,
 			})
+		}
+
+		// Merge live endpoint-quarantined files from quarantined_files so real
+		// agent quarantines always surface in /quarantine.
+		if (status == "" || status == "active") && (assetType == "" || assetType == "file") {
+			qfRows, qfErr := tx.Query(`
+				SELECT q.id, COALESCE(q.file_name, q.original_path), COALESCE(a.hostname, 'agent'),
+				       COALESCE(q.reason, 'Quarantined by endpoint agent'), q.quarantined_at
+				FROM quarantined_files q
+				JOIN agents a ON a.id = q.agent_id
+				WHERE a.tenant_id = $1
+				ORDER BY q.quarantined_at DESC LIMIT 50
+			`, tid)
+			if qfErr == nil {
+				defer qfRows.Close()
+				for qfRows.Next() {
+					var qid int
+					var fname, host, reason string
+					var qat *time.Time
+					if qfRows.Scan(&qid, &fname, &host, &reason, &qat) == nil {
+						if search != "" && !strings.Contains(strings.ToLower(fname+host), strings.ToLower(search)) {
+							continue
+						}
+						items = append(items, map[string]interface{}{
+							"id": 1000000 + qid, "quarantine_id": fmt.Sprintf("QF-%d", qid),
+							"asset_name": fmt.Sprintf("%s (%s)", fname, host), "asset_type": "file",
+							"severity": "high", "risk_score": 80, "status": "active", "owner": host,
+							"source_detection": "Endpoint Agent", "incident_id": "", "case_id": "",
+							"quarantine_type": "file_quarantine", "quarantine_reason": reason,
+							"approval_status": "not_required", "evidence_collected": true,
+							"expires_at": nil, "created_at": qat,
+						})
+					}
+				}
+			}
 		}
 		return nil
 	})

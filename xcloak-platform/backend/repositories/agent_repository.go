@@ -70,27 +70,32 @@ func upsertDesktopEnrollment(ctx context.Context, tx *sql.Tx, agent models.Agent
 		strings.HasPrefix(agent.MachineID, "logsource-") || strings.HasPrefix(agent.MachineID, "xcloak-mdm:") {
 		return 0, ErrAgentEnrollmentConflict
 	}
+	digest := digestAgentToken(token)
 	var id int
 	err := tx.QueryRowContext(ctx, `
 		INSERT INTO agents
 			(machine_id, hostname, os, ip_address, status, token_digest, last_seen, tenant_id, platform_category)
 		VALUES ($1, $2, $3, $4, 'online', $5, NOW() AT TIME ZONE 'UTC', $6, $7)
-		ON CONFLICT (machine_id) DO UPDATE SET
-			hostname = EXCLUDED.hostname,
-			os = EXCLUDED.os,
-			ip_address = EXCLUDED.ip_address,
-			platform_category = EXCLUDED.platform_category,
-			token_digest = EXCLUDED.token_digest,
-			credential_rotated_at = clock_timestamp()
-		WHERE agents.tenant_id = EXCLUDED.tenant_id
-		  AND NOT (
-			COALESCE(agents.platform_category IN ('android', 'ios'), false)
-			OR COALESCE(lower(btrim(agents.os)) IN ('android', 'ios'), false)
-			OR EXISTS (SELECT 1 FROM mdm_devices d WHERE d.agent_id=agents.id AND d.tenant_id=agents.tenant_id)
-		  )
+		ON CONFLICT (machine_id) DO NOTHING
 		RETURNING id
-	`, agent.MachineID, agent.Hostname, agent.OS, agent.IPAddress, digestAgentToken(token),
-		agent.TenantID, agent.PlatformCategory).Scan(&id)
+	`, agent.MachineID, agent.Hostname, agent.OS, agent.IPAddress, digest, agent.TenantID, agent.PlatformCategory).Scan(&id)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return id, err
+	}
+
+	// A conflicting machine ID can belong to a row hidden by tenant policies.
+	// A scoped UPDATE handles that case without triggering the UPSERT policy check.
+	err = tx.QueryRowContext(ctx, `
+		UPDATE agents AS a SET hostname=$2, os=$3, ip_address=$4, token_digest=$5,
+			platform_category=$7, credential_rotated_at=clock_timestamp()
+		WHERE a.machine_id=$1 AND a.tenant_id=$6
+		  AND NOT (
+			COALESCE(a.platform_category IN ('android', 'ios'), false)
+			OR COALESCE(lower(btrim(a.os)) IN ('android', 'ios'), false)
+			OR EXISTS (SELECT 1 FROM mdm_devices d WHERE d.agent_id=a.id AND d.tenant_id=a.tenant_id)
+		  )
+		RETURNING a.id
+	`, agent.MachineID, agent.Hostname, agent.OS, agent.IPAddress, digest, agent.TenantID, agent.PlatformCategory).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrAgentEnrollmentConflict
 	}

@@ -124,7 +124,6 @@ func main() {
 	api.InitFWETables()
 	api.InitQETables()
 	api.InitSRTables()
-	api.InitFCETables()
 	api.InitEXETables()
 	api.InitSMETables()
 	api.InitACETables()
@@ -137,6 +136,7 @@ func main() {
 	services.InitSaasMode()
 	services.InitLicenseMode()
 	go services.StartLicenseChecker()
+	services.StartTrialReminderScheduler()
 
 	// ── Immutable audit log export (MinIO + Object Lock) ──────
 	// Non-fatal: audit export is a compliance nice-to-have, not a hard
@@ -361,6 +361,6 @@ func main() {
 	}
 }
 
-// Copyright (c) 2025 Abhishek N. All rights reserved.
-// Licensed under the Business Source License 1.1.
-// See LICENSE in the project root for details.
+// Copyright (c) 2025-2026 Abhishek N. All rights reserved.
+// Community core licensed under GNU AGPL v3.0; commercial/enterprise features
+// require a valid XCloak commercial license. See LICENSE in the project root.

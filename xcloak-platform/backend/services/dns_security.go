@@ -17,7 +17,6 @@ package services
 import (
 	"fmt"
 	"log"
-	"math"
 	"net"
 	"regexp"
 	"strings"
@@ -315,23 +314,6 @@ func IsDNSLog(logSource, logMessage string) bool {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-func shannonEntropy(s string) float64 {
-	if len(s) == 0 {
-		return 0
-	}
-	freq := make(map[rune]float64)
-	for _, c := range s {
-		freq[c]++
-	}
-	n := float64(len(s))
-	var entropy float64
-	for _, count := range freq {
-		p := count / n
-		entropy -= p * math.Log2(p)
-	}
-	return entropy
-}
 
 func isPublicDNSServer(domain string) bool {
 	// Skip reverse-DNS lookups (in-addr.arpa)

@@ -25,9 +25,8 @@ regexes = [
 ]
 
 [[allowlists]]
-description = "Example and documentation files"
-paths = [
-  '''\.env\.example$''',
-  '''docs/.*\.md$''',
-  '''README\.md$''',
-]
+description = "Synthetic USB device identifier in the operator test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^xcloak-platform/backend/routes/operator_workflows_test\.go$''']
+regexes = ['''^ab0123456789abcdab0123456789abcd$''']

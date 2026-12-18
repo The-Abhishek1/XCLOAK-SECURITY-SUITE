@@ -173,7 +173,7 @@ func detectICSProtocolAccess(tenantID int) {
 			       el.parsed_fields->>'dst_port' = $2
 			    OR el.log_message ILIKE $3
 			  )
-			  AND el.created_at > NOW() - INTERVAL '5 minutes'
+			  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 			LIMIT 50
 		`, tenantID, port, "% :"+port+" %")
 		if err != nil {
@@ -240,7 +240,7 @@ func detectICSPortScan(tenantID int) {
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'dst_port' IN ('502','20000','2404','44818','102','4840','47808','34962','61850','9600')
 		  AND el.parsed_fields->>'src_ip' IS NOT NULL
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		GROUP BY el.agent_id, el.parsed_fields->>'src_ip'
 		HAVING COUNT(DISTINCT el.parsed_fields->>'dst_port') >= 3
 	`, tenantID)
@@ -290,7 +290,7 @@ func detectOTSoftware(tenantID int) {
 			FROM endpoint_logs el
 			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 			WHERE el.log_message ILIKE $2
-			  AND el.created_at > NOW() - INTERVAL '5 minutes'
+			  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 			LIMIT 20
 		`, tenantID, "%"+sw+"%")
 		if err != nil {
@@ -338,7 +338,7 @@ func detectOTKeywords(tenantID int) {
 		       el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '5 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND (
 		       el.log_message ILIKE '%plc%'
 		    OR el.log_message ILIKE '%scada%'

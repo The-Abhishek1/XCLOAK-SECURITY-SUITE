@@ -43,6 +43,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.images.outputs.backend }}:${{ github.ref_name }}
+          build-args: LICENSE_PUBLIC_KEY=${{ secrets.LICENSE_PUBLIC_KEY }}
           cache-from: type=gha,scope=backend
           provenance: true
           sbom: true
@@ -193,9 +194,10 @@ jobs:
 
       - name: Package Helm chart
         run: |
+          CHART_VERSION="${GITHUB_REF_NAME#v}"
           helm repo add bitnami https://charts.bitnami.com/bitnami
           helm dependency update charts/xcloak
-          helm package charts/xcloak --destination .
+          helm package charts/xcloak --version "${CHART_VERSION}" --app-version "${GITHUB_REF_NAME}" --destination .
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

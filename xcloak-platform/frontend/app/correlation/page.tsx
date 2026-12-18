@@ -4,7 +4,7 @@ import {
   useState, useEffect, useCallback, useMemo, useRef,
 } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { correlationAPI, playbooksAPI } from '@/lib/api';
+import { correlationAPI, pbAPI, playbooksAPI } from '@/lib/api';
 import { CorrelationMatch } from '@/types';
 import { timeAgo } from '@/lib/utils';
 import { MetricCard } from '@/components/design-system';
@@ -1059,7 +1059,13 @@ function CreateRuleModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [playbooks, setPlaybooks] = useState<{ id: number; name: string }[]>([]);
 
   useEffect(() => {
-    playbooksAPI.getAll().then(r => setPlaybooks(r.data || [])).catch(() => {});
+    pbAPI.getLibrary()
+      .then(r => {
+        const list = Array.isArray(r.data) ? r.data : [];
+        if (list.length > 0) { setPlaybooks(list); return; }
+        return playbooksAPI.getAll().then(res => setPlaybooks(res.data || []));
+      })
+      .catch(() => {});
   }, []);
 
   const isTemporal = form.correlation_type === 'temporal' || form.correlation_type === 'temporal_ordered';
@@ -1294,7 +1300,13 @@ export default function CorrelationPage() {
   }, [tab, hours]);
 
   useEffect(() => {
-    playbooksAPI.getAll().then(r => setPlaybooks(r.data || [])).catch(() => {});
+    pbAPI.getLibrary()
+      .then(r => {
+        const list = Array.isArray(r.data) ? r.data : [];
+        if (list.length > 0) { setPlaybooks(list); return; }
+        return playbooksAPI.getAll().then(res => setPlaybooks(res.data || []));
+      })
+      .catch(() => {});
   }, []);
 
   const reloadRules = async () => {

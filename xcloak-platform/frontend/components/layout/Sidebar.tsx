@@ -30,7 +30,7 @@ const NAV = [
   ]},
   { group: 'MONITORING', icon: Activity, items: [
     { href: '/agents',          label: 'Agents',          icon: Cpu },
-    { href: '/agents/onwards',  label: 'Deploy Agent',    icon: Download },
+    { href: '/agents/onboard',  label: 'Deploy Agent',    icon: Download },
     { href: '/timeline',        label: 'Timeline',        icon: Clock },
     { href: '/live-logs',   label: 'Live Logs',   icon: Radio },
     { href: '/log-search',     label: 'Log Search',   icon: SearchCode },
@@ -44,7 +44,7 @@ const NAV = [
     { href: '/insider-threat',   label: 'Insider Threat',   icon: UserX },
     { href: '/nba',              label: 'Net Behavior',     icon: Wifi },
     { href: '/dpi',              label: 'Deep Inspection',  icon: SearchCode },
-    { href: '/threat-detection', label: 'Behavioral',       icon: Layers },
+    { href: '/threat-detection', label: 'Detection Engine', icon: Layers },
     { href: '/correlation',      label: 'Correlation',      icon: GitMerge },
     { href: '/clusters',         label: 'Alert Clusters',   icon: Aperture },
   ]},
@@ -54,12 +54,11 @@ const NAV = [
     { href: '/sigma-rules',      label: 'Sigma Rules',      icon: FileCode },
     { href: '/yara-rules',       label: 'YARA Rules',       icon: Code2 },
     { href: '/ja3-fingerprints', label: 'JA3 Fingerprints', icon: Fingerprint },
-    { href: '/hunt-workbench',   label: 'Hunt Workbench',   icon: Microscope },
-    { href: '/hunt',             label: 'Threat Hunt',      icon: Search },
+    { href: '/hunt-workbench',   label: 'Threat Hunting',   icon: Microscope },
     { href: '/dfir',             label: 'DFIR',             icon: HardDrive },
     { href: '/deception',        label: 'Deception',        icon: EyeOff },
   ]},
-  { group: 'CLOUD & INFRA', icon: Cloud, items: [
+  { group: 'CLOUD & INFRA', icon: Cloud, previewOnly: true, items: [
     { href: '/cloud-security',     label: 'Cloud Security',    icon: Cloud },
     { href: '/email-security',     label: 'Email Security',    icon: Mail },
     { href: '/container-security', label: 'Containers / K8s',  icon: Container },
@@ -74,7 +73,6 @@ const NAV = [
     { href: '/playbooks',       label: 'Playbooks',       icon: Play },
     { href: '/soar-approvals',  label: 'Approval Queue',  icon: ShieldCheck },
     { href: '/vulnerabilities', label: 'Vulnerabilities', icon: Bug },
-    { href: '/vuln-queue',      label: 'Vuln Queue',      icon: ListChecks },
     { href: '/suppression',     label: 'Suppression',     icon: VolumeX },
     { href: '/quarantine',      label: 'Quarantine',      icon: Archive },
     { href: '/script-runner',   label: 'Script Runner',   icon: TerminalSquare },
@@ -139,6 +137,24 @@ function Logo({ iconOnly = false }: { iconOnly?: boolean }) {
   );
 }
 
+function showPreviewModules(): boolean {
+  if (process.env.NEXT_PUBLIC_ENABLE_PREVIEW_MODULES === 'true' || process.env.NEXT_PUBLIC_DEMO_ONLY === 'true') {
+    return true;
+  }
+  if (typeof document !== 'undefined') {
+    return document.cookie.split(';').some(c => c.trim().startsWith('demo_mode='));
+  }
+  return false;
+}
+
+function filterNav(profile: UserProfile | null) {
+  const showPreview = showPreviewModules();
+  return (NAV as unknown as any[]).filter((s: any) =>
+    (!s.platformOnly || profile?.is_platform_admin) &&
+    (!s.previewOnly || showPreview)
+  );
+}
+
 // ── Collapsed icon rail ──────────────────────────────────────────────────────
 
 function CollapsedNav({
@@ -154,7 +170,7 @@ function CollapsedNav({
   profile: UserProfile | null;
   badges: Record<string, number>;
 }) {
-  const visibleNav = (NAV as unknown as any[]).filter((s: any) => !s.platformOnly || profile?.is_platform_admin);
+  const visibleNav = filterNav(profile);
 
   return (
     <>
@@ -233,7 +249,7 @@ function NavContent({
   const [query, setQuery] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
 
-  const visibleNav = (NAV as unknown as any[]).filter((s: any) => !s.platformOnly || profile?.is_platform_admin);
+  const visibleNav = filterNav(profile);
 
   const lq = query.toLowerCase().trim();
   const displayed = lq

@@ -202,10 +202,10 @@ func detectPIIInTransit(tenantID int) {
 		       COALESCE(el.parsed_fields->>'url', '')    AS url
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '15 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '15 minutes'
 		  AND el.log_message IS NOT NULL
 		  AND length(el.log_message) > 20
-		ORDER BY el.created_at DESC
+		ORDER BY el.collected_at DESC
 		LIMIT 5000
 	`, tenantID)
 	if err != nil {

@@ -22,10 +22,15 @@ class Needs2FAException implements Exception {
 class DashboardApi {
   /// Legacy: create from stored API key (backward compat).
   static Future<DashboardApi?> create() async {
-    final url    = await SecureStore.serverUrl();
+    final url    = await SecureStore.adminServerUrl() ?? await SecureStore.serverUrl();
     final apiKey = await SecureStore.apiKey();
     if (url == null || url.isEmpty || apiKey == null || apiKey.isEmpty) return null;
     return DashboardApi._(ApiClient(baseUrl: url, agentToken: apiKey));
+  }
+
+  static String _extractCookie(String setCookieHeader, String name) {
+    final m = RegExp('(?:^|[\\s,])$name=([^;,\\s]+)').firstMatch(setCookieHeader);
+    return m?.group(1) ?? '';
   }
 
   /// Login with email + password. Verifies admin role. Saves session cookie.
@@ -81,11 +86,14 @@ class DashboardApi {
     }
 
     String rawToken = (json['token'] ?? '').toString();
+    final setCookie = loginRes.headers['set-cookie'] ?? '';
 
     if (rawToken.isEmpty) {
-      final setCookie = loginRes.headers['set-cookie'] ?? '';
-      final m = RegExp(r'(?:^|[\s,])token=([^;,\s]+)').firstMatch(setCookie);
-      rawToken = m?.group(1) ?? '';
+      rawToken = _extractCookie(setCookie, 'token');
+    }
+    var refreshToken = (json['refresh_token'] ?? '').toString();
+    if (refreshToken.isEmpty) {
+      refreshToken = _extractCookie(setCookie, 'refresh_token');
     }
 
     if (rawToken.isEmpty) {
@@ -95,7 +103,7 @@ class DashboardApi {
       );
     }
 
-    return _finishLogin(serverUrl, rawToken, fallbackEmail: email);
+    return _finishLogin(serverUrl, rawToken, refreshToken: refreshToken, fallbackEmail: email);
   }
 
   /// Second step of a 2FA login — exchanges [tempToken] + the 6-digit
@@ -117,25 +125,34 @@ class DashboardApi {
     }
 
     String rawToken = '';
+    String refreshToken = '';
     try {
       final json = jsonDecode(res.body) as Map<String, dynamic>;
       rawToken = (json['token'] ?? '').toString();
+      refreshToken = (json['refresh_token'] ?? '').toString();
     } catch (_) {}
+    final setCookie = res.headers['set-cookie'] ?? '';
     if (rawToken.isEmpty) {
-      final setCookie = res.headers['set-cookie'] ?? '';
-      final m = RegExp(r'(?:^|[\s,])token=([^;,\s]+)').firstMatch(setCookie);
-      rawToken = m?.group(1) ?? '';
+      rawToken = _extractCookie(setCookie, 'token');
+    }
+    if (refreshToken.isEmpty) {
+      refreshToken = _extractCookie(setCookie, 'refresh_token');
     }
     if (rawToken.isEmpty) {
       throw Exception('Server did not return an auth token after 2FA.');
     }
 
-    return _finishLogin(serverUrl, rawToken);
+    return _finishLogin(serverUrl, rawToken, refreshToken: refreshToken);
   }
 
   /// Shared tail of both login paths: verify admin role via the profile
   /// endpoint, persist the session, and return a ready-to-use client.
-  static Future<DashboardApi> _finishLogin(String serverUrl, String rawToken, {String? fallbackEmail}) async {
+  static Future<DashboardApi> _finishLogin(
+    String serverUrl,
+    String rawToken, {
+    String? refreshToken,
+    String? fallbackEmail,
+  }) async {
     final cookie = 'token=$rawToken';
 
     final meRes = await http.get(
@@ -162,9 +179,14 @@ class DashboardApi {
       cookie: cookie,
       email: displayEmail,
       role: isPlatformAdmin ? 'Platform Admin' : 'Admin',
+      serverUrl: serverUrl,
+      refreshToken: refreshToken,
     );
 
-    return DashboardApi._(ApiClient(baseUrl: serverUrl, cookie: cookie));
+    return DashboardApi._(
+      ApiClient(baseUrl: serverUrl, cookie: cookie),
+      refreshToken: (refreshToken != null && refreshToken.isNotEmpty) ? refreshToken : null,
+    );
   }
 
   /// Login with an API key (xck_...). Verifies admin role via /api/auth/profile.
@@ -197,6 +219,7 @@ class DashboardApi {
       cookie: '',
       email: (profile['email'] ?? 'api-key').toString(),
       role: isPlatformAdmin ? 'Platform Admin' : 'Admin',
+      serverUrl: serverUrl,
     );
     await SecureStore.saveApiKey(trimmed);
 
@@ -205,10 +228,11 @@ class DashboardApi {
 
   /// Restore admin session from stored cookie or API key. Returns null if none / expired.
   static Future<DashboardApi?> createFromSession() async {
-    final url = await SecureStore.serverUrl();
+    final url = await SecureStore.adminServerUrl() ?? await SecureStore.serverUrl();
     if (url == null || url.isEmpty) return null;
 
-    final cookie = await SecureStore.adminCookie() ?? '';
+    var cookie = await SecureStore.adminCookie() ?? '';
+    final refreshToken = await SecureStore.adminRefreshToken() ?? '';
     final apiKey = await SecureStore.apiKey() ?? '';
 
     // Prefer cookie session; fall back to stored API key.
@@ -226,27 +250,159 @@ class DashboardApi {
     }
 
     try {
-      final meRes = await http.get(
+      var meRes = await http.get(
         Uri.parse('$url/api/auth/profile'),
         headers: headers,
       ).timeout(const Duration(seconds: 8));
+
+      // Attempt transparent token refresh if cookie expired and refresh token exists.
+      if (meRes.statusCode == 401 && cookie.isNotEmpty && refreshToken.isNotEmpty) {
+        final refreshed = await _refreshCookie(url, refreshToken);
+        if (refreshed != null) {
+          cookie = refreshed.$1;
+          await SecureStore.saveAdminCookie(cookie);
+          if (refreshed.$2.isNotEmpty) {
+            await SecureStore.saveAdminRefreshToken(refreshed.$2);
+          }
+          headers['Cookie'] = cookie;
+          client = ApiClient(baseUrl: url, cookie: cookie);
+          meRes = await http.get(
+            Uri.parse('$url/api/auth/profile'),
+            headers: headers,
+          ).timeout(const Duration(seconds: 8));
+        }
+      }
 
       if (meRes.statusCode != 200) {
         await SecureStore.clearAdminSession();
         return null;
       }
       final profile = jsonDecode(meRes.body) as Map<String, dynamic>;
+      final role = (profile['role'] ?? '').toString().toLowerCase();
       final isAdmin = profile['is_platform_admin'] == true ||
-          (profile['role'] ?? '').toString().toLowerCase() == 'admin';
+          role == 'admin' ||
+          role == 'platform_admin';
       if (!isAdmin) { await SecureStore.clearAdminSession(); return null; }
 
-      return DashboardApi._(client);
+      return DashboardApi._(
+        client,
+        refreshToken: refreshToken.isNotEmpty ? refreshToken : null,
+      );
     } catch (_) {
       return null;
     }
   }
-  DashboardApi._(this.c);
-  final ApiClient c;
+
+  static Future<(String, String)?> _refreshCookie(String baseUrl, String refreshToken) async {
+    try {
+      final res = await http.post(
+        Uri.parse('$baseUrl/api/auth/refresh'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Cookie': 'refresh_token=$refreshToken',
+        },
+        body: jsonEncode({'refresh_token': refreshToken}),
+      ).timeout(const Duration(seconds: 10));
+      if (res.statusCode < 200 || res.statusCode >= 300) return null;
+      String newToken = '';
+      String newRefresh = '';
+      try {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        newToken = (body['token'] ?? '').toString();
+        newRefresh = (body['refresh_token'] ?? '').toString();
+      } catch (_) {}
+      final setCookie = res.headers['set-cookie'] ?? '';
+      if (newToken.isEmpty) newToken = _extractCookie(setCookie, 'token');
+      if (newRefresh.isEmpty) newRefresh = _extractCookie(setCookie, 'refresh_token');
+      if (newToken.isEmpty) return null;
+      return ('token=$newToken', newRefresh);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Revoke the server session (best-effort) and clear local admin credentials.
+  static Future<void> logoutStoredSession() async {
+    try {
+      final url = await SecureStore.adminServerUrl() ?? await SecureStore.serverUrl();
+      final cookie = await SecureStore.adminCookie() ?? '';
+      if (url != null && url.isNotEmpty && cookie.isNotEmpty) {
+        await http.post(
+          Uri.parse('$url/api/auth/logout'),
+          headers: {'Cookie': cookie},
+        ).timeout(const Duration(seconds: 5));
+      }
+    } catch (_) {}
+    await SecureStore.clearAdminSession();
+  }
+
+  Future<void> logout() async {
+    try {
+      if ((c.cookie ?? '').isNotEmpty) {
+        await http.post(
+          Uri.parse('${c.baseUrl}/api/auth/logout'),
+          headers: {'Cookie': c.cookie!},
+        ).timeout(const Duration(seconds: 5));
+      }
+    } catch (_) {}
+    await SecureStore.clearAdminSession();
+  }
+
+  DashboardApi._(this.c, {String? refreshToken}) : _refreshToken = refreshToken;
+  ApiClient c;
+  String? _refreshToken;
+  bool _refreshing = false;
+  bool _sessionExpiredNotified = false;
+
+  /// Optional UI hooks wired by AdminApp to react to 401 session expiry or
+  /// 402 subscription/license walls.
+  void Function(String reason)? onSessionExpired;
+  void Function(String message)? onBillingRequired;
+
+  Future<bool> _tryRefresh() async {
+    final rt = _refreshToken ?? await SecureStore.adminRefreshToken();
+    if (rt == null || rt.isEmpty || (c.cookie ?? '').isEmpty) return false;
+    if (_refreshing) return false;
+    _refreshing = true;
+    try {
+      final refreshed = await _refreshCookie(c.baseUrl, rt);
+      if (refreshed == null) return false;
+      c = ApiClient(baseUrl: c.baseUrl, cookie: refreshed.$1);
+      await SecureStore.saveAdminCookie(refreshed.$1);
+      if (refreshed.$2.isNotEmpty) {
+        _refreshToken = refreshed.$2;
+        await SecureStore.saveAdminRefreshToken(refreshed.$2);
+      }
+      return true;
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  Future<dynamic> _request(Future<dynamic> Function() fn, {bool retried = false}) async {
+    try {
+      return await fn();
+    } on ApiException catch (e) {
+      if (e.statusCode == 401) {
+        if (!retried && await _tryRefresh()) {
+          return _request(fn, retried: true);
+        }
+        if (!_sessionExpiredNotified) {
+          _sessionExpiredNotified = true;
+          await SecureStore.clearAdminSession();
+          onSessionExpired?.call('Session expired. Please sign in again.');
+        }
+      } else if (e.statusCode == 402) {
+        onBillingRequired?.call(e.message);
+      } else if (e.statusCode == 403 && e.code == 'mfa_setup_required') {
+        if (!_sessionExpiredNotified) {
+          _sessionExpiredNotified = true;
+          onSessionExpired?.call(e.message);
+        }
+      }
+      rethrow;
+    }
+  }
 
   // ── helpers ───────────────────────────────────────────────────────────────
   // _g deliberately returns `dynamic`, not `Map<String,dynamic>` — many list
@@ -254,11 +410,11 @@ class DashboardApi {
   // forced cast here would throw before _list() ever got a chance to look at
   // it. Every call site already runs inside try/catch, so an unexpected
   // shape on a single-object endpoint still fails safely, same as before.
-  Future<dynamic> _g(String p) async => await c.get(p);
-  Future<Map<String,dynamic>> _po(String p, Map<String,dynamic> b) async => (await c.post(p, b)) as Map<String,dynamic>;
-  Future<Map<String,dynamic>> _pu(String p, Map<String,dynamic> b) async => (await c.put(p, b)) as Map<String,dynamic>;
-  Future<Map<String,dynamic>> _pa(String p, Map<String,dynamic> b) async => (await c.patch(p, b)) as Map<String,dynamic>;
-  Future<Map<String,dynamic>> _d(String p) async => (await c.delete(p)) as Map<String,dynamic>;
+  Future<dynamic> _g(String p) => _request(() => c.get(p));
+  Future<Map<String,dynamic>> _po(String p, Map<String,dynamic> b) async => (await _request(() => c.post(p, b))) as Map<String,dynamic>;
+  Future<Map<String,dynamic>> _pu(String p, Map<String,dynamic> b) async => (await _request(() => c.put(p, b))) as Map<String,dynamic>;
+  Future<Map<String,dynamic>> _pa(String p, Map<String,dynamic> b) async => (await _request(() => c.patch(p, b))) as Map<String,dynamic>;
+  Future<Map<String,dynamic>> _d(String p) async => (await _request(() => c.delete(p))) as Map<String,dynamic>;
 
   // Tolerates both response shapes: a bare JSON array, or an object with the
   // list nested under one of `keys` (or any key, as a last resort).
@@ -271,9 +427,9 @@ class DashboardApi {
   }
 
   // Public generic HTTP wrappers — for ad-hoc screens that need flexible responses
-  Future<dynamic> get(String path) async { try { return await c.get(path); } catch (_) { return null; } }
-  Future<dynamic> post(String path, Map<String,dynamic> body) async { try { return await c.post(path, body); } catch (_) { return null; } }
-  Future<dynamic> patch(String path, Map<String,dynamic> body) async { try { return await c.patch(path, body); } catch (_) { return null; } }
+  Future<dynamic> get(String path) async { try { return await _g(path); } catch (_) { return null; } }
+  Future<dynamic> post(String path, Map<String,dynamic> body) async { try { return await _request(() => c.post(path, body)); } catch (_) { return null; } }
+  Future<dynamic> patch(String path, Map<String,dynamic> body) async { try { return await _request(() => c.patch(path, body)); } catch (_) { return null; } }
 
   // ── Dashboard ─────────────────────────────────────────────────────────────
   Future<Map<String,dynamic>?> overview() async { try { return await _g('/api/dashboard/overview'); } catch (_) { return null; } }
@@ -337,10 +493,8 @@ class DashboardApi {
   Future<List> incidentEvents(int id) async { try { final r = await _g('/api/incidents/$id/events'); return _list(r, ['events','data']); } catch (_) { return []; } }
 
   // ── UEBA ──────────────────────────────────────────────────────────────────
-  // ueba/users → insider-threat scores contain the user list with risk scores
-  Future<List> uebaUsers() async { try { final r = await _g('/api/insider-threat'); return _list(r, ['scores','users','data']); } catch (_) { return []; } }
-  // ueba/events → threat audit events are the closest real-time equivalent
-  Future<List> uebaEvents() async { try { final r = await _g('/api/audit-events/threats'); return _list(r, ['events','data']); } catch (_) { return []; } }
+  Future<List> uebaUsers() async { try { final r = await _g('/api/ueba/users'); return _list(r, ['profiles','users','scores','data']); } catch (_) { return []; } }
+  Future<List> uebaEvents() async { try { final r = await _g('/api/ueba/events'); return _list(r, ['events','data']); } catch (_) { return []; } }
   Future<bool> triggerUEBA() async { try { await _po('/api/ueba/analyze', {}); return true; } catch (_) { return false; } }
   // Only "force_logout" has a real effect — every other action string is
   // explicitly rejected server-side (UEBAResponseAction, ueba_enterprise.go)
@@ -553,6 +707,9 @@ class DashboardApi {
   Future<List> pendingApprovals() async { try { final r = await _g('/api/aq/queue?status=pending'); return r is List ? r : []; } catch (_) { return []; } }
   Future<bool> approveTask(int id) async { try { await _po('/api/aq/queue/$id/decision', {'decision': 'approve'}); return true; } catch (_) { return false; } }
   Future<bool> rejectTask(int id, String reason) async { try { await _po('/api/aq/queue/$id/decision', {'decision': 'reject', 'notes': reason}); return true; } catch (_) { return false; } }
+  Future<List> pendingAgentTaskApprovals() async { try { final r = await _g('/api/tasks/pending-approval'); return _list(r, ['tasks', 'data']); } catch (_) { return []; } }
+  Future<bool> approveAgentTask(int id) async { try { await _po('/api/tasks/$id/approve', {}); return true; } catch (_) { return false; } }
+  Future<bool> rejectAgentTask(int id, String reason) async { try { await _po('/api/tasks/$id/reject', {'reason': reason}); return true; } catch (_) { return false; } }
 
   // ── Vulnerabilities ───────────────────────────────────────────────────────
   // Migrated to /api/vq/* (vq_items) — the real system of record the web
@@ -716,19 +873,32 @@ class DashboardApi {
   Future<List> frameworks() => frameworkAssessments();
   // No framework-compliance refresh endpoint — refresh risk posture as proxy
   Future<bool> refreshFrameworks() async { try { await _po('/api/risk-posture/refresh', {}); return true; } catch (_) { return false; } }
-  // Migrated to /api/exe/dashboard (exe_snapshots) — the real system of
-  // record the web Executive page uses.
-  Future<Map<String,dynamic>?> executiveMetrics() async { try { return await _g('/api/exe/dashboard'); } catch (_) { return null; } }
+  Future<Map<String,dynamic>?> executiveMetrics() async {
+    try {
+      final r = await _g('/api/exe/dashboard');
+      if (r is Map<String,dynamic> && r['latest'] != null) return r;
+    } catch (_) {}
+    try {
+      final live = await _g('/api/executive/metrics');
+      if (live is Map<String,dynamic>) {
+        return {'latest': live, 'snapshots': live['trend'] ?? live['snapshots'] ?? []};
+      }
+    } catch (_) {}
+    return null;
+  }
   Future<Map<String,dynamic>?> executiveSummary() => executiveMetrics();
-  // Migrated to /api/sme/dashboard (sme_snapshots) — the real system of
-  // record the web SOC Metrics page uses. Unwrapped here (response nests
-  // the flat metrics under "latest") so existing callers reading top-level
-  // keys don't need to know about the wrapper.
   Future<Map<String,dynamic>?> socMetrics() async {
     try {
       final r = await _g('/api/sme/dashboard');
-      return (r is Map ? r['latest'] : null) as Map<String,dynamic>?;
-    } catch (_) { return null; }
+      if (r is Map && r['latest'] is Map<String,dynamic>) {
+        return r['latest'] as Map<String,dynamic>;
+      }
+    } catch (_) {}
+    try {
+      final live = await _g('/api/soc/metrics');
+      if (live is Map<String,dynamic>) return live;
+    } catch (_) {}
+    return null;
   }
   Future<Map<String,dynamic>?> socAlertMetrics() async { try { return await _g('/api/sme/alerts'); } catch (_) { return null; } }
   Future<List> socAnalysts() async { try { final r = await _g('/api/sme/analysts'); return _list(r, ['analysts']); } catch (_) { return []; } }
@@ -749,7 +919,8 @@ class DashboardApi {
   }
   Future<List> chatHistory() async { try { final r = await _g('/api/ai/chat/history'); return _list(r, ['messages','history','data']); } catch (_) { return []; } }
   Future<bool> clearChatHistory() async { try { await _d('/api/ai/chat/history'); return true; } catch (_) { return false; } }
-  Future<bool> triageAlert(int id) async { try { await _po('/api/ai/triage/$id', {}); return true; } catch (_) { return false; } }
+  Future<bool> triageAlert(int id) async { return (await triageAlertDetail(id)) != null; }
+  Future<Map<String,dynamic>?> triageAlertDetail(int id) async { try { return await _po('/api/ai/triage/$id', {}); } catch (_) { return null; } }
 
   // ── AI Assistant Enterprise (recommendations + prompt library) ─────────────
   Future<List> aiaRecommendations() async { try { final r = await _g('/api/aia/recommendations'); return _list(r, ['recommendations','data']); } catch (_) { return []; } }
@@ -809,23 +980,25 @@ class DashboardApi {
   Future<List> canaryTokens() async { try { final r = await _g('/api/canary/tokens'); return _list(r, ['tokens','data']); } catch (_) { return []; } }
   Future<bool> createCanary(Map<String,dynamic> b) async { try { await _po('/api/canary/tokens', b); return true; } catch (_) { return false; } }
   Future<bool> deleteCanary(int id) async { try { await _d('/api/canary/tokens/$id'); return true; } catch (_) { return false; } }
-  Future<bool> toggleCanary(int id) async { try { await _pa('/api/canary/tokens/$id/toggle', {}); return true; } catch (_) { return false; } }
+  Future<bool> toggleCanary(int id, {bool active = false}) async { try { await _pa('/api/canary/tokens/$id/toggle', {'is_active': active}); return true; } catch (_) { return false; } }
   Future<List> canaryTrips() async { try { final r = await _g('/api/canary/trips'); return _list(r, ['trips','data']); } catch (_) { return []; } }
   Future<List> honeyports() async { try { final r = await _g('/api/honeyports'); return _list(r, ['honeyports','data']); } catch (_) { return []; } }
   Future<bool> createHoneyport(Map<String,dynamic> b) async { try { await _po('/api/honeyports', b); return true; } catch (_) { return false; } }
   Future<bool> deleteHoneyport(int id) async { try { await _d('/api/honeyports/$id'); return true; } catch (_) { return false; } }
 
   // ── Events / Timeline ────────────────────────────────────────────────────
-  // /api/events doesn't exist — use audit-events/threats for real-time event feed
   Future<List> events({int limit = 100, String type = ''}) async {
     try {
-      final r = await _g('/api/audit-events/threats');
-      return _list(r, ['events', 'data']);
+      var qs = 'limit=$limit';
+      if (type.isNotEmpty) qs += '&type=${Uri.encodeComponent(type)}';
+      final r = await _g('/api/timeline?$qs');
+      return _list(r, ['events', 'timeline', 'data']);
     } catch (_) { return []; }
   }
 
   // ── Tenants ───────────────────────────────────────────────────────────────
   Future<List> tenants() async { try { final r = await _g('/api/platform/tenants'); return _list(r, ['tenants','data']); } catch (_) { return []; } }
+  Future<List> saasSubscriptions() async { try { final r = await _g('/api/platform/saas/subscriptions'); return _list(r, ['subscriptions','data']); } catch (_) { return []; } }
   Future<bool> createTenant(Map<String,dynamic> b) async { try { await _po('/api/platform/tenants', b); return true; } catch (_) { return false; } }
   // Must send the desired state — an empty body binds is_active=false every time.
   Future<bool> toggleTenant(int id, bool active) async { try { await _pa('/api/platform/tenants/$id/toggle', {'is_active': active}); return true; } catch (_) { return false; } }

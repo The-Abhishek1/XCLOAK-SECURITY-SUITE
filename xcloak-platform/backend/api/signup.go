@@ -31,7 +31,7 @@ func Signup(c *gin.Context) {
 		return
 	}
 
-	if err := beginExchangedSession(c, token); err != nil {
+	if err := beginExchangedSessionWithRefresh(c, token, true); err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "failed to start session"})
 		return
 	}

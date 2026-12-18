@@ -1,4 +1,5 @@
 'use client';
+import { showToast } from '@/lib/toast';
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
@@ -880,7 +881,7 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
       await socMetricsAPI.generateReport(form);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to generate report');
+      showToast(err?.response?.data?.error || 'Failed to generate report', 'error');
     } finally {
       setGenerating(false);
     }
@@ -974,7 +975,7 @@ function NotificationsTab({ notifs, onRefresh }: { notifs: any[]; onRefresh: () 
       await socMetricsAPI.markNotificationsRead();
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to mark notifications read');
+      showToast(err?.response?.data?.error || 'Failed to mark notifications read', 'error');
     }
   }
   const unread = notifs.filter(n => !n.read).length;

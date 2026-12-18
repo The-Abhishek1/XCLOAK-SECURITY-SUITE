@@ -22,11 +22,22 @@ test.describe('Login page', () => {
     await expect(page.locator('button[type="submit"]')).toBeVisible();
   });
 
-  test('shows register tab', async ({ page }) => {
+  test('opens registration when public signup is enabled', async ({ page }) => {
+    await page.route('/api/auth/setup', route => route.fulfill({ json: { enabled: false, required: false } }));
     await page.goto('/login');
 
-    // The login page uses a tab-based UI — "Register" is a tab button, not a link.
-    await expect(page.getByRole('button', { name: 'Register', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Register', exact: true }).click();
+    await expect(page.getByPlaceholder("Acme Corp")).toBeVisible();
+  });
+
+  test('hides registration when self-hosted setup is enabled', async ({ page }) => {
+    await page.route('/api/auth/setup', route => route.fulfill({ json: { enabled: true, required: false } }));
+    const setupStatus = page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/setup');
+    await page.goto('/login');
+
+    await setupStatus;
+    await expect(page.getByRole('button', { name: 'Register', exact: true })).toHaveCount(0);
+    await expect(page.getByPlaceholder(/username/i)).toBeVisible();
   });
 
   test('displays error on failed login', async ({ page }) => {

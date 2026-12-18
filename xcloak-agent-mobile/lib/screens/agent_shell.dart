@@ -153,16 +153,32 @@ class _AgentShellState extends State<AgentShell> {
                   try {
                     await EnrollmentService.unenroll();
                   } catch (error) {
-                    if (context.mounted) {
-                      final detail = error is ApiException ? error.agentAccessMessage ?? error.message : 'Unable to confirm unenrollment.';
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(detail)));
-                    }
-                    return;
+                    if (!context.mounted) return;
+                    final detail = error is ApiException
+                        ? error.agentAccessMessage ?? error.message
+                        : 'Unable to reach server to revoke this device.';
+                    final force = await showDialog<bool>(
+                      context: context,
+                      builder: (_) => AlertDialog(
+                        title: const Text('Server Unreachable'),
+                        content: Text('$detail\n\nRemove the local enrollment anyway? You can re-enroll later.'),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+                          FilledButton(
+                            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                            onPressed: () => Navigator.pop(context, true),
+                            child: const Text('Remove Locally'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (force != true) return;
+                    await EnrollmentService.unenroll(forceLocal: true);
                   }
                   if (context.mounted) {
                     Navigator.pushAndRemoveUntil(
                       context,
-                      MaterialPageRoute(builder: (_) => const ModeSelectScreen()),
+                      MaterialPageRoute(builder: (_) => const SetupScreen()),
                       (_) => false,
                     );
                   }
@@ -222,7 +238,7 @@ class _OverviewTab extends StatefulWidget {
 }
 
 class _OverviewTabState extends State<_OverviewTab>
-    with AutomaticKeepAliveClientMixin, SingleTickerProviderStateMixin {
+    with AutomaticKeepAliveClientMixin, SingleTickerProviderStateMixin, WidgetsBindingObserver {
   @override
   bool get wantKeepAlive => true;
 
@@ -249,8 +265,16 @@ class _OverviewTabState extends State<_OverviewTab>
     _ringCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200));
     _ringAnim = Tween(begin: 0.0, end: 0.0)
         .animate(CurvedAnimation(parent: _ringCtrl, curve: Curves.easeOutCubic));
+    WidgetsBinding.instance.addObserver(this);
     _load();
     _checkPendingMessage();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkPendingMessage();
+    }
   }
 
   // Show any server-pushed message (e.g. from the 'message' MDM command)
@@ -273,7 +297,11 @@ class _OverviewTabState extends State<_OverviewTab>
   }
 
   @override
-  void dispose() { _ringCtrl.dispose(); super.dispose(); }
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _ringCtrl.dispose();
+    super.dispose();
+  }
 
   Future<void> _load() async {
     setState(() => _loading = true);
@@ -522,13 +550,17 @@ class _OverviewTabState extends State<_OverviewTab>
               // Battery
               _ProgressRow(
                 icon: _posture!.batteryCharging ? Icons.battery_charging_full : Icons.battery_std,
-                iconColor: _posture!.batteryLevel < 15 ? _kRed
+                iconColor: _posture!.batteryLevel < 0 ? Colors.grey
+                  : _posture!.batteryLevel < 15 ? _kRed
                   : _posture!.batteryLevel < 30 ? _kAmber : _kGreen,
                 label: _posture!.batteryLevel >= 0
                   ? 'Battery ${_posture!.batteryLevel}%${_posture!.batteryCharging ? " ⚡" : ""}'
-                  : 'Battery',
-                value: _posture!.batteryLevel.clamp(0, 100) / 100,
-                color: _posture!.batteryLevel < 15 ? _kRed
+                  : 'Battery unavailable',
+                value: _posture!.batteryLevel >= 0
+                  ? _posture!.batteryLevel.clamp(0, 100) / 100
+                  : 0.0,
+                color: _posture!.batteryLevel < 0 ? Colors.grey
+                  : _posture!.batteryLevel < 15 ? _kRed
                   : _posture!.batteryLevel < 30 ? _kAmber : _kGreen,
               ),
               const SizedBox(height: 8),
@@ -675,7 +707,7 @@ class _ThreatsTabState extends State<_ThreatsTab> {
   List  _alerts     = [];
   bool _alertsUnavailable = false;
   _Sev? _filter;
-  final Set<int> _expanded = {};
+  final Set<String> _expanded = {};
 
   @override
   void initState() { super.initState(); _load(); }
@@ -749,12 +781,13 @@ class _ThreatsTabState extends State<_ThreatsTab> {
             const SizedBox(height: 8),
             ...List.generate(filtered.length, (i) {
               final a = filtered[i] as Map<String, dynamic>;
-              final exp = _expanded.contains(i);
+              final key = '${a['id'] ?? a['created_at'] ?? i}';
+              final exp = _expanded.contains(key);
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: _AlertCard(
                   alert: a, expanded: exp,
-                  onTap: () => setState(() => exp ? _expanded.remove(i) : _expanded.add(i)),
+                  onTap: () => setState(() => exp ? _expanded.remove(key) : _expanded.add(key)),
                 ),
               );
             }),
@@ -855,7 +888,7 @@ class _PostureTabState extends State<_PostureTab>
     if (p == null) return 100;
     int s = 100;
     if (p.batteryLevel >= 0 && p.batteryLevel < 10) s -= 20;
-    if (p.storageFreeGb > 0 && p.storageFreeGb < 1) s -= 15;
+    if (p.storageTotalGb > 0 && p.storageFreeGb < 1) s -= 15;
     return s.clamp(0, 100);
   }
 
@@ -876,7 +909,7 @@ class _PostureTabState extends State<_PostureTab>
     final batt = _posture?.batteryLevel ?? -1;
     if (batt >= 0 && batt < 15)
       r.add('Battery critically low (${batt}%) — charge device to maintain monitoring');
-    if ((_posture?.storageFreeGb ?? 1) < 1)
+    if ((_posture?.storageTotalGb ?? 0) > 0 && (_posture?.storageFreeGb ?? 1) < 1)
       r.add('Storage nearly full — free space to ensure agent can write logs');
     return r;
   }
@@ -982,13 +1015,13 @@ class _PostureTabState extends State<_PostureTab>
             _GroupHeader(label: 'Hardware & Environment', score: _hardwareScore),
             _CheckRow(
               label: 'Battery',
-              pass: p.batteryLevel < 0 || p.batteryLevel >= 15,
+              pass: p.batteryLevel < 0 ? null : p.batteryLevel >= 15,
               detail: p.batteryLevel >= 0
                 ? '${p.batteryLevel}% — ${p.batteryCharging ? "charging" : "on battery"}'
                 : 'Battery level unavailable'),
             _CheckRow(
               label: 'Storage',
-              pass: p.storageFreeGb <= 0 || p.storageFreeGb >= 1,
+              pass: p.storageTotalGb <= 0 ? null : p.storageFreeGb >= 1,
               detail: p.storageTotalGb > 0
                 ? '${p.storageFreeGb.toStringAsFixed(1)} GB free of ${p.storageTotalGb.toStringAsFixed(1)} GB'
                 : 'Storage stats unavailable'),
@@ -1551,7 +1584,8 @@ class _AlertCard extends StatelessWidget {
           border: Border.all(color: sev.color.withValues(alpha: .3)),
           color: sev.color.withValues(alpha: .04)),
         clipBehavior: Clip.hardEdge,
-        child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        child: IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Container(width: 4, color: sev.color),
           Expanded(child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
@@ -1613,6 +1647,7 @@ class _AlertCard extends StatelessWidget {
             ]),
           )),
         ]),
+        ),
       ),
     );
   }

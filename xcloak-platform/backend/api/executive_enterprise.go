@@ -546,17 +546,21 @@ func GetEXECompliance(c *gin.Context) {
 
 	var activeFrameworks int
 	db.QueryRow(`SELECT COUNT(*) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&activeFrameworks)
-	var passedControls, failedControls, openRemediations int
+	var passedControls, failedControls int
 	db.QueryRow(`SELECT COUNT(*) FILTER (WHERE assessment_status='passed'), COUNT(*) FILTER (WHERE assessment_status='failed')
 		FROM fce_controls WHERE tenant_id=$1`, tid).Scan(&passedControls, &failedControls)
-	db.QueryRow(`SELECT COUNT(*) FROM fce_remediations WHERE tenant_id=$1 AND status NOT IN ('closed','cancelled')`, tid).Scan(&openRemediations)
+	stats, err := getFCERemediationStats(c.Request.Context(), tid)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load remediation totals"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"overall_score":     compScore,
 		"active_frameworks": activeFrameworks,
 		"passed_controls":   passedControls,
 		"failed_controls":   failedControls,
-		"open_remediations": openRemediations,
+		"open_remediations": stats.Open,
 		"frameworks":        frameworks,
 	})
 }

@@ -145,7 +145,7 @@ services:
   # for the duration of a single transaction, allowing many more concurrent
   # backend goroutines than Postgres can handle with per-connection limits.
   pgbouncer:
-    image: bitnami/pgbouncer:1.23.1
+    image: bitnamilegacy/pgbouncer:1.23.1
     container_name: xcloak-pgbouncer
     restart: unless-stopped
     depends_on:
@@ -256,7 +256,7 @@ services:
       - "${XCLOAK_ADMIN_BIND_ADDRESS:-127.0.0.1}:9090:9090"
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./prometheus/metrics_token:/etc/prometheus/metrics_token:ro
+      - ${PROMETHEUS_METRICS_TOKEN_FILE:-./prometheus/metrics_token.example}:/etc/prometheus/metrics_token:ro
       - prometheus_data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'

@@ -114,6 +114,26 @@ func IsSuppressed(alert models.Alert) bool {
 			return nil
 		}
 
+		// Also evaluate active rules created via /suppression (sup_rules) so
+		// UI-managed suppression rules actually suppress live alerts.
+		var supID int
+		errSup := tx.QueryRow(`
+			SELECT id FROM sup_rules
+			WHERE tenant_id = $1
+			  AND status = 'active'
+			  AND (expires_at IS NULL OR expires_at > NOW())
+			  AND (
+			    LOWER(rule_name) = LOWER($2)
+			    OR (scope = 'rule' AND LOWER(COALESCE(scope_value, '')) = LOWER($2))
+			    OR (scope = 'global')
+			  )
+			LIMIT 1
+		`, tenantID, alert.RuleName).Scan(&supID)
+		if errSup == nil && supID > 0 {
+			_, _ = tx.Exec(`UPDATE sup_rules SET total_suppressed = total_suppressed + 1, last_triggered_at = NOW() WHERE id = $1`, supID)
+			suppressed = true
+		}
+
 		return nil
 	})
 	if err != nil {

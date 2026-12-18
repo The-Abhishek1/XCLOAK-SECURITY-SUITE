@@ -86,17 +86,15 @@ class CommandService {
         return 'full sync completed';
 
       case 'message':
-        // The payload is rendered as an in-app notification. The foreground
-        // service cannot show a UI dialog from its isolate, so we store it
-        // and the app checks on next resume.
         final text = (cmd['payload']?['text'] ?? '') as String;
-        if (text.isEmpty) return 'no message text in payload';
+        if (text.trim().isEmpty) throw Exception('message command missing text payload');
         await SecureStore.storePendingMessage(text);
         return 'message queued for display';
 
       case 'rotate_token':
-        // Request a new agent token from the server.
-        final response = await client.post(
+        // Non-idempotent: never auto-retry on timeout/socket drop or we risk
+        // bricking the device after the server commits the replacement digest.
+        final response = await client.postNoRetry(
           '/api/mdm/devices/$deviceId/rotate-token', {});
         final newToken =
             (response as Map<String, dynamic>)['agent_token'] as String?;
@@ -107,27 +105,22 @@ class CommandService {
         throw StateError('Token rotation response did not contain a replacement');
 
       case 'update_agent':
-        // Notify the user of an available update rather than auto-installing,
-        // which would require INSTALL_PACKAGES permission.
         final url = (cmd['payload']?['apk_url'] ?? '') as String;
-        if (url.isNotEmpty) {
-          await SecureStore.storePendingMessage(
-              'XCloak Agent update available. Download: $url');
-          return 'update notification queued';
+        if (url.trim().isEmpty) {
+          throw Exception('update_agent command missing apk_url payload');
         }
-        return 'update_agent: no apk_url in payload';
+        await SecureStore.storePendingMessage(
+            'XCloak Agent update available. Download: $url');
+        return 'update notification queued';
 
       // ── Restricted management ────────────────────────────────────────────
 
       case 'lock':
       case 'lock_screen':
-        // Requires Device Admin receiver (DevicePolicyManager.lockNow()).
-        // Enterprise builds add this via a method channel with a registered
-        // DeviceAdminReceiver; BYOD builds return a clear error.
-        return 'lock_screen: requires Device Admin receiver — not available in BYOD mode';
+        throw Exception('lock_screen requires Device Admin receiver — not supported in BYOD mode');
 
       case 'clear_passcode':
-        return 'clear_passcode: requires Device Owner profile';
+        throw Exception('clear_passcode requires Device Owner profile — not supported in BYOD mode');
 
       case 'wipe':
         // Intentionally rejected; factory reset requires Device Owner mode.

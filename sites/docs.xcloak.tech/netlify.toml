@@ -1,5 +1,7 @@
 [build]
+  command = "npx --yes pagefind@1.6.0 --site ."
   publish = "."
+  ignore  = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- ."
 
 [[headers]]
   for = "/*"

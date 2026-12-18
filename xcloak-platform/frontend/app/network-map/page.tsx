@@ -702,19 +702,12 @@ function TimelineTab({ timeline }: { timeline: any[] }) {
 
 function IdentityTab({ node }: { node: NetworkMapNode }) {
   const rows = [
-    { label: 'Hostname',      val: node.hostname || '—' },
-    { label: 'IPv4',          val: node.ip || '—' },
-    { label: 'IPv6',          val: '—' },
-    { label: 'MAC Address',   val: '—' },
-    { label: 'DNS Name',      val: node.hostname ? `${node.hostname}.local` : '—' },
-    { label: 'OS',            val: '—' },
-    { label: 'Domain',        val: '—' },
-    { label: 'Zone',          val: node.zone },
-    { label: 'VLAN',          val: node.vlan || '—' },
-    { label: 'Role',          val: node.role || '—' },
-    { label: 'Asset Owner',   val: '—' },
-    { label: 'Business Unit', val: '—' },
-    { label: 'Criticality',   val: node.risk_level },
+    { label: 'Hostname',    val: node.hostname || '—' },
+    { label: 'IPv4',        val: node.ip || '—' },
+    { label: 'Zone',        val: node.zone || '—' },
+    ...(node.vlan ? [{ label: 'VLAN', val: node.vlan }] : []),
+    ...(node.role ? [{ label: 'Role', val: node.role }] : []),
+    { label: 'Risk Level',  val: node.risk_level },
   ];
   return (
     <div className="space-y-1.5">
@@ -735,14 +728,10 @@ function SecurityTab({ node, vulns }: { node: NetworkMapNode; vulns: any[] }) {
   const exposureScore = node.risk_score;
 
   const items = [
-    { label: 'EDR Status',        val: node.agent_id ? 'Installed' : 'Not Installed', ok: !!node.agent_id },
-    { label: 'Firewall Status',   val: 'Unknown', ok: null },
-    { label: 'Antivirus',         val: 'Unknown', ok: null },
-    { label: 'Disk Encryption',   val: 'Unknown', ok: null },
-    { label: 'Patch Level',       val: `${patchScore}%`, ok: patchScore > 80 },
-    { label: 'Last Vuln Scan',    val: '—', ok: null },
-    { label: 'Critical CVEs',     val: String(criticalCVEs), ok: criticalCVEs === 0 },
-    { label: 'Total CVEs',        val: String(vulns.length), ok: vulns.length === 0 },
+    { label: 'EDR Status',    val: node.agent_id ? 'Installed' : 'Not Installed', ok: !!node.agent_id },
+    { label: 'Patch Level',   val: `${patchScore}%`, ok: patchScore > 80 },
+    { label: 'Critical CVEs', val: String(criticalCVEs), ok: criticalCVEs === 0 },
+    { label: 'Total CVEs',    val: String(vulns.length), ok: vulns.length === 0 },
   ];
   return (
     <div className="space-y-3">
@@ -779,12 +768,9 @@ function HardwareTab({ processes }: { processes: any[] }) {
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-2">
         {[
-          { label: 'CPU Usage',   val: `${Math.min(100, cpuTop).toFixed(1)}%`, icon: Gauge },
-          { label: 'Memory',      val: memTop > 0 ? `${(memTop / 1024).toFixed(1)} GB` : '—', icon: MemoryStick },
-          { label: 'Disk',        val: '—',  icon: HardDrive },
-          { label: 'Uptime',      val: '—',  icon: Clock     },
-          { label: 'Manufacturer',val: '—',  icon: Monitor   },
-          { label: 'Serial',      val: '—',  icon: Hash      },
+          { label: 'CPU Usage',     val: `${Math.min(100, cpuTop).toFixed(1)}%`, icon: Gauge },
+          { label: 'Memory (RSS)',  val: memTop > 0 ? `${(memTop / 1024).toFixed(1)} GB` : '—', icon: MemoryStick },
+          { label: 'Tracked Procs', val: String(processes.length), icon: Monitor },
         ].map(({ label, val, icon: Icon }) => (
           <div key={label} className="rounded-xl p-3" style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
             <div className="flex items-center gap-1.5 mb-1" style={{ color: 'var(--text-3)' }}>

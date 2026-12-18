@@ -174,6 +174,10 @@ func beginUserSession(c *gin.Context, user models.User, canRefresh, mfaVerified 
 
 // beginExchangedSession converts a server-side authentication result into a sign-in.
 func beginExchangedSession(c *gin.Context, token string) error {
+	return beginExchangedSessionWithRefresh(c, token, false)
+}
+
+func beginExchangedSessionWithRefresh(c *gin.Context, token string, canRefresh bool) error {
 	claims, err := auth.ParseUserToken(token)
 	if err != nil {
 		return err
@@ -182,7 +186,7 @@ func beginExchangedSession(c *gin.Context, token string) error {
 	if err != nil {
 		return err
 	}
-	_, err = beginUserSession(c, user, false, false)
+	_, err = beginUserSession(c, user, canRefresh, false)
 	return err
 }
 

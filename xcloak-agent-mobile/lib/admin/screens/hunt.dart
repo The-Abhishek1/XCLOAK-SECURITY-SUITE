@@ -1084,7 +1084,7 @@ class _EsQueryState extends State<EsQueryScreen> {
   Widget build(BuildContext context) {
     if (_loadingMeta) return xLoading();
     final cs = Theme.of(context).colorScheme;
-    final enabled = str(_health?['status']) != 'not_configured';
+    final enabled = _health != null && str(_health?['status'], 'not_configured') != 'not_configured';
     final hitsObj = _result?['hits'] as Map<String,dynamic>?;
     final hits    = (hitsObj?['hits'] as List?) ?? [];
     final total   = _result?['total'] ?? (hitsObj?['total'] as Map?)?['value'] ?? 0;
@@ -1553,7 +1553,7 @@ class _DeceptionState extends State<DeceptionScreen> with SingleTickerProviderSt
                   '${tok['trip_count'] ?? 0} trips'),
                 trailing: PopupMenuButton<String>(
                   onSelected: (v) async {
-                    if (v == 'toggle') { await widget.api.toggleCanary(id); _loadCanaries(); }
+                    if (v == 'toggle') { await widget.api.toggleCanary(id, active: !active); _loadCanaries(); }
                     if (v == 'delete') {
                       if (await xConfirm(context, 'Delete Canary', 'Delete this canary token?')) {
                         await widget.api.deleteCanary(id);
@@ -2493,10 +2493,69 @@ class _ScriptRunnerState extends State<ScriptRunnerScreen> {
                       style: const TextStyle(fontWeight: FontWeight.w600)),
                     subtitle: Text('${str(h['hostname'] ?? 'unknown host')}  ·  ${timeAgo(h['created_at'])}'),
                     trailing: StatusChip(status),
+                    onTap: () => _showScriptResult(h),
                   ),
                 );
               },
             )),
     ]);
+  }
+
+  Future<void> _showScriptResult(Map<String,dynamic> h) async {
+    final taskId = str(h['task_id'] ?? h['id'], '');
+    Map<String,dynamic>? res;
+    if (taskId.isNotEmpty) {
+      res = await widget.api.scriptResult(taskId);
+    }
+    if (!mounted) return;
+    final stdout = str(res?['stdout'] ?? res?['output'] ?? h['output'] ?? h['result'], '');
+    final stderr = str(res?['stderr'] ?? res?['error'] ?? h['error'], '');
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            sheetHeader(str(h['label'], 'Script Result')),
+            InfoPair('Host', str(h['hostname'], '—')),
+            InfoPair('Status', str(res?['status'] ?? h['status'], '—')),
+            if (stdout.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              const SectionTitle('Output'),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: .06),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: SelectableText(stdout,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5)),
+              ),
+            ],
+            if (stderr.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              const SectionTitle('Error Output'),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEF4444).withValues(alpha: .08),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: SelectableText(stderr,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5, color: Color(0xFFEF4444))),
+              ),
+            ],
+            if (stdout.isEmpty && stderr.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Text('No output captured yet.', style: TextStyle(color: Colors.grey, fontSize: 12)),
+              ),
+          ]),
+        ),
+      ),
+    );
   }
 }

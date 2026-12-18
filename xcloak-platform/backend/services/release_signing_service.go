@@ -75,6 +75,31 @@ func VerifyReleaseSignature(content []byte, signatureB64 string) error {
 	return nil
 }
 
+// VerifyReleaseSignatureDigest verifies a base64url ed25519 signature over a
+// hex-encoded SHA-256 digest without needing the full binary bytes.
+func VerifyReleaseSignatureDigest(sha256Hex, signatureB64 string) error {
+	pubKeyB64 := os.Getenv("AGENT_RELEASE_PUBLIC_KEY")
+	if pubKeyB64 == "" {
+		return errors.New("AGENT_RELEASE_PUBLIC_KEY not set")
+	}
+	pubKeyBytes, err := base64.RawURLEncoding.DecodeString(pubKeyB64)
+	if err != nil || len(pubKeyBytes) != ed25519.PublicKeySize {
+		return errors.New("AGENT_RELEASE_PUBLIC_KEY: must be 32 bytes base64url")
+	}
+	digest, err := hex.DecodeString(sha256Hex)
+	if err != nil || len(digest) != sha256.Size {
+		return errors.New("sha256: must be 64 hex characters")
+	}
+	sigBytes, err := base64.RawURLEncoding.DecodeString(signatureB64)
+	if err != nil || len(sigBytes) != ed25519.SignatureSize {
+		return errors.New("release signature: invalid base64url ed25519 signature")
+	}
+	if !ed25519.Verify(pubKeyBytes, digest, sigBytes) {
+		return errors.New("release signature verification failed against sha256 digest")
+	}
+	return nil
+}
+
 // PublicKeyFingerprint returns the SHA-256 fingerprint of a base64url public
 // key (hex-encoded, first 16 bytes), for display in the admin UI.
 func PublicKeyFingerprint(pubKeyB64 string) string {

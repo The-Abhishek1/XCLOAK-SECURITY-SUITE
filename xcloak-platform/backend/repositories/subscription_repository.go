@@ -130,3 +130,68 @@ func SetSystemConfig(key, value string) error {
 	`, key, value)
 	return err
 }
+
+// UpdateSubscriptionBilling updates subscription state from a verified payment
+// provider webhook (Stripe or Paddle).
+func UpdateSubscriptionBilling(tenantID int, planName, status, customerID, subscriptionID string) error {
+	_ = EnsureSubscription(tenantID)
+	if planName != "" {
+		_, err := database.DB.Exec(`
+			UPDATE subscriptions
+			SET plan_id                = COALESCE((SELECT id FROM plans WHERE name = $1), plan_id),
+			    status                 = $2,
+			    stripe_customer_id     = COALESCE(NULLIF($3, ''), stripe_customer_id),
+			    stripe_subscription_id = COALESCE(NULLIF($4, ''), stripe_subscription_id),
+			    current_period_start   = CASE WHEN $2 = 'active' THEN NOW() ELSE current_period_start END,
+			    current_period_end     = CASE WHEN $2 = 'active' THEN NOW() + INTERVAL '30 days' ELSE current_period_end END,
+			    updated_at             = NOW()
+			WHERE tenant_id = $5
+		`, planName, status, customerID, subscriptionID, tenantID)
+		return err
+	}
+	_, err := database.DB.Exec(`
+		UPDATE subscriptions
+		SET status                 = $1,
+		    stripe_customer_id     = COALESCE(NULLIF($2, ''), stripe_customer_id),
+		    stripe_subscription_id = COALESCE(NULLIF($3, ''), stripe_subscription_id),
+		    updated_at             = NOW()
+		WHERE tenant_id = $4
+	`, status, customerID, subscriptionID, tenantID)
+	return err
+}
+
+// GetTenantIDByExternalSub resolves a tenant ID from a stored Stripe/Paddle
+// subscription or customer ID.
+func GetTenantIDByExternalSub(subscriptionID, customerID string) int {
+	var tid int
+	if subscriptionID != "" {
+		if err := database.DB.QueryRow(
+			`SELECT tenant_id FROM subscriptions WHERE stripe_subscription_id = $1 LIMIT 1`, subscriptionID,
+		).Scan(&tid); err == nil && tid > 0 {
+			return tid
+		}
+	}
+	if customerID != "" {
+		_ = database.DB.QueryRow(
+			`SELECT tenant_id FROM subscriptions WHERE stripe_customer_id = $1 LIMIT 1`, customerID,
+		).Scan(&tid)
+	}
+	return tid
+}
+
+// ClaimWebhookEvent atomically records an external webhook event ID in
+// system_config and returns true only on the first delivery (idempotency guard).
+func ClaimWebhookEvent(eventID string) bool {
+	if eventID == "" {
+		return true
+	}
+	res, err := database.DB.Exec(`
+		INSERT INTO system_config (key, value) VALUES ($1, NOW()::text)
+		ON CONFLICT (key) DO NOTHING
+	`, "wh_evt_"+eventID)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n > 0
+}

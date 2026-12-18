@@ -53,15 +53,22 @@ class EnrollmentService {
     );
   }
 
-  static Future<void> unenroll() async {
+  static Future<void> unenroll({bool forceLocal = false}) async {
     final client = await ApiClient.fromStorage();
     final deviceId = await SecureStore.deviceId();
-    if (client.baseUrl.isEmpty || client.agentToken?.isNotEmpty != true || deviceId == null) {
-      throw StateError('Enrollment details are missing.');
-    }
-    final result = await client.post('/api/mdm/devices/$deviceId/unenroll', {});
-    if (result is! Map || result['status'] != 'unenrolled') {
-      throw StateError('The server did not confirm unenrollment.');
+    if (!forceLocal && client.baseUrl.isNotEmpty && client.agentToken?.isNotEmpty == true && deviceId != null) {
+      try {
+        final result = await client.postNoRetry('/api/mdm/devices/$deviceId/unenroll', {});
+        if (result is! Map || result['status'] != 'unenrolled') {
+          throw StateError('The server did not confirm unenrollment.');
+        }
+      } on ApiException catch (e) {
+        // If the device was already unenrolled/revoked remotely (401/403/404),
+        // proceed with clearing local credentials so the device is never stuck.
+        if (e.statusCode != 401 && e.statusCode != 403 && e.statusCode != 404) {
+          rethrow;
+        }
+      }
     }
     await SecureStore.clearEnrollment();
     FlutterBackgroundService().invoke('stop');

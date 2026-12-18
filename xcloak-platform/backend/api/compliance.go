@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -133,11 +134,12 @@ func ExportAlertsCSV(c *gin.Context) {
 
 	alerts, err := repositories.GetAlerts(tenantIDFromContext(c))
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not prepare the export"})
 		return
 	}
 
 	filename := fmt.Sprintf("xcloak-alerts-%s.csv", time.Now().Format("2006-01-02"))
+	c.Header("Cache-Control", "private, no-store")
 	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	c.Header("Content-Type", "text/csv")
 
@@ -148,10 +150,10 @@ func ExportAlertsCSV(c *gin.Context) {
 		w.Write([]string{
 			fmt.Sprintf("%d", a.ID),
 			fmt.Sprintf("%d", a.AgentID),
-			a.Severity,
-			a.RuleName,
-			a.MitreTechnique,
-			a.LogMessage,
+			safeCSVExportCell(a.Severity),
+			safeCSVExportCell(a.RuleName),
+			safeCSVExportCell(a.MitreTechnique),
+			safeCSVExportCell(a.LogMessage),
 			a.CreatedAt.Format(time.RFC3339),
 		})
 	}
@@ -163,11 +165,12 @@ func ExportIncidentsCSV(c *gin.Context) {
 
 	incidents, err := repositories.GetIncidents(tenantIDFromContext(c))
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not prepare the export"})
 		return
 	}
 
 	filename := fmt.Sprintf("xcloak-incidents-%s.csv", time.Now().Format("2006-01-02"))
+	c.Header("Cache-Control", "private, no-store")
 	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	c.Header("Content-Type", "text/csv")
 
@@ -178,15 +181,15 @@ func ExportIncidentsCSV(c *gin.Context) {
 		w.Write([]string{
 			fmt.Sprintf("%d", i.ID),
 			fmt.Sprintf("%d", i.AgentID),
-			safeIncidentExportCell(i.Title), safeIncidentExportCell(i.Severity), safeIncidentExportCell(i.Status),
-			safeIncidentExportCell(i.Description),
+			safeCSVExportCell(i.Title), safeCSVExportCell(i.Severity), safeCSVExportCell(i.Status),
+			safeCSVExportCell(i.Description),
 			i.CreatedAt.Format(time.RFC3339),
 		})
 	}
 	w.Flush()
 }
 
-func safeIncidentExportCell(value string) string {
+func safeCSVExportCell(value string) string {
 	trimmed := strings.TrimSpace(value)
 	if strings.HasPrefix(value, "\t") || strings.HasPrefix(value, "\r") || strings.HasPrefix(value, "\n") ||
 		(trimmed != "" && strings.ContainsRune("=+-@", rune(trimmed[0]))) {
@@ -200,11 +203,12 @@ func ExportVulnerabilitiesCSV(c *gin.Context) {
 
 	vulns, err := repositories.GetVulnerabilities(tenantIDFromContext(c))
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not prepare the export"})
 		return
 	}
 
 	filename := fmt.Sprintf("xcloak-vulnerabilities-%s.csv", time.Now().Format("2006-01-02"))
+	c.Header("Cache-Control", "private, no-store")
 	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	c.Header("Content-Type", "text/csv")
 
@@ -215,10 +219,10 @@ func ExportVulnerabilitiesCSV(c *gin.Context) {
 		w.Write([]string{
 			fmt.Sprintf("%d", v.ID),
 			fmt.Sprintf("%d", v.AgentID),
-			v.CVEID, v.PackageName, v.PackageVersion,
-			v.Severity,
+			safeCSVExportCell(v.CVEID), safeCSVExportCell(v.PackageName), safeCSVExportCell(v.PackageVersion),
+			safeCSVExportCell(v.Severity),
 			fmt.Sprintf("%.1f", v.CVSSScore),
-			v.Name, v.Remediation,
+			safeCSVExportCell(v.Name), safeCSVExportCell(v.Remediation),
 			v.DetectedAt.Format(time.RFC3339),
 		})
 	}
@@ -230,11 +234,12 @@ func ExportAuditJSON(c *gin.Context) {
 
 	logs, err := repositories.GetAuditLogs(tenantIDFromContext(c))
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not prepare the export"})
 		return
 	}
 
 	filename := fmt.Sprintf("xcloak-audit-%s.json", time.Now().Format("2006-01-02"))
+	c.Header("Cache-Control", "private, no-store")
 	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	c.Header("Content-Type", "application/json")
 

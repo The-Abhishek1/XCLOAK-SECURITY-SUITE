@@ -271,11 +271,14 @@ caller_argc=$#
 case "$action" in -h|--help|help) usage; exit ;; esac
 shift
 case "$action" in
-  install|status|start|stop|setup-code|ca-cert|backup|upgrade|restore|logs) ;;
+  install|status|start|stop|setup-code|ca-cert|backup|upgrade|restore|logs|promote-admin|uninstall) ;;
   *) usage >&2; fail "Unknown command: $action." ;;
 esac
 case "$action" in
-  install|restore) mkdir -p -- "$state" || fail "Choose a writable XCLOAK_STATE_DIR or run as an administrator." ;;
+  install|restore)
+    mkdir -p -- "$state" || fail "Choose a writable XCLOAK_STATE_DIR or run as an administrator."
+    chmod 700 -- "$state" || true
+    ;;
   *) [[ -f "$state/settings.env" ]] || fail "No installation at $state." ;;
 esac
 state=$(cd -- "$state" && pwd)
@@ -300,6 +303,20 @@ case "$action" in
   logs) compose logs --tail 100 "$@" ;;
   ca-cert) export_ca ;;
   backup) backup ;;
+  promote-admin)
+    (( $# == 1 )) || fail "Usage: xcloak-setup promote-admin <username>"
+    [[ "$1" =~ ^[A-Za-z0-9._-]{3,50}$ ]] || fail "Invalid username."
+    compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U xcloak -d ngfw \
+      -v target_user="$1" -c "UPDATE users SET role='admin', is_platform_admin=true WHERE username=:'target_user';"
+    printf 'Promoted %s to platform administrator.\n' "$1" ;;
+  uninstall)
+    [[ "${1:-}" == --confirm ]] || fail "Pass --confirm to stop and remove XCloak containers (data volumes preserved unless --purge is also passed)."
+    if [[ "${2:-}" == --purge ]]; then
+      compose down --volumes --remove-orphans
+    else
+      compose down --remove-orphans
+    fi
+    printf 'XCloak containers removed.\n' ;;
   upgrade)
     check_manifest "$bundle"
     [[ "$version" != "$(value XCLOAK_RELEASE_VERSION "$state/current/release.env")" ]] ||

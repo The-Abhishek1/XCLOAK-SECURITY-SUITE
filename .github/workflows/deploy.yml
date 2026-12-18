@@ -96,11 +96,8 @@ jobs:
             git fetch --all --prune
             git reset --hard origin/main
 
-            echo "=== pulling new images ==="
-            docker compose -f docker-compose.demo.yml pull
-
-            echo "=== restarting stack ==="
-            docker compose -f docker-compose.demo.yml up -d --remove-orphans
+            echo "=== rebuilding and restarting demo stack ==="
+            docker compose -f docker-compose.demo.yml up -d --build --remove-orphans
 
             echo "=== waiting for backend health ==="
             for i in $(seq 1 30); do
@@ -174,7 +171,7 @@ jobs:
           # DB password only needed when using external postgres.
           # When postgresql.enabled=true the Bitnami sub-chart manages its own secret.
           if [[ -n "${{ secrets.PROD_DB_PASSWORD }}" ]]; then
-            printf '      dbPassword: "%s"\n' "${{ secrets.PROD_DB_PASSWORD }}" \
+            printf '    dbPassword: "%s"\n' "${{ secrets.PROD_DB_PASSWORD }}" \
               >> /tmp/xcloak-prod-values.yaml
           fi
 

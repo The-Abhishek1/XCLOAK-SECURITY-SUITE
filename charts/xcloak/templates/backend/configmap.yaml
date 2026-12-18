@@ -6,9 +6,17 @@ metadata:
     {{- include "xcloak.backend.labels" . | nindent 4 }}
 data:
   PORT: "8080"
+  APP_URL: {{ include "xcloak.frontendURL" . | quote }}
   CORS_ALLOWED_ORIGINS: {{ include "xcloak.frontendURL" . | quote }}
   FRONTEND_URL: {{ include "xcloak.frontendURL" . | quote }}
   BACKEND_PUBLIC_URL: {{ include "xcloak.backendPublicURL" . | quote }}
+  XCLOAK_RELEASE_URL: {{ .Values.backend.env.XCLOAK_RELEASE_URL | default "https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/latest" | quote }}
+  {{- if .Values.backend.env.XCLOAK_SELF_HOSTED }}
+  XCLOAK_SELF_HOSTED: {{ .Values.backend.env.XCLOAK_SELF_HOSTED | quote }}
+  {{- end }}
+  {{- if .Values.backend.env.XCLOAK_REQUIRE_SETUP_CODE }}
+  XCLOAK_REQUIRE_SETUP_CODE: {{ .Values.backend.env.XCLOAK_REQUIRE_SETUP_CODE | quote }}
+  {{- end }}
 
   {{- if .Values.pgbouncer.enabled }}
   {{- /* Route backend through PgBouncer; PgBouncer connects to Postgres itself. */}}

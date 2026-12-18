@@ -1,4 +1,5 @@
 'use client';
+import { showToast } from '@/lib/toast';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
@@ -165,7 +166,7 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
 
   const createItem = async () => {
     if (!createForm.asset_name.trim()) {
-      alert('Asset name is required');
+      showToast('Asset name is required', 'error');
       return;
     }
     setCreating(true);
@@ -175,7 +176,7 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
       setCreateForm(emptyCreateForm);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to create quarantine item');
+      showToast(err?.response?.data?.error || 'Failed to create quarantine item', 'error');
     }
     setCreating(false);
   };
@@ -212,7 +213,7 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
       await qeAPI.action(selected.id, { action, notes });
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to record action');
+      showToast(err?.response?.data?.error || 'Failed to record action', 'error');
     }
     setActionLoading(false);
   };
@@ -225,7 +226,7 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
       await loadEvidence(selected.id);
       setActiveDetail('evidence');
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to collect evidence');
+      showToast(err?.response?.data?.error || 'Failed to collect evidence', 'error');
     }
     setCollectingEvidence(false);
   };
@@ -237,7 +238,7 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
       await qeAPI.approve(selected.id, { decision, notes });
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to record decision');
+      showToast(err?.response?.data?.error || 'Failed to record decision', 'error');
     }
     setActionLoading(false);
   };
@@ -697,7 +698,7 @@ function ApprovalsTab({ items, onRefresh }: { items: any[]; onRefresh: () => voi
       await qeAPI.approve(id, { decision, notes: notes[id] || '' });
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to record decision');
+      showToast(err?.response?.data?.error || 'Failed to record decision', 'error');
     }
     setLoading(null);
   };
@@ -887,7 +888,7 @@ function ReportsTab() {
               <div style={{ fontWeight: 700, fontSize: 15 }}>{result.title}</div>
               <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 2 }}>Generated {new Date(result.generated_at).toLocaleString()} · {result.classification}</div>
             </div>
-            <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }}>Export PDF</ActionButton>
+            <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }} onClick={() => window.print()}>Print / Save PDF</ActionButton>
           </div>
           <div className="g-card" style={{ padding: 12, marginBottom: 16, borderLeft: '3px solid var(--accent)' }}>
             <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>Executive Summary</div>

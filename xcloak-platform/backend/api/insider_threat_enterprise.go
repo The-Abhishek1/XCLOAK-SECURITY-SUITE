@@ -185,14 +185,7 @@ func GetInsiderThreatUserDetail(c *gin.Context) {
 
 // GetInsiderThreatUserTimeline — GET /api/insider-threat/users/:username/timeline
 func GetInsiderThreatUserTimeline(c *gin.Context) {
-	tenantID := tenantIDFromContext(c)
-	username := c.Param("username")
-	events, total, err := repositories.GetUEBAEvents(tenantID, username, 200, 0)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"events": events, "total": total})
+	GetUEBAUserTimeline(c)
 }
 
 // GetInsiderPolicyViolations — GET /api/insider-threat/policy-violations

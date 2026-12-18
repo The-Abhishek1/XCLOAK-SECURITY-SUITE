@@ -86,7 +86,7 @@ void main() {
         'android_sdk_version', 'manufacturer', 'hardware',
         'is_encrypted', 'has_passcode', 'passcode_compliant',
         'biometric_enrolled', 'is_rooted', 'developer_mode_on',
-        'usb_debugging_enabled', 'unknown_sources_enabled',
+        'developer_mode_observed', 'usb_debugging_enabled', 'unknown_sources_enabled',
         'vpn_active', 'battery_level', 'battery_charging',
         'network_type', 'wifi_ssid', 'storage_total_gb', 'storage_free_gb',
         'ram_total_mb', 'push_token',

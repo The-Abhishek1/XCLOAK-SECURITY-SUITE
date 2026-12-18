@@ -482,15 +482,27 @@ Review the cited evidence before acting on a finding. A completed assessment wit
 
 ### Framework Compliance
 
-Go to **Compliance → Framework Compliance** to see your coverage score against:
-- SOC 2 Type II
-- NIST Cybersecurity Framework
-- PCI-DSS
-- ISO 27001
+Open **Framework & Compliance → Frameworks** to create or activate a framework. In **Controls**, search by name, ID, description, or requirement across your tenant. You can combine the framework, status, and risk filters. Use **Previous controls** and **Next controls** to browse the filtered results.
 
-Each framework shows a percentage coverage score based on the detection rules and controls you have active. Click a framework for the control-by-control breakdown.
+Choose **Add Control** and enter the control ID, name, requirement, and risk level. Open **Requirement** on a control to read the saved text. Record **Passed**, **Failed**, **Not assessed**, or **Not applicable**. The status column shows the last recorded review time and reviewer when available. Use **Notes** to document the basis for the rating. Editing notes preserves the last recorded review.
+
+From **Assessments**, choose **Record Assessment**, select an active framework, and save the current control statuses. At least one applicable control needs a passed or failed result. The score is passed controls divided by all applicable controls, including unreviewed controls. The dashboard averages the latest recorded scores for active frameworks. These scores describe the recorded reviews. Scores and assessment counts reflect the saved review.
+
+Creating controls, changing ratings, and recording assessments require `manage_compliance`. Deactivate a framework to retain its controls and assessment history.
+
+In **Evidence**, choose **Add Evidence** to upload a file up to 8 MiB or save a source reference. Select a framework and optionally link the evidence to a control ID. Start typing an ID to see suggestions from the selected framework. References display the recorded source for your team, and older reference records remain visible. Use **Load older evidence** to browse the framework's history.
+
+Uploaded files are stored in PostgreSQL with their original bytes and a SHA-256 checksum. Signed-in members of the tenant can download the file. Users with `manage_compliance` can record or clear verification and delete evidence. The Audit Trail records those changes. The Controls and Gap Analysis tabs count linked evidence that has yet to expire. Database backups contain the uploaded files.
+
+From **Gap Analysis**, use **Remediate** to create a task for a control. In **Remediation**, set the assignee, priority, due date, and notes. Start work, submit the task for review, record verification, then close it. The server records the signed-in verifier and the time of verification. Use **Move to in progress** to return a reviewed task for more work, or reopen a closed or cancelled task. Reopening clears the current review and closure dates while retaining the audit trail. Recording verification leaves the control's assessment status unchanged.
+
+Due dates are calendar dates in UTC. An open task becomes overdue the day after its due date. Cancelled tasks are excluded from the closure rate. Users with `manage_compliance` can create tasks and change their details or status.
+
+**Notifications** lists recorded assessments and remediation status changes. The unread count covers your entire inbox. Use **Mark read** on one notification or **Mark page read** for the unread items on the displayed page. Use **Older notifications** and **Newer notifications** to browse. Your changes apply to your account. Notifications already marked read by earlier releases retain that historical state.
 
 ### Compliance Reports
+
+Open **Compliance → Dashboard** to review active reports and schedules, generation outcomes over the past 24 hours, and the count and size of saved export payloads. **Quick Exports** downloads current open, unsnoozed alerts, incidents, and detected vulnerabilities as CSV. Users with `export_audit_logs` can also download up to 200 recent audit entries as JSON.
 
 Open **Compliance → Report Builder** or select **New Report** in the **Report Library**. Choose and order sections for alerts, incidents, vulnerabilities, and assessed framework scores. The optional executive summary uses the selected sections. The last 7, 30, or 90 days applies to alert activity and resolved incidents. Open incident and vulnerability counts describe the current backlog. Framework scores are unavailable until the server has assessment data.
 

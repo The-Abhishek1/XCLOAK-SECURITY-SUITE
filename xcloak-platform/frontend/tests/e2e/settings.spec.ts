@@ -90,7 +90,7 @@ test.use({ storageState: SHARED_STORAGE_STATE });
 const PSQL = (sql: string) =>
   execSync(`docker exec xcloak-postgres psql -U xcloak -d ngfw -t -A -c "${sql.replace(/"/g, '\\"')}"`, { encoding: 'utf8' }).trim();
 
-const API_BASE = 'http://localhost:8080/api';
+const API_BASE = process.env.PLAYWRIGHT_API_BASE || 'http://localhost:8080/api';
 
 // Extracts the "token" (access JWT) cookie from a login response's Set-Cookie
 // headers. APIResponse has no headerValue() (that's a Page/Response API) —

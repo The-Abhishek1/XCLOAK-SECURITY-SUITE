@@ -48,6 +48,16 @@ func UpdateSubscriptionHandler(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
+	validPlans := map[string]bool{"trial": true, "starter": true, "growth": true, "pro": true, "enterprise": true}
+	validStatuses := map[string]bool{"trial": true, "active": true, "suspended": true, "cancelled": true}
+	if !validPlans[body.Plan] {
+		c.JSON(400, gin.H{"error": "invalid plan: must be trial, starter, growth, pro, or enterprise"})
+		return
+	}
+	if !validStatuses[body.Status] {
+		c.JSON(400, gin.H{"error": "invalid status: must be trial, active, suspended, or cancelled"})
+		return
+	}
 	if err := services.UpdateSubscription(tenantID, body.Plan, body.Status, body.Notes); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
@@ -79,10 +89,5 @@ func SetSaasModeHandler(c *gin.Context) {
 
 // GetAllPlansHandler — GET /api/platform/saas/plans
 func GetAllPlansHandler(c *gin.Context) {
-	plans, err := services.GetAllPlans()
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(200, plans)
+	GetPlansHandler(c)
 }

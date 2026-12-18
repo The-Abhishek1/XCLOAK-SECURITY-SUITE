@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useState, useCallback, useRef } f
 import { isAxiosError } from 'axios';
 import { Notification } from '@/types';
 import { liveStreamAPI } from '@/lib/api';
+import { buildWebSocketURL } from '@/lib/websocket';
 
 interface NotifCtx {
   notifications: Notification[];
@@ -86,11 +87,11 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       return;
     }
 
-    const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const host = sameOrigin ? window.location.host : `${window.location.hostname}:8080`;
-    const ws = new WebSocket(
-      `${protocol}://${host}/api/notifications/stream?ticket=${encodeURIComponent(ticket)}`
-    );
+    const ws = new WebSocket(buildWebSocketURL(
+      '/api/notifications/stream',
+      Boolean(sameOrigin),
+      new URLSearchParams({ ticket }),
+    ));
     wsRef.current = ws;
 
     ws.onopen = () => {

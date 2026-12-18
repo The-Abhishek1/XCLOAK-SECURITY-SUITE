@@ -6,6 +6,7 @@ import {
 import { RootLayout }    from '@/components/layout/RootLayout';
 import { isAxiosError } from 'axios';
 import { agentsAPI, liveLogAPI, iocsAPI, liveStreamAPI } from '@/lib/api';
+import { buildWebSocketURL } from '@/lib/websocket';
 import { csvCell } from '@/lib/csv';
 import { Agent }         from '@/types';
 import { formatDate }    from '@/lib/utils';
@@ -1034,11 +1035,13 @@ export default function LiveLogsPage() {
           return;
         }
 
-        const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-        const host = sameOrigin ? window.location.host : `${window.location.hostname}:8080`;
         const query = new URLSearchParams({ ticket });
         if (lastID > 0) query.set('after_id', String(lastID));
-        const socket = new WebSocket(`${protocol}://${host}/api/agents/${agentId}/logs/stream?${query}`);
+        const socket = new WebSocket(buildWebSocketURL(
+          `/api/agents/${agentId}/logs/stream`,
+          Boolean(sameOrigin),
+          query,
+        ));
         currentSocket = socket;
         socket.onopen = () => {
           if (!signal.aborted) {

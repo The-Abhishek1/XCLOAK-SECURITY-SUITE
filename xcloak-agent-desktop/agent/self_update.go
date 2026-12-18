@@ -79,7 +79,7 @@ func checkForUpdate() {
 		return
 	}
 
-	if rel.Version == "" || rel.Version == CurrentVersion {
+	if rel.Version == "" || strings.TrimPrefix(rel.Version, "v") == strings.TrimPrefix(CurrentVersion, "v") {
 		return // already current
 	}
 
@@ -97,7 +97,12 @@ func applyUpdate(rel agentRelease) error {
 	if err != nil {
 		return fmt.Errorf("download: %w", err)
 	}
-	defer os.Remove(tmpPath) // no-op once replaceAndRestart successfully renames it away
+	keepTemp := false
+	defer func() {
+		if !keepTemp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 
 	content, err := os.ReadFile(tmpPath)
 	if err != nil {
@@ -120,7 +125,8 @@ func applyUpdate(rel agentRelease) error {
 		return fmt.Errorf("chmod downloaded binary: %w", err)
 	}
 
-	return replaceAndRestart(tmpPath, rel.Version)
+	keepTemp = runtime.GOOS != "linux"
+	return replaceAndRestart(tmpPath, strings.TrimPrefix(rel.Version, "v"))
 }
 
 func sha256Hex(data []byte) string {

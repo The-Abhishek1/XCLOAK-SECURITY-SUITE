@@ -12,6 +12,7 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -220,6 +222,756 @@ func TestOperatorWorkflows(t *testing.T) {
 		t.Helper()
 		return requestFrom(t, "", method, path, credential, payload, expected, out)
 	}
+
+	t.Run("framework compliance records scoped control assessments", func(t *testing.T) {
+		const frameworks = "/api/fce/frameworks"
+		const controls = "/api/fce/controls"
+		const assessments = "/api/fce/assessments"
+		type created struct {
+			ID        int
+			Framework string `json:"framework_id"`
+		}
+		frameworkBody := `{"name":"Pilot controls","category":"custom"}`
+		request(t, http.MethodPost, frameworks, viewer, frameworkBody, 403, nil)
+		var framework created
+		request(t, http.MethodPost, frameworks, admin, frameworkBody, 200, &framework)
+		if framework.ID == 0 || framework.Framework == "" {
+			t.Fatal("framework creation returned no identity")
+		}
+		t.Cleanup(func() {
+			for _, table := range []string{"fce_notifications", "fce_assessments", "fce_controls", "fce_frameworks"} {
+				if _, err := owner.Exec("DELETE FROM "+table+" WHERE tenant_id='1' AND framework_id=$1", framework.Framework); err != nil {
+					t.Error(err)
+				}
+			}
+			if _, err := owner.Exec(`DELETE FROM fce_audit WHERE tenant_id='1' AND
+			    (object_id=$1 OR object_name IN ('Pilot controls','MFA verified','Logs reviewed','Restore exercise','Excluded control'))`, framework.Framework); err != nil {
+				t.Error(err)
+			}
+		})
+		frameworkPath := fmt.Sprintf("%s/%d", frameworks, framework.ID)
+		assessmentBody := fmt.Sprintf(`{"framework_id":%q,"framework_name":"Client supplied name","notes":"Evidence reviewed in the pilot"}`, framework.Framework)
+		request(t, http.MethodPost, assessments, admin, assessmentBody, 409, nil)
+		request(t, http.MethodPost, assessments, otherAdmin, assessmentBody, 404, nil)
+		request(t, http.MethodPost, assessments, viewer, assessmentBody, 403, nil)
+		request(t, http.MethodPatch, frameworkPath, admin, `{"overall_score":100}`, 400, nil)
+		request(t, http.MethodPatch, frameworkPath, otherAdmin, `{"is_active":false}`, 404, nil)
+
+		for i, fixture := range []struct{ name, status string }{
+			{"MFA verified", "passed"}, {"Logs reviewed", "failed"}, {"Restore exercise", ""}, {"Excluded control", "not_applicable"},
+		} {
+			payload := fmt.Sprintf(`{"framework_id":%q,"control_id":"FCE-%d","name":%q,"risk_level":"critical"}`, framework.Framework, i, fixture.name)
+			if i == 0 {
+				request(t, http.MethodPost, controls, viewer, payload, 403, nil)
+				request(t, http.MethodPost, controls, otherAdmin, payload, 404, nil)
+			}
+			var control created
+			request(t, http.MethodPost, controls, admin, payload, 201, &control)
+			request(t, http.MethodPost, controls, admin, payload, 409, nil)
+			path := fmt.Sprintf("%s/%d", controls, control.ID)
+			if i == 0 {
+				request(t, http.MethodPatch, path, otherAdmin, `{"assessment_status":"failed"}`, 404, nil)
+				request(t, http.MethodPatch, path, viewer, `{"notes":"unauthorized"}`, 403, nil)
+				request(t, http.MethodPatch, path, admin, `{"assessment_status":"invalid"}`, 400, nil)
+				request(t, http.MethodPost, assessments, admin, assessmentBody, 409, nil)
+			}
+			if fixture.status != "" {
+				request(t, http.MethodPatch, path, admin, fmt.Sprintf(`{"assessment_status":%q}`, fixture.status), 200, nil)
+			}
+		}
+		var receipt struct {
+			ID    int
+			Score int
+		}
+		request(t, http.MethodPost, assessments, admin, assessmentBody, 200, &receipt)
+		if receipt.ID == 0 || receipt.Score != 33 {
+			t.Fatalf("invalid assessment receipt: %+v", receipt)
+		}
+		var history []struct {
+			ID         int
+			Name       string `json:"framework_name"`
+			Total      int    `json:"total_controls"`
+			Passed     int
+			Failed     int
+			Excluded   int `json:"not_applicable"`
+			Unreviewed int `json:"not_assessed"`
+		}
+		request(t, http.MethodGet, assessments, viewer, "", 200, &history)
+		if len(history) != 1 || history[0].ID != receipt.ID || history[0].Name != "Pilot controls" || history[0].Total != 4 ||
+			history[0].Passed != 1 || history[0].Failed != 1 || history[0].Excluded != 1 || history[0].Unreviewed != 1 {
+			t.Fatalf("unexpected assessment history: %+v", history)
+		}
+		request(t, http.MethodGet, assessments, otherAdmin, "", 200, &history)
+		if len(history) != 0 {
+			t.Fatal("another tenant could read the assessment")
+		}
+		var dashboard struct {
+			Score     int  `json:"overall_score"`
+			Assessed  int  `json:"assessed_frameworks"`
+			Critical  int  `json:"critical_findings"`
+			CanManage bool `json:"can_manage"`
+		}
+		request(t, http.MethodGet, "/api/fce/dashboard", viewer, "", 200, &dashboard)
+		if dashboard.Score != 33 || dashboard.Assessed != 1 || dashboard.Critical != 1 || dashboard.CanManage {
+			t.Fatalf("invalid dashboard: %+v", dashboard)
+		}
+
+		if _, err := owner.Exec(`REVOKE INSERT ON fce_audit FROM xcloak_app`); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := owner.Exec(`GRANT INSERT ON fce_audit TO xcloak_app`); err != nil {
+				t.Error(err)
+			}
+		}()
+		request(t, http.MethodPost, assessments, admin, assessmentBody, 500, nil)
+		request(t, http.MethodGet, assessments, viewer, "", 200, &history)
+		if len(history) != 1 || history[0].ID != receipt.ID {
+			t.Fatalf("failed assessment left history: %+v", history)
+		}
+		if _, err := owner.Exec(`GRANT INSERT ON fce_audit TO xcloak_app`); err != nil {
+			t.Fatal(err)
+		}
+		request(t, http.MethodDelete, frameworkPath, admin, "", 409, nil)
+		request(t, http.MethodPatch, frameworkPath, admin, `{"is_active":false}`, 200, nil)
+		request(t, http.MethodPost, assessments, admin, assessmentBody, 409, nil)
+		request(t, http.MethodGet, "/api/fce/dashboard", viewer, "", 200, &dashboard)
+		if dashboard.Assessed != 0 || dashboard.Critical != 0 {
+			t.Fatalf("archived framework remains in active metrics: %+v", dashboard)
+		}
+	})
+
+	t.Run("framework evidence stores files and protects tenant provenance", func(t *testing.T) {
+		const evidence = "/api/fce/evidence"
+		var framework, foreign struct {
+			FrameworkID string `json:"framework_id"`
+		}
+		request(t, http.MethodPost, "/api/fce/frameworks", admin, `{"name":"Evidence workflow fixture"}`, 200, &framework)
+		request(t, http.MethodPost, "/api/fce/frameworks", otherAdmin, `{"name":"Foreign evidence workflow fixture"}`, 200, &foreign)
+		t.Cleanup(func() {
+			for _, table := range []string{"fce_evidence", "fce_controls", "fce_frameworks"} {
+				if _, err := owner.Exec("DELETE FROM "+table+" WHERE framework_id IN ($1,$2)", framework.FrameworkID, foreign.FrameworkID); err != nil {
+					t.Error(err)
+				}
+			}
+			if _, err := owner.Exec(`DELETE FROM fce_audit WHERE object_name IN
+				('Evidence workflow fixture','Foreign evidence workflow fixture','Evidence review fixture','Evidence source reference','Evidence source missing','Evidence legacy record')`); err != nil {
+				t.Error(err)
+			}
+		})
+		var control struct{ ID int }
+		request(t, http.MethodPost, "/api/fce/controls", admin,
+			fmt.Sprintf(`{"framework_id":%q,"control_id":"E1","name":"Evidence review fixture"}`, framework.FrameworkID), 201, &control)
+		if _, err := owner.Exec(`UPDATE fce_controls SET evidence_count=77 WHERE id=$1`, control.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		metadata := func(frameworkID, controlID, name, source string) string {
+			return fmt.Sprintf(`{"framework_id":%q,"control_id":%q,"name":%q,"source":%q}`, frameworkID, controlID, name, source)
+		}
+		upload := func(who, data string, content []byte, expected int) *httptest.ResponseRecorder {
+			t.Helper()
+			var body bytes.Buffer
+			parts := multipart.NewWriter(&body)
+			if err := parts.WriteField("metadata", data); err != nil {
+				t.Fatal(err)
+			}
+			file, err := parts.CreateFormFile("file", "contract-fixture.pdf")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := file.Write(content); err != nil {
+				t.Fatal(err)
+			}
+			if err := parts.Close(); err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, evidence, &body)
+			req.Header.Set("Content-Type", parts.FormDataContentType())
+			req.Header.Set("Authorization", "Bearer "+who)
+			res := httptest.NewRecorder()
+			mux.ServeHTTP(res, req)
+			if res.Code != expected {
+				t.Fatalf("evidence upload returned %d, want %d: %s", res.Code, expected, res.Body.String())
+			}
+			return res
+		}
+		file := []byte("%PDF fixture evidence with exact bytes\n")
+		body := metadata(framework.FrameworkID, "E1", "Evidence workflow fixture", "")
+		upload(viewer, body, file, 403)
+		upload(otherAdmin, body, file, 404)
+		upload(admin, metadata(foreign.FrameworkID, "", "Evidence workflow fixture", ""), file, 404)
+		upload(admin, metadata(framework.FrameworkID, "UNKNOWN", "Evidence workflow fixture", ""), file, 404)
+		upload(admin, body, nil, 400)
+		upload(admin, body, make([]byte, (8<<20)+1), 413)
+		var stored struct{ ID int }
+		if err := json.Unmarshal(upload(admin, body, file, 201).Body.Bytes(), &stored); err != nil || stored.ID <= 0 {
+			t.Fatalf("upload did not return a record: %+v %v", stored, err)
+		}
+
+		checkLinks := func(want int) {
+			t.Helper()
+			var controls []struct {
+				Evidence int `json:"evidence_count"`
+			}
+			request(t, http.MethodGet, "/api/fce/controls?framework_id="+framework.FrameworkID, viewer, "", 200, &controls)
+			var gap struct {
+				Missing int `json:"missing_evidence"`
+				Gaps    []struct {
+					Evidence int `json:"evidence_count"`
+				}
+			}
+			request(t, http.MethodGet, "/api/fce/gaps?framework_id="+framework.FrameworkID, viewer, "", 200, &gap)
+			if len(controls) != 1 || controls[0].Evidence != want || len(gap.Gaps) != 1 || gap.Gaps[0].Evidence != want ||
+				(want == 0) != (gap.Missing == 1) {
+				t.Fatalf("unexpected evidence rollup: controls=%+v gaps=%+v", controls, gap)
+			}
+		}
+		checkLinks(1)
+
+		filePath := fmt.Sprintf("%s/%d/download", evidence, stored.ID)
+		response := request(t, http.MethodGet, filePath, viewer, "", 200, nil)
+		disposition, params, err := mime.ParseMediaType(response.Header().Get("Content-Disposition"))
+		if err != nil || disposition != "attachment" || params["filename"] != "contract-fixture.pdf" ||
+			response.Header().Get("Cache-Control") != "private, no-store" || response.Header().Get("Content-Type") != "application/octet-stream" ||
+			response.Header().Get("X-Content-Type-Options") != "nosniff" || !bytes.Equal(response.Body.Bytes(), file) {
+			t.Fatalf("evidence download changed content or safety headers: %v %v", response.Header(), err)
+		}
+		request(t, http.MethodGet, filePath, otherAdmin, "", 404, nil)
+		var unscoped int
+		if err := app.QueryRow(`SELECT count(*) FROM fce_evidence`).Scan(&unscoped); err != nil || unscoped != 0 {
+			t.Fatalf("unscoped application access: %d %v", unscoped, err)
+		}
+		digest := fmt.Sprintf("%x", sha256.Sum256(file))
+		if _, err := owner.Exec(`UPDATE fce_evidence SET file_hash='incorrect-digest' WHERE id=$1`, stored.ID); err != nil {
+			t.Fatal(err)
+		}
+		request(t, http.MethodGet, filePath, viewer, "", 500, nil)
+		if _, err := owner.Exec(`UPDATE fce_evidence SET file_hash=$2 WHERE id=$1`, stored.ID, digest); err != nil {
+			t.Fatal(err)
+		}
+
+		verification := fmt.Sprintf("%s/%d/verification", evidence, stored.ID)
+		request(t, http.MethodPatch, verification, viewer, `{"verified":true}`, 403, nil)
+		request(t, http.MethodPatch, verification, otherAdmin, `{"verified":true}`, 404, nil)
+		request(t, http.MethodPatch, verification, admin, `{}`, 400, nil)
+		request(t, http.MethodPatch, verification, admin, `{"verified":true}`, 200, nil)
+		request(t, http.MethodPatch, verification, admin, `{"verified":true}`, 200, nil)
+		var rows []struct {
+			ID       int
+			HasFile  bool   `json:"has_file"`
+			Hash     string `json:"file_hash"`
+			Size     int    `json:"file_size_bytes"`
+			Verified bool
+			Reviewer string `json:"verified_by"`
+		}
+		listURL := evidence + "?framework_id=" + framework.FrameworkID
+		response = request(t, http.MethodGet, listURL, viewer, "", 200, &rows)
+		if len(rows) != 1 || !rows[0].HasFile || rows[0].Hash != digest || rows[0].Size != len(file) ||
+			!rows[0].Verified || rows[0].Reviewer != "fixture-admin" || bytes.Contains(response.Body.Bytes(), file) {
+			t.Fatalf("invalid evidence metadata: %+v", rows)
+		}
+		request(t, http.MethodGet, listURL, otherAdmin, "", 200, &rows)
+		if len(rows) != 0 {
+			t.Fatal("another tenant could list private evidence")
+		}
+		var audits int
+		if err := owner.QueryRow(`SELECT count(*) FROM fce_audit WHERE tenant_id='1' AND object_name='Evidence workflow fixture' AND action='evidence_verified'`).Scan(&audits); err != nil || audits != 1 {
+			t.Fatalf("retry duplicated review audit: %d %v", audits, err)
+		}
+		request(t, http.MethodPatch, verification, admin, `{"verified":false}`, 200, nil)
+		var verified bool
+		if err := owner.QueryRow(`SELECT verified FROM fce_evidence WHERE id=$1`, stored.ID).Scan(&verified); err != nil || verified {
+			t.Fatalf("verification did not clear: %t %v", verified, err)
+		}
+
+		if _, err := owner.Exec(`REVOKE INSERT ON fce_audit FROM xcloak_app`); err != nil {
+			t.Fatal(err)
+		}
+		func() {
+			defer func() {
+				if _, err := owner.Exec(`GRANT INSERT ON fce_audit TO xcloak_app`); err != nil {
+					t.Error(err)
+				}
+			}()
+			request(t, http.MethodDelete, fmt.Sprintf("%s/%d", evidence, stored.ID), admin, "", 500, nil)
+			request(t, http.MethodGet, filePath, viewer, "", 200, nil)
+			upload(admin, body, file, 500)
+			request(t, http.MethodGet, listURL, viewer, "", 200, &rows)
+			if len(rows) != 1 || rows[0].ID != stored.ID {
+				t.Fatalf("failed audit write left changed evidence: %+v", rows)
+			}
+		}()
+
+		request(t, http.MethodDelete, fmt.Sprintf("%s/%d", evidence, stored.ID), otherAdmin, "", 404, nil)
+		request(t, http.MethodDelete, fmt.Sprintf("%s/%d", evidence, stored.ID), admin, "", 200, nil)
+		request(t, http.MethodGet, filePath, viewer, "", 404, nil)
+		checkLinks(0)
+
+		var reference struct{ ID int }
+		request(t, http.MethodPost, evidence, admin, metadata(framework.FrameworkID, "E1", "Evidence source reference", "Ticket E-101"), 200, &reference)
+		request(t, http.MethodGet, fmt.Sprintf("%s/%d/download", evidence, reference.ID), viewer, "", 404, nil)
+		checkLinks(1)
+		if _, err := owner.Exec(`UPDATE fce_evidence SET expires_at=(NOW() AT TIME ZONE 'UTC')-INTERVAL '1 day' WHERE id=$1`, reference.ID); err != nil {
+			t.Fatal(err)
+		}
+		checkLinks(0)
+		request(t, http.MethodPost, evidence, admin, metadata(framework.FrameworkID, "", "Evidence source missing", ""), 200, &reference)
+		request(t, http.MethodPatch, fmt.Sprintf("%s/%d/verification", evidence, reference.ID), admin, `{"verified":true}`, 409, nil)
+		if _, err := owner.Exec(`INSERT INTO fce_evidence (tenant_id,evidence_id,framework_id,name,uploaded_by)
+			SELECT '1','PAGINATION-FCE-' || n,$1,'Evidence legacy record','fixture' FROM generate_series(1,101) n`, framework.FrameworkID); err != nil {
+			t.Fatal(err)
+		}
+		response = request(t, http.MethodGet, listURL, viewer, "", 200, &rows)
+		if len(rows) != 100 || response.Header().Get("X-Next-Evidence-ID") == "" {
+			t.Fatalf("missing first evidence page: %d", len(rows))
+		}
+		cursor := response.Header().Get("X-Next-Evidence-ID")
+		last := rows[len(rows)-1].ID
+		response = request(t, http.MethodGet, listURL+"&before_id="+cursor, viewer, "", 200, &rows)
+		if len(rows) != 3 || rows[0].ID >= last || response.Header().Get("X-Next-Evidence-ID") != "" {
+			t.Fatalf("missing or repeated older evidence: %+v", rows)
+		}
+	})
+
+	t.Run("framework controls search across pages and preserve review provenance", func(t *testing.T) {
+		const path = "/api/fce/controls"
+		const framework = "CONTROL-PAGING"
+		if _, err := owner.Exec(`INSERT INTO fce_controls (tenant_id,framework_id,control_id,name)
+			SELECT '1',$1,'P-'||lpad(i::text,4,'0'),'Inventory control' FROM generate_series(1,501) AS i`, framework); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := owner.Exec(`DELETE FROM fce_controls WHERE framework_id=$1`, framework); err != nil {
+				t.Error(err)
+			}
+			if _, err := owner.Exec(`DELETE FROM fce_audit WHERE object_type='control' AND details LIKE $1`, "Framework: "+framework+"%"); err != nil {
+				t.Error(err)
+			}
+		})
+		create := func(tenant, code, name string) int {
+			t.Helper()
+			var id int
+			if err := owner.QueryRow(`INSERT INTO fce_controls (tenant_id,framework_id,control_id,name,description,requirement,risk_level,assessment_status)
+				VALUES ($1,$2,$3,$4,'Legacy evidence source','Record 100%_matched controls','high','failed') RETURNING id`,
+				tenant, framework, code, name).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		target := create("1", "Z-REVIEW", "Archive retention")
+		tied := create("1", "Z-REVIEW", "Legacy duplicate identifier")
+		foreign := create("2", "A-PRIVATE", "Other tenant control")
+		type control struct {
+			ID       int
+			Name     string
+			Notes    *string
+			Status   string     `json:"assessment_status"`
+			Reviewed *time.Time `json:"last_reviewed_at"`
+			Reviewer *string    `json:"reviewed_by"`
+		}
+		query := path + "?framework_id=" + framework
+		var rows []control
+		headers := request(t, http.MethodGet, query, viewer, "", 200, &rows).Header()
+		first := rows
+		if len(first) != 500 || headers.Get("Cache-Control") != "private, no-store" || headers.Get("X-Next-Control-ID") != strconv.Itoa(first[499].ID) {
+			t.Fatalf("unexpected legacy page: %d controls, %v", len(first), headers)
+		}
+		rows = nil
+		headers = request(t, http.MethodGet, query+"&after_id="+headers.Get("X-Next-Control-ID")+"&limit=2", viewer, "", 200, &rows).Header()
+		if len(rows) != 2 || rows[0].ID == first[499].ID || rows[1].ID != target || headers.Get("X-Next-Control-ID") != strconv.Itoa(target) {
+			t.Fatalf("unexpected next page: %v, %v", rows, headers)
+		}
+		headers = request(t, http.MethodGet, query+"&after_id="+strconv.Itoa(target), viewer, "", 200, &rows).Header()
+		if len(rows) != 1 || rows[0].ID != tied || headers.Get("X-Next-Control-ID") != "" {
+			t.Fatalf("expected the second legacy duplicate on the last page: %v, %v", rows, headers)
+		}
+		request(t, http.MethodGet, query+"&after_id="+strconv.Itoa(foreign), viewer, "", 200, &rows)
+		if len(rows) != 0 {
+			t.Fatalf("foreign control cursor returned records: %v", rows)
+		}
+		request(t, http.MethodGet, query+"&after_id=-1", viewer, "", 400, nil)
+		for _, search := range []string{"100%_MATCHED", "LEGACY EVIDENCE", "Z-REVIEW"} {
+			request(t, http.MethodGet, query+"&limit=50&status=failed&risk_level=high&search="+url.QueryEscape(search), viewer, "", 200, &rows)
+			if len(rows) != 2 || rows[0].ID != target || rows[1].ID != tied {
+				t.Fatalf("search %q did not match the whole tenant with both filters: %v", search, rows)
+			}
+		}
+		for _, filter := range []string{"&status=passed", "&risk_level=medium"} {
+			request(t, http.MethodGet, query+"&search=Z-REVIEW"+filter, viewer, "", 200, &rows)
+			if len(rows) != 0 {
+				t.Fatalf("filter %s was ignored: %v", filter, rows)
+			}
+		}
+		request(t, http.MethodGet, query+"&search="+url.QueryEscape("100%Zmatched"), viewer, "", 200, &rows)
+		if len(rows) != 0 {
+			t.Fatalf("literal search returned nonmatching controls: %v", rows)
+		}
+		request(t, http.MethodGet, query+"&search="+url.QueryEscape("%"), viewer, "", 200, &rows)
+		if len(rows) != 2 {
+			t.Fatalf("percent matched as a wildcard: %v", rows)
+		}
+
+		update := fmt.Sprintf("%s/%d", path, target)
+		request(t, http.MethodPatch, update, viewer, `{"assessment_status":"passed"}`, 403, nil)
+		request(t, http.MethodPatch, update, admin, `{"assessment_status":"passed"}`, 200, nil)
+		request(t, http.MethodGet, query+"&status=passed&search=Archive", viewer, "", 200, &rows)
+		if len(rows) != 1 || rows[0].ID != target || rows[0].Reviewed == nil ||
+			rows[0].Reviewer == nil || *rows[0].Reviewer != "fixture-admin" {
+			t.Fatalf("updated review missing from the filtered list: %v", rows)
+		}
+		reviewed := *rows[0].Reviewed
+		editor := token(1, "admin", "fixture-control-editor", false)
+		request(t, http.MethodPatch, update, editor, `{"notes":"Retained evidence verified by the team"}`, 200, nil)
+		request(t, http.MethodGet, query+"&status=passed&search=Archive", viewer, "", 200, &rows)
+		if len(rows) != 1 || rows[0].Notes == nil || *rows[0].Notes != "Retained evidence verified by the team" ||
+			rows[0].Status != "passed" || rows[0].Reviewer == nil || *rows[0].Reviewer != "fixture-admin" ||
+			rows[0].Reviewed == nil || !rows[0].Reviewed.Equal(reviewed) {
+			t.Fatalf("notes edit changed recorded review provenance: %v", rows)
+		}
+	})
+
+	t.Run("framework notification receipts are scoped to the operator", func(t *testing.T) {
+		const path = "/api/fce/notifications"
+		create := func(tenant, created string, read bool) int {
+			t.Helper()
+			var id int
+			if err := owner.QueryRow(`INSERT INTO fce_notifications (tenant_id,event_type,title,message,read,created_at)
+				VALUES ($1,'receipt_fixture','Compliance review','Review ready',$2,NULLIF($3,'')::timestamp) RETURNING id`, tenant, read, created).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if _, err := owner.Exec(`DELETE FROM fce_notifications WHERE id=$1`, id); err != nil {
+					t.Error(err)
+				}
+			})
+			return id
+		}
+		list := func(actor, query string) ([]int, map[int]bool, http.Header) {
+			t.Helper()
+			var rows []struct {
+				ID   int
+				Read bool
+			}
+			headers := request(t, http.MethodGet, path+query, actor, "", 200, &rows).Header()
+			if headers.Get("Cache-Control") != "private, no-store" {
+				t.Fatal("notification state was cacheable")
+			}
+			ids := make([]int, 0, len(rows))
+			states := make(map[int]bool, len(rows))
+			for _, row := range rows {
+				ids = append(ids, row.ID)
+				states[row.ID] = row.Read
+			}
+			return ids, states, headers
+		}
+		shown := create("1", "2035-01-01 10:00:00", false)
+		legacy := create("1", "", true)
+		foreign := create("2", "2035-01-01 10:00:00", false)
+		ids, before, headers := list(viewer, "")
+		if len(ids) < 2 || ids[0] != shown || ids[len(ids)-1] != legacy ||
+			before[shown] || !before[legacy] || headers.Get("X-Can-Mark-Notifications") != "true" {
+			t.Fatalf("unexpected initial notification state: rows=%v, headers=%v", ids, headers)
+		}
+		initialUnread, err := strconv.Atoi(headers.Get("X-Unread-Notification-Count"))
+		if err != nil || initialUnread < 1 {
+			t.Fatalf("missing unread total: %v", headers)
+		}
+		if _, visible := before[foreign]; visible {
+			t.Fatal("viewer received another tenant's notification")
+		}
+		arrival := create("1", "2035-01-01 10:00:00", false)
+		for _, invalid := range []string{`null`, `{"ids":null}`, `{"unknown":[]}`, `{"ids":[0]}`, `{"ids":[2147483648]}`} {
+			request(t, http.MethodPatch, path+"/read", viewer, invalid, 400, nil)
+		}
+		request(t, http.MethodPatch, path+"/read", viewer, `{"ids":[]}`, 200, nil)
+		if _, states, _ := list(viewer, ""); states[shown] || states[arrival] {
+			t.Fatal("empty acknowledgement changed unread state")
+		}
+		mark := fmt.Sprintf(`{"ids":[%d,%d,%d]}`, shown, foreign, shown)
+		request(t, http.MethodPatch, path+"/read", viewer, mark, 200, nil)
+		request(t, http.MethodPatch, path+"/read", viewer, mark, 200, nil)
+		if _, states, h := list(viewer, ""); !states[shown] || states[arrival] || !states[legacy] ||
+			h.Get("X-Unread-Notification-Count") != strconv.Itoa(initialUnread) {
+			t.Fatalf("acknowledgement changed unexpected items: %v, %v", states, h)
+		}
+		_, adminStates, _ := list(admin, "")
+		_, foreignStates, _ := list(otherAdmin, "")
+		if adminStates[shown] || foreignStates[foreign] {
+			t.Fatal("one operator's acknowledgement affected another account")
+		}
+		var unscoped int
+		if err := app.QueryRow(`SELECT (SELECT count(*) FROM fce_notifications)+(SELECT count(*) FROM fce_notification_receipts)`).Scan(&unscoped); err != nil || unscoped != 0 {
+			t.Fatalf("unscoped runtime role read %d rows: %v", unscoped, err)
+		}
+		var shared bool
+		if err := owner.QueryRow(`SELECT read FROM fce_notifications WHERE id=$1`, shown).Scan(&shared); err != nil || shared {
+			t.Fatalf("acknowledgement changed the historical shared flag: %v", err)
+		}
+
+		var key struct {
+			Secret string        `json:"key"`
+			Record models.APIKey `json:"api_key"`
+		}
+		request(t, http.MethodPost, "/api/api-keys", admin, `{"label":"Framework inbox fixture","role":"viewer"}`, 200, &key)
+		t.Cleanup(func() {
+			request(t, http.MethodDelete, fmt.Sprintf("/api/api-keys/%d", key.Record.ID), admin, "", 200, nil)
+		})
+		if _, states, h := list(key.Secret, ""); h.Get("X-Can-Mark-Notifications") != "false" || states[shown] {
+			t.Fatalf("machine credential received operator state: rows=%v, headers=%v", states, h)
+		}
+		request(t, http.MethodPatch, path+"/read", key.Secret, mark, 403, nil)
+
+		t.Run("failed writes and reads are reported", func(t *testing.T) {
+			if _, err := owner.Exec(`REVOKE INSERT ON fce_notification_receipts FROM xcloak_app`); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if _, err := owner.Exec(`GRANT INSERT ON fce_notification_receipts TO xcloak_app; GRANT SELECT ON fce_notifications TO xcloak_app`); err != nil {
+					t.Error(err)
+				}
+			})
+			request(t, http.MethodPatch, path+"/read", admin, mark, 500, nil)
+			if _, err := owner.Exec(`REVOKE SELECT ON fce_notifications FROM xcloak_app`); err != nil {
+				t.Fatal(err)
+			}
+			request(t, http.MethodGet, path, viewer, "", 500, nil)
+		})
+		request(t, http.MethodPatch, path+"/read", admin, `{}`, 200, nil)
+		if _, states, _ := list(admin, ""); !states[shown] || !states[arrival] {
+			t.Fatalf("legacy mark-all left unread notifications: %v", states)
+		}
+		if _, states, _ := list(viewer, ""); states[arrival] {
+			t.Fatal("legacy mark-all changed the viewer's unread notification")
+		}
+
+		if _, err := owner.Exec(`INSERT INTO fce_notifications (tenant_id,event_type,title,message,created_at)
+			SELECT '1','receipt_page_fixture','Pagination review','Review ready',TIMESTAMP '2035-01-01 10:00:00'
+			FROM generate_series(1,103)`); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := owner.Exec(`DELETE FROM fce_notifications WHERE tenant_id='1' AND event_type='receipt_page_fixture'`); err != nil {
+				t.Error(err)
+			}
+		})
+		front, seen, h := list(viewer, "")
+		cursor := h.Get("X-Next-Notification-ID")
+		if len(front) != 100 || cursor != strconv.Itoa(front[99]) || h.Get("X-Unread-Notification-Count") != strconv.Itoa(initialUnread+103) {
+			t.Fatalf("unexpected first page: %d rows, %v", len(front), h)
+		}
+		older, olderStates, h := list(viewer, "?before_id="+cursor)
+		if len(older) < 6 || h.Get("X-Next-Notification-ID") != "" || !olderStates[shown] || !olderStates[legacy] {
+			t.Fatalf("expected older rows, including the shared historical row: %v, %v", older, h)
+		}
+		if older[len(older)-1] != legacy {
+			t.Fatal("an undated historical row did not sort last")
+		}
+		for _, id := range older {
+			if _, duplicate := seen[id]; duplicate {
+				t.Fatalf("notification %d appeared on both pages", id)
+			}
+		}
+		request(t, http.MethodGet, path+"?before_id=-1", viewer, "", 400, nil)
+		if items, _, _ := list(viewer, "?before_id="+strconv.Itoa(foreign)); len(items) != 0 {
+			t.Fatal("foreign notification ID was accepted as a tenant cursor")
+		}
+	})
+
+	t.Run("framework remediation records scoped transitions and review", func(t *testing.T) {
+		const endpoint = "/api/fce/remediations"
+		var framework struct {
+			Code string `json:"framework_id"`
+		}
+		request(t, http.MethodPost, "/api/fce/frameworks", admin, `{"name":"Remediation workflow fixture"}`, 200, &framework)
+		if framework.Code == "" {
+			t.Fatal("missing framework ID")
+		}
+		t.Cleanup(func() {
+			for _, table := range []string{"fce_notifications", "fce_remediations", "fce_controls", "fce_frameworks"} {
+				if _, err := owner.Exec("DELETE FROM "+table+" WHERE tenant_id='1' AND framework_id=$1", framework.Code); err != nil {
+					t.Error(err)
+				}
+			}
+			if _, err := owner.Exec(`DELETE FROM fce_audit WHERE tenant_id='1' AND
+				(object_id=$1 OR object_name IN ('Remediation control fixture','Remediation task fixture','Cancelled task fixture','Page task'))`, framework.Code); err != nil {
+				t.Error(err)
+			}
+		})
+		request(t, http.MethodPost, "/api/fce/controls", admin,
+			fmt.Sprintf(`{"framework_id":%q,"control_id":"REVIEW-1","name":"Remediation control fixture"}`, framework.Code), 201, nil)
+		today := time.Now().UTC().Format(time.DateOnly)
+		taskBody := func(control, title, date string) string {
+			return fmt.Sprintf(`{"framework_id":%q,"control_id":%q,"control_name":"Caller supplied title",
+				"title":%q,"priority":"high","assigned_to":"Pilot operator","due_date":%q,"notes":"Initial notes"}`, framework.Code, control, title, date)
+		}
+		payload := taskBody("REVIEW-1", "Remediation task fixture", today)
+		request(t, http.MethodPost, endpoint, viewer, payload, 403, nil)
+		request(t, http.MethodPost, endpoint, otherAdmin, payload, 404, nil)
+		request(t, http.MethodPost, endpoint, admin, taskBody("MISSING", "Remediation task fixture", today), 404, nil)
+		request(t, http.MethodPost, endpoint, admin, taskBody("REVIEW-1", "Remediation task fixture", "2025-02-29"), 400, nil)
+		var created struct{ ID int }
+		request(t, http.MethodPost, endpoint, admin, payload, 200, &created)
+		if created.ID <= 0 {
+			t.Fatal("no remediation receipt")
+		}
+		path := fmt.Sprintf("%s/%d", endpoint, created.ID)
+		list := endpoint + "?framework_id=" + framework.Code
+		type task struct {
+			ID          int
+			Status      string
+			Revision    int
+			ControlName string  `json:"control_name"`
+			DueDate     *string `json:"due_date"`
+			Notes       *string
+			VerifiedBy  *string    `json:"verified_by"`
+			VerifiedAt  *time.Time `json:"verified_at"`
+			ClosedAt    *time.Time `json:"closed_at"`
+			Allowed     []string   `json:"allowed_statuses"`
+			Overdue     bool
+		}
+		readTask := func() task {
+			t.Helper()
+			var tasks []task
+			request(t, http.MethodGet, list, viewer, "", 200, &tasks)
+			for _, item := range tasks {
+				if item.ID == created.ID {
+					return item
+				}
+			}
+			t.Fatalf("task not found in list: %+v", tasks)
+			return task{}
+		}
+		initial := readTask()
+		if initial.Status != "open" || initial.Revision != 0 || initial.Overdue || initial.DueDate == nil || *initial.DueDate != today ||
+			initial.ControlName != "Remediation control fixture" || !slices.Equal(initial.Allowed, []string{"in_progress", "cancelled"}) {
+			t.Fatalf("incorrect task initial state: %+v", initial)
+		}
+		request(t, http.MethodPatch, path, admin, `{"status":"closed","expected_revision":0}`, 409, nil)
+		request(t, http.MethodPatch, path, admin, `{"status":"invented"}`, 400, nil)
+		request(t, http.MethodPatch, path, admin, `{"verified_by":"forged account"}`, 400, nil)
+		request(t, http.MethodPatch, path, otherAdmin, `{"status":"in_progress"}`, 404, nil)
+		request(t, http.MethodPatch, path, viewer, `{"status":"in_progress"}`, 403, nil)
+		var foreign []task
+		request(t, http.MethodGet, list, otherAdmin, "", 200, &foreign)
+		var unscoped int
+		if err := app.QueryRow(`SELECT count(*) FROM fce_remediations`).Scan(&unscoped); err != nil || unscoped != 0 || len(foreign) != 0 {
+			t.Fatalf("tenant scope returned unexpected records: %d %v %+v", unscoped, err, foreign)
+		}
+
+		transition := func(status string, before int, expected int) {
+			t.Helper()
+			request(t, http.MethodPatch, path, admin, fmt.Sprintf(`{"status":%q,"expected_revision":%d,"verified_by":"forged account"}`, status, before), expected, nil)
+		}
+		transition("in_progress", 0, 200)
+		transition("cancelled", 0, 409)
+		request(t, http.MethodPatch, path, admin, `{"priority":"medium","due_date":"","notes":"","expected_revision":1}`, 200, nil)
+		edited := readTask()
+		if edited.Revision != 2 || edited.DueDate != nil || edited.Notes != nil {
+			t.Fatalf("edited fields did not clear: %+v", edited)
+		}
+		transition("in_review", 2, 200)
+		func() {
+			if _, err := owner.Exec(`REVOKE INSERT ON fce_audit FROM xcloak_app`); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if _, err := owner.Exec(`GRANT INSERT ON fce_audit TO xcloak_app`); err != nil {
+					t.Error(err)
+				}
+			}()
+			transition("verified", 3, 500)
+			item := readTask()
+			if item.Status != "in_review" || item.Revision != 3 || item.VerifiedAt != nil {
+				t.Fatalf("failed audit changed task: %+v", item)
+			}
+			var notifications int
+			if err := owner.QueryRow(`SELECT count(*) FROM fce_notifications WHERE tenant_id='1' AND framework_id=$1 AND event_type='remediation_status_changed'`, framework.Code).Scan(&notifications); err != nil || notifications != 2 {
+				t.Fatalf("failed transition emitted notification: %d %v", notifications, err)
+			}
+		}()
+
+		transition("verified", 3, 200)
+		verified := readTask()
+		if verified.Status != "verified" || verified.Revision != 4 || verified.VerifiedAt == nil || verified.VerifiedBy == nil ||
+			*verified.VerifiedBy != "fixture-admin" || verified.ClosedAt != nil || !slices.Contains(verified.Allowed, "closed") {
+			t.Fatalf("invalid recorded verification: %+v", verified)
+		}
+		transition("verified", 4, 200)
+		if readTask().Revision != 4 {
+			t.Fatal("same-state retry changed the task revision")
+		}
+		transition("closed", 4, 200)
+		closed := readTask()
+		if closed.Revision != 5 || closed.ClosedAt == nil || closed.VerifiedAt == nil ||
+			!closed.VerifiedAt.Equal(*verified.VerifiedAt) || !slices.Equal(closed.Allowed, []string{"open"}) {
+			t.Fatalf("closure lost its review record: %+v", closed)
+		}
+
+		yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)
+		var cancelled struct{ ID int }
+		request(t, http.MethodPost, endpoint, admin, taskBody("REVIEW-1", "Cancelled task fixture", yesterday), 200, &cancelled)
+		var dashboard struct {
+			Overdue int `json:"overdue_count"`
+		}
+		request(t, http.MethodGet, "/api/fce/dashboard", viewer, "", 200, &dashboard)
+		if dashboard.Overdue != 1 {
+			t.Fatalf("late open task was not counted: %+v", dashboard)
+		}
+		request(t, http.MethodPatch, fmt.Sprintf("%s/%d", endpoint, cancelled.ID), admin, `{"status":"cancelled","expected_revision":0}`, 200, nil)
+		var analytics struct {
+			Total     int `json:"total_remediations"`
+			Closed    int `json:"closed_remediations"`
+			Cancelled int `json:"cancelled_remediations"`
+			Overdue   int `json:"overdue_remediations"`
+			Progress  int `json:"remediation_progress"`
+		}
+		request(t, http.MethodGet, "/api/fce/analytics", viewer, "", 200, &analytics)
+		if analytics.Total != 2 || analytics.Closed != 1 || analytics.Cancelled != 1 || analytics.Overdue != 0 || analytics.Progress != 100 {
+			t.Fatalf("incorrect closure metrics: %+v", analytics)
+		}
+		transition("open", 5, 200)
+		reopened := readTask()
+		if reopened.ClosedAt != nil || reopened.VerifiedAt != nil || reopened.VerifiedBy != nil || reopened.Revision != 6 {
+			t.Fatalf("reopened task kept current closure or verification: %+v", reopened)
+		}
+		var counts struct {
+			Findings     int `json:"open_findings"`
+			Remediations int `json:"open_remediations"`
+			Progress     int `json:"remediation_progress"`
+		}
+		request(t, http.MethodGet, "/api/exe/compliance", viewer, "", 200, &counts)
+		request(t, http.MethodGet, "/api/sme/compliance", viewer, "", 200, &counts)
+		if counts.Findings != 1 || counts.Remediations != 1 || counts.Progress != 0 {
+			t.Fatalf("dashboard rollups lost scoped task: %+v", counts)
+		}
+
+		if _, err := owner.Exec(`INSERT INTO fce_remediations (tenant_id,remediation_id,framework_id,control_id,control_name,title,status,verification_status,verified_by,closed_at,created_by)
+			VALUES ('1','LEGACY-REVIEW',$1,'REVIEW-1','Fixture','Legacy task','verified','verified','legacy string',NOW(),'fixture')`, framework.Code); err != nil {
+			t.Fatal(err)
+		}
+		var older []task
+		request(t, http.MethodGet, list+"&status=verified", viewer, "", 200, &older)
+		if len(older) != 1 || older[0].VerifiedBy != nil || older[0].ClosedAt != nil || !slices.Equal(older[0].Allowed, []string{"in_progress"}) {
+			t.Fatalf("legacy task appears to have a recorded review: %+v", older)
+		}
+		if _, err := owner.Exec(`INSERT INTO fce_remediations (tenant_id,remediation_id,framework_id,control_id,control_name,title,status,priority,due_date,created_by)
+			SELECT '1','REMED-PAGE-'||n,$1,'REVIEW-1','Fixture','Page task','open','high',$2::date,'fixture'
+			FROM generate_series(1,101) n`, framework.Code, today); err != nil {
+			t.Fatal(err)
+		}
+		res := request(t, http.MethodGet, list+"&status=open", viewer, "", 200, &older)
+		cursor := res.Header().Get("X-Next-Remediation-ID")
+		if len(older) != 100 || cursor == "" {
+			t.Fatalf("missing remediation page: %d", len(older))
+		}
+		last := older[len(older)-1].ID
+		request(t, http.MethodPatch, fmt.Sprintf("%s/%d", endpoint, last), admin, `{"status":"cancelled","expected_revision":0}`, 200, nil)
+		res = request(t, http.MethodGet, list+"&status=open&before_id="+cursor, viewer, "", 200, &older)
+		if len(older) != 2 || older[0].ID <= last || res.Header().Get("X-Next-Remediation-ID") != "" {
+			t.Fatalf("incorrect remediation cursor: %+v", older)
+		}
+	})
 
 	t.Run("Compliance schedules deliver scoped PDF once and record SMTP and portal outcomes", func(t *testing.T) {
 		app.SetMaxOpenConns(4)
@@ -1205,6 +1957,137 @@ func TestOperatorWorkflows(t *testing.T) {
 			!slices.Equal(data.Formats, []formatCount{{"txt", 2}, {"pdf", 1}}) {
 			t.Fatalf("unexpected retained formats or generated-report groups: %+v", data)
 		}
+		if _, err := owner.Exec(`REVOKE SELECT ON rpe_exports FROM xcloak_app`); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := owner.Exec(`GRANT SELECT ON rpe_exports TO xcloak_app`); err != nil {
+				t.Error(err)
+			}
+		})
+		request(t, http.MethodGet, path, reader, "", 500, nil)
+	})
+
+	t.Run("report dashboard scopes outcomes storage and export permissions", func(t *testing.T) {
+		var tenant int
+		if err := owner.QueryRow(`INSERT INTO tenants (name,slug) VALUES ('Report dashboard fixture','report-dashboard-fixture') RETURNING id`).Scan(&tenant); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			for _, table := range []string{"rpe_schedules", "rpe_reports", "rpe_executions", "rpe_exports"} {
+				if _, err := owner.Exec("DELETE FROM "+table+" WHERE tenant_id=$1", tenant); err != nil {
+					t.Error(err)
+				}
+			}
+			if _, err := owner.Exec(`DELETE FROM tenants WHERE id=$1`, tenant); err != nil {
+				t.Error(err)
+			}
+		})
+		const path = "/api/rpe/dashboard"
+		reader := token(tenant, "viewer", "report-dashboard-reader", false)
+		manager := token(tenant, "admin", "report-dashboard-manager", false)
+		type dashboard struct {
+			Reports   int  `json:"total_reports"`
+			Schedules int  `json:"scheduled_reports"`
+			Completed int  `json:"generated_today"`
+			Failed    int  `json:"failed_reports"`
+			Exports   int  `json:"export_history"`
+			Bytes     int  `json:"storage_bytes"`
+			Audit     bool `json:"can_export_audit"`
+			Recent    []struct {
+				Name  string     `json:"report_name"`
+				Start *time.Time `json:"started_at"`
+			} `json:"recent_executions"`
+			Categories []struct {
+				Category string
+				Count    int
+			} `json:"by_category"`
+			Upcoming []struct {
+				At time.Time `json:"next_run_at"`
+			} `json:"upcoming_schedules"`
+		}
+		var empty dashboard
+		request(t, http.MethodGet, path, reader, "", 200, &empty)
+		if empty.Reports != 0 || empty.Schedules != 0 || empty.Bytes != 0 || empty.Recent == nil || len(empty.Recent) != 0 ||
+			empty.Categories == nil || len(empty.Categories) != 0 || empty.Upcoming == nil || len(empty.Upcoming) != 0 || empty.Audit {
+			t.Fatalf("unexpected empty dashboard: %+v", empty)
+		}
+		for _, query := range []string{
+			`INSERT INTO rpe_reports (tenant_id,report_id,name,status) VALUES ($1,'DASH-A','Active report','active'),($1,'DASH-I','Archived report','inactive')`,
+			`INSERT INTO rpe_schedules (tenant_id,schedule_id,report_id,report_name,next_run_at,status) VALUES
+			  ($1,'DASH-S','DASH-A','Active report','2030-01-02 03:04:05','active'),($1,'DASH-P','DASH-A','Paused report',now(),'paused')`,
+			`INSERT INTO rpe_executions (tenant_id,execution_id,report_id,report_name,status,started_at,completed_at)
+			  VALUES ($1,'DASH-NEW','DASH-A','Recently completed','completed',(now() AT TIME ZONE 'UTC')-interval '25 hours',now() AT TIME ZONE 'UTC'),
+			         ($1,'DASH-OLD','DASH-A','Old failure','failed',(now() AT TIME ZONE 'UTC')-interval '26 hours',(now() AT TIME ZONE 'UTC')-interval '25 hours'),
+			         ($1,'DASH-LEGACY','DASH-A','Legacy failure','failed',now() AT TIME ZONE 'UTC',NULL),
+			         ($1,'DASH-NOSTART','DASH-A','No start time','running',NULL,NULL)`,
+			`INSERT INTO rpe_exports (tenant_id,export_id,report_id,report_name,format,file_size_bytes,content,binary_content,exported_by)
+			  VALUES ($1,'DASH-PDF','DASH-A','Saved PDF','pdf',10000,'ignored',decode('414243','hex'),'fixture'),
+			         ($1,'DASH-TXT','DASH-A','Saved text','txt',10000,'é',NULL,'fixture'),
+			         ($1,'DASH-NIL','DASH-A','Missing payload','txt',10000,NULL,NULL,'fixture')`,
+		} {
+			if _, err := owner.Exec(query, tenant); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var data dashboard
+		response := request(t, http.MethodGet, path, manager, "", 200, &data)
+		if response.Header().Get("Cache-Control") != "private, no-store" ||
+			data.Reports != 1 || data.Schedules != 1 || data.Completed != 1 || data.Failed != 1 || data.Bytes != 5 || data.Exports != 2 || !data.Audit {
+			t.Fatalf("unexpected populated dashboard: %+v", data)
+		}
+		if len(data.Recent) != 4 || data.Recent[0].Name != "Legacy failure" || data.Recent[3].Start != nil ||
+			len(data.Categories) != 1 || data.Categories[0].Category != "security" || data.Categories[0].Count != 1 ||
+			len(data.Upcoming) != 1 || data.Upcoming[0].At.UTC().Format(time.RFC3339) != "2030-01-02T03:04:05Z" {
+			t.Fatalf("unexpected dashboard lists: %+v", data)
+		}
+		const exportFixtureID = 1900000
+		for _, query := range []string{
+			`INSERT INTO agents (tenant_id,id,machine_id,hostname,os) VALUES ($1,$2,'dashboard-export-agent','Report endpoint','Linux')`,
+			`INSERT INTO alerts (tenant_id,agent_id,severity,rule_name,log_message,suppressed_until)
+			  VALUES ($1,$2,'medium','Open fixture',' =1+1',NULL),($1,$2,'medium','Snoozed fixture','Hidden',now()+interval '1 hour')`,
+			`INSERT INTO incidents (tenant_id,id,agent_id,title,severity,description)
+			  VALUES ($1,$2,$2,'Incident fixture','low','Description, with a comma')`,
+			`INSERT INTO vulnerabilities (tenant_id,agent_id,package_name,package_version,cve_id,severity,cvss_score,description,remediation)
+			  VALUES ($1,$2,'fixture-pkg','1.2.3','CVE-FIXTURE','high',8.4,'Example finding','Upgrade the package')`,
+			`INSERT INTO audit_logs (tenant_id,id,action,details,username)
+			  VALUES ($1,$2,'QUICK_EXPORT_FIXTURE','This tenant only','audit-fixture')`,
+		} {
+			if _, err := owner.Exec(query, tenant, exportFixtureID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		request(t, http.MethodGet, "/api/export/audit", reader, "", 403, nil)
+		var audit struct {
+			Count int
+			Logs  []struct{ Action string }
+		}
+		response = request(t, http.MethodGet, "/api/export/audit", manager, "", 200, &audit)
+		if response.Header().Get("Cache-Control") != "private, no-store" || !strings.Contains(response.Header().Get("Content-Disposition"), ".json") ||
+			audit.Count != 1 || len(audit.Logs) != 1 || audit.Logs[0].Action != "QUICK_EXPORT_FIXTURE" {
+			t.Fatalf("unexpected audit export: %v %+v", response.Header(), audit)
+		}
+		for _, fixture := range []struct {
+			kind   string
+			values []string
+		}{
+			{"alerts", []string{"Open fixture", "' =1+1"}},
+			{"incidents", []string{"Incident fixture", "Description, with a comma"}},
+			{"vulnerabilities", []string{"fixture-pkg", "1.2.3", "CVE-FIXTURE", "8.4", "Upgrade the package"}},
+		} {
+			response = request(t, http.MethodGet, "/api/export/"+fixture.kind, reader, "", 200, nil)
+			rows, err := csv.NewReader(response.Body).ReadAll()
+			if err != nil || len(rows) != 2 || response.Header().Get("Content-Type") != "text/csv" ||
+				!strings.Contains(response.Header().Get("Content-Disposition"), ".csv") {
+				t.Fatalf("unexpected %s export: %v %v %v", fixture.kind, response.Header(), rows, err)
+			}
+			for _, value := range fixture.values {
+				if !slices.Contains(rows[1], value) {
+					t.Errorf("%s export is missing %q: %v", fixture.kind, value, rows[1])
+				}
+			}
+		}
+
 		if _, err := owner.Exec(`REVOKE SELECT ON rpe_exports FROM xcloak_app`); err != nil {
 			t.Fatal(err)
 		}

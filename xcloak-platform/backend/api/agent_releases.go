@@ -47,11 +47,11 @@ func PublishAgentRelease(c *gin.Context) {
 			c.JSON(500, gin.H{"error": "AGENT_RELEASE_PUBLIC_KEY not configured on server"})
 			return
 		}
+		if err := services.VerifyReleaseSignatureDigest(body.SHA256, body.Signature); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
 		pkFingerprint = services.PublicKeyFingerprint(pubKey)
-		// Note: the full binary is not re-downloaded server-side for signing
-		// verification — the admin is trusted to provide a correct signature
-		// produced by the release pipeline. Agents perform the definitive check
-		// against their embedded public key after download.
 	}
 
 	username, _ := c.Get("username")

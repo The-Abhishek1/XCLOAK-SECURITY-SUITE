@@ -3,7 +3,6 @@ import 'dart:math';
 
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:permission_handler/permission_handler.dart';
 
 import 'command_service.dart';
 import 'log_forwarder.dart';
@@ -27,6 +26,7 @@ const _maxJitterSeconds = 30;
 
 int _consecutiveCheckinFailures = 0;
 const _maxConsecutiveFailures = 5; // after this many failures → degrade notification
+String _lastNotificationContent = '';
 
 Future<void> initializeBackgroundService() async {
   final service = FlutterBackgroundService();
@@ -34,6 +34,7 @@ Future<void> initializeBackgroundService() async {
     androidConfiguration: AndroidConfiguration(
       onStart: onServiceStart,
       autoStart: false,
+      autoStartOnBoot: false, // Android 15+ forbids starting dataSync FGS from BOOT_COMPLETED
       isForegroundMode: true,
       notificationChannelId: 'xcloak_agent',
       initialNotificationTitle: 'XCloak Agent',
@@ -41,7 +42,7 @@ Future<void> initializeBackgroundService() async {
       foregroundServiceNotificationId: 888,
     ),
     iosConfiguration: IosConfiguration(
-      autoStart: true,
+      autoStart: false,
       onForeground: onServiceStart,
       onBackground: onIosBackground,
     ),
@@ -50,7 +51,7 @@ Future<void> initializeBackgroundService() async {
 
 Future<bool> startEnrolledMonitoring() async {
   try {
-    if (!await SecureStore.isEnrolled() || !await Permission.notification.isGranted) {
+    if (!await SecureStore.isEnrolled()) {
       return false;
     }
     final service = FlutterBackgroundService();
@@ -69,7 +70,16 @@ void onServiceStart(ServiceInstance service) async {
     service.setAsForegroundService();
   }
 
-  service.on('stop').listen((_) => service.stopSelf());
+  final activeTimers = <Timer>[];
+  void stopServiceCleanly() {
+    for (final t in activeTimers) {
+      t.cancel();
+    }
+    activeTimers.clear();
+    service.stopSelf();
+  }
+
+  service.on('stop').listen((_) => stopServiceCleanly());
 
   var appVersion = '';
   try {
@@ -79,30 +89,34 @@ void onServiceStart(ServiceInstance service) async {
   }
 
   // Immediate first runs (no jitter on startup to confirm liveness quickly).
-  await _checkIn(service, appVersion);
+  await _checkIn(service, appVersion, stopServiceCleanly);
   await _pollCommands();
 
-  // Staggered periodic timers.
-  _schedulePeriodic(_checkinInterval,   () => _checkIn(service, appVersion));
-  _schedulePeriodic(_cmdPollInterval,   _pollCommands);
-  _schedulePeriodic(_logInterval,       LogForwarder.forwardBatch);
-  _schedulePeriodic(_inventoryInterval, _runInventory);
+  // Periodic timers — wait full interval before next run for already-executed jobs
+  // so startup never double-fires check-in or command polling.
+  activeTimers.add(Timer.periodic(_checkinInterval, (_) => _checkIn(service, appVersion, stopServiceCleanly)));
+  activeTimers.add(Timer.periodic(_cmdPollInterval, (_) => _pollCommands()));
+  _schedulePeriodic(activeTimers, _logInterval,       LogForwarder.forwardBatch);
+  _schedulePeriodic(activeTimers, _inventoryInterval, _runInventory);
 }
 
 // Applies random jitter before the first tick, then uses a fixed interval.
-void _schedulePeriodic(Duration interval, Future<void> Function() fn) {
+void _schedulePeriodic(List<Timer> timers, Duration interval, Future<void> Function() fn) {
   final jitterMs = Random().nextInt(_maxJitterSeconds * 1000);
-  Timer(Duration(milliseconds: jitterMs), () {
+  timers.add(Timer(Duration(milliseconds: jitterMs), () {
     fn();
-    Timer.periodic(interval, (_) => fn());
-  });
+    timers.add(Timer.periodic(interval, (_) => fn()));
+  }));
 }
 
 // ── Check-in ─────────────────────────────────────────────────────────────────
 
-Future<void> _checkIn(ServiceInstance service, String appVersion) async {
+Future<void> _checkIn(ServiceInstance service, String appVersion, void Function() onUnenrolled) async {
   final enrolled = await SecureStore.isEnrolled();
-  if (!enrolled) return;
+  if (!enrolled) {
+    onUnenrolled();
+    return;
+  }
 
   try {
     final client   = await ApiClient.fromStorage();
@@ -115,21 +129,20 @@ Future<void> _checkIn(ServiceInstance service, String appVersion) async {
     // MDM device posture update
     await client.put('/api/mdm/devices/$deviceId/checkin', await PostureCollector.checkInBody(posture));
 
-    // Enriched agent heartbeat
+    // Enriched agent heartbeat (omit nullable/unavailable fields to avoid overwriting server state)
     await client.post('/api/agents/heartbeat', {
-      'agent_id':       agentId,
-      'version':        appVersion,
-      'platform':       'android',
-      'battery_level':  posture.batteryLevel,
+      'agent_id':         agentId,
+      'version':          appVersion,
+      'platform':         'android',
+      if (posture.batteryLevel >= 0) 'battery_level': posture.batteryLevel,
       'battery_charging': posture.batteryCharging,
-      'network_type':   posture.networkType,
-      'is_rooted':      posture.isRooted,
-      'developer_mode': posture.developerModeOn,
-      'storage_free_gb': posture.storageFreeGb,
+      'network_type':     posture.networkType,
+      'is_rooted':        posture.isRooted,
+      if (posture.developerModeOn != null) 'developer_mode': posture.developerModeOn,
+      'storage_free_gb':  posture.storageFreeGb,
       'storage_total_gb': posture.storageTotalGb,
-      'vpn_active':     posture.vpnActive,
-      'os_version':     posture.osVersion,
-      'security_patch': posture.securityPatchLevel,
+      'vpn_active':       posture.vpnActive,
+      'security_patch':   posture.securityPatchLevel,
     });
 
     _consecutiveCheckinFailures = 0;
@@ -160,6 +173,8 @@ void _onCheckinFailure(ServiceInstance service, String reason) {
 }
 
 void _updateNotification(ServiceInstance service, String content) {
+  if (content == _lastNotificationContent) return;
+  _lastNotificationContent = content;
   if (service is AndroidServiceInstance) {
     service.setForegroundNotificationInfo(
       title: 'XCloak Agent',

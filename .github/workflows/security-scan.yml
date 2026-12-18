@@ -27,6 +27,7 @@ jobs:
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: "8.30.1"
 
 # ── Go vulnerability check ────────────────────────────────────────────────────
 
@@ -39,14 +40,15 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version-file: xcloak-platform/backend/go.mod
           cache-dependency-path: xcloak-platform/backend/go.sum
 
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
       - name: govulncheck
-        uses: golang/govulncheck-action@v1
-        with:
-          work-dir: xcloak-platform/backend
-          go-version-input: '1.25'
+        working-directory: xcloak-platform/backend
+        run: govulncheck ./...
 
   govulncheck-agent:
     name: Vuln Check — Go agent
@@ -57,14 +59,15 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version-file: xcloak-agent-desktop/go.mod
           cache-dependency-path: xcloak-agent-desktop/go.sum
 
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
       - name: govulncheck
-        uses: golang/govulncheck-action@v1
-        with:
-          work-dir: xcloak-agent-desktop
-          go-version-input: '1.25'
+        working-directory: xcloak-agent-desktop
+        run: govulncheck ./...
 
 # ── Static security analysis ──────────────────────────────────────────────────
 
@@ -79,7 +82,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version-file: xcloak-platform/backend/go.mod
           cache-dependency-path: xcloak-platform/backend/go.sum
 
       - name: Install gosec
@@ -105,7 +108,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version-file: xcloak-agent-desktop/go.mod
           cache-dependency-path: xcloak-agent-desktop/go.sum
 
       - name: Install gosec

@@ -157,7 +157,7 @@ func detectSuspiciousProcessChains(tenantID int) {
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id'    = '4688'
 		  AND el.parsed_fields->>'parent_image' IS NOT NULL
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 3000
 	`, tenantID)
 	if err != nil {
@@ -217,7 +217,7 @@ func detectLOLBinAbuse(tenantID int) {
 		       el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '5 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND el.parsed_fields->>'command_line' IS NOT NULL
 		LIMIT 3000
 	`, tenantID)
@@ -279,7 +279,7 @@ func detectEncodedPowerShell(tenantID int) {
 		       el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '5 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND lower(el.parsed_fields->>'process') LIKE '%powershell%'
 		  AND el.parsed_fields->>'command_line' IS NOT NULL
 		LIMIT 2000

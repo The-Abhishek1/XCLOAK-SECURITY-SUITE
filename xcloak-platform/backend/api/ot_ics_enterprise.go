@@ -909,7 +909,6 @@ func GetOTTimeline(c *gin.Context) {
 // GetOTCompliance — GET /api/ot/compliance
 func GetOTCompliance(c *gin.Context) {
 	createOTICSTables()
-	createFCETables()
 	tid := tenantIDFromContext(c)
 
 	type fwRow struct {

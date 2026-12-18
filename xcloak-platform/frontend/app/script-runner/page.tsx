@@ -1,4 +1,5 @@
 'use client';
+import { showToast } from '@/lib/toast';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
@@ -146,7 +147,7 @@ function ScriptsTab({ scripts, onOpenEditor, onRefresh }: { scripts: any[]; onOp
       await srAPI.deleteScript(id);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to delete script');
+      showToast(err?.response?.data?.error || 'Failed to delete script', 'error');
     }
     setDeleting(null);
   };
@@ -254,7 +255,7 @@ function EditorTab({ editScript, onSaved }: { editScript: any; onSaved: () => vo
       setTimeout(() => setSaved(false), 2000);
       onSaved();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to save script');
+      showToast(err?.response?.data?.error || 'Failed to save script', 'error');
     }
     setSaving(false);
   };
@@ -273,7 +274,7 @@ function EditorTab({ editScript, onSaved }: { editScript: any; onSaved: () => vo
       });
       setExecResult(r.data);
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to execute script');
+      showToast(err?.response?.data?.error || 'Failed to execute script', 'error');
     }
     setExecuting(false);
   };
@@ -727,7 +728,7 @@ function ScheduleTab({ schedules, scripts, onRefresh }: { schedules: any[]; scri
       setFormName(''); setFormScript(''); setFormTarget('');
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to create schedule');
+      showToast(err?.response?.data?.error || 'Failed to create schedule', 'error');
     }
     setSaving(false);
   };
@@ -738,7 +739,7 @@ function ScheduleTab({ schedules, scripts, onRefresh }: { schedules: any[]; scri
       await srAPI.toggleSchedule(id, !enabled);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to update schedule');
+      showToast(err?.response?.data?.error || 'Failed to update schedule', 'error');
     }
     setToggling(null);
   };
@@ -748,7 +749,7 @@ function ScheduleTab({ schedules, scripts, onRefresh }: { schedules: any[]; scri
       await srAPI.deleteSchedule(id);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to delete schedule');
+      showToast(err?.response?.data?.error || 'Failed to delete schedule', 'error');
     }
   };
 
@@ -837,7 +838,7 @@ function ApprovalsTab({ approvals, onRefresh }: { approvals: any[]; onRefresh: (
       await srAPI.decide(id, { decision, notes: notes[id] || '' });
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to record decision');
+      showToast(err?.response?.data?.error || 'Failed to record decision', 'error');
     }
     setLoading(null);
   };
@@ -1011,7 +1012,7 @@ function ReportsTab() {
               <div style={{ fontWeight: 700, fontSize: 15 }}>{result.title}</div>
               <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 2 }}>Generated {new Date(result.generated_at).toLocaleString()} · {result.classification}</div>
             </div>
-            <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }}>Export PDF</ActionButton>
+            <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }} onClick={() => window.print()}>Print / Save PDF</ActionButton>
           </div>
           <div className="g-card" style={{ padding: 12, marginBottom: 16, borderLeft: '3px solid var(--accent)' }}>
             <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>Executive Summary</div>

@@ -1651,6 +1651,30 @@ export function demoRoute(
 
   // ── Incidents ─────────────────────────────────────────────────────────────
   if (p === '/incidents') return ok(D.incidents);
+  if (p === '/incidents/counts') {
+    return ok((D.incidents ?? []).reduce((counts: Record<string, number>, incident: any) => {
+      counts[incident.status] = (counts[incident.status] ?? 0) + 1;
+      return counts;
+    }, { open: 0, investigating: 0, resolved: 0, closed: 0 }));
+  }
+  if (p === '/incidents/analytics') {
+    const incidents = D.incidents ?? [];
+    const groupCounts = (key: 'status' | 'severity') => Object.entries(incidents.reduce((counts: Record<string, number>, incident: any) => {
+      counts[incident[key]] = (counts[incident[key]] ?? 0) + 1;
+      return counts;
+    }, {})).map(([value, count]) => ({ [key]: value, count }));
+    return ok({
+      by_severity: groupCounts('severity'),
+      by_status: groupCounts('status'),
+      mttr_hours: '0',
+      mttd_hours: '0',
+      mttr_samples: 0,
+      mttd_samples: 0,
+      trend: [],
+      total: incidents.length,
+      total_open: incidents.filter((incident: any) => incident.status === 'open').length,
+    });
+  }
   if (p === '/incidents/paginated') {
     let arr = [...D.incidents];
     const st = sp.get('status');
@@ -1942,8 +1966,71 @@ export function demoRoute(
 
   // ── Threat Actors — with recent_alert_count, is_builtin ──────────────────
   if (p === '/threat-actors') return ok(THREAT_ACTORS_NORMALIZED);
+  if (p === '/threat-actors/dashboard') {
+    const actors = THREAT_ACTORS_NORMALIZED;
+    const counts = (values: string[]) => Object.entries(values.reduce((acc: Record<string, number>, value) => {
+      acc[value] = (acc[value] ?? 0) + 1;
+      return acc;
+    }, {})).map(([key, count]) => ({ key, count }));
+    return ok({
+      total: actors.length,
+      high_risk: actors.filter((actor: any) => actor.sophistication === 'nation-state' || actor.sophistication === 'high').length,
+      new_this_month: 0,
+      active_in_org: actors.filter((actor: any) => actor.recent_alert_count > 0).length,
+      active_campaigns: 0,
+      industries: counts(actors.flatMap((actor: any) => actor.targeted_sectors ?? [])).map(({ key, count }) => ({ sector: key, count })),
+      countries: counts(actors.map((actor: any) => actor.origin_country).filter(Boolean)).map(({ key, count }) => ({ country: key, count })),
+      campaign_timeline: [],
+      motivation_breakdown: counts(actors.map((actor: any) => actor.motivation).filter(Boolean)).map(({ key, count }) => ({ motivation: key, count })),
+    });
+  }
+  if (p === '/threat-actors/analytics') {
+    const actors = THREAT_ACTORS_NORMALIZED;
+    return ok({
+      top_actors: actors.map((actor: any) => ({
+        id: actor.id, name: actor.name, motivation: actor.motivation,
+        sophistication: actor.sophistication, alert_count: actor.recent_alert_count ?? 0,
+      })),
+      top_techniques: [],
+      sophistication_breakdown: [],
+      activity_over_time: [],
+    });
+  }
 
   // ── Threat Intelligence ───────────────────────────────────────────────────
+  if (p === '/intel/overview') {
+    const iocs = IOCS_NORMALIZED;
+    const feeds = D.threat_feeds ?? [];
+    const typeCounts = iocs.reduce((acc: Record<string, number>, ioc: any) => {
+      acc[ioc.type] = (acc[ioc.type] ?? 0) + 1;
+      return acc;
+    }, {});
+    return ok({
+      total_iocs: iocs.length,
+      enabled_iocs: iocs.filter((ioc: any) => ioc.enabled !== false).length,
+      new_today: 0,
+      ioc_matches: iocs.reduce((sum: number, ioc: any) => sum + (ioc.hit_count ?? 0), 0),
+      recent_matches: 0,
+      high_confidence: iocs.filter((ioc: any) => ioc.severity === 'critical' || ioc.severity === 'high').length,
+      total_actors: THREAT_ACTORS_NORMALIZED.length,
+      total_feeds: feeds.length,
+      enabled_feeds: feeds.filter((feed: any) => feed.enabled !== false).length,
+      healthy_feeds: feeds.filter((feed: any) => feed.enabled !== false).length,
+      sigma_rules: _sigmaRules.length,
+      yara_rules: (D.yara_rules ?? []).length,
+      trend: [],
+      type_breakdown: Object.entries(typeCounts).map(([type, count]) => ({ type, count })),
+    });
+  }
+  if (p === '/intel/analytics') return ok({
+    top_iocs: [], top_actors: [], ioc_growth: [],
+    feed_reliability: [], severity_distribution: [],
+  });
+  if (p === '/intel/campaigns') return ok({ campaigns: [] });
+  if (p === '/intel/mitre') return ok({ techniques: [], total: 0, covered_tactics: 0 });
+  if (p === '/intel/relationships') return ok({ nodes: [], edges: [] });
+  if (p === '/intel/watchlist') return ok({ watchlist: [] });
+  if (p === '/intel/timeline') return ok({ events: [] });
   if (p === '/threat/scores') return ok([]);
   if (p === '/threat/fleet')  return ok(FLEET_SUMMARIES);  // array, not object
   if (p === '/ai/anomalies')  {
@@ -2082,6 +2169,47 @@ export function demoRoute(
   if (p === '/clusters') {
     return ok(D.alert_clusters.slice(0, parseInt(sp.get('limit') || '200')));
   }
+  if (p === '/clusters/overview') {
+    const clusters = D.alert_clusters ?? [];
+    const statusBreakdown = clusters.reduce((acc: Record<string, number>, cluster: any) => {
+      const status = cluster.status ?? 'open';
+      acc[status] = (acc[status] ?? 0) + 1;
+      return acc;
+    }, {});
+    return ok({
+      total: clusters.length,
+      active_clusters: clusters.filter((cluster: any) => !['closed', 'merged', 'suppressed'].includes(cluster.status)).length,
+      new_clusters: 0,
+      high_risk: clusters.filter((cluster: any) => ['critical', 'high'].includes(cluster.severity)).length,
+      closed: statusBreakdown.closed ?? 0,
+      campaigns: 0,
+      related_incidents: clusters.filter((cluster: any) => cluster.incident_id).length,
+      avg_cluster_size: clusters.length
+        ? (clusters.reduce((sum: number, cluster: any) => sum + (cluster.alert_count ?? 0), 0) / clusters.length).toFixed(1)
+        : '0',
+      cluster_confidence: 0,
+      trend: [],
+      status_breakdown: statusBreakdown,
+      can_manage: false,
+      can_suppress: false,
+    });
+  }
+  if (p === '/clusters/list') {
+    const status = sp.get('status');
+    const clusters = (D.alert_clusters ?? []).filter((cluster: any) => !status || cluster.status === status);
+    return ok(clusters.slice(0, parseInt(sp.get('limit') || '200')));
+  }
+  if (p === '/clusters/analytics') return ok({
+    size_distribution: [], campaigns: [], top_clusters: [], avg_alert_span_hours: '0',
+  });
+  if (p === '/clusters/campaigns') return ok({ campaigns: [] });
+  if (/^\/clusters\/\d+\/detail$/.test(p)) {
+    const id = parseInt(p.split('/')[2]);
+    const cluster = (D.alert_clusters ?? []).find((item: any) => item.id === id);
+    return ok(cluster ? { cluster, alerts: [], hosts: [], ips: [], mitre: [] } : notFound().data);
+  }
+  if (/^\/clusters\/\d+\/timeline$/.test(p)) return ok([]);
+  if (/^\/clusters\/\d+\/graph$/.test(p)) return ok({ nodes: [], edges: [] });
 
   // ── JA3 Enterprise ────────────────────────────────────────────────────────
   if (p === '/ja3/dashboard')      return ok(JA3_DASHBOARD);
@@ -2873,9 +3001,60 @@ export function demoRoute(
   if (p === '/framework-compliance') return ok(FRAMEWORK_ASSESSMENTS);
 
   // ── Network Behaviour / NBA ───────────────────────────────────────────────
+  if (p === '/nba/overview') return ok({
+    total_flows: 0, active_connections: 0, suspicious_connections: 0,
+    beaconing_detections: 0, lateral_movement: 0, data_exfiltration: 0,
+    c2_communications: 0, high_risk_hosts: 0, network_risk_score: 0,
+    top_talkers: [], window_minutes: parseInt(sp.get('minutes') || '60'),
+  });
+  if (p === '/nba/flows') return ok({ flows: [], total: 0 });
+  if (p === '/nba/traffic-analysis') return ok({
+    protocols: [], top_talkers: [], top_destinations: [],
+    east_west_count: 0, north_south_count: 0, hourly_trend: [],
+  });
+  if (p === '/nba/dns-analytics') return ok({
+    total_dns_queries: 0, dns_anomalies: 0, dns_events: [], top_dns_servers: [],
+  });
+  if (p === '/nba/tls-analytics') return ok({
+    total_tls_connections: 0, unknown_destinations: 0, ja3_fingerprints: [], suspicious_tls: [],
+  });
+  if (p === '/nba/beacons') return ok({ beacons: [], total: 0, high_confidence: 0, unique_c2_ips: 0 });
+  if (p === '/nba/lateral-movement') return ok({ lateral_events: [], lateral_anomalies: [], total: 0 });
+  if (p === '/nba/threat-intel') return ok({ threat_intel_hits: [], ioc_blocks: [], total_hits: 0 });
+  if (p === '/nba/analytics') return ok({
+    total_connections: 0, unique_hosts: 0, blocked_ips: 0,
+    geo_distribution: [], anomaly_trend: [], most_suspicious_hosts: [], beacon_frequency: [],
+  });
   if (p === '/nba/anomalies') {
     return ok(D.network_anomalies.slice(0, parseInt(sp.get('limit') || '200')));
   }
+  if (p === '/detection/overview') return ok({
+    total_rules: _sigmaRules.length, active_rules: _sigmaEnabled,
+    disabled_rules: _sigmaRules.length - _sigmaEnabled, triggered_last_24h: 0,
+    mitre_covered: _sigmaTechs.length, fp_rate: '0%', detection_accuracy: '—',
+    suppression_rules: 0, total_alerts_24h: 0, critical_alerts_24h: 0, rule_breakdown: [],
+  });
+  if (p === '/detection/trends') return ok({ sigma: [], yara: [], alerts: [] });
+  if (p === '/detection/coverage') return ok({ tactics: [], techniques: [], top_hits: [] });
+  if (p === '/detection/analytics') return ok({ rules: [], severity_distribution: [] });
+  if (p === '/detection/performance') return ok({ engines: [], total_active: 0, hits_last_hour: 0, failed_rules: 0 });
+  if (p === '/correlation/overview') return ok({
+    total_rules: CORRELATION_RULES_NORMALIZED.length,
+    active_rules: CORRELATION_RULES_NORMALIZED.filter((rule: any) => rule.enabled).length,
+    disabled_rules: CORRELATION_RULES_NORMALIZED.filter((rule: any) => !rule.enabled).length,
+    matches_24h: 0, incidents_created_24h: 0, suppression_rules: 0,
+    avg_confidence: '0%', high_conf_matches: 0, fp_rate: '0%',
+    rule_breakdown: [], top_rules: [],
+  });
+  if (p === '/correlation/trends') return ok({ buckets: [] });
+  if (p === '/correlation/analytics') return ok({ rules: [] });
+  if (p === '/correlation/graph') return ok({ nodes: [], edges: [] });
+  if (p === '/correlation/alert-grouping') return ok({ by_host: [], by_mitre: [], by_severity: [] });
+  if (p === '/correlation/performance') return ok({
+    total_rules: CORRELATION_RULES_NORMALIZED.length,
+    active_rules: CORRELATION_RULES_NORMALIZED.filter((rule: any) => rule.enabled).length,
+    matches_last_hour: 0, incidents_last_hour: 0, total_matches_all: 0, engines: [],
+  });
 
   // ── Attack Path — source/target + top_paths ───────────────────────────────
   if (p === '/attack-path') return ok(ATTACK_PATH);
@@ -3005,6 +3184,53 @@ export function demoRoute(
       ],
     });
   }
+  if (p === '/dpi/overview') return ok({
+    total_findings: 10, alerted_findings: 5, total_sessions: 0,
+    malware_detected: 0, yara_matches: 0, dlp_violations: 0,
+    protocol_anomalies: 0, encrypted_traffic: 0, http_sessions: 0,
+    dns_queries: 0, tls_connections: 0, protocol_dist: [], finding_breakdown: [],
+    packets_per_sec: 0, engine_status: 'demo', hours: parseInt(sp.get('hours') || '24'),
+  });
+  if (p === '/dpi/sessions') return ok({ sessions: [], total: 0 });
+  if (p === '/dpi/http-inspection') return ok({
+    sessions: [], total: 0, top_urls: [], top_hosts: [], top_uas: [],
+  });
+  if (p === '/dpi/dns-inspection') return ok({
+    findings: [], dga_count: 0, tunnel_count: 0, top_dns_servers: [],
+  });
+  if (p === '/dpi/tls-inspection') return ok({
+    sessions: [], tls_findings: [], ja3_fingerprints: [],
+    version_breakdown: [], cipher_breakdown: [], total: 0,
+  });
+  if (p === '/dpi/files') return ok({ files: [], total: 0, yara_matches: 0, hash_hits: 0, high_entropy: 0 });
+  if (p === '/dpi/dlp') return ok({ findings: [], total: 0, by_category: [] });
+  if (p === '/dpi/protocol-anomalies') return ok({ findings: [], total: 0, by_type: [] });
+  if (p === '/dpi/analytics') return ok({
+    top_urls: [], top_domains: [], top_user_agents: [], top_ciphers: [],
+    top_snis: [], top_protocols: [], top_findings: [], high_entropy_conns: [], hourly_trend: [],
+  });
+  if (p === '/dpi/performance') return ok({
+    packets_per_second: 0, connections_last_5m: 0, connections_last_1h: 0,
+    findings_last_min: 0, findings_last_1h: 0, throughput_estimate: '0 Mbps',
+    dropped_packets: 0, queue_depth: 0, inspection_latency: '—', engine_status: 'demo',
+    hourly_trend: [],
+  });
+  if (p === '/dpi/search') return ok({ results: [] });
+
+  // ── Report Publishing Engine ──────────────────────────────────────────────
+  if (p === '/rpe/dashboard') return ok({
+    total_reports: 0, scheduled_reports: 0, generated_today: 0, failed_reports: 0,
+    report_templates: 0, shared_reports: 0, export_history: 0, storage_bytes: 0,
+    recent_executions: [], by_category: [], upcoming_schedules: [], can_export_audit: false,
+  });
+  if (p === '/rpe/builder-options') return ok({ can_manage: false });
+  if (p === '/rpe/schedule-options') return ok({ can_manage: false, worker_enabled: false });
+  if (p === '/rpe/analytics') return ok({
+    total_executions: 0, success_executions: 0, failed_executions: 0, other_executions: 0,
+    success_rate: null, avg_duration_ms: null, retained_exports: 0, storage_bytes: 0,
+    most_generated: [], by_export_format: [],
+  });
+  if (p === '/rpe/delivery-history') return ok({ attempts: [], next_before_id: '' });
 
   // ── Billing (tenant self-service) ────────────────────────────────────────
   if (p === '/billing/plans') {

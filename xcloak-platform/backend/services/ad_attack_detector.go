@@ -83,7 +83,7 @@ func detectKerberoasting(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' = '4769'
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND (
 		       el.log_message ILIKE '%0x17%'
 		    OR el.log_message ILIKE '%0x18%'
@@ -131,7 +131,7 @@ func detectASREPRoasting(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' = '4768'
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND (
 		       el.log_message ILIKE '%pre-authentication type:%0%'
 		    OR el.log_message ILIKE '%preauthtype%0%'
@@ -174,7 +174,7 @@ func detectDCSync(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' = '4662'
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND (
 		       el.log_message ILIKE '%1131f6aa%'
 		    OR el.log_message ILIKE '%1131f6ad%'
@@ -218,7 +218,7 @@ func detectPassTheHash(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' = '4624'
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND el.parsed_fields->>'user' IS NOT NULL
 		  AND (
 		       el.log_message ILIKE '%logon type:%3%'
@@ -276,7 +276,7 @@ func detectBloodHound(tenantID int) {
 			FROM endpoint_logs el
 			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 			WHERE el.parsed_fields->>'event_id' = '4688'
-			  AND el.created_at > NOW() - INTERVAL '5 minutes'
+			  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 			  AND el.log_message ILIKE $2
 			LIMIT 20
 		`, tenantID, "%"+tool+"%")
@@ -314,7 +314,7 @@ func detectSIDHistoryInjection(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' IN ('4765','4766')
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 50
 	`, tenantID)
 	if err != nil {
@@ -350,7 +350,7 @@ func detectAdminSDHolderAbuse(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' = '5136'
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND el.log_message ILIKE '%adminsdholder%'
 		LIMIT 20
 	`, tenantID)
@@ -388,7 +388,7 @@ func detectKerberosBruteForce(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' = '4771'
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		GROUP BY el.agent_id, el.parsed_fields->>'src_ip'
 		HAVING COUNT(*) >= 20
 	`, tenantID)
@@ -435,7 +435,7 @@ func detectLDAPEnumeration(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' = '1644'
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		GROUP BY el.agent_id, el.parsed_fields->>'src_ip'
 		HAVING COUNT(*) >= 5
 	`, tenantID)
@@ -467,7 +467,7 @@ func detectLDAPEnumeration(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' = '4662'
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND el.parsed_fields->>'user' IS NOT NULL
 		GROUP BY el.agent_id, el.parsed_fields->>'user'
 		HAVING COUNT(*) >= 50

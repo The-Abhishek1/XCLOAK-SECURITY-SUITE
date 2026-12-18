@@ -110,6 +110,9 @@ func InviteUser(ctx context.Context, username, email, role string, tenantID int)
 	if !IsValidRole(role, tenantID) {
 		return UserInvitation{}, errors.New("invalid user role")
 	}
+	if !CheckUserLimit(tenantID) {
+		return UserInvitation{}, errors.New("user seat limit reached for your active plan or license")
+	}
 
 	var placeholder, secret [32]byte
 	if _, err := rand.Read(placeholder[:]); err != nil {
@@ -153,6 +156,9 @@ func InviteUser(ctx context.Context, username, email, role string, tenantID int)
 // by OIDC JIT provisioning where the user authenticates via IdP and doesn't
 // need a password-reset link to claim their account.
 func InviteUserDirectly(username, email, role string, tenantID int) error {
+	if !CheckUserLimit(tenantID) {
+		return errors.New("user seat limit reached for your active plan or license")
+	}
 	placeholder := make([]byte, 32)
 	rand.Read(placeholder)
 	hash, err := auth.HashPassword(hex.EncodeToString(placeholder))

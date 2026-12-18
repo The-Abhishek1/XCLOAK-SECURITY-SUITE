@@ -739,53 +739,77 @@ class ApprovalsScreen extends StatefulWidget {
 }
 
 class _ApprovalsState extends State<ApprovalsScreen> {
-  List _tasks   = [];
+  List<Map<String,dynamic>> _items = [];
   bool _loading = true;
 
   @override void initState() { super.initState(); _load(); }
   Future<void> _load() async {
     setState(() => _loading = true);
-    _tasks = await widget.api.pendingApprovals();
+    final res = await Future.wait([
+      widget.api.pendingApprovals(),
+      widget.api.pendingAgentTaskApprovals(),
+    ]);
     if (!mounted) return;
-    setState(() => _loading = false);
+    final combined = <Map<String,dynamic>>[
+      for (final r in res[0]) {...(r as Map<String,dynamic>), '_kind': 'soar'},
+      for (final t in res[1]) {...(t as Map<String,dynamic>), '_kind': 'agent_task'},
+    ];
+    setState(() { _items = combined; _loading = false; });
   }
 
   @override
   Widget build(BuildContext context) {
     if (_loading) return xLoading();
-    if (_tasks.isEmpty) return const XEmptyState('No pending approvals', icon: Icons.approval_outlined);
+    if (_items.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [SizedBox(height: 120), XEmptyState('No pending approvals', icon: Icons.approval_outlined)],
+        ),
+      );
+    }
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView.builder(
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 80),
-        itemCount: _tasks.length,
+        itemCount: _items.length,
         itemBuilder: (_, i) {
-          // aq_requests — request_type/requested_action/requester/severity,
-          // not the legacy agent-task shape (task_type/agent_id).
-          final t  = _tasks[i] as Map<String,dynamic>;
+          final t = _items[i];
           final id = t['id'] as int? ?? 0;
+          final isAgentTask = t['_kind'] == 'agent_task';
+          final title = isAgentTask
+              ? str(t['task_type'] ?? t['type'], 'Agent Task')
+              : str(t['requested_action'] ?? t['request_type'], 'Request');
+          final subtitle = isAgentTask
+              ? 'Agent #${str(t['agent_id'], '—')}  ·  ${str(t['hostname'] ?? t['created_by'], 'pending approval')}'
+              : '${str(t['target_asset'] ?? t['target_user'], '')}  ·  requested by ${str(t['requester'])}';
           return Card(
             margin: const EdgeInsets.only(bottom: 8),
             child: Padding(
               padding: const EdgeInsets.all(14),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
-                  Expanded(child: Text(str(t['requested_action'] ?? t['request_type'], 'Request'),
+                  Expanded(child: Text(title,
                     style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700))),
                   if (t['is_emergency'] == true) const Padding(
                     padding: EdgeInsets.only(right: 6),
                     child: Icon(Icons.priority_high, size: 16, color: Color(0xFFEF4444))),
-                  SevChip(str(t['severity'])),
+                  isAgentTask
+                      ? const StatusChip('agent task')
+                      : SevChip(str(t['severity'])),
                 ]),
                 const SizedBox(height: 4),
-                Text('${str(t['target_asset'] ?? t['target_user'], '')}  ·  requested by ${str(t['requester'])}',
+                Text(subtitle,
                   style: const TextStyle(fontSize: 11.5, color: Colors.grey)),
                 Text(timeAgo(t['created_at']), style: const TextStyle(fontSize: 11, color: Colors.grey)),
                 const SizedBox(height: 10),
                 Row(children: [
                   Expanded(child: OutlinedButton.icon(
                     onPressed: () async {
-                      final ok = await widget.api.approveTask(id);
+                      final ok = isAgentTask
+                          ? await widget.api.approveAgentTask(id)
+                          : await widget.api.approveTask(id);
                       if (context.mounted) xSnack(context, ok ? 'Approved' : 'Failed', error: !ok);
                       _load();
                     },
@@ -795,7 +819,9 @@ class _ApprovalsState extends State<ApprovalsScreen> {
                   const SizedBox(width: 8),
                   Expanded(child: OutlinedButton.icon(
                     onPressed: () async {
-                      final ok = await widget.api.rejectTask(id, 'Rejected by admin');
+                      final ok = isAgentTask
+                          ? await widget.api.rejectAgentTask(id, 'Rejected by admin')
+                          : await widget.api.rejectTask(id, 'Rejected by admin');
                       if (context.mounted) xSnack(context, ok ? 'Rejected' : 'Failed', error: !ok);
                       _load();
                     },
@@ -1027,8 +1053,9 @@ class _DFIRState extends State<DFIRScreen> {
                   style: const TextStyle(fontSize: 11, color: Colors.grey)),
               ]),
               trailing: ok ? IconButton(
-                icon: const Icon(Icons.download, size: 18),
-                onPressed: () => xSnack(context, 'Download not available on mobile'),
+                icon: const Icon(Icons.visibility_outlined, size: 18),
+                tooltip: 'Inspect Artifacts',
+                onPressed: () => _inspectArtifacts(col),
               ) : null,
             ),
           );
@@ -1036,6 +1063,47 @@ class _DFIRState extends State<DFIRScreen> {
       ),
     ),
       floatingActionButton: FloatingActionButton(onPressed: _startCollection, child: const Icon(Icons.add)),
+    );
+  }
+
+  Future<void> _inspectArtifacts(Map<String,dynamic> col) async {
+    final id = col['id'] as int? ?? 0;
+    final artifacts = await widget.api.dfirArtifacts(id);
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          sheetHeader('Artifacts (${artifacts.length})'),
+          if (artifacts.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Text('No artifacts recorded for this collection.', style: TextStyle(color: Colors.grey)),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 360),
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: artifacts.length,
+                itemBuilder: (_, i) {
+                  final a = artifacts[i] as Map<String,dynamic>;
+                  return ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.description_outlined, size: 18),
+                    title: Text(str(a['artifact_type'] ?? a['name'], 'Artifact'),
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    subtitle: Text('${str(a['sha256'] ?? a['file_path'], '—')}',
+                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11, fontFamily: 'monospace')),
+                  );
+                },
+              ),
+            ),
+        ]),
+      ),
     );
   }
 }

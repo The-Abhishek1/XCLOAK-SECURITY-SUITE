@@ -4,7 +4,15 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENV_FILE="${XCLOAK_DB_ENV_FILE:-$REPO_ROOT/xcloak-platform/backend/.env}"
+if [[ -n "${XCLOAK_DB_ENV_FILE:-}" ]]; then
+  ENV_FILE="$XCLOAK_DB_ENV_FILE"
+elif [[ -f "$REPO_ROOT/.env" ]]; then
+  ENV_FILE="$REPO_ROOT/.env"
+elif [[ -f "$REPO_ROOT/xcloak-platform/backend/.env" ]]; then
+  ENV_FILE="$REPO_ROOT/xcloak-platform/backend/.env"
+else
+  ENV_FILE="$REPO_ROOT/.env.quickstart"
+fi
 DB_CONTAINER="${XCLOAK_DB_CONTAINER:-}"
 
 if [[ $# -ne 1 || ! -f "$1" ]]; then

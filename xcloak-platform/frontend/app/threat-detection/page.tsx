@@ -1033,10 +1033,10 @@ export default function ThreatDetectionPage() {
               {sigmaRules.length} Sigma rules · {sigmaRules.filter(r => r.enabled).length} active
             </p>
             <div className="flex gap-2">
-              <button className="g-btn g-btn-ghost text-xs">
+              <button className="g-btn g-btn-ghost text-xs" onClick={() => window.location.assign('/sigma-rules?tab=import')}>
                 <Upload className="w-3.5 h-3.5" /> Import
               </button>
-              <button className="g-btn g-btn-primary text-xs">
+              <button className="g-btn g-btn-primary text-xs" onClick={() => window.location.assign('/sigma-rules?tab=editor')}>
                 <Plus className="w-3.5 h-3.5" /> New Rule
               </button>
             </div>

@@ -1,4 +1,5 @@
 'use client';
+import { showToast } from '@/lib/toast';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
@@ -158,7 +159,7 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
       await supAPI.updateRule(rule.id, { status });
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to update rule status');
+      showToast(err?.response?.data?.error || 'Failed to update rule status', 'error');
     }
   };
 
@@ -168,7 +169,7 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
       if (selected?.id === rule.id) setSelected(null);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to delete rule');
+      showToast(err?.response?.data?.error || 'Failed to delete rule', 'error');
     }
   };
 
@@ -179,7 +180,7 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
       setShowApprove(false);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to record decision');
+      showToast(err?.response?.data?.error || 'Failed to record decision', 'error');
     }
   };
 
@@ -417,7 +418,7 @@ function BuilderTab({ onRefresh }: { onRefresh: () => void }) {
       setSaved(true);
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to save rule');
+      showToast(err?.response?.data?.error || 'Failed to save rule', 'error');
     }
   };
 
@@ -772,7 +773,7 @@ function ReportsTab() {
               <div style={{ fontWeight: 700, fontSize: 15 }}>{result.title}</div>
               <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 2 }}>Generated {new Date(result.generated_at).toLocaleString()} · {result.classification}</div>
             </div>
-            <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }}>Export PDF</ActionButton>
+            <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }} onClick={() => window.print()}>Print / Save PDF</ActionButton>
           </div>
           <div className="g-card" style={{ padding: 12, marginBottom: 16, borderLeft: '3px solid var(--accent)' }}>
             <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>Executive Summary</div>

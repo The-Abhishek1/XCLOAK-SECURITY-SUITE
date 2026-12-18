@@ -96,7 +96,7 @@ func detectCreateRemoteThread(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' = '8'
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND el.log_message NOT ILIKE '%msiexec%'
 		  AND el.log_message NOT ILIKE '%werfault%'
 		LIMIT 100
@@ -147,7 +147,7 @@ func detectLSASSAccess(tenantID int) {
 			FROM endpoint_logs el
 			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 			WHERE el.parsed_fields->>'event_id' = '10'
-			  AND el.created_at > NOW() - INTERVAL '5 minutes'
+			  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 			  AND el.log_message ILIKE '%lsass.exe%'
 			  AND el.log_message ILIKE $2
 			LIMIT 50
@@ -191,7 +191,7 @@ func detectProcessHollowing(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' = '25'
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 50
 	`, tenantID)
 	if err != nil {
@@ -229,7 +229,7 @@ func detectReflectiveDLL(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' = '7'
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND (
 		       el.log_message ILIKE '%signed: false%'
 		    OR el.log_message ILIKE '%signature: --%'
@@ -291,7 +291,7 @@ func detectProcessMasquerade(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' IN ('1','4688')
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND el.parsed_fields->>'image' IS NOT NULL
 		LIMIT 2000
 	`, tenantID)
@@ -337,7 +337,7 @@ func detectSAMDump(tenantID int) {
 		       el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '5 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND (
 		       el.log_message ILIKE '%hklm\sam%'
 		    OR el.log_message ILIKE '%hklm\\system%'
@@ -380,7 +380,7 @@ func detectNTDSDump(tenantID int) {
 		       el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '5 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND (
 		       el.log_message ILIKE '%ntdsutil%'
 		    OR el.log_message ILIKE '%ntds.dit%'

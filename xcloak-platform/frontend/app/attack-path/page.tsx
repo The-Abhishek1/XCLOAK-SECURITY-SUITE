@@ -327,15 +327,17 @@ function NodeDetail({ node, edges, graph, onClose, onToast }: {
                 </div>
               ))}
               <p className="text-[10px] font-bold uppercase tracking-wider mt-3 mb-2" style={{ color: 'var(--text-3)' }}>
-                Privilege Escalation Paths
+                Observed Outbound Techniques
               </p>
               <div className="flex flex-wrap gap-1.5">
-                {PRIV_ESC_TYPES.slice(0, 6).map(p => (
-                  <span key={p} className="px-2 py-1 rounded-lg text-[10px]"
+                {outEdges.length > 0 ? outEdges.slice(0, 6).map((e, i) => (
+                  <span key={i} className="px-2 py-1 rounded-lg text-[10px]"
                     style={{ background: 'rgba(167,139,250,0.1)', color: '#a78bfa', border: '1px solid rgba(167,139,250,0.3)' }}>
-                    {p}
+                    {e.technique_name || e.technique_id || e.kind || 'Observed Path'}
                   </span>
-                ))}
+                )) : (
+                  <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>No outbound escalation edges observed for this node.</span>
+                )}
               </div>
             </div>
           )}
@@ -343,16 +345,12 @@ function NodeDetail({ node, edges, graph, onClose, onToast }: {
           {/* Identity tab */}
           {tab === 'identity' && (
             <div className="space-y-3">
-              <p className="text-[10px]" style={{ color: 'var(--text-3)' }}>Identity relationships for this node (BloodHound-style).</p>
+              <p className="text-[10px]" style={{ color: 'var(--text-3)' }}>Observed identity and trust properties for this node.</p>
               {[
-                { label: 'Logged-in Users',     val: '—', icon: Users },
-                { label: 'Privileged Accounts', val: node.priv_level || '—', icon: Crown },
-                { label: 'AD Groups',           val: '—', icon: GitFork },
-                { label: 'Trust Relationships', val: inEdges.length + ' inbound', icon: Lock },
-                { label: 'Service Accounts',    val: '—', icon: Server },
-                { label: 'Cloud Roles',         val: node.type === 'cloud' ? 'IAM Role' : '—', icon: Cloud },
-                { label: 'Shared Credentials',  val: '—', icon: Hash },
-                { label: 'Certificates',        val: '—', icon: Shield },
+                { label: 'Privilege Level',     val: node.priv_level || 'Standard', icon: Crown },
+                { label: 'Inbound Edges',       val: `${inEdges.length} inbound`, icon: Lock },
+                { label: 'Outbound Edges',      val: `${outEdges.length} outbound`, icon: GitFork },
+                ...(node.type === 'cloud' ? [{ label: 'Cloud Role', val: 'IAM Role', icon: Cloud }] : []),
               ].map(({ label, val, icon: Icon }) => (
                 <div key={label} className="flex items-center gap-3 px-3 py-2 rounded-lg"
                   style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>

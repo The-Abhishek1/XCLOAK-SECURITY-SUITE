@@ -17,9 +17,10 @@ class MainActivity : FlutterActivity() {
             val channel = NotificationChannel(
                 "xcloak_agent",
                 "XCloak Agent",
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "XCloak security agent background service"
+                setShowBadge(false)
             }
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(channel)

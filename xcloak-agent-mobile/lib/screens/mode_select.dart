@@ -94,7 +94,8 @@ class _ModeSelectState extends State<ModeSelectScreen> {
   }
 
   Future<void> _signOutAdmin() async {
-    await SecureStore.clearAdminSession();
+    await DashboardApi.logoutStoredSession();
+    if (!mounted) return;
     setState(() { _hasAdminSession = false; _adminEmail = ''; _adminRole = ''; });
   }
 
@@ -195,7 +196,7 @@ class _ModeSelectState extends State<ModeSelectScreen> {
                   title: 'Admin Console',
                   subtitle: 'Full platform management',
                   features: const [
-                    'All 56 management sections',
+                    'Full SOC & platform management',
                     'Agents, alerts & cases',
                     'Firewall rules & policies',
                     'Requires admin credentials',

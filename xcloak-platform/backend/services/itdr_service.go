@@ -118,7 +118,7 @@ func itdrPasswordSpray(tenantID int) []itdrFinding {
 			array_agg(DISTINCT lower(el.parsed_fields->>'user')) AS accounts
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '30 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '30 minutes'
 		  AND el.parsed_fields->>'src_ip' IS NOT NULL
 		  AND el.parsed_fields->>'src_ip' != ''
 		  AND (
@@ -183,11 +183,11 @@ func detectShadowAdmins(tenantID int) []itdrFinding {
 			el.parsed_fields->>'group_name'          AS group_name,
 			el.parsed_fields->>'subject_user'        AS added_by,
 			el.agent_id,
-			el.created_at
+			el.collected_at
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.event_id IN ('4728','4732','4756')
-		  AND el.created_at > NOW() - INTERVAL '24 hours'
+		  AND el.collected_at > NOW() - INTERVAL '24 hours'
 		  AND (
 		      lower(el.parsed_fields->>'group_name') LIKE '%admin%'
 		   OR lower(el.parsed_fields->>'group_name') LIKE '%operator%'
@@ -243,12 +243,12 @@ func detectLateralMovementID(tenantID int) []itdrFinding {
 		SELECT
 			lower(el.parsed_fields->>'user')      AS username,
 			COUNT(DISTINCT el.agent_id)           AS distinct_hosts,
-			MIN(el.created_at)                    AS first_seen,
-			MAX(el.created_at)                    AS last_seen
+			MIN(el.collected_at)                    AS first_seen,
+			MAX(el.collected_at)                    AS last_seen
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.event_id IN ('4624','4648')
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND lower(COALESCE(el.parsed_fields->>'user',''))
 		      NOT IN ('','system','local service','network service','anonymous logon')
 		GROUP BY username
@@ -294,7 +294,7 @@ func detectStaleAccounts(tenantID int) []itdrFinding {
 	rows, err := database.RDB().Query(`
 		SELECT
 			lower(el.parsed_fields->>'user') AS username,
-			MAX(el.created_at)               AS last_seen,
+			MAX(el.collected_at)               AS last_seen,
 			COUNT(DISTINCT el.agent_id)      AS host_count
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
@@ -302,8 +302,8 @@ func detectStaleAccounts(tenantID int) []itdrFinding {
 		  AND lower(COALESCE(el.parsed_fields->>'user',''))
 		      NOT IN ('','system','local service','network service','anonymous logon')
 		GROUP BY username
-		HAVING MAX(el.created_at) < NOW() - INTERVAL '90 days'
-		   AND MAX(el.created_at) > NOW() - INTERVAL '365 days'
+		HAVING MAX(el.collected_at) < NOW() - INTERVAL '90 days'
+		   AND MAX(el.collected_at) > NOW() - INTERVAL '365 days'
 		LIMIT 100
 	`, tenantID)
 	if err != nil {
@@ -434,7 +434,7 @@ func detectMFAGaps(tenantID int) []itdrFinding {
 func detectMFAFatigue(tenantID int) []itdrFinding {
 	rows, err := database.RDB().Query(`
 		SELECT
-			lower(al.details->>'email')  AS email,
+			lower(al.username)           AS username,
 			COUNT(*)                     AS failed_attempts,
 			MIN(al.created_at)           AS first_attempt,
 			MAX(al.created_at)           AS last_attempt
@@ -442,8 +442,8 @@ func detectMFAFatigue(tenantID int) []itdrFinding {
 		WHERE al.tenant_id = $1
 		  AND al.action     = 'TOTP_VERIFY_FAIL'
 		  AND al.created_at > NOW() - INTERVAL '1 hour'
-		  AND al.details->>'email' IS NOT NULL
-		GROUP BY email
+		  AND NULLIF(BTRIM(al.username), '') IS NOT NULL
+		GROUP BY lower(al.username)
 		HAVING COUNT(*) >= 5
 	`, tenantID)
 	if err != nil {
@@ -453,10 +453,10 @@ func detectMFAFatigue(tenantID int) []itdrFinding {
 
 	findings := []itdrFinding{}
 	for rows.Next() {
-		var email string
+		var username string
 		var failedAttempts int
 		var firstAttempt, lastAttempt time.Time
-		if err := rows.Scan(&email, &failedAttempts, &firstAttempt, &lastAttempt); err != nil {
+		if err := rows.Scan(&username, &failedAttempts, &firstAttempt, &lastAttempt); err != nil {
 			continue
 		}
 		sev := "high"
@@ -466,12 +466,12 @@ func detectMFAFatigue(tenantID int) []itdrFinding {
 		findings = append(findings, itdrFinding{
 			findingType:    ITDRMFAFatigue,
 			severity:       sev,
-			identity:       email,
+			identity:       username,
 			identityType:   "portal",
-			description:    fmt.Sprintf("MFA fatigue attack: %d failed TOTP attempts for '%s' in 1 hour — possible push bombing", failedAttempts, email),
-			evidence:       map[string]any{"failed_attempts": failedAttempts, "first_attempt": firstAttempt, "last_attempt": lastAttempt},
+			description:    fmt.Sprintf("MFA fatigue attack: %d failed TOTP attempts for '%s' in 1 hour — possible push bombing", failedAttempts, username),
+			evidence:       map[string]any{"username": username, "failed_attempts": failedAttempts, "first_attempt": firstAttempt, "last_attempt": lastAttempt},
 			mitreTechnique: "T1621",
-			dedupKey:       fmt.Sprintf("mfa-fatigue:%s", email),
+			dedupKey:       fmt.Sprintf("mfa-fatigue:%s", username),
 		})
 	}
 	return findings

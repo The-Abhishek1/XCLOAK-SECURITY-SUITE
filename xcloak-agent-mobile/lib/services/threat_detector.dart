@@ -24,13 +24,19 @@ class ThreatDetector {
       throw StateError('Android app inventory is unavailable');
     }
 
+    // Deduplicate by packageName and cap at 1000 (backend rejects duplicates and >1000).
+    // Prioritize non-system apps so user-installed packages are never truncated.
+    final seen = <String>{};
+    final sorted = [...installed]..sort((a, b) => (a.isSystemApp ? 1 : 0).compareTo(b.isSystemApp ? 1 : 0));
+    final deduped = sorted.where((app) => app.packageName.isNotEmpty && seen.add(app.packageName)).take(1000).toList();
+
     final installers = await AndroidPosture.appInstallers(
-      installed
+      deduped
           .where((app) => !app.isSystemApp)
           .map((app) => app.packageName)
           .toList(),
     );
-    final apps = installed
+    final apps = deduped
         .map((app) => AppInventoryItem(
               packageName: app.packageName,
               appName: app.name,

@@ -103,7 +103,7 @@ func EnsureAssetForAgent(agentID, tenantID int, hostname, ip string) error {
 	_, err := database.DB.Exec(`
 		INSERT INTO assets (tenant_id, agent_id, name, hostname, ip_address, asset_type)
 		VALUES ($1, $2, $3, $4, $5, 'server')
-		ON CONFLICT (agent_id) DO NOTHING
+		ON CONFLICT (agent_id) WHERE agent_id IS NOT NULL DO NOTHING
 	`, tenantID, agentID, hostname, hostname, ip)
 	return err
 }

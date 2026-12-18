@@ -5,12 +5,13 @@ import Link from 'next/link';
 import { ShieldCheck } from 'lucide-react';
 
 const fields = [
-  { name: 'organization', label: 'Organization name', type: 'text', autoComplete: 'organization', maxLength: 120 },
-  { name: 'username', label: 'Admin username', type: 'text', autoComplete: 'username', pattern: '[A-Za-z0-9]{3,50}', hint: 'Use 3–50 letters or numbers.' },
-  { name: 'email', label: 'Admin email', type: 'email', autoComplete: 'email', maxLength: 254 },
-  { name: 'password', label: 'Password', type: 'password', autoComplete: 'new-password', minLength: 8, maxLength: 72, hint: 'Use at least 8 characters with uppercase, lowercase, a number, and a symbol.' },
-  { name: 'confirm', label: 'Confirm password', type: 'password', autoComplete: 'new-password' },
-  { name: 'code', label: 'One-time setup code', type: 'password', autoComplete: 'off', minLength: 48, maxLength: 48 },
+  { name: 'organization', label: 'Organization name', type: 'text', autoComplete: 'organization', maxLength: 120, required: true },
+  { name: 'username', label: 'Admin username', type: 'text', autoComplete: 'username', pattern: '[A-Za-z0-9]{3,50}', hint: 'Use 3–50 letters or numbers.', required: true },
+  { name: 'email', label: 'Admin email', type: 'email', autoComplete: 'email', maxLength: 254, required: true },
+  { name: 'password', label: 'Password', type: 'password', autoComplete: 'new-password', minLength: 8, maxLength: 72, hint: 'Use at least 8 characters with uppercase, lowercase, a number, and a symbol.', required: true },
+  { name: 'confirm', label: 'Confirm password', type: 'password', autoComplete: 'new-password', required: true },
+  { name: 'code', label: 'One-time setup code', type: 'password', autoComplete: 'off', minLength: 48, maxLength: 48, required: true },
+  { name: 'license_key', label: 'Commercial license key (optional)', type: 'text', autoComplete: 'off', maxLength: 2048, hint: 'Paste your xlk_v1.* key to activate immediately, or leave blank for Community Edition.', required: false },
 ];
 
 export default function ServerSetupPage() {
@@ -86,7 +87,7 @@ export default function ServerSetupPage() {
         {state === 'complete' && (
           <>
             <p role="status">Server setup is complete. Sign in to enroll your first endpoint.</p>
-            <Link className="g-btn g-btn-primary" href="/login?next=%2Fagents%2Fonwards">Sign in</Link>
+            <Link className="g-btn g-btn-primary" href="/login?next=%2Fagents%2Fonboard">Sign in</Link>
           </>
         )}
         {state === 'ready' && (
@@ -95,10 +96,10 @@ export default function ServerSetupPage() {
               Create your organization and first administrator. Enter the setup code from your server installation.
             </p>
             <form onSubmit={submit} className="space-y-3">
-              {fields.map(({ label, hint, ...input }) => (
+              {fields.map(({ label, hint, required, ...input }) => (
                 <label key={input.name} className="block space-y-1 text-sm">
                   <span>{label}</span>
-                  <input {...input} required spellCheck={false} className="g-input w-full" />
+                  <input {...input} required={required} spellCheck={false} className="g-input w-full" />
                   {hint && <span className="block text-xs" style={{ color: 'var(--text-2)' }}>{hint}</span>}
                 </label>
               ))}

@@ -155,18 +155,3 @@ func changeEmailRule(c *gin.Context, query string, id int, values ...any) {
 		c.JSON(http.StatusOK, gin.H{"message": "email rule updated"})
 	}
 }
-
-func TestEmailRule(c *gin.Context) {
-	var body struct {
-		Recipient string `json:"recipient"`
-	}
-	if c.ShouldBindJSON(&body) != nil || body.Recipient == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "recipient required"})
-		return
-	}
-	if err := services.SendTestEmail(body.Recipient, tenantIDFromContext(c)); err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to send test email: " + err.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"message": "test email sent to " + body.Recipient})
-}

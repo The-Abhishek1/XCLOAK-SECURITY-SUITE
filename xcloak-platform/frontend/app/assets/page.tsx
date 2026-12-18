@@ -1,4 +1,5 @@
 'use client';
+import { showToast } from '@/lib/toast';
 import React, { useState, useEffect, useCallback } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { cmdbAPI } from '@/lib/api';
@@ -171,7 +172,7 @@ function AssetDetailPanel({ assetId, onClose }: { assetId: string; onClose: () =
       setEditing(false);
       load();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to update asset');
+      showToast(err?.response?.data?.error || 'Failed to update asset', 'error');
     } finally {
       setSaving(false);
     }
@@ -439,7 +440,7 @@ function InventoryTab({ assets, onSelect }: { assets: any[]; onSelect: (a: any) 
       setSelected(new Set());
       setBulkVal('');
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to apply bulk operation');
+      showToast(err?.response?.data?.error || 'Failed to apply bulk operation', 'error');
     }
   };
 
@@ -1059,7 +1060,7 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
       setTitle('');
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to generate report');
+      showToast(err?.response?.data?.error || 'Failed to generate report', 'error');
     } finally {
       setGen(false);
     }
@@ -1251,7 +1252,7 @@ export default function AssetsPage() {
       setUnread(0);
       setNotifications(ns => ns.map(n => ({ ...n, read: true })));
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to mark notifications read');
+      showToast(err?.response?.data?.error || 'Failed to mark notifications read', 'error');
     }
   };
 

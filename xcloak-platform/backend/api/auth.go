@@ -196,7 +196,7 @@ func RefreshToken(c *gin.Context) {
 // Register — POST /api/auth/register
 // First user gets admin. All subsequent users get analyst role.
 func Register(c *gin.Context) {
-	if SetupCodeRequired() {
+	if SetupCodeRequired() || services.SaasModeEnabled() {
 		c.Status(http.StatusNotFound)
 		return
 	}

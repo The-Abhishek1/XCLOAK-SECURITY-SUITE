@@ -13,10 +13,12 @@ const _keyDeviceId    = 'xcloak_device_id';
 const _keyAgentId     = 'xcloak_agent_id';
 const _keyEnrolled    = 'xcloak_enrolled';
 const _keyApiKey      = 'xcloak_api_key';  // legacy — kept for backward compat
-const _keyAdminCookie    = 'xcloak_admin_cookie';
-const _keyAdminEmail     = 'xcloak_admin_email';
-const _keyAdminRole      = 'xcloak_admin_role';
-const _keyPendingMessage = 'xcloak_pending_message';
+const _keyAdminCookie       = 'xcloak_admin_cookie';
+const _keyAdminRefreshToken = 'xcloak_admin_refresh_token';
+const _keyAdminServerUrl    = 'xcloak_admin_server_url';
+const _keyAdminEmail        = 'xcloak_admin_email';
+const _keyAdminRole         = 'xcloak_admin_role';
+const _keyPendingMessage    = 'xcloak_pending_message';
 
 class SecureStore {
   static Future<void> saveCredentials({
@@ -59,21 +61,36 @@ class SecureStore {
     required String cookie,
     required String email,
     required String role,
+    String? serverUrl,
+    String? refreshToken,
   }) async {
     await Future.wait([
       _storage.write(key: _keyAdminCookie, value: cookie),
       _storage.write(key: _keyAdminEmail,  value: email),
       _storage.write(key: _keyAdminRole,   value: role),
+      if (serverUrl != null && serverUrl.isNotEmpty)
+        _storage.write(key: _keyAdminServerUrl, value: serverUrl),
+      if (refreshToken != null && refreshToken.isNotEmpty)
+        _storage.write(key: _keyAdminRefreshToken, value: refreshToken),
     ]);
   }
 
-  static Future<String?> adminCookie() => _storage.read(key: _keyAdminCookie);
-  static Future<String?> adminEmail()  => _storage.read(key: _keyAdminEmail);
-  static Future<String?> adminRole()   => _storage.read(key: _keyAdminRole);
+  static Future<void> saveAdminCookie(String cookie) =>
+      _storage.write(key: _keyAdminCookie, value: cookie);
+  static Future<void> saveAdminRefreshToken(String token) =>
+      _storage.write(key: _keyAdminRefreshToken, value: token);
+
+  static Future<String?> adminCookie()       => _storage.read(key: _keyAdminCookie);
+  static Future<String?> adminRefreshToken() => _storage.read(key: _keyAdminRefreshToken);
+  static Future<String?> adminServerUrl()    => _storage.read(key: _keyAdminServerUrl);
+  static Future<String?> adminEmail()        => _storage.read(key: _keyAdminEmail);
+  static Future<String?> adminRole()         => _storage.read(key: _keyAdminRole);
 
   static Future<void> clearAdminSession() async {
     await Future.wait([
       _storage.delete(key: _keyAdminCookie),
+      _storage.delete(key: _keyAdminRefreshToken),
+      _storage.delete(key: _keyAdminServerUrl),
       _storage.delete(key: _keyAdminEmail),
       _storage.delete(key: _keyAdminRole),
       // The stored API key is a valid, independent admin credential

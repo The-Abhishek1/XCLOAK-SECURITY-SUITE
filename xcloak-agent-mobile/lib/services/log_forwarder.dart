@@ -42,26 +42,38 @@ class LogForwarder {
     } catch (_) {}
   }
 
+  static String _lastSeenLine = '';
+
   static Future<List<Map<String, dynamic>>> _collectLogs() async {
     final now = DateTime.now().toUtc().toIso8601String();
     try {
-      final tagArgs = _tags.expand((t) => ['-s', t]).toList();
-      final result  = await Process.run('logcat', ['-d', '-t', '200', ...tagArgs]);
+      final result = await Process.run('logcat', ['-d', '-v', 'brief', '-t', '200', '-s', ..._tags]);
       if (result.exitCode != 0) return [];
-      return (result.stdout as String)
+      final rawLines = (result.stdout as String)
           .split('\n')
           .where((l) => l.trim().isNotEmpty)
-          // logcat prints its own buffer-boundary marker lines (e.g.
-          // "--------- beginning of crash") when a requested buffer has
-          // no more history — these aren't real log content and were
-          // being forwarded as if they were, previously tripping an
-          // unrelated backend "SQL Injection" keyword rule on the "--".
           .where((l) => !l.startsWith('---------'))
-          .take(200)
+          .toList();
+      if (rawLines.isEmpty) return [];
+
+      // Only forward lines strictly after the last forwarded line so repeated
+      // polls do not re-upload the exact same 200 logcat lines forever.
+      var startIdx = 0;
+      if (_lastSeenLine.isNotEmpty) {
+        final idx = rawLines.lastIndexOf(_lastSeenLine);
+        if (idx >= 0) {
+          startIdx = idx + 1;
+        }
+      }
+      final fresh = rawLines.skip(startIdx).take(200).toList();
+      if (fresh.isEmpty) return [];
+      _lastSeenLine = fresh.last;
+
+      return fresh
           .map((line) => {
-                'log_source':  'android_agent',
-                'log_message': line,
-                'severity':    _parseSeverity(line),
+                'log_source':   'android_agent',
+                'log_message':  line,
+                'severity':     _parseSeverity(line),
                 'collected_at': now,
               })
           .toList();
@@ -70,10 +82,16 @@ class LogForwarder {
     }
   }
 
-  // Android logcat severity: V/D/I/W/E/F → maps to syslog-style labels.
+  // Android logcat severity: supports both brief ("E/Tag: ...") and threadtime ("07-05 11:52:01.123 123 456 E Tag: ...").
   static String _parseSeverity(String line) {
     if (line.length < 2) return 'info';
-    final lvl = line[0];
+    var lvl = line[0];
+    if (lvl.codeUnitAt(0) >= 48 && lvl.codeUnitAt(0) <= 57) {
+      final parts = line.trim().split(RegExp(r'\s+'));
+      if (parts.length >= 5 && parts[4].length == 1) {
+        lvl = parts[4];
+      }
+    }
     return switch (lvl) {
       'F' || 'A' => 'critical',
       'E'        => 'error',

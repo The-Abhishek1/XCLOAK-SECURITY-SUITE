@@ -52,7 +52,7 @@ class _EmailSecurityState extends State<EmailSecurityScreen> with SingleTickerPr
   void initState() { super.initState(); _load(); }
 
   @override
-  void dispose() { _msgSearchCtrl.dispose(); _domainSearchCtrl.dispose(); super.dispose(); }
+  void dispose() { _tabs.dispose(); _msgSearchCtrl.dispose(); _domainSearchCtrl.dispose(); super.dispose(); }
 
   Future<void> _load() async {
     setState(() => _loading = true);

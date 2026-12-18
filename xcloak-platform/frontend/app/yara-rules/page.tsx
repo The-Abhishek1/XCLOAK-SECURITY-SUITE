@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { yaraAPI, agentsAPI, schedulerAPI } from '@/lib/api';
+import { yaraAPI, agentsAPI, schedulerAPI, steAPI } from '@/lib/api';
 import { YaraRule, YaraMatch } from '@/types';
 import { timeAgo, sevClass } from '@/lib/utils';
 import { Agent } from '@/types';
@@ -246,12 +246,16 @@ export default function YaraRulesPage() {
 
   const loadBase = useCallback(async (spin = false) => {
     if (spin) setRefreshing(true);
-    const [rr, mr, sr] = await Promise.allSettled([
-      yaraAPI.getAll(), yaraAPI.getMatches(), schedulerAPI.getAll(),
+    const [rr, mr, sr, steRes] = await Promise.allSettled([
+      yaraAPI.getAll(), yaraAPI.getMatches(), schedulerAPI.getAll(), steAPI.getTasks().catch(() => ({ data: [] })),
     ]);
     if (rr.status === 'fulfilled') setRules(rr.value.data || []);
     if (mr.status === 'fulfilled') setMatches(mr.value.data || []);
-    if (sr.status === 'fulfilled') {
+    const steList = steRes.status === 'fulfilled' && Array.isArray(steRes.value.data) ? steRes.value.data : [];
+    const steYara = steList.find((t: any) => t.task_type === 'scan_yara' || (t.name || '').toLowerCase().includes('yara'));
+    if (steYara) {
+      setScheduledScan(steYara);
+    } else if (sr.status === 'fulfilled') {
       const found = (sr.value.data || []).find((t: ScheduledTaskLite) => t.task_type === 'scan_yara');
       setScheduledScan(found || null);
     }
@@ -368,7 +372,14 @@ export default function YaraRulesPage() {
   const enablePeriodicScan = async () => {
     setScheduling(true);
     try {
-      const r = await schedulerAPI.create({ name: 'Periodic YARA Scan', task_type: 'scan_yara', cron_expr: '0 */6 * * *', payload: {} });
+      const r = await steAPI.createTask({
+        name: 'Periodic YARA Scan',
+        task_type: 'scan_yara',
+        schedule_type: 'cron',
+        cron_expression: '0 */6 * * *',
+        target_scope: 'all_agents',
+        enabled: true,
+      }).catch(() => schedulerAPI.create({ name: 'Periodic YARA Scan', task_type: 'scan_yara', cron_expr: '0 */6 * * *', payload: {} }));
       setScheduledScan(r.data);
       notify('Periodic scan enabled — runs every 6 hours');
     } catch { notify('Failed to schedule'); }

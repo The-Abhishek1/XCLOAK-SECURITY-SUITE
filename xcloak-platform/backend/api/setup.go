@@ -70,6 +70,7 @@ func CompleteSetup(c *gin.Context) {
 		Username     string `json:"username" binding:"required,min=3,max=50,alphanum"`
 		Email        string `json:"email" binding:"required,email,max=254"`
 		Password     string `json:"password" binding:"required,max=72"`
+		LicenseKey   string `json:"license_key" binding:"max=2048"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Organization) == "" || len(req.Password) > 72 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Enter a valid setup code, organization, username, email, and password."})
@@ -119,10 +120,14 @@ func CompleteSetup(c *gin.Context) {
 		if _, err := tx.ExecContext(ctx, "UPDATE tenants SET name = $2, initial_setup_completed_at = now() WHERE id = $1", id, strings.TrimSpace(req.Organization)); err != nil {
 			return err
 		}
+		// In dedicated self-hosted deployments the server owner bootstrapping
+		// the instance is also the platform administrator so they can manage
+		// licenses, agent releases, and system configuration from /platform.
+		isPlatformAdmin := SelfHostedSetupEnabled()
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO users (tenant_id, username, email, password_hash, role, is_active)
-			VALUES ($1, $2, $3, $4, 'admin', true)
-		`, id, req.Username, strings.ToLower(req.Email), hash)
+			INSERT INTO users (tenant_id, username, email, password_hash, role, is_active, is_platform_admin)
+			VALUES ($1, $2, $3, $4, 'admin', true, $5)
+		`, id, req.Username, strings.ToLower(req.Email), hash, isPlatformAdmin)
 		return err
 	})
 	switch {
@@ -132,6 +137,21 @@ func CompleteSetup(c *gin.Context) {
 		slog.Error("could not complete server setup", "err", err)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Setup couldn't be saved. Check the server logs and retry."})
 	default:
+		if lk := strings.TrimSpace(req.LicenseKey); lk != "" {
+			if claim, lerr := services.ActivateLocalLicense(lk); lerr == nil && claim != nil {
+				masked := lk
+				if len(masked) > 12 {
+					masked = masked[:8] + "…****…" + masked[len(masked)-4:]
+				}
+				_, _ = database.DB.Exec(`INSERT INTO stte_license (tenant_id,license_key,tier,seats_total,seats_used,
+					agents_total,agents_used,features,valid_from,valid_until,issued_to,support_tier,activated_at)
+					VALUES ('1',$1,$2,$3,1,$4,0,'[]',$5,$6,$7,$2,NOW())
+					ON CONFLICT (tenant_id) DO UPDATE SET
+						license_key=$1,tier=$2,seats_total=$3,agents_total=$4,
+						valid_from=$5,valid_until=$6,issued_to=$7,support_tier=$2,activated_at=NOW()`,
+					masked, claim.Tier, claim.UserLimit, claim.AgentLimit, claim.IssuedAt, claim.ExpiresAt, claim.CustomerName)
+			}
+		}
 		c.JSON(http.StatusCreated, gin.H{"ok": true})
 	}
 }

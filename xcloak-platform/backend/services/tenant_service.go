@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -93,9 +94,14 @@ func SelfServeSignup(orgName, slug, username, email, password string) (string, e
 		return "", err
 	}
 
+	// Provision a 14-day trial subscription immediately so admin consoles and
+	// billing endpoints always see a real subscription record from day one.
+	_ = repositories.EnsureSubscription(tenant.ID)
+
 	// Copy seeded Sigma rules from tenant 1 into the new tenant.
 	// Failures are non-fatal — the org still works, it just needs to configure rules manually.
-	database.DB.Exec(`
+	_ = database.WithTenantTx(context.Background(), tenant.ID, func(tx *sql.Tx) error {
+		_, copyErr := tx.Exec(`
 		INSERT INTO sigma_rules
 		  (title, description, severity, mitre_tactic, mitre_technique, mitre_name,
 		   logsource_cat, logsource_prod, logsource_svc, status,
@@ -107,6 +113,8 @@ func SelfServeSignup(orgName, slug, username, email, password string) (string, e
 		FROM sigma_rules
 		WHERE tenant_id = 1
 	`, tenant.ID)
+		return copyErr
+	})
 
 	token, err := auth.GenerateJWT(userID, username, "admin", tenant.ID, false, 0)
 	if err != nil {

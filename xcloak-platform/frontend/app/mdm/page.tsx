@@ -1,4 +1,5 @@
 'use client';
+import { showToast } from '@/lib/toast';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { mdmeAPI, type MDMEAppInventory, type MDMEComplianceSummary, type MDMEFleetAnalytics, type MDMEFleetDashboard, type MDMELegacyAction, type MDMEPolicyRecord, type MDMEThreatInventory } from '@/lib/api';
@@ -940,7 +941,7 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
       setTitle('');
       onRefresh();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to generate report');
+      showToast(err?.response?.data?.error || 'Failed to generate report', 'error');
     } finally {
       setGen(false);
     }
@@ -1136,7 +1137,7 @@ export default function MDMPage() {
       setUnread(0);
       setNotifications(ns => ns.map(n => ({ ...n, read: true })));
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to mark notifications read');
+      showToast(err?.response?.data?.error || 'Failed to mark notifications read', 'error');
     }
   };
 

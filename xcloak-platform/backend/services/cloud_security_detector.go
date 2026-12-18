@@ -214,7 +214,7 @@ func detectCloudEvents(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'cloud_provider' IS NOT NULL
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 2000
 	`, tenantID)
 	if err != nil {
@@ -281,7 +281,7 @@ func detectCloudReconnaissance(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'cloud_provider' IS NOT NULL
-		  AND el.created_at > NOW() - INTERVAL '15 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '15 minutes'
 		GROUP BY el.agent_id, provider, cloud_user
 		HAVING COUNT(DISTINCT lower(el.parsed_fields->>'cloud_event_name')) >= 3
 	`, tenantID)

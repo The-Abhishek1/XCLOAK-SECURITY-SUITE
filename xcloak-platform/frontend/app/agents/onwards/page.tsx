@@ -35,7 +35,10 @@ export default function OnboardPage() {
       .catch(() => {});
     return () => request.abort();
   }, []);
-  const downloadBase = releaseURL.replace('/releases/tag/', '/releases/download/');
+  const defaultReleaseBase = 'https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/latest/download';
+  const downloadBase = releaseURL
+    ? releaseURL.replace('/releases/tag/', '/releases/download/')
+    : defaultReleaseBase;
   const [generating, setGenerating] = useState(false);
   const [copied, setCopied]         = useState<string | null>(null);
   const [checking, setChecking]     = useState(false);
@@ -384,10 +387,7 @@ export default function OnboardPage() {
                   <p className="text-xs font-medium mb-2" style={{ color: 'var(--text-2)' }}>
                     1. Get the APK onto the device
                   </p>
-                  {releaseURL ? <a className="g-btn g-btn-ghost" href={`${downloadBase}/app-release.apk`}>Download the signed Android APK</a> : <CodeBlock
-                    code={`cd xcloak-agent-mobile\nflutter build apk --release\n# Output: build/app/outputs/flutter-apk/app-release.apk\n# Sideload it, or distribute via your MDM of choice.`}
-                    copyKey="apk"
-                  />}
+                  <a className="g-btn g-btn-ghost" href={`${downloadBase}/app-release.apk`}>Download the signed Android APK</a>
                 </div>
 
                 <div className="rounded-xl p-3 text-xs"
@@ -410,83 +410,18 @@ export default function OnboardPage() {
                   </p>
                 </div>
               </>
-            ) : releaseURL ? (
+            ) : (
               <>
                 <p className="text-sm font-semibold">Install the desktop agent</p>
                 <div className="space-y-2 text-xs" style={{ color: 'var(--text-2)' }}>
-                  <p>On Linux, download the installer and run it as an administrator. Paste the server URL and token when prompted.</p>
+                  <p>On Linux, download the signed installer and run it with <code>sudo</code>. Pass <code>--mode active</code> to enable on-demand inventory collection and remote response tasks (or omit it for monitor-only mode).</p>
                   <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-install`}>Download the Linux installer</a>
-                  <CodeBlock code="sudo bash xcloak-agent-install" copyKey="linux-install" />
-                  <p>On Windows, use a separate install token. Download the matching executable and save a file named <code>.env</code> in the same folder. Run the executable from that folder in PowerShell.</p>
+                  <CodeBlock code={`sudo bash xcloak-agent-install --server ${serverURL} --mode active`} copyKey="linux-install" />
+                  <p>On Windows, download the signed executable, save a file named <code>.env</code> in the same folder, and run it in PowerShell:</p>
                   <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-windows-amd64.exe`}>Download the Windows agent</a>
-                  <CodeBlock code={`SERVER_URL=${serverURL}\nXCLOAK_INSTALL_TOKEN=${token}\nXCLOAK_MONITOR_ONLY=true`} copyKey="windows-env" />
+                  <CodeBlock code={`SERVER_URL=${serverURL}\nXCLOAK_INSTALL_TOKEN=${token}\nXCLOAK_MONITOR_ONLY=false`} copyKey="windows-env" />
                   <CodeBlock code={'.\\xcloak-agent-windows-amd64.exe'} copyKey="windows-run" />
                   <p>For an internal HTTPS certificate, trust your organization&apos;s CA on the endpoint before installing.</p>
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>
-                  Build and run the agent
-                </p>
-
-                <div>
-                  <p className="text-xs font-medium mb-2" style={{ color: 'var(--text-2)' }}>
-                    1. Build from source
-                  </p>
-                  <CodeBlock
-                    code={`cd xcloak-agent-desktop\ngo build -o xcloak-agent-desktop ./main.go`}
-                    copyKey="build"
-                  />
-                </div>
-
-                <div>
-                  <p className="text-xs font-medium mb-2" style={{ color: 'var(--text-2)' }}>
-                    2. Run (first time — reads token from .env and registers)
-                  </p>
-                  <CodeBlock code={`./xcloak-agent-desktop`} copyKey="run" />
-                </div>
-
-                <div className="rounded-xl p-3 text-xs"
-                  style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)' }}>
-                  <p className="font-semibold mb-1" style={{ color: 'var(--text-1)' }}>Expected output:</p>
-                  <pre className="font-mono text-[10px] leading-relaxed" style={{ color: 'var(--green)' }}>{
-`✓ Agent token saved to ~/.config/xcloak-agent-desktop/token
-✓ Registered as agent #2 (hostname: your-machine)
-✓ Agent #2 running`
-                  }</pre>
-                  <p className="mt-2" style={{ color: 'var(--text-3)' }}>
-                    On every restart after this, it loads the saved token automatically.
-                  </p>
-                </div>
-
-                <div>
-                  <p className="text-xs font-medium mb-2" style={{ color: 'var(--text-2)' }}>
-                    Optional: run as a persistent systemd service
-                  </p>
-                  <CodeBlock
-                    code={`# Create service file
-sudo tee /etc/systemd/system/xcloak-agent-desktop.service << EOF
-[Unit]
-Description=XCloak Security Agent
-After=network.target
-
-[Service]
-ExecStart=/opt/xcloak-agent-desktop/xcloak-agent-desktop
-Restart=always
-RestartSec=10
-User=${`\${USER}`}
-WorkingDirectory=/opt/xcloak-agent-desktop
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-sudo systemctl daemon-reload
-sudo systemctl enable --now xcloak-agent-desktop
-sudo systemctl status xcloak-agent-desktop`}
-                    copyKey="service"
-                  />
                 </div>
               </>
             )}

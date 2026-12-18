@@ -32,7 +32,7 @@ For operators deploying and maintaining XCloak in production.
 
 | Component | Minimum version | Notes |
 |-----------|----------------|-------|
-| Go | 1.25 | Backend |
+| Go | 1.26.12 | Backend and desktop agent source builds |
 | Node.js | 18 | Frontend |
 | PostgreSQL | 16 | Partitioning and RLS features required |
 | Redis | 7 | Token revocation, rate limiting, pub/sub |
@@ -50,7 +50,7 @@ Optional but recommended for production:
 
 Use the [local evaluation installer](../README.md#evaluate-locally) to build the stack and manage it with stable credentials. Migrations run on backend startup. Use the [bundle guide](self-hosted.md) when your release includes the versioned self-hosted archive.
 
-When running the Go backend directly, set `BACKEND_LISTEN_ADDR=127.0.0.1:18080` to bind it to a local test port. Set the frontend's `BACKEND_INTERNAL_URL` to `http://127.0.0.1:18080` for the same run.
+When running the Go backend directly, set `BACKEND_LISTEN_ADDR=127.0.0.1:18080` to bind it to a local test port. Set the frontend's `BACKEND_INTERNAL_URL` to `http://127.0.0.1:18080` for the same run, and set `NEXT_PUBLIC_WEBSOCKET_URL=ws://127.0.0.1:18080` so browser-side live streams use that backend too.
 
 ### Enroll the first agent
 
@@ -62,14 +62,14 @@ go build -o xcloak-agent-desktop ./main.go
 
 Generate an install token from **Settings → Integrations → Install Tokens** in the UI, then paste it when the agent prompts on first run. The token is single-use. After registration the agent saves its token and reconnects automatically.
 
-**Autonomous collectors** start immediately after registration. Expect an initial burst of telemetry as all 15 collectors fire their first run (staggered by up to 30 s of random jitter). After that, collection intervals settle to:
+The agent starts its supported collectors after registration. Initial runs are staggered by up to 30 seconds. The table lists recurring collection intervals and platform requirements.
 
 | Collector | Interval |
 |-----------|---------|
 | Processes, connections, disk usage | 5 min |
 | Auth logs | 2 min |
 | auditd events | 30 s |
-| eBPF TCP connect events | real-time |
+| eBPF TCP connect events | Real time on Linux amd64 with the required kernel support and privileges |
 | Services | 15 min |
 | Users, kernel modules | 30 min |
 | File hashes, cron jobs | 1 h |

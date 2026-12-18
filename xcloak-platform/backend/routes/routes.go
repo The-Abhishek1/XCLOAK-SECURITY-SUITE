@@ -19,11 +19,10 @@ func SetupRoutes(router *gin.Engine) {
 	// DB circuit breaker — returns 503 for all other endpoints when the
 	// primary database is unreachable. Applied globally so it catches any
 	// handler that touches the DB, without requiring per-handler checks.
+	// Note: SaaS subscription access enforcement runs inside RequireAuth()
+	// (via middleware.CheckSaasAccessInMiddleware) immediately after tenant_id
+	// is populated, with exemptions for /api/billing/* and /api/auth/*.
 	router.Use(middleware.DBCircuit())
-
-	// SaaS guard — blocks suspended/expired tenants when SAAS_MODE is on.
-	// No-op when tenant_id is not in context (unauthenticated / health routes).
-	router.Use(middleware.SaasGuard())
 
 	// ── Firewall ──────────────────────────────────────────────────
 	router.POST("/api/firewall/rules", middleware.RequireAuth(), middleware.RequirePermission("manage_firewall"), api.CreateRule)
@@ -414,10 +413,15 @@ func SetupRoutes(router *gin.Engine) {
 	router.GET("/api/platform/saas/subscriptions", middleware.RequireAuth(), middleware.RequirePlatformAdmin(), api.GetAllSubscriptionsHandler)
 	router.PATCH("/api/platform/saas/subscriptions/:tenantID", middleware.RequireAuth(), middleware.RequirePlatformAdmin(), api.UpdateSubscriptionHandler)
 
-	// ── Tenant Billing (any authenticated user) ──────────────────────
+	// ── Tenant Billing & Payment Webhooks ───────────────────────────
 	router.GET("/api/billing/subscription", middleware.RequireAuth(), api.GetMySubscriptionHandler)
 	router.GET("/api/billing/plans", middleware.RequireAuth(), api.GetPlansHandler)
-	router.POST("/api/billing/request-upgrade", middleware.RequireAuth(), api.RequestUpgradeHandler)
+	router.POST("/api/billing/request-upgrade", middleware.RequireAuth(), middleware.RequireRole("admin"), api.RequestUpgradeHandler)
+	router.POST("/api/billing/checkout", middleware.RequireAuth(), middleware.RequireRole("admin"), api.CreateCheckoutSessionHandler)
+	router.POST("/api/billing/portal", middleware.RequireAuth(), middleware.RequireRole("admin"), api.CreateBillingPortalHandler)
+	router.GET("/api/billing/invoices", middleware.RequireAuth(), middleware.RequireRole("admin"), api.GetBillingInvoicesHandler)
+	router.POST("/api/billing/webhooks/stripe", api.StripeWebhookHandler)
+	router.POST("/api/billing/webhooks/paddle", api.PaddleWebhookHandler)
 
 	// ── MITRE ─────────────────────────────────────────────────────
 	router.GET("/api/mitre/mappings", middleware.RequireAuth(), api.GetMITREMappings)
@@ -1387,25 +1391,28 @@ func SetupRoutes(router *gin.Engine) {
 	// ── Framework & Compliance Enterprise ─────────────────────────────────
 	router.GET("/api/fce/dashboard", middleware.RequireAuth(), api.GetFCEDashboard)
 	router.GET("/api/fce/frameworks", middleware.RequireAuth(), api.GetFCEFrameworks)
-	router.POST("/api/fce/frameworks", middleware.RequireAuth(), api.PostFCEFramework)
-	router.PATCH("/api/fce/frameworks/:id", middleware.RequireAuth(), api.PatchFCEFramework)
-	router.DELETE("/api/fce/frameworks/:id", middleware.RequireAuth(), api.DeleteFCEFramework)
+	router.POST("/api/fce/frameworks", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PostFCEFramework)
+	router.PATCH("/api/fce/frameworks/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PatchFCEFramework)
+	router.DELETE("/api/fce/frameworks/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.DeleteFCEFramework)
 	router.GET("/api/fce/controls", middleware.RequireAuth(), api.GetFCEControls)
-	router.PATCH("/api/fce/controls/:id", middleware.RequireAuth(), api.PatchFCEControl)
+	router.POST("/api/fce/controls", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PostFCEControl)
+	router.PATCH("/api/fce/controls/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PatchFCEControl)
 	router.GET("/api/fce/evidence", middleware.RequireAuth(), api.GetFCEEvidence)
-	router.POST("/api/fce/evidence", middleware.RequireAuth(), api.PostFCEEvidence)
-	router.DELETE("/api/fce/evidence/:id", middleware.RequireAuth(), api.DeleteFCEEvidence)
+	router.POST("/api/fce/evidence", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PostFCEEvidence)
+	router.GET("/api/fce/evidence/:id/download", middleware.RequireAuth(), api.DownloadFCEEvidence)
+	router.PATCH("/api/fce/evidence/:id/verification", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PatchFCEEvidenceVerification)
+	router.DELETE("/api/fce/evidence/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.DeleteFCEEvidence)
 	router.GET("/api/fce/gaps", middleware.RequireAuth(), api.GetFCEGapAnalysis)
 	router.GET("/api/fce/assessments", middleware.RequireAuth(), api.GetFCEAssessments)
-	router.POST("/api/fce/assessments", middleware.RequireAuth(), api.PostFCEAssessment)
+	router.POST("/api/fce/assessments", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PostFCEAssessment)
 	router.GET("/api/fce/remediations", middleware.RequireAuth(), api.GetFCERemediations)
-	router.POST("/api/fce/remediations", middleware.RequireAuth(), api.PostFCERemediation)
-	router.PATCH("/api/fce/remediations/:id", middleware.RequireAuth(), api.PatchFCERemediation)
+	router.POST("/api/fce/remediations", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PostFCERemediation)
+	router.PATCH("/api/fce/remediations/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PatchFCERemediation)
 	router.GET("/api/fce/notifications", middleware.RequireAuth(), api.GetFCENotifications)
 	router.PATCH("/api/fce/notifications/read", middleware.RequireAuth(), api.PatchFCENotificationsRead)
 	router.GET("/api/fce/analytics", middleware.RequireAuth(), api.GetFCEAnalytics)
 	router.GET("/api/fce/audit", middleware.RequireAuth(), api.GetFCEAudit)
-	router.POST("/api/fce/ai", middleware.RequireAuth(), api.PostFCEAI)
+	router.POST("/api/fce/ai", middleware.RequireAuth(), middleware.RequirePermission("manage_compliance"), api.PostFCEAI)
 
 	// ── Executive Enterprise ───────────────────────────────────────────────
 	router.GET("/api/exe/dashboard", middleware.RequireAuth(), api.GetEXEDashboard)
@@ -1499,9 +1506,9 @@ func SetupRoutes(router *gin.Engine) {
 	router.PATCH("/api/stte/org", middleware.RequireAuth(), middleware.RequireRole("admin"), api.PatchSTTEOrg)
 	router.GET("/api/stte/ai", middleware.RequireAuth(), api.GetSTTEAIConfig)
 	router.PATCH("/api/stte/ai", middleware.RequireAuth(), middleware.RequireRole("admin"), api.PatchSTTEAIConfig)
-	router.GET("/api/stte/backups", middleware.RequireAuth(), api.GetSTTEBackups)
-	router.POST("/api/stte/backups/trigger", middleware.RequireAuth(), middleware.RequireRole("admin"), api.PostSTTEBackupTrigger)
-	router.PATCH("/api/stte/backups/config", middleware.RequireAuth(), middleware.RequireRole("admin"), api.PatchSTTEBackupConfig)
+	router.GET("/api/stte/backups", middleware.RequireAuth(), middleware.RequirePlatformAdmin(), api.GetSTTEBackups)
+	router.POST("/api/stte/backups/trigger", middleware.RequireAuth(), middleware.RequirePlatformAdmin(), api.PostSTTEBackupTrigger)
+	router.PATCH("/api/stte/backups/config", middleware.RequireAuth(), middleware.RequirePlatformAdmin(), api.PatchSTTEBackupConfig)
 	router.GET("/api/stte/updates", middleware.RequireAuth(), api.GetSTTEUpdates)
 	router.POST("/api/stte/updates/check", middleware.RequireAuth(), api.PostSTTECheckUpdates)
 	router.GET("/api/stte/license", middleware.RequireAuth(), api.GetSTTELicense)

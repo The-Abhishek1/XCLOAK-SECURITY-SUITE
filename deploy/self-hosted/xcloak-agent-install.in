@@ -8,12 +8,15 @@ config=/etc/xcloak-agent
 unit=/etc/systemd/system/xcloak-agent.service
 binary=/usr/local/bin/xcloak-agent
 token_file=/var/lib/xcloak-agent/xcloak-agent-desktop/token
-server='' ca='' assets='' install_token='' replacement_id='' auth_source=''
+server='' ca='' assets='' auth_source='' agent_mode=''
+install_token=''
+replacement_id=''
 
 fail() { printf 'XCloak agent: %s\n' "$*" >&2; exit 1; }
 usage() {
-  printf '%s\n' 'Usage: sudo bash xcloak-agent-install [--server https://HOST] [--ca PEM] [--assets DIRECTORY] [--auth-log-source auto|file|journal]' \
+  printf '%s\n' 'Usage: sudo bash xcloak-agent-install [--server https://HOST] [--ca PEM] [--assets DIRECTORY] [--auth-log-source auto|file|journal] [--mode active|monitor-only]' \
     'Paste the one-time enrollment token when prompted, or provide it on standard input.' \
+    'Use --mode active to enable on-demand inventory collection and response tasks (default: monitor-only).' \
     'Use --assets to install from local release binaries and detached signatures.' \
     'Use --auth-log-source journal to grant journal read access and collect authentication events directly.' \
     'Use --auth-log-source auto (default) or file to remove that grant.' \
@@ -23,12 +26,18 @@ usage() {
 while (( $# )); do
   case "$1" in
     --help|-h) usage; exit ;;
-    --server|--ca|--assets|--replace-token|--auth-log-source)
+    --server|--ca|--assets|--replace-token|--auth-log-source|--mode)
       (( $# >= 2 )) || fail "Missing value for $1."
       case "$1" in
         --server) server=$2 ;;
         --ca) ca=$2 ;;
         --assets) assets=$2 ;;
+        --mode)
+          case "$2" in
+            active|monitor-only) agent_mode=$2 ;;
+            *) fail "Mode must be active or monitor-only." ;;
+          esac
+          ;;
         --auth-log-source)
           case "$2" in
             auto|file|journal) auth_source=$2 ;;
@@ -84,7 +93,13 @@ if [[ -f "$config/agent.env" ]]; then
   if [[ -z "$auth_source" ]]; then
     auth_source=$(sed -n 's/^XCLOAK_AUTH_LOG_SOURCE=//p' "$config/agent.env")
   fi
+  if [[ -z "$agent_mode" ]]; then
+    if grep -q '^XCLOAK_MONITOR_ONLY=false$' "$config/agent.env"; then agent_mode=active; else agent_mode=monitor-only; fi
+  fi
 fi
+agent_mode=${agent_mode:-monitor-only}
+monitor_only=true
+if [[ "$agent_mode" == active ]]; then monitor_only=false; fi
 auth_source=${auth_source:-auto}
 case "$auth_source" in
   auto|file) ;;
@@ -147,7 +162,7 @@ if [[ -n "$ca" && "$ca" != "$config/ca.crt" ]]; then
 fi
 write_env() {
   {
-    printf 'SERVER_URL=%s\nXCLOAK_MONITOR_ONLY=true\nXCLOAK_AUTH_LOG_SOURCE=%s\n' "$server" "$auth_source"
+    printf 'SERVER_URL=%s\nXCLOAK_MONITOR_ONLY=%s\nXCLOAK_AUTH_LOG_SOURCE=%s\n' "$server" "$monitor_only" "$auth_source"
     if [[ -f "$config/ca.crt" ]]; then printf 'XCLOAK_CA_CERT_PATH=%s/ca.crt\n' "$config"; fi
     if [[ -n "$install_token" ]]; then printf 'XCLOAK_INSTALL_TOKEN=%s\n' "$install_token"; fi
   } > "$config/.agent.env"

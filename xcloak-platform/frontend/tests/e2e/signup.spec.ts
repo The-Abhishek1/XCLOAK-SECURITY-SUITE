@@ -2,6 +2,9 @@ import { test, expect } from '@playwright/test';
 
 test.describe('Signup page', () => {
   test.beforeEach(async ({ page }) => {
+    await page.route('/api/auth/setup', route =>
+      route.fulfill({ json: { enabled: false, required: false } })
+    );
     await page.route('/api/signup', route =>
       route.fulfill({
         status: 200,

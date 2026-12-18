@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../services/api_client.dart';
 import '../services/background_worker.dart';
 import '../services/enrollment_service.dart';
+import 'admin_login.dart';
 import 'mode_select.dart';
 
 class SetupScreen extends StatefulWidget {
@@ -49,6 +52,14 @@ class _SetupScreenState extends State<SetupScreen> {
         context,
         MaterialPageRoute(builder: (_) => const ModeSelectScreen()),
       );
+    } on HandshakeException {
+      if (!mounted) return;
+      setState(() => _error =
+          'TLS certificate error. For self-hosted servers using a private CA, '
+          'install your CA certificate in Android Settings → Security → Encryption & credentials.');
+    } on TlsException catch (e) {
+      if (!mounted) return;
+      setState(() => _error = 'TLS error: ${e.message}');
     } catch (error) {
       if (!mounted) return;
       setState(() => _error = error is ApiException ? error.message : error.toString());
@@ -138,8 +149,14 @@ class _SetupScreenState extends State<SetupScreen> {
                       autocorrect: false,
                       validator: (v) {
                         if (v == null || v.trim().isEmpty) return 'Required';
-                        final uri = Uri.tryParse(v.trim());
+                        final raw = v.trim();
+                        final uri = Uri.tryParse(raw);
                         if (uri == null || !uri.hasAuthority) return 'Enter a valid URL';
+                        final host = uri.host.toLowerCase();
+                        final isLocal = host == 'localhost' || host == '127.0.0.1' || host == '10.0.2.2';
+                        if (uri.scheme != 'https' && !(uri.scheme == 'http' && isLocal)) {
+                          return 'Use an https:// URL';
+                        }
                         return null;
                       },
                     ),
@@ -198,6 +215,21 @@ class _SetupScreenState extends State<SetupScreen> {
                             )
                           : const Icon(Icons.check_rounded),
                       label: Text(_loading ? 'Enrolling…' : 'Enroll Device'),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _loading
+                          ? null
+                          : () => Navigator.push(
+                                context,
+                                MaterialPageRoute(builder: (_) => const AdminLoginScreen()),
+                              ),
+                      icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
+                      label: const Text('Admin Console Sign-In'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
                     ),
                     const SizedBox(height: 12),
                     Text(

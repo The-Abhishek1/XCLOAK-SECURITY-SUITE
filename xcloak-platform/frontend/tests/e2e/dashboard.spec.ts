@@ -29,6 +29,22 @@ function metricValueLocator(page: Page, label: string) {
 }
 
 test.describe('Dashboard — route health', () => {
+  test('notification WebSocket uses the configured public endpoint', async ({ page }) => {
+    const configuredURL = process.env.NEXT_PUBLIC_WEBSOCKET_URL;
+    test.skip(!configuredURL, 'NEXT_PUBLIC_WEBSOCKET_URL is not configured');
+
+    const socketPromise = page.waitForEvent(
+      'websocket',
+      socket => new URL(socket.url()).pathname === '/api/notifications/stream',
+    );
+    await page.goto('/dashboard');
+    const socket = await socketPromise;
+
+    const expected = new URL(configuredURL!);
+    expected.protocol = expected.protocol === 'https:' || expected.protocol === 'wss:' ? 'wss:' : 'ws:';
+    expect(new URL(socket.url()).origin).toBe(expected.origin);
+  });
+
   test('every /api/** call the page makes succeeds, and no console errors fire', async ({ page }) => {
     const failedRequests: string[] = [];
     const consoleErrors: string[] = [];

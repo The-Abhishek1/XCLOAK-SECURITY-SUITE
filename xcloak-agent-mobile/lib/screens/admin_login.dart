@@ -5,6 +5,8 @@ import '../admin/api.dart';
 import '../admin/shell.dart';
 import '../services/api_client.dart';
 import '../services/secure_storage.dart';
+import 'mode_select.dart';
+import 'setup_screen.dart';
 
 class AdminLoginScreen extends StatefulWidget {
   const AdminLoginScreen({super.key});
@@ -14,6 +16,7 @@ class AdminLoginScreen extends StatefulWidget {
 class _AdminLoginScreenState extends State<AdminLoginScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabs = TabController(length: 2, vsync: this);
+  int _tabIndex = 0;
 
   // Password tab
   final _emailCtrl    = TextEditingController();
@@ -41,11 +44,19 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
   @override
   void initState() {
     super.initState();
+    _tabs.addListener(() {
+      if (_tabs.index != _tabIndex && mounted) {
+        setState(() {
+          _tabIndex = _tabs.index;
+          _error = null;
+        });
+      }
+    });
     _prefillServerUrl();
   }
 
   Future<void> _prefillServerUrl() async {
-    final url = await SecureStore.serverUrl() ?? '';
+    final url = await SecureStore.adminServerUrl() ?? await SecureStore.serverUrl() ?? '';
     if (mounted) {
       _serverCtrl.text    = url;
       _keyServerCtrl.text = url;
@@ -73,6 +84,22 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
     return url.endsWith('/') ? url.substring(0, url.length - 1) : url;
   }
 
+  String? _validateUrl(String? v) {
+    if (v == null || v.trim().isEmpty) return 'Required';
+    final uri = Uri.tryParse(_normalizeUrl(v));
+    if (uri == null || !uri.hasAuthority) return 'Enter a valid server URL';
+    final host = uri.host.toLowerCase();
+    final isLocal = host == 'localhost' || host == '127.0.0.1' || host == '10.0.2.2';
+    if (uri.scheme != 'https' && !(uri.scheme == 'http' && isLocal)) {
+      return 'Use an https:// URL';
+    }
+    return null;
+  }
+
+  static const _tlsErrorMessage =
+      'TLS certificate error. For self-hosted servers using a private CA, '
+      'install your CA certificate in Android Settings → Security → Encryption & credentials.';
+
   Future<void> _signInWithPassword() async {
     if (!(_pwForm.currentState?.validate() ?? false)) return;
     setState(() { _loading = true; _error = null; });
@@ -90,6 +117,7 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
         MaterialPageRoute(builder: (_) => AdminApp(api: api)),
       );
     } on Needs2FAException catch (e) {
+      if (!mounted) return;
       setState(() {
         _needsTOTP     = true;
         _totpServerUrl = serverUrl;
@@ -98,14 +126,25 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
         _error         = null;
       });
     } on AdminUnauthorizedException catch (e) {
+      if (!mounted) return;
       setState(() { _error = e.message; _loading = false; });
     } on ApiException catch (e) {
+      if (!mounted) return;
       setState(() { _error = 'Server error: ${e.message}'; _loading = false; });
+    } on HandshakeException {
+      if (!mounted) return;
+      setState(() { _error = _tlsErrorMessage; _loading = false; });
+    } on TlsException catch (e) {
+      if (!mounted) return;
+      setState(() { _error = 'TLS error: ${e.message}'; _loading = false; });
     } on SocketException catch (e) {
+      if (!mounted) return;
       setState(() { _error = 'Cannot reach server at $serverUrl\n${e.message}'; _loading = false; });
     } on TimeoutException {
+      if (!mounted) return;
       setState(() { _error = 'Request timed out. Server may be unreachable.'; _loading = false; });
     } catch (e) {
+      if (!mounted) return;
       setState(() { _error = e.toString(); _loading = false; });
     }
   }
@@ -122,8 +161,13 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
         MaterialPageRoute(builder: (_) => AdminApp(api: api)),
       );
     } on AdminUnauthorizedException catch (e) {
+      if (!mounted) return;
       setState(() { _error = e.message; _loading = false; });
+    } on HandshakeException {
+      if (!mounted) return;
+      setState(() { _error = _tlsErrorMessage; _loading = false; });
     } catch (e) {
+      if (!mounted) return;
       setState(() { _error = e.toString(); _loading = false; });
     }
   }
@@ -153,16 +197,42 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
         MaterialPageRoute(builder: (_) => AdminApp(api: api)),
       );
     } on AdminUnauthorizedException catch (e) {
+      if (!mounted) return;
       setState(() { _error = e.message; _loading = false; });
     } on ApiException catch (e) {
+      if (!mounted) return;
       setState(() { _error = 'Server error: ${e.message}'; _loading = false; });
+    } on HandshakeException {
+      if (!mounted) return;
+      setState(() { _error = _tlsErrorMessage; _loading = false; });
+    } on TlsException catch (e) {
+      if (!mounted) return;
+      setState(() { _error = 'TLS error: ${e.message}'; _loading = false; });
     } on SocketException catch (e) {
+      if (!mounted) return;
       setState(() { _error = 'Cannot reach server at $serverUrl\n${e.message}'; _loading = false; });
     } on TimeoutException {
+      if (!mounted) return;
       setState(() { _error = 'Request timed out. Server may be unreachable.'; _loading = false; });
     } catch (e) {
+      if (!mounted) return;
       setState(() { _error = e.toString(); _loading = false; });
     }
+  }
+
+  Future<void> _handleBack() async {
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+      return;
+    }
+    final enrolled = await SecureStore.isEnrolled();
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => enrolled ? const ModeSelectScreen() : const SetupScreen(),
+      ),
+    );
   }
 
   Widget _buildTOTPHeader() {
@@ -340,12 +410,7 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
 
                 if (_needsTOTP) ...[
                   _buildTOTPCodeField(),
-                ] else ...[
-                SizedBox(
-                  height: 360,
-                  child: TabBarView(
-                    controller: _tabs,
-                    children: [
+                ] else if (_tabIndex == 0) ...[
                       // ── Tab 1: Email + Password ──────────────────────────
                       Form(
                         key: _pwForm,
@@ -356,14 +421,11 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
                               labelText: 'Server URL',
                               hintText: 'https://xcloak.example.com',
                               prefixIcon: Icon(Icons.dns_outlined, color: cs.primary),
-                              helperText: 'Pre-filled from enrollment — edit if different',
+                              helperText: 'Pre-filled if configured — edit if different',
                             ),
                             keyboardType: TextInputType.url,
                             autocorrect: false,
-                            validator: (v) {
-                              if (v == null || v.trim().isEmpty) return 'Required';
-                              return null;
-                            },
+                            validator: _validateUrl,
                           ),
                           const SizedBox(height: 14),
                           TextFormField(
@@ -407,7 +469,7 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
                           ),
                         ]),
                       ),
-
+                ] else ...[
                       // ── Tab 2: API Key ───────────────────────────────────
                       Form(
                         key: _keyForm,
@@ -421,7 +483,7 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
                             ),
                             keyboardType: TextInputType.url,
                             autocorrect: false,
-                            validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+                            validator: _validateUrl,
                           ),
                           const SizedBox(height: 14),
                           TextFormField(
@@ -475,16 +537,13 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
                           ),
                         ]),
                       ),
-                    ],
-                  ),
-                ),
                 ],
 
                 const SizedBox(height: 8),
                 TextButton.icon(
-                  onPressed: _needsTOTP ? _cancelTOTP : () => Navigator.of(context).pop(),
+                  onPressed: _needsTOTP ? _cancelTOTP : _handleBack,
                   icon: const Icon(Icons.arrow_back, size: 16),
-                  label: Text(_needsTOTP ? 'Back to Sign In' : 'Back to Mode Selection'),
+                  label: Text(_needsTOTP ? 'Back to Sign In' : 'Back'),
                   style: TextButton.styleFrom(foregroundColor: cs.onSurface.withValues(alpha: .5)),
                 ),
               ]),

@@ -48,7 +48,7 @@ spec:
           image: postgres:16-alpine
           env:
             - name: PGHOST
-              value: {{ include "xcloak.fullname" . }}-postgresql
+              value: {{ include "xcloak.postgresql.host" . }}
             - name: PGPORT
               value: "5432"
             - name: PGUSER
@@ -56,7 +56,7 @@ spec:
             - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "xcloak.fullname" . }}-postgresql
+                  name: {{ include "xcloak.postgresql.host" . }}
                   key: postgres-password
           command:
             - sh

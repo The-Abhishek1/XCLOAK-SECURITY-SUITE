@@ -162,6 +162,13 @@ func GenerateInstallToken(c *gin.Context) {
 	}
 	token := randomHex(32)
 	tenantID := tenantIDFromContext(c)
+	if !services.CheckAgentLimit(tenantID) {
+		c.JSON(402, gin.H{
+			"error":   "agent_limit_reached",
+			"message": "Your active plan or license agent limit has been reached. Upgrade in Settings -> Billing & Licensing to enroll additional endpoints.",
+		})
+		return
+	}
 	ctx := c.Request.Context()
 	var id int
 	var expiresAt time.Time

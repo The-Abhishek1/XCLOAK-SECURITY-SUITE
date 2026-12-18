@@ -62,92 +62,65 @@ func rpeNullStr(s string) interface{} {
 }
 
 func GetRPEDashboard(c *gin.Context) {
-	tid := tenantIDFromContext(c)
+	ctx, tid := c.Request.Context(), tenantIDFromContext(c)
+	var totalReports, scheduledReports, generatedToday, failedReports, reportTemplates, sharedReports, exportHistory, storageBytes int64
+	var recent, categories, upcoming json.RawMessage
 
-	var totalReports, scheduledReports, generatedToday, failedReports, reportTemplates, sharedReports, exportHistory int
-	var storageBytes int64
-	type execRow struct {
-		ExecutionID string    `json:"execution_id"`
-		ReportName  string    `json:"report_name"`
-		Status      string    `json:"status"`
-		Duration    *int      `json:"duration_ms"`
-		ExecBy      string    `json:"executed_by"`
-		StartedAt   time.Time `json:"started_at"`
-	}
-	type catCount struct {
-		Category string `json:"category"`
-		Count    int    `json:"count"`
-	}
-	type schedRow struct {
-		ScheduleID string     `json:"schedule_id"`
-		ReportName string     `json:"report_name"`
-		Frequency  string     `json:"frequency"`
-		NextRun    *time.Time `json:"next_run_at"`
-	}
-	recentExecs := []execRow{}
-	cats := []catCount{}
-	upcoming := []schedRow{}
-
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT COUNT(*) FROM rpe_reports WHERE tenant_id=$1 AND status='active'`, tid).Scan(&totalReports)
-		tx.QueryRow(`SELECT COUNT(*) FROM rpe_schedules WHERE tenant_id=$1 AND executive_schedule_id IS NULL AND status='active'`, tid).Scan(&scheduledReports)
-		tx.QueryRow(`SELECT COUNT(*) FROM rpe_executions WHERE tenant_id=$1 AND started_at > NOW()-INTERVAL '24h' AND status='completed'`, tid).Scan(&generatedToday)
-		tx.QueryRow(`SELECT COUNT(*) FROM rpe_executions WHERE tenant_id=$1 AND started_at > NOW()-INTERVAL '24h' AND status='failed'`, tid).Scan(&failedReports)
-		tx.QueryRow(`SELECT COUNT(*) FROM rpe_templates WHERE tenant_id=$1`, tid).Scan(&reportTemplates)
-		tx.QueryRow(`SELECT COUNT(*) FROM rpe_shared WHERE tenant_id=$1 AND (expires_at IS NULL OR expires_at > NOW())`, tid).Scan(&sharedReports)
-		tx.QueryRow(`SELECT COUNT(*) FROM rpe_exports WHERE tenant_id=$1`, tid).Scan(&exportHistory)
-		tx.QueryRow(`SELECT COALESCE(SUM(file_size_bytes),0) FROM rpe_exports WHERE tenant_id=$1`, tid).Scan(&storageBytes)
-
-		rows, _ := tx.Query(`SELECT execution_id, report_name, status, duration_ms, executed_by, started_at
-			FROM rpe_executions WHERE tenant_id=$1 ORDER BY started_at DESC LIMIT 8`, tid)
-		if rows != nil {
-			defer rows.Close()
-			for rows.Next() {
-				var r execRow
-				rows.Scan(&r.ExecutionID, &r.ReportName, &r.Status, &r.Duration, &r.ExecBy, &r.StartedAt)
-				recentExecs = append(recentExecs, r)
-			}
-		}
-
-		crows, _ := tx.Query(`SELECT category, COUNT(*) FROM rpe_reports WHERE tenant_id=$1 AND status='active' GROUP BY category ORDER BY COUNT(*) DESC`, tid)
-		if crows != nil {
-			defer crows.Close()
-			for crows.Next() {
-				var cc catCount
-				crows.Scan(&cc.Category, &cc.Count)
-				cats = append(cats, cc)
-			}
-		}
-
-		srows, _ := tx.Query(`SELECT schedule_id, report_name, frequency, next_run_at AT TIME ZONE 'UTC'
-			FROM rpe_schedules WHERE tenant_id=$1 AND executive_schedule_id IS NULL AND status='active' AND next_run_at IS NOT NULL ORDER BY next_run_at ASC LIMIT 5`, tid)
-		if srows != nil {
-			defer srows.Close()
-			for srows.Next() {
-				var sr schedRow
-				srows.Scan(&sr.ScheduleID, &sr.ReportName, &sr.Frequency, &sr.NextRun)
-				upcoming = append(upcoming, sr)
-			}
-		}
-		return nil
+	err := database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `
+			WITH categories AS (
+				SELECT category,count(*) AS count FROM rpe_reports
+				WHERE tenant_id=$1 AND status='active' GROUP BY category
+			), schedules AS (
+				SELECT schedule_id,report_name,frequency,next_run_at FROM rpe_schedules
+				WHERE tenant_id=$1 AND executive_schedule_id IS NULL AND status='active'
+			), upcoming AS (
+				SELECT schedule_id,report_name,frequency,next_run_at AT TIME ZONE 'UTC' AS next_run_at
+				FROM schedules WHERE next_run_at IS NOT NULL ORDER BY next_run_at,schedule_id LIMIT 5
+			), recent AS (
+				SELECT execution_id,report_name,status,duration_ms,executed_by,started_at AT TIME ZONE 'UTC' AS started_at
+				FROM rpe_executions WHERE tenant_id=$1 ORDER BY started_at DESC NULLS LAST,execution_id LIMIT 8
+			), outcomes AS (
+				SELECT status FROM rpe_executions WHERE tenant_id=$1 AND status IN ('completed','failed')
+				  AND COALESCE(completed_at,started_at) BETWEEN
+				      (now() AT TIME ZONE 'UTC') - INTERVAL '24 hours' AND (now() AT TIME ZONE 'UTC')
+			), exports AS (
+				SELECT COALESCE(NULLIF(octet_length(binary_content),0),octet_length(content),0) AS bytes
+				FROM rpe_exports WHERE tenant_id=$1
+			)
+			SELECT (SELECT COALESCE(sum(count),0) FROM categories), (SELECT count(*) FROM schedules),
+			       (SELECT count(*) FROM outcomes WHERE status='completed'),
+			       (SELECT count(*) FROM outcomes WHERE status='failed'),
+			       (SELECT count(*) FROM rpe_templates WHERE tenant_id=$1),
+			       (SELECT count(*) FROM rpe_shared WHERE tenant_id=$1 AND
+			          (expires_at IS NULL OR expires_at > (now() AT TIME ZONE 'UTC'))),
+			       (SELECT count(*) FROM exports WHERE bytes>0), (SELECT COALESCE(sum(bytes),0) FROM exports),
+			       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.started_at DESC NULLS LAST,r.execution_id),'[]'::jsonb) FROM recent r),
+			       (SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.count DESC,c.category),'[]'::jsonb) FROM categories c),
+			       (SELECT COALESCE(jsonb_agg(to_jsonb(u) ORDER BY u.next_run_at,u.schedule_id),'[]'::jsonb) FROM upcoming u)
+		`, tid).Scan(&totalReports, &scheduledReports, &generatedToday, &failedReports, &reportTemplates,
+			&sharedReports, &exportHistory, &storageBytes, &recent, &categories, &upcoming)
 	})
-
-	dash := map[string]interface{}{
-		"total_reports":     totalReports,
-		"scheduled_reports": scheduledReports,
-		"generated_today":   generatedToday,
-		"failed_reports":    failedReports,
-		"report_templates":  reportTemplates,
-		"shared_reports":    sharedReports,
-		"export_history":    exportHistory,
-		"storage_bytes":     storageBytes,
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load the report dashboard"})
+		return
 	}
 
-	dash["recent_executions"] = recentExecs
-	dash["by_category"] = cats
-	dash["upcoming_schedules"] = upcoming
-
-	c.JSON(http.StatusOK, dash)
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(http.StatusOK, gin.H{
+		"total_reports":      totalReports,
+		"scheduled_reports":  scheduledReports,
+		"generated_today":    generatedToday,
+		"failed_reports":     failedReports,
+		"report_templates":   reportTemplates,
+		"shared_reports":     sharedReports,
+		"export_history":     exportHistory,
+		"storage_bytes":      storageBytes,
+		"recent_executions":  recent,
+		"by_category":        categories,
+		"upcoming_schedules": upcoming,
+		"can_export_audit":   services.HasPermission(c.GetString("role"), tid, "export_audit_logs"),
+	})
 }
 
 // ── report library ───────────────────────────────────────────────────────────

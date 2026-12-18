@@ -131,6 +131,68 @@ func SendInviteEmail(cfg *SMTPConfig, recipient, username, role, token string) e
 	return sendMultipart(cfg, []string{recipient}, subject, renderText(d), renderHTML(d))
 }
 
+// SendLicenseKeyEmail delivers a signed self-hosted xlk_v1.* license key to a
+// paying customer immediately after checkout.
+func SendLicenseKeyEmail(recipient, customerName, tier, keyID, token string, expiresAt time.Time) error {
+	cfg := loadSMTPConfig()
+	if cfg == nil {
+		return fmt.Errorf("SMTP not configured — set SMTP_HOST to auto-email license keys")
+	}
+	base := appURL()
+	ts := time.Now().UTC().Format("02 Jan 2006 at 15:04 UTC")
+	subject := fmt.Sprintf("[XCloak] Your %s Self-Hosted License Key", strings.ToUpper(tier))
+	d := emailData{
+		Subject:   subject,
+		TypeLabel: "Self-Hosted Commercial License",
+		Title:     "Your XCloak Security Suite license is ready",
+		SevColor:  "#ffffff",
+		SevBg:     "#16a34a",
+		SevLabel:  strings.ToUpper(tier),
+		Rows: []emailRow{
+			{"Customer", customerName},
+			{"Key ID", keyID},
+			{"Tier", strings.ToUpper(tier)},
+			{"Valid Until", expiresAt.UTC().Format("2006-01-02")},
+		},
+		Body: "Paste the signed license key below during initial setup (/setup) or in Settings -> Licensing (works 100% offline):\n\n" +
+			token + "\n\nKeep this key in your password manager. For support, email support@xcloak.tech.",
+		CTALink:   "https://docs.xcloak.tech/installation.html",
+		CTAText:   "Self-Hosted Setup Guide",
+		AppURL:    base,
+		Timestamp: ts,
+	}
+	return sendMultipart(cfg, []string{recipient}, subject, renderText(d), renderHTML(d))
+}
+
+// SendTrialExpiringEmail notifies a SaaS tenant admin before their free trial ends.
+func SendTrialExpiringEmail(recipient, orgName string, daysLeft int) error {
+	cfg := loadSMTPConfig()
+	if cfg == nil {
+		return nil
+	}
+	base := appURL()
+	ts := time.Now().UTC().Format("02 Jan 2006 at 15:04 UTC")
+	subject := fmt.Sprintf("[XCloak] Your %s trial ends in %d day(s)", orgName, daysLeft)
+	d := emailData{
+		Subject:   subject,
+		TypeLabel: "Subscription Reminder",
+		Title:     fmt.Sprintf("Your trial expires in %d day(s)", daysLeft),
+		SevColor:  "#ffffff",
+		SevBg:     "#d97706",
+		SevLabel:  "TRIAL",
+		Rows: []emailRow{
+			{"Workspace", orgName},
+			{"Days Remaining", fmt.Sprintf("%d", daysLeft)},
+		},
+		Body:      "Upgrade your workspace in Settings -> Billing & Plan to keep continuous monitoring, alerts, and endpoint enrollment active without interruption.",
+		CTALink:   base + "/settings?tab=billing",
+		CTAText:   "Upgrade Plan",
+		AppURL:    base,
+		Timestamp: ts,
+	}
+	return sendMultipart(cfg, []string{recipient}, subject, renderText(d), renderHTML(d))
+}
+
 // SendPasswordResetEmail delivers a password reset link.
 func SendPasswordResetEmail(cfg *SMTPConfig, recipient, username, token string) error {
 	if cfg == nil {

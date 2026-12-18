@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../screens/admin_login.dart';
 import '../screens/mode_select.dart';
+import '../screens/setup_screen.dart';
 import '../services/secure_storage.dart';
 import 'api.dart';
 import 'screens/cloud_security.dart';
@@ -21,12 +23,15 @@ import 'screens/supply_chain.dart';
 
 // ── 10-group nav matching the web sidebar ─────────────────────────────────────
 
+const _enablePreviewModules = bool.fromEnvironment('ENABLE_PREVIEW_MODULES');
+
 class _NavGroup {
   final String label;
   final IconData icon;
   final bool platformOnly;
+  final bool previewOnly;
   final List<_NavItem> items;
-  const _NavGroup(this.label, this.icon, this.items, {this.platformOnly = false});
+  const _NavGroup(this.label, this.icon, this.items, {this.platformOnly = false, this.previewOnly = false});
 }
 
 class _NavItem {
@@ -70,7 +75,6 @@ const _nav = [
     _NavItem(23, Icons.pest_control,        'YARA Rules'),
     _NavItem(24, Icons.fingerprint,         'JA3 Fingerprints'),
     _NavItem(18, Icons.manage_search,       'Hunt Workbench'),
-    _NavItem(29, Icons.travel_explore,      'Threat Hunt'),
     _NavItem(41, Icons.folder_copy,         'DFIR'),
     _NavItem(17, Icons.sports_esports,      'Deception'),
   ]),
@@ -83,13 +87,12 @@ const _nav = [
     _NavItem(16, Icons.settings_input_component, 'OT/ICS'),
     _NavItem(14, Icons.memory,              'Process Injection'),
     _NavItem(15, Icons.hide_source,         'Defense Evasion'),
-  ]),
+  ], previewOnly: true),
   _NavGroup('RESPONSE', Icons.shield_outlined, [
     _NavItem(33, Icons.folder_special,      'Cases'),
     _NavItem(34, Icons.play_circle,         'Playbooks'),
     _NavItem(35, Icons.check_circle,        'Approval Queue'),
     _NavItem(36, Icons.bug_report,          'Vulnerabilities'),
-    _NavItem(37, Icons.low_priority,        'Vuln Queue'),
     _NavItem(32, Icons.volume_off,          'Suppression'),
     _NavItem(38, Icons.lock,                'Quarantine'),
     _NavItem(42, Icons.code,                'Script Runner'),
@@ -140,19 +143,52 @@ class _AdminAppState extends State<AdminApp> {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   String? _adminEmail;
   String? _adminRole;
+  bool    _enrolled = false;
+  String? _billingBanner;
 
   @override
   void initState() {
     super.initState();
+    widget.api.onSessionExpired = _handleSessionExpired;
+    widget.api.onBillingRequired = _handleBillingRequired;
     _loadProfile();
     _pollAlertCount();
   }
 
-  Future<void> _loadProfile() async {
-    final email = await SecureStore.adminEmail();
-    final role  = await SecureStore.adminRole();
+  @override
+  void dispose() {
+    if (widget.api.onSessionExpired == _handleSessionExpired) {
+      widget.api.onSessionExpired = null;
+    }
+    if (widget.api.onBillingRequired == _handleBillingRequired) {
+      widget.api.onBillingRequired = null;
+    }
+    super.dispose();
+  }
+
+  void _handleSessionExpired(String reason) {
     if (!mounted) return;
-    setState(() { _adminEmail = email; _adminRole = role; });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(reason)));
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const AdminLoginScreen()),
+      (_) => false,
+    );
+  }
+
+  void _handleBillingRequired(String message) {
+    if (!mounted) return;
+    setState(() => _billingBanner = message.isNotEmpty
+        ? message
+        : 'Subscription or active license required. Visit Settings → Licensing in the web console.');
+  }
+
+  Future<void> _loadProfile() async {
+    final email    = await SecureStore.adminEmail();
+    final role     = await SecureStore.adminRole();
+    final enrolled = await SecureStore.isEnrolled();
+    if (!mounted) return;
+    setState(() { _adminEmail = email; _adminRole = role; _enrolled = enrolled; });
   }
 
   Future<void> _pollAlertCount() async {
@@ -226,7 +262,7 @@ class _AdminAppState extends State<AdminApp> {
       48 => SOCMetricsScreen(api: api),
       49 => RiskPostureScreen(api: api),
       50 => AIAssistantScreen(api: api),
-      51 => SettingsScreen(api: api),
+      51 => SettingsScreen(api: api, isPlatformAdmin: _adminRole == 'Platform Admin'),
       52 => TenantsScreen(api: api),
       53 => DeployAgentScreen(api: api),
       54 => EsQueryScreen(api: api),
@@ -241,20 +277,22 @@ class _AdminAppState extends State<AdminApp> {
   }
 
   Future<void> _signOut() async {
-    await SecureStore.clearAdminSession();
+    await widget.api.logout();
+    final enrolled = await SecureStore.isEnrolled();
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
       context,
-      MaterialPageRoute(builder: (_) => const ModeSelectScreen()),
+      MaterialPageRoute(builder: (_) => enrolled ? const ModeSelectScreen() : const SetupScreen()),
       (_) => false,
     );
   }
 
   Future<void> _switchToAgent() async {
+    final enrolled = await SecureStore.isEnrolled();
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
       context,
-      MaterialPageRoute(builder: (_) => const ModeSelectScreen()),
+      MaterialPageRoute(builder: (_) => enrolled ? const ModeSelectScreen() : const SetupScreen()),
       (_) => false,
     );
   }
@@ -328,7 +366,7 @@ class _AdminAppState extends State<AdminApp> {
           ),
           IconButton(
             icon: const Icon(Icons.phone_android_outlined),
-            tooltip: 'Switch to Agent Mode',
+            tooltip: _enrolled ? 'Switch to Agent Mode' : 'Enroll This Device',
             onPressed: _switchToAgent,
           ),
         ],
@@ -338,11 +376,27 @@ class _AdminAppState extends State<AdminApp> {
         adminEmail: _adminEmail,
         adminRole: _adminRole,
         isPlatformAdmin: _adminRole == 'Platform Admin',
+        enrolled: _enrolled,
         onNavigate: _navigate,
         onSignOut: _signOut,
         onAgentMode: _switchToAgent,
       ),
-      body: _body(),
+      body: Column(children: [
+        if (_billingBanner != null)
+          MaterialBanner(
+            backgroundColor: const Color(0xFFFEF3C7),
+            leading: const Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706)),
+            content: Text(_billingBanner!,
+              style: const TextStyle(fontSize: 12, color: Color(0xFF92400E))),
+            actions: [
+              TextButton(
+                onPressed: () => setState(() => _billingBanner = null),
+                child: const Text('DISMISS'),
+              ),
+            ],
+          ),
+        Expanded(child: _body()),
+      ]),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _quickIdx < 0 ? 0 : _quickIdx,
         onDestinationSelected: (i) {
@@ -374,6 +428,7 @@ class _AdminDrawer extends StatefulWidget {
   final String? adminEmail;
   final String? adminRole;
   final bool isPlatformAdmin;
+  final bool enrolled;
   final void Function(int) onNavigate;
   final VoidCallback onSignOut;
   final VoidCallback onAgentMode;
@@ -383,6 +438,7 @@ class _AdminDrawer extends StatefulWidget {
     required this.adminEmail,
     required this.adminRole,
     required this.isPlatformAdmin,
+    required this.enrolled,
     required this.onNavigate,
     required this.onSignOut,
     required this.onAgentMode,
@@ -421,15 +477,17 @@ class _AdminDrawerState extends State<_AdminDrawer> {
   void dispose() { _searchCtrl.dispose(); super.dispose(); }
 
   List<_NavGroup> get _filtered {
-    final visible = widget.isPlatformAdmin
-        ? _nav
-        : _nav.where((g) => !g.platformOnly).toList();
+    final visible = _nav.where((g) {
+      if (g.platformOnly && !widget.isPlatformAdmin) return false;
+      if (g.previewOnly && !_enablePreviewModules) return false;
+      return true;
+    }).toList();
     final q = _query.toLowerCase().trim();
     if (q.isEmpty) return visible;
     return visible
       .map((g) => _NavGroup(g.label, g.icon,
           g.items.where((i) => i.label.toLowerCase().contains(q)).toList(),
-          platformOnly: g.platformOnly))
+          platformOnly: g.platformOnly, previewOnly: g.previewOnly))
       .where((g) => g.items.isNotEmpty)
       .toList();
   }
@@ -543,7 +601,7 @@ class _AdminDrawerState extends State<_AdminDrawer> {
         ListTile(
           dense: true,
           leading: Icon(Icons.phone_android_outlined, color: cs.primary, size: 19),
-          title: Text('Switch to Agent Mode',
+          title: Text(widget.enrolled ? 'Switch to Agent Mode' : 'Enroll This Device',
             style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600, fontSize: 13)),
           trailing: Icon(Icons.chevron_right, color: cs.primary, size: 18),
           onTap: widget.onAgentMode,

@@ -150,7 +150,7 @@ func detectWebAttacks(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'url_path' IS NOT NULL
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 5000
 	`, tenantID)
 	if err != nil {
@@ -212,7 +212,7 @@ func detectWebScannerUA(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'user_agent' IS NOT NULL
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 5000
 	`, tenantID)
 	if err != nil {
@@ -268,7 +268,7 @@ func detectErrorFlood(tenantID int) {
 		WHERE el.parsed_fields->>'http_status' IS NOT NULL
 		  AND (el.parsed_fields->>'http_status' LIKE '4%'
 		    OR el.parsed_fields->>'http_status' LIKE '5%')
-		  AND el.created_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		GROUP BY el.agent_id, src_ip
 		HAVING COUNT(*) >= $2
 	`, tenantID, errorFloodThreshold)

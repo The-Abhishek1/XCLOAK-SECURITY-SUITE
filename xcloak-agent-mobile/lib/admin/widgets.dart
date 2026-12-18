@@ -299,7 +299,7 @@ TextField xField(TextEditingController ctrl, String label, {int maxLines = 1, bo
 
 DropdownButtonFormField<String> xDropdown(String label, String value, List<String> items, void Function(String?) onChanged) =>
     DropdownButtonFormField<String>(
-      value: items.contains(value) ? value : items.first,
+      initialValue: items.contains(value) ? value : items.first,
       decoration: InputDecoration(labelText: label),
       items: items.map((i) => DropdownMenuItem(value: i, child: Text(i))).toList(),
       onChanged: onChanged,

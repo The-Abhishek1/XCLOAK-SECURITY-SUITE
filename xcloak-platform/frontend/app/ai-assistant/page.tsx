@@ -1,7 +1,8 @@
 'use client';
+import { showToast } from '@/lib/toast';
 import { useState, useEffect, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { aiaAPI } from '@/lib/api';
+import { aiaAPI, dashboardAPI, logSourcesAPI } from '@/lib/api';
 import { MetricCard, SectionCard, TabBar, ActionButton, DataTable, EmptyState, Modal } from '@/components/design-system';
 import {
   LayoutDashboard, MessageSquare, MessageSquarePlus, Search, Bot, Lightbulb,
@@ -109,31 +110,6 @@ const AUTOMATION_TEMPLATES = [
   { label: 'Python Script', prompt: 'Write a Python security script to: ' },
 ];
 
-const CONNECTED_SOURCES = [
-  { name: 'Elastic SIEM',       type: 'siem',         status: 'connected', data: '1.2M events/day' },
-  { name: 'CrowdStrike EDR',    type: 'edr',          status: 'connected', data: '419 endpoints' },
-  { name: 'Palo Alto Firewall', type: 'firewall',     status: 'connected', data: '847K flows/hr' },
-  { name: 'Qualys VMDR',        type: 'vuln',         status: 'connected', data: '2,847 vulns' },
-  { name: 'VirusTotal',         type: 'threat_intel', status: 'connected', data: 'IOC lookups' },
-  { name: 'MITRE ATT&CK',       type: 'threat_intel', status: 'connected', data: 'v14 framework' },
-  { name: 'CMDB / Assets',      type: 'cmdb',         status: 'connected', data: '2,847 assets' },
-  { name: 'MDM (Mobile)',       type: 'mdm',          status: 'connected', data: '427 devices' },
-  { name: 'Azure AD',           type: 'identity',     status: 'connected', data: '1,248 users' },
-  { name: 'ServiceNow',         type: 'ticketing',    status: 'connected', data: 'Ticket sync' },
-  { name: 'Anthropic Claude',   type: 'llm',          status: 'connected', data: 'claude-sonnet-4-6' },
-  { name: 'OpenAI GPT-4o',      type: 'llm',          status: 'connected', data: 'GPT-4o-mini' },
-  { name: 'Google Gemini',      type: 'llm',          status: 'partial',   data: 'gemini-1.5-pro' },
-  { name: 'Ollama (Local)',      type: 'llm',          status: 'pending',   data: 'llama3.1:70b' },
-];
-
-const INSIGHTS_DATA = [
-  { title: 'Detection Gap: Lateral Movement via RDP',       severity: 'critical', description: 'No detection rules covering RDP lateral movement from non-admin workstations. 3 incidents last month were discovered only through EDR telemetry.', recommendation: 'Deploy Sigma rule: Lateral_Movement_RDP_Unusual_Source' },
-  { title: 'Anomaly: Finance Team Working Outside Hours',    severity: 'high',     description: '8 Finance users accessed sensitive systems between 02:00-05:00 UTC over the last 2 weeks. This is 340% above baseline.', recommendation: 'Review authentication logs, check for credential sharing or compromise' },
-  { title: 'Attack Pattern: Living-off-the-Land Increasing', severity: 'high',     description: 'LOLBin usage (certutil, mshta, wscript, regsvr32) has increased 67% month-over-month. Possible pre-attack reconnaissance.', recommendation: 'Enable LOLBin execution logging, create detection rules for abuse patterns' },
-  { title: 'Coverage Gap: macOS Endpoints Missing EDR',      severity: 'medium',   description: '34 macOS endpoints (Engineering team) have no EDR coverage. These represent 8% of the estate but 0% visibility.', recommendation: 'Deploy CrowdStrike Falcon for Mac to all 34 devices within 14 days' },
-  { title: 'Compliance Risk: MFA Not Enforced — 23 Accounts',severity: 'high',     description: 'Active Directory shows 23 privileged accounts without MFA enforcement, including 3 Domain Admin accounts.', recommendation: 'Enforce MFA for all privileged accounts immediately via Azure AD Conditional Access' },
-];
-
 /* ── component ────────────────────────────────────────────────────────────── */
 export default function AIAssistantEnterprise() {
   const [tab, setTab]         = useState('dashboard');
@@ -160,7 +136,7 @@ export default function AIAssistantEnterprise() {
 
   async function loadAll() {
     setLoading(true);
-    const [dash, recs, actions, prompts, analytics, reports, audit, sess] = await Promise.all([
+    const [dash, recs, actions, prompts, analytics, reports, audit, sess, snapRes, logSrcRes] = await Promise.all([
       aiaAPI.getDashboard(),
       aiaAPI.getRecommendations(),
       aiaAPI.getActions(),
@@ -169,6 +145,8 @@ export default function AIAssistantEnterprise() {
       aiaAPI.getReports(),
       aiaAPI.getAudit(),
       aiaAPI.getSessions(),
+      dashboardAPI.getSnapshot('7d', { severity: '', status: '', q: '' }, new AbortController().signal).catch(() => ({ data: null })),
+      logSourcesAPI.getAll().catch(() => ({ data: [] })),
     ]);
     setData({
       dashboard:       dash?.data ?? null,
@@ -178,6 +156,8 @@ export default function AIAssistantEnterprise() {
       analytics:       analytics?.data ?? null,
       reports:         Array.isArray(reports?.data)   ? reports.data  : [],
       audit:           Array.isArray(audit?.data)     ? audit.data    : [],
+      snapshot:        snapRes?.data ?? null,
+      logSources:      Array.isArray(logSrcRes?.data) ? logSrcRes.data : (Array.isArray(logSrcRes?.data?.sources) ? logSrcRes.data.sources : []),
     });
     setSessions(Array.isArray(sess?.data) ? sess.data : []);
     setLoading(false);
@@ -227,7 +207,7 @@ export default function AIAssistantEnterprise() {
       setPromptTitle(''); setPromptContent(''); setPromptCat('general');
       loadAll();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to save prompt');
+      showToast(err?.response?.data?.error || 'Failed to save prompt', 'error');
     } finally { setSavingPrompt(false); }
   }
 
@@ -239,7 +219,7 @@ export default function AIAssistantEnterprise() {
       setReportTitle('');
       loadAll();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to generate report');
+      showToast(err?.response?.data?.error || 'Failed to generate report', 'error');
     } finally { setGenReport(false); }
   }
 
@@ -634,9 +614,9 @@ export default function AIAssistantEnterprise() {
                       { key: 'actions', header: 'Actions', render: (r: any) => r.status === 'open' ? (
                         <div style={{ display: 'flex', gap: 6 }}>
                           <ActionButton variant="primary" icon={Check} style={{ fontSize: 11, padding: '4px 10px' }}
-                            onClick={() => aiaAPI.updateRecommendation(r.rec_id, { status: 'accepted' }).then(loadAll).catch((err: any) => alert(err?.response?.data?.error || 'Failed to update recommendation'))}>Accept</ActionButton>
+                            onClick={() => aiaAPI.updateRecommendation(r.rec_id, { status: 'accepted' }).then(loadAll).catch((err: any) => showToast(err?.response?.data?.error || 'Failed to update recommendation', 'error'))}>Accept</ActionButton>
                           <ActionButton variant="ghost" icon={X} style={{ fontSize: 11, padding: '4px 10px' }}
-                            onClick={() => aiaAPI.updateRecommendation(r.rec_id, { status: 'dismissed' }).then(loadAll).catch((err: any) => alert(err?.response?.data?.error || 'Failed to update recommendation'))}>Dismiss</ActionButton>
+                            onClick={() => aiaAPI.updateRecommendation(r.rec_id, { status: 'dismissed' }).then(loadAll).catch((err: any) => showToast(err?.response?.data?.error || 'Failed to update recommendation', 'error'))}>Dismiss</ActionButton>
                         </div>
                       ) : null },
                     ]}
@@ -689,17 +669,17 @@ export default function AIAssistantEnterprise() {
                   </SectionCard>
                 </div>
 
-                <SectionCard title="Generated Assets (Demo)">
+                <SectionCard title="Workspace Telemetry & AI Activity">
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
                     {[
-                      { label: 'Sigma Rules',    value: 14,  color: '#dc2626' },
-                      { label: 'YARA Rules',     value: 7,   color: '#7c3aed' },
-                      { label: 'SOAR Playbooks', value: 5,   color: '#0891b2' },
-                      { label: 'KQL/SPL Queries',value: 31,  color: '#16a34a' },
-                      { label: 'Python Scripts', value: 9,   color: '#ea580c' },
-                      { label: 'Firewall Rules', value: 22,  color: '#be185d' },
-                      { label: 'Reports',        value: 23,  color: '#6b7280' },
-                      { label: 'Hours Saved',    value: 127, color: '#d97706' },
+                      { label: 'Sigma Rules',    value: data.snapshot?.rules?.sigma_total ?? 0,      color: '#dc2626' },
+                      { label: 'Enrolled Agents',value: data.snapshot?.agents?.total ?? 0,           color: '#7c3aed' },
+                      { label: 'Open Alerts',    value: data.snapshot?.alerts?.open ?? 0,            color: '#ea580c' },
+                      { label: 'Open Incidents', value: data.snapshot?.incidents?.open ?? 0,         color: '#be185d' },
+                      { label: 'Log Sources',    value: (data.logSources ?? []).length,              color: '#0891b2' },
+                      { label: 'AI Sessions',    value: sessions.length,                             color: '#16a34a' },
+                      { label: 'AI Actions',     value: (data.actions ?? []).length,                 color: '#d97706' },
+                      { label: 'AI Reports',     value: (data.reports ?? []).length,                 color: '#6b7280' },
                     ].map((item, i) => (
                       <div key={i} style={{ background: 'var(--bg-2)', borderRadius: 'var(--radius-lg)', padding: '14px 16px', textAlign: 'center' }}>
                         <div style={{ fontSize: 28, fontWeight: 700, color: item.color }}>{item.value}</div>
@@ -715,27 +695,33 @@ export default function AIAssistantEnterprise() {
             {tab === 'insights' && (
               <div>
                 <div style={{ display: 'flex', gap: 12, marginBottom: 20, flexWrap: 'wrap' }}>
-                  <MetricCard label="Detection Gaps"      value={2}    color="#dc2626" />
-                  <MetricCard label="Anomalies Detected"  value={5}    color="#ea580c" />
-                  <MetricCard label="Attack Patterns"     value={3}    color="#7c3aed" />
-                  <MetricCard label="Coverage Score"      value="87%"  color="#16a34a" />
-                  <MetricCard label="MITRE Coverage"      value="74%"  color="#0891b2" />
+                  <MetricCard label="Open Recommendations" value={(data.recommendations ?? []).filter((r: any) => r.status === 'open').length} color="#dc2626" />
+                  <MetricCard label="Open Alerts"          value={data.snapshot?.alerts?.open ?? 0}    color="#ea580c" />
+                  <MetricCard label="Active Incidents"     value={data.snapshot?.incidents?.open ?? 0} color="#7c3aed" />
+                  <MetricCard label="Enrolled Agents"      value={data.snapshot?.agents?.total ?? 0}   color="#16a34a" />
+                  <MetricCard label="Configured Sources"   value={(data.logSources ?? []).length}      color="#0891b2" />
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginBottom: 20 }}>
-                  {INSIGHTS_DATA.map((insight, i) => (
-                    <SectionCard key={i}>
+                  {(data.recommendations ?? []).length === 0 ? (
+                    <SectionCard>
+                      <EmptyState title="No AI insights generated yet" message="Run an investigation in AI Chat or wait for detections to populate live recommendations." />
+                    </SectionCard>
+                  ) : (data.recommendations ?? []).map((insight: any, i: number) => (
+                    <SectionCard key={insight.id ?? i}>
                       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-                        <div style={{ width: 6, height: 6, borderRadius: '50%', background: PILL_COLORS[insight.severity], marginTop: 6, flexShrink: 0 }} />
+                        <div style={{ width: 6, height: 6, borderRadius: '50%', background: PILL_COLORS[insight.severity] ?? '#6b7280', marginTop: 6, flexShrink: 0 }} />
                         <div style={{ flex: 1 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
                             <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--text-1)' }}>{insight.title}</span>
-                            {pill(insight.severity)}
+                            {pill(insight.severity ?? 'info')}
                           </div>
                           <p style={{ fontSize: 13, color: 'var(--text-2)', margin: '0 0 10px' }}>{insight.description}</p>
-                          <div style={{ background: 'var(--bg-2)', borderRadius: 'var(--radius-md)', padding: '8px 12px', fontSize: 12, color: 'var(--text-2)' }}>
-                            <strong>Recommendation:</strong> {insight.recommendation}
-                          </div>
+                          {insight.recommended_action && (
+                            <div style={{ background: 'var(--bg-2)', borderRadius: 'var(--radius-md)', padding: '8px 12px', fontSize: 12, color: 'var(--text-2)' }}>
+                              <strong>Recommendation:</strong> {insight.recommended_action}
+                            </div>
+                          )}
                         </div>
                         <ActionButton variant="ghost" icon={Search} style={{ fontSize: 11, flexShrink: 0 }}
                           onClick={() => { setChatMode('investigate'); setChatInput(`Investigate: ${insight.title}`); setTab('chat'); }}>
@@ -746,20 +732,24 @@ export default function AIAssistantEnterprise() {
                   ))}
                 </div>
 
-                <SectionCard title="Connected Data Sources">
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
-                    {CONNECTED_SOURCES.map((src, i) => (
-                      <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 10, background: 'var(--bg-2)', borderRadius: 'var(--radius-md)', padding: '10px 12px' }}>
-                        <div style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
-                          background: src.status === 'connected' ? '#16a34a' : src.status === 'partial' ? '#d97706' : '#6b7280' }} />
-                        <div style={{ flex: 1 }}>
-                          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-1)' }}>{src.name}</div>
-                          <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{src.data}</div>
+                <SectionCard title="Connected Log & Telemetry Sources">
+                  {(data.logSources ?? []).length === 0 ? (
+                    <EmptyState title="No external log sources configured" message="Add HTTP or Syslog sources on the Log Sources page to feed additional context into the AI Assistant." />
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                      {(data.logSources ?? []).map((src: any, i: number) => (
+                        <div key={src.id ?? i} style={{ display: 'flex', alignItems: 'center', gap: 10, background: 'var(--bg-2)', borderRadius: 'var(--radius-md)', padding: '10px 12px' }}>
+                          <div style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
+                            background: src.enabled !== false ? '#16a34a' : '#6b7280' }} />
+                          <div style={{ flex: 1 }}>
+                            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-1)' }}>{src.name}</div>
+                            <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{src.source_type || src.protocol || 'ingest'}</div>
+                          </div>
+                          {pill(src.enabled !== false ? 'connected' : 'pending')}
                         </div>
-                        {pill(src.status)}
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </SectionCard>
               </div>
             )}
@@ -792,7 +782,7 @@ export default function AIAssistantEnterprise() {
                       <ActionButton key={i} variant="ghost" icon={Plus} style={{ width: '100%', textAlign: 'left', marginBottom: 6, fontSize: 12 }}
                         onClick={() => {
                           const desc = window.prompt(`Describe the ${act.label} action:`);
-                          if (desc) aiaAPI.createAction({ action_type: act.type, description: desc }).then(loadAll).catch((err: any) => alert(err?.response?.data?.error || 'Failed to create action'));
+                          if (desc) aiaAPI.createAction({ action_type: act.type, description: desc }).then(loadAll).catch((err: any) => showToast(err?.response?.data?.error || 'Failed to create action', 'error'));
                         }}>
                         {act.label}
                       </ActionButton>
@@ -812,9 +802,9 @@ export default function AIAssistantEnterprise() {
                         { key: 'approve', header: 'Approve', render: (a: any) => a.status === 'pending_approval' ? (
                           <div style={{ display: 'flex', gap: 6 }}>
                             <ActionButton variant="primary" icon={Check} style={{ fontSize: 11, padding: '4px 10px' }}
-                              onClick={() => aiaAPI.approveAction(a.action_id, { approve: true }).then(loadAll).catch((err: any) => alert(err?.response?.data?.error || 'Failed to approve action'))}>Approve</ActionButton>
+                              onClick={() => aiaAPI.approveAction(a.action_id, { approve: true }).then(loadAll).catch((err: any) => showToast(err?.response?.data?.error || 'Failed to approve action', 'error'))}>Approve</ActionButton>
                             <ActionButton variant="ghost" icon={X} style={{ fontSize: 11, padding: '4px 10px' }}
-                              onClick={() => aiaAPI.approveAction(a.action_id, { approve: false }).then(loadAll).catch((err: any) => alert(err?.response?.data?.error || 'Failed to reject action'))}>Reject</ActionButton>
+                              onClick={() => aiaAPI.approveAction(a.action_id, { approve: false }).then(loadAll).catch((err: any) => showToast(err?.response?.data?.error || 'Failed to reject action', 'error'))}>Reject</ActionButton>
                           </div>
                         ) : null },
                       ]}

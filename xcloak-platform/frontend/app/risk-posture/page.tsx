@@ -454,7 +454,7 @@ export default function RiskPosturePage() {
         icon: Cloud, label: 'Cloud', score: cloudScore, color: '#2dd4bf',
         items: [
           { text: 'Cloud misconfigs',  value: snap.misconfigurations?.filter(m => m.category === 'cloud').length ?? 0 },
-          { text: 'High-risk apps',    value: snap.high_risk_apps?.filter(a => a.risk === 'critical' || a.risk === 'high').length ?? 0, bad: true },
+          { text: 'High-risk apps',    value: snap.high_risk_apps?.filter(a => a.risk === 'critical' || a.risk === 'high').length ?? 0, bad: (snap.high_risk_apps?.filter(a => a.risk === 'critical' || a.risk === 'high').length ?? 0) > 0 },
           { text: 'IOC score',         value: `${snap.ioc_score}/20` },
           { text: 'UEBA anomalies',    value: `${snap.ueba_score}/20` },
         ],
@@ -481,7 +481,7 @@ export default function RiskPosturePage() {
     if (!snap) return [];
     const recs: { sev: string; text: string; action: string; href?: string }[] = [];
     if ((snap.missing_patches?.critical ?? 0) > 0)
-      recs.push({ sev: 'critical', text: `${snap.missing_patches.critical} critical patches missing — immediate remediation required to close known exploit vectors.`, action: 'Start patching', href: '/vuln-queue' });
+      recs.push({ sev: 'critical', text: `${snap.missing_patches.critical} critical patches missing — immediate remediation required to close known exploit vectors.`, action: 'Start patching', href: '/vulnerabilities' });
     const critAssets = snap.asset_scores?.filter(a => a.score >= 70) ?? [];
     if (critAssets.length > 0)
       recs.push({ sev: 'critical', text: `${critAssets.length} asset(s) at critical risk: ${critAssets.slice(0, 2).map(a => a.hostname).join(', ')} — isolate or harden immediately.`, action: 'Harden assets', href: '/assets' });
@@ -804,8 +804,8 @@ export default function RiskPosturePage() {
                 <div className="p-1.5 rounded-xl" style={{ background: 'var(--accent-glow)' }}>
                   <Flame className="h-4 w-4" style={{ color: 'var(--accent)' }} />
                 </div>
-                <p className="text-sm font-bold" style={{ color: 'var(--text-1)' }}>AI Recommendations</p>
-                <span className="text-[10px] ml-auto" style={{ color: 'var(--accent)' }}>XCloak AI</span>
+                <p className="text-sm font-bold" style={{ color: 'var(--text-1)' }}>Posture Recommendations</p>
+                <span className="text-[10px] ml-auto" style={{ color: 'var(--accent)' }}>Automated</span>
               </div>
               <div className="space-y-2.5">
                 {aiRecs.map((r, i) => (
@@ -839,7 +839,7 @@ export default function RiskPosturePage() {
               <p className="text-sm font-bold" style={{ color: 'var(--text-1)' }}>Remediation Queue</p>
               <div className="ml-auto flex items-center gap-2">
                 <span className="text-[10px]" style={{ color: 'var(--text-3)' }}>
-                  {remQueue.filter(r => r.status === 'open').length} open · {remQueue.filter(r => r.status === 'in_progress').length} in progress · {remQueue.filter(r => r.status === 'blocked').length} blocked
+                  {remQueue.length} open finding{remQueue.length === 1 ? '' : 's'}
                 </span>
               </div>
             </div>

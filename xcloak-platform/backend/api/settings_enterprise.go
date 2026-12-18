@@ -276,6 +276,18 @@ func PatchSTTEOrg(c *gin.Context) {
 	}
 	for _, f := range intFields {
 		if v, ok := body[f]; ok {
+			if f == "data_retention_days" {
+				if num, okNum := v.(float64); okNum {
+					maxDays := services.MaxRetentionDays(tid)
+					if int(num) > maxDays {
+						c.JSON(http.StatusPaymentRequired, gin.H{
+							"error":   "retention_limit_exceeded",
+							"message": fmt.Sprintf("Your plan allows up to %d days of log retention.", maxDays),
+						})
+						return
+					}
+				}
+			}
 			setClauses = append(setClauses, fmt.Sprintf("%s=$%d", f, i))
 			args = append(args, v)
 			i++
@@ -668,21 +680,19 @@ func GetSTTELicense(c *gin.Context) {
 	var isTrial bool
 	var key, features, validFrom, validUntil, issuedTo, activatedAt *string
 
-	// seats_used/agents_used are live counts, not the stored columns — those
-	// are set once at activation time and nothing anywhere ever updates them
-	// again, so they silently drifted from reality the moment a single user
-	// or agent was added or removed after activation (confirmed: 4 real
-	// enrolled agents, stored/default agents_used stuck at 0).
-	var liveSeatsUsed, liveAgentsUsed int
-	db.QueryRow(`SELECT COUNT(*) FROM users WHERE tenant_id=$1 AND is_active=true`, tid).Scan(&liveSeatsUsed)
-	db.QueryRow(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1`, tid).Scan(&liveAgentsUsed)
+	usage := services.GetTenantUsage(tid)
+	liveSeatsUsed := usage.UserCount
+	liveAgentsUsed := usage.AgentCount
+	snap := services.GetActiveLicenseSnapshot()
 
 	if err := row.Scan(&key, &tier, &seatsTotal, &seatsUsed, &agentsTotal, &agentsUsed,
 		&features, &validFrom, &validUntil, &issuedTo, &support, &isTrial, &activatedAt); err != nil {
 		c.JSON(http.StatusOK, gin.H{
-			"tier": "community", "seats_total": 5, "seats_used": liveSeatsUsed,
-			"agents_total": 25, "agents_used": liveAgentsUsed, "is_trial": false,
-			"support_tier": "community", "features": []string{},
+			"tier": snap.Tier, "seats_total": 3, "seats_used": liveSeatsUsed,
+			"agents_total": 10, "agents_used": liveAgentsUsed, "is_trial": false,
+			"support_tier": snap.Tier, "features": services.FeaturesForTier(snap.Tier),
+			"enforcement": snap.Enforcement, "valid": snap.Valid,
+			"in_grace_period": snap.InGracePeriod, "grace_days_left": snap.GraceDaysLeft,
 		})
 		return
 	}
@@ -693,19 +703,11 @@ func GetSTTELicense(c *gin.Context) {
 		"features": features, "valid_from": validFrom, "valid_until": validUntil,
 		"issued_to": issuedTo, "support_tier": support,
 		"is_trial": isTrial, "activated_at": activatedAt,
+		"enforcement": snap.Enforcement, "valid": snap.Valid,
+		"in_grace_period": snap.InGracePeriod, "grace_days_left": snap.GraceDaysLeft,
 	})
 }
 
-// PostSTTELicenseActivate validates a real, cryptographically-signed license
-// token against services.ValidateLicenseToken (the same ed25519 verification
-// the public /api/license/check endpoint uses for self-hosted enforcement —
-// tokens are minted via the platform-admin flow at POST
-// /api/platform/license/keys). This previously accepted literally any
-// string and unconditionally claimed "enterprise" activation — and its
-// INSERT was additionally broken SQL (doubled single-quotes inside a Go
-// backtick string are not valid Postgres syntax: `INTERVAL ”1 year”`
-// instead of `INTERVAL '1 year'`), so activation silently never persisted
-// anything at all despite returning a 200 with fake enterprise numbers.
 func PostSTTELicenseActivate(c *gin.Context) {
 	db := database.DB
 	tid := tenantIDFromContext(c)
@@ -715,22 +717,22 @@ func PostSTTELicenseActivate(c *gin.Context) {
 	var body struct {
 		LicenseKey string `json:"license_key"`
 	}
-	if err := c.BindJSON(&body); err != nil || body.LicenseKey == "" {
+	if err := c.BindJSON(&body); err != nil || strings.TrimSpace(body.LicenseKey) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "license_key required"})
 		return
 	}
 
-	claim, err := services.ValidateLicenseToken(body.LicenseKey)
+	claim, err := services.ActivateLocalLicense(body.LicenseKey)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	masked := body.LicenseKey
-	if len(masked) > 8 {
-		masked = masked[:4] + "-****-****-" + masked[len(masked)-4:]
+	masked := strings.TrimSpace(body.LicenseKey)
+	if len(masked) > 12 {
+		masked = masked[:8] + "…****…" + masked[len(masked)-4:]
 	}
-	featuresJSON, _ := json.Marshal(featuresForTier(claim.Tier))
+	featuresJSON, _ := json.Marshal(services.FeaturesForTier(claim.Tier))
 
 	_, err = db.Exec(`INSERT INTO stte_license (tenant_id,license_key,tier,seats_total,seats_used,
 		agents_total,agents_used,features,valid_from,valid_until,issued_to,support_tier,activated_at)
@@ -749,22 +751,8 @@ func PostSTTELicenseActivate(c *gin.Context) {
 		"status": "activated", "tier": claim.Tier,
 		"seats_total": claim.UserLimit, "agents_total": claim.AgentLimit,
 		"valid_until": claim.ExpiresAt.Format("2006-01-02"),
+		"features":    services.FeaturesForTier(claim.Tier),
 	})
-}
-
-// featuresForTier is a fixed feature-entitlement reference per tier — a
-// policy classification, not tenant data, the same pattern used for
-// risk-factor weights and MITRE tactic sizes elsewhere in this codebase.
-func featuresForTier(tier string) []string {
-	switch tier {
-	case "enterprise":
-		return []string{"siem", "edr", "soar", "cmdb", "mdm", "ai_assistant", "threat_intel",
-			"compliance", "executive_reports", "api_access", "sso", "mfa", "backup", "custom_roles", "unlimited_agents"}
-	case "professional":
-		return []string{"siem", "edr", "soar", "cmdb", "mdm", "ai_assistant", "threat_intel", "compliance", "api_access", "mfa", "backup"}
-	default:
-		return []string{"siem", "edr"}
-	}
 }
 
 // ── Agent Config ──────────────────────────────────────────────────────────────

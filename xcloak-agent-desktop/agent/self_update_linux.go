@@ -28,7 +28,16 @@ func replaceAndRestart(newBinaryPath, newVersion string) error {
 	}
 
 	if err := os.Rename(newBinaryPath, currentPath); err != nil {
-		return fmt.Errorf("replace binary at %s: %w", currentPath, err)
+		// /tmp is often on a separate tmpfs filesystem (EXDEV); stage next to
+		// currentPath on the same mount before atomically renaming into place.
+		staged := currentPath + ".new"
+		if copyErr := copyExecutableFile(newBinaryPath, staged); copyErr != nil {
+			return fmt.Errorf("replace binary at %s: rename=%v copy=%w", currentPath, err, copyErr)
+		}
+		if renameErr := os.Rename(staged, currentPath); renameErr != nil {
+			_ = os.Remove(staged)
+			return fmt.Errorf("replace binary at %s: %w", currentPath, renameErr)
+		}
 	}
 
 	fmt.Printf("[self-update] binary replaced with v%s — re-executing in place\n", newVersion)

@@ -175,9 +175,58 @@ func InitACETables() {
 
 // ── Dashboard ─────────────────────────────────────────────────────────────────
 
+// syncEnrolledAgentsToCMDB upserts live enrolled endpoints from the agents table
+// into ace_assets so /assets immediately reflects every real host without manual seeding.
+func syncEnrolledAgentsToCMDB(tid int) {
+	if database.DB == nil {
+		return
+	}
+	tidStr := fmt.Sprintf("%d", tid)
+	_, _ = database.DB.Exec(`
+		INSERT INTO ace_assets (
+			tenant_id, asset_id, name, hostname, asset_type, category, status,
+			criticality, managed, ip_addresses, os_name, agent_status,
+			discovery_source, last_seen_at, first_seen_at, updated_at
+		)
+		SELECT
+			$1,
+			'agent-' || a.id::text,
+			COALESCE(NULLIF(a.hostname, ''), 'agent-' || a.id::text),
+			COALESCE(a.hostname, ''),
+			'endpoint',
+			CASE
+				WHEN LOWER(COALESCE(a.os, '')) LIKE '%win%' THEN 'windows'
+				WHEN LOWER(COALESCE(a.os, '')) LIKE '%mac%' OR LOWER(COALESCE(a.os, '')) LIKE '%darwin%' THEN 'macos'
+				ELSE 'linux'
+			END,
+			CASE WHEN a.last_seen > NOW() - INTERVAL '10 minutes' THEN 'online' ELSE 'offline' END,
+			'medium',
+			TRUE,
+			json_build_array(COALESCE(a.ip, ''))::text,
+			COALESCE(a.os, 'unknown'),
+			'active',
+			'xcloak_agent',
+			a.last_seen,
+			COALESCE(a.created_at, NOW()),
+			NOW()
+		FROM agents a
+		WHERE a.tenant_id = $2
+		ON CONFLICT (tenant_id, asset_id) DO UPDATE SET
+			name         = EXCLUDED.name,
+			hostname     = EXCLUDED.hostname,
+			status       = EXCLUDED.status,
+			ip_addresses = EXCLUDED.ip_addresses,
+			os_name      = EXCLUDED.os_name,
+			agent_status = 'active',
+			last_seen_at = EXCLUDED.last_seen_at,
+			updated_at   = NOW()
+	`, tidStr, tid)
+}
+
 func GetACEDashboard(c *gin.Context) {
 	db := database.DB
 	tid := tenantIDFromContext(c)
+	syncEnrolledAgentsToCMDB(tid)
 	tidStr := fmt.Sprintf("%d", tid)
 
 	var total, online, offline, critical, internetFacing, unmanaged, retired int
@@ -272,6 +321,7 @@ func GetACEDashboard(c *gin.Context) {
 func GetACEAssets(c *gin.Context) {
 	db := database.DB
 	tid := tenantIDFromContext(c)
+	syncEnrolledAgentsToCMDB(tid)
 	tidStr := fmt.Sprintf("%d", tid)
 
 	// filters

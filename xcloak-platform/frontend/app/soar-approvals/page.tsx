@@ -1,8 +1,9 @@
 'use client';
+import { showToast } from '@/lib/toast';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { aqAPI } from '@/lib/api';
+import { aqAPI, tasksAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import { MetricCard, DataTable, SectionCard, TabBar, ActionButton } from '@/components/design-system';
 import {
@@ -556,7 +557,7 @@ function PoliciesTab({ policies, matrix }: { policies: any[]; matrix: any[] }) {
       </div>
 
       {activeSection === 'policies' && (
-        <SectionCard title="Approval Policies" actions={<ActionButton variant="primary" style={{ fontSize: 12 }}>+ Add Policy</ActionButton>} padded={false}>
+        <SectionCard title="Approval Policies" padded={false}>
           <DataTable<any>
             rows={policies}
             rowKey={(p: any) => p.id}
@@ -755,7 +756,7 @@ function ReportsTab() {
                 Generated {new Date(result.generated_at).toLocaleString()} · {result.classification}
               </div>
             </div>
-            <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }}>Export PDF</ActionButton>
+            <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }} onClick={() => window.print()}>Print / Save PDF</ActionButton>
           </div>
           <div className="g-card" style={{ padding: 12, marginBottom: 16, borderLeft: '3px solid var(--accent)' }}>
             <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>Executive Summary</div>
@@ -818,6 +819,8 @@ export default function SoarApprovalsPage() {
 
   const [dash, setDash] = useState<any>(null);
   const [requests, setRequests] = useState<any[]>([]);
+  const [pendingTasks, setPendingTasks] = useState<any[]>([]);
+  const [taskBusy, setTaskBusy] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [requestDetail, setRequestDetail] = useState<any>(null);
   const [comments, setComments] = useState<any[]>([]);
@@ -835,8 +838,24 @@ export default function SoarApprovalsPage() {
   const [detailTab, setDetailTab] = useState('overview');
 
   const loadRequests = async () => {
-    const res = await aqAPI.getQueue();
+    const [res, tasksRes] = await Promise.all([
+      aqAPI.getQueue(),
+      tasksAPI.getPendingApproval().catch(() => ({ data: [] })),
+    ]);
     setRequests(res.data || []);
+    setPendingTasks(Array.isArray(tasksRes.data) ? tasksRes.data : []);
+  };
+
+  const handleTaskApprove = async (taskId: number) => {
+    setTaskBusy(taskId);
+    try { await tasksAPI.approve(taskId); await loadRequests(); }
+    finally { setTaskBusy(null); }
+  };
+
+  const handleTaskReject = async (taskId: number) => {
+    setTaskBusy(taskId);
+    try { await tasksAPI.reject(taskId, 'Rejected in Approval Queue'); await loadRequests(); }
+    finally { setTaskBusy(null); }
   };
 
   useEffect(() => {
@@ -877,7 +896,7 @@ export default function SoarApprovalsPage() {
       setRequestDetail((r: any) => r ? { ...r, status: type === 'approve' ? 'approved' : type === 'reject' ? 'rejected' : type } : r);
       loadRequests();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to record decision');
+      showToast(err?.response?.data?.error || 'Failed to record decision', 'error');
     }
   };
 
@@ -888,7 +907,7 @@ export default function SoarApprovalsPage() {
       setRequestDetail((r: any) => r ? { ...r, status: 'delegated', current_approver: delegatee } : r);
       loadRequests();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to delegate');
+      showToast(err?.response?.data?.error || 'Failed to delegate', 'error');
     }
   };
 
@@ -899,7 +918,7 @@ export default function SoarApprovalsPage() {
       setRequestDetail((r: any) => r ? { ...r, status: 'approved', is_emergency: true } : r);
       loadRequests();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to submit emergency override');
+      showToast(err?.response?.data?.error || 'Failed to submit emergency override', 'error');
     }
   };
 
@@ -910,7 +929,7 @@ export default function SoarApprovalsPage() {
       const res = await aqAPI.getComments(selectedId);
       setComments(res.data || []);
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to add comment');
+      showToast(err?.response?.data?.error || 'Failed to add comment', 'error');
     }
   };
 
@@ -939,6 +958,28 @@ export default function SoarApprovalsPage() {
         </div>
       ) : undefined}>
       <div style={{ padding: '24px 28px', display: 'flex', flexDirection: 'column', gap: 20, height: '100%' }}>
+        {pendingTasks.length > 0 && (
+          <SectionCard title={`Pending Endpoint Tasks (${pendingTasks.length})`} subtitle="Live high-risk agent actions waiting for operator approval">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {pendingTasks.map((t: any) => (
+                <div key={t.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '10px 12px', background: 'var(--bg-2)', borderRadius: 8, border: '1px solid var(--border)' }}>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-1)' }}>
+                      #{t.id} · {t.task_type || t.type || 'Endpoint Task'} <span style={{ color: 'var(--text-3)', fontWeight: 400 }}>on Agent #{t.agent_id}</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 2 }}>
+                      Requested by {t.created_by || 'operator'} · {t.created_at ? timeAgo(t.created_at) : ''}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <ActionButton variant="primary" icon={Check} disabled={taskBusy === t.id} onClick={() => handleTaskApprove(t.id)} style={{ fontSize: 12 }}>Approve</ActionButton>
+                    <ActionButton variant="danger" icon={X} disabled={taskBusy === t.id} onClick={() => handleTaskReject(t.id)} style={{ fontSize: 12 }}>Reject</ActionButton>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </SectionCard>
+        )}
         <TabBar
           tabs={(Object.keys(TAB_LABELS) as Tab[]).map(t => ({
             key: t,

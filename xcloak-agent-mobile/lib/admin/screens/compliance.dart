@@ -267,7 +267,7 @@ class _ExecutiveState extends State<ExecutiveScreen> {
     if (_loading) return xLoading();
     // GetEXEDashboard wraps everything under "latest" (from exe_snapshots).
     final latest = (_data?['latest'] as Map<String,dynamic>?) ?? {};
-    final trend  = (_data?['trend'] as List?) ?? [];
+    final trend  = (_data?['trend'] as List?) ?? (_data?['snapshots'] as List?) ?? [];
     final score = latest['security_score'] ?? 0;
     final scoreInt = score is num ? score.toInt() : 0;
     final scoreCol = scoreInt >= 75 ? const Color(0xFF22C55E)
@@ -323,7 +323,15 @@ class _ExecutiveState extends State<ExecutiveScreen> {
           // Trend data
           if (trend.isNotEmpty) ...[
             SectionTitle('Incident Trend'),
-            _TrendBar(values: trend.map((t) => ((t as Map)['total_incidents'] as num?)?.toInt() ?? 0).toList()),
+            _TrendBar(
+              values: trend.map((t) => ((t as Map)['total_incidents'] ?? t['count'] ?? 0) is num
+                ? ((t['total_incidents'] ?? t['count'] ?? 0) as num).toInt() : 0).toList(),
+              labels: trend.map((t) {
+                final raw = str((t as Map)['date'] ?? t['snapshot_date'] ?? t['created_at'], '');
+                if (raw.length >= 10) return raw.substring(5, 10);
+                return raw;
+              }).toList(),
+            ),
           ],
 
           const SizedBox(height: 8),
@@ -336,13 +344,13 @@ class _ExecutiveState extends State<ExecutiveScreen> {
 
 class _TrendBar extends StatelessWidget {
   final List<int> values;
-  const _TrendBar({required this.values});
+  final List<String> labels;
+  const _TrendBar({required this.values, this.labels = const []});
 
   @override
   Widget build(BuildContext context) {
     if (values.isEmpty) return const SizedBox();
     final max = values.fold(0, (a, b) => a > b ? a : b);
-    final labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: values.asMap().entries.map((e) {
@@ -351,6 +359,9 @@ class _TrendBar extends StatelessWidget {
         final col = pct > .7 ? const Color(0xFFEF4444)
                   : pct > .4 ? const Color(0xFFF59E0B)
                   :             const Color(0xFF22C55E);
+        final lbl = (e.key < labels.length && labels[e.key].isNotEmpty)
+            ? labels[e.key]
+            : '#${e.key + 1}';
         return Expanded(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 3),
@@ -363,9 +374,7 @@ class _TrendBar extends StatelessWidget {
                   height: 60 * pct + 4,
                   color: col.withValues(alpha: .7))),
               const SizedBox(height: 4),
-              Text(
-                e.key < labels.length ? labels[e.key] : '${e.key + 1}',
-                style: const TextStyle(fontSize: 9, color: Colors.grey)),
+              Text(lbl, style: const TextStyle(fontSize: 9, color: Colors.grey)),
             ]),
           ),
         );

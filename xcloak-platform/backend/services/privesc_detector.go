@@ -82,7 +82,7 @@ func detectWindowsPrivEsc(tenantID int) {
 			FROM endpoint_logs el
 			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 			WHERE el.parsed_fields->>'event_id' = $2
-			  AND el.created_at > NOW() - INTERVAL '5 minutes'
+			  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 			LIMIT 50
 		`, tenantID, ev.id)
 		if err != nil {
@@ -194,7 +194,7 @@ func detectLinuxPrivEsc(tenantID int) {
 		SELECT el.agent_id, el.log_message, el.parsed_fields->>'user' AS username
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '5 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND el.parsed_fields->>'event_id' IS NULL
 		LIMIT 2000
 	`, tenantID)

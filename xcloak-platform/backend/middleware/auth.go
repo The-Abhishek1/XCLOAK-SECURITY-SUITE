@@ -125,6 +125,10 @@ func requireAuthWithEnrollment(getSession userSessionLookup, allowEnrollment boo
 		c.Set("access_claims", claims)
 		c.Set("mfa_required", user.MFARequired)
 
+		if !CheckSaasAccessInMiddleware(c, user.TenantID) {
+			return
+		}
+
 		c.Next()
 	}
 }

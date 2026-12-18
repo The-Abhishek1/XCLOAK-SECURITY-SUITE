@@ -40,6 +40,8 @@ The agent authenticates to the backend using a per-device token stored locally a
 | Windows | amd64 | Desktop token. Validate collection and permissions on the target Windows version. |
 | Android | APK | Mobile token. Some controls require Device Owner enrollment. |
 
+Real-time eBPF TCP connection events are available on Linux amd64 with the required kernel support and privileges. Linux arm64 supports periodic connection snapshots.
+
 ---
 
 ## Generating an Install Token

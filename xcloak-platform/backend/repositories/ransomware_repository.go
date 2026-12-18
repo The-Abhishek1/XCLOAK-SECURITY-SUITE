@@ -74,7 +74,7 @@ func GetRecentProcessLogs(tenantID int) ([]ProcessLogRow, error) {
 		SELECT el.agent_id, el.log_message, el.parsed_fields->>'command_line' AS cmdline
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '5 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND el.parsed_fields->>'event_id' = '4688'
 		LIMIT 2000
 	`, tenantID)
@@ -84,7 +84,7 @@ func GetRecentProcessLogs(tenantID int) ([]ProcessLogRow, error) {
 			SELECT el.agent_id, el.log_message, '' AS cmdline
 			FROM endpoint_logs el
 			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-			WHERE el.created_at > NOW() - INTERVAL '5 minutes'
+			WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
 			LIMIT 5000
 		`, tenantID)
 		if err != nil {
@@ -116,7 +116,7 @@ func GetRecentServiceStopLogs(tenantID int) ([]ServiceStopLogRow, error) {
 		SELECT el.agent_id, el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '5 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND (lower(el.log_message) LIKE '%net stop%'
 		    OR lower(el.log_message) LIKE '%sc stop%'
 		    OR lower(el.log_message) LIKE '%sc delete%'

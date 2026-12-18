@@ -33,7 +33,6 @@ import (
 	"time"
 
 	"xcloak-platform/database"
-	"xcloak-platform/models"
 )
 
 const (
@@ -332,16 +331,7 @@ func recordExfilAnomaly(agentID, tenantID int, anomalyType, dstIP string, bytesS
 }
 
 func fireExfilAlert(agentID, tenantID int, ruleName, severity, technique, desc, fingerprint string) {
-	alert := models.Alert{
-		AgentID:        agentID,
-		TenantID:       tenantID,
-		RuleName:       ruleName,
-		Severity:       severity,
-		LogMessage:     desc,
-		MitreTechnique: technique,
-		Fingerprint:    fingerprint,
-	}
-	CreateAlert(alert) //nolint:errcheck
+	fireNetworkAlert(agentID, tenantID, ruleName, severity, technique, desc, fingerprint)
 }
 
 func min64(a, b int64) int64 {

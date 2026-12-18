@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { isAxiosError } from 'axios';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { rpeAPI, exportAPI, type ReportAnalytics, type ReportAuditEvent, type ReportDeliveryAttempt, type ReportExecution, type ReportNotification } from '@/lib/api';
+import { rpeAPI, exportAPI, type ReportAnalytics, type ReportDashboard, type ReportAuditEvent, type ReportDeliveryAttempt, type ReportExecution, type ReportNotification } from '@/lib/api';
 import { ReportBuilder, reportError, reportTags, type ReportTemplate, type SavedReport } from './ReportBuilder';
 import { timeAgo } from '@/lib/utils';
 import { reportDeliveryIssue, type ReportSMTPStatus } from '@/lib/reportDelivery';
@@ -66,25 +66,68 @@ function bytes(n: number) {
 }
 
 // ── Dashboard ──────────────────────────────────────────────────────────────
-function DashboardTab({ dash }: { dash: any }) {
-  if (!dash) return <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-3)' }}>Loading…</div>;
+const QUICK_EXPORTS = [
+  { kind: 'alerts', label: 'Open Alerts CSV', extension: 'csv', contentType: 'text/csv' },
+  { kind: 'incidents', label: 'Incidents CSV', extension: 'csv', contentType: 'text/csv' },
+  { kind: 'vulnerabilities', label: 'Vulnerabilities CSV', extension: 'csv', contentType: 'text/csv' },
+  { kind: 'audit', label: 'Recent Audit Logs JSON', extension: 'json', contentType: 'application/json' },
+] as const;
+
+function DashboardTab({ dash, loadError, onRetry }: {
+  dash?: ReportDashboard;
+  loadError: string;
+  onRetry: () => Promise<void>;
+}) {
+  const [downloading, setDownloading] = useState('');
+  const [exportError, setExportError] = useState('');
+
+  async function download(item: typeof QUICK_EXPORTS[number]) {
+    setDownloading(item.kind);
+    setExportError('');
+    try {
+      const { data, headers } = await exportAPI.download(item.kind);
+      const filename = headers['content-disposition']?.match(/^attachment; filename="([a-z0-9.-]+)"$/i)?.[1];
+      if (!filename?.endsWith(`.${item.extension}`) || data.type.split(';')[0] !== item.contentType) {
+        throw new Error('Invalid export response');
+      }
+      const url = URL.createObjectURL(data);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      const denied = isAxiosError(err) && err.response?.status === 403;
+      setExportError(denied ? `Your role cannot download ${item.label}.` : `Could not download ${item.label}. Try again.`);
+    } finally {
+      setDownloading('');
+    }
+  }
+
+  const warning = loadError && <div role="alert" className="g-card p-3 text-sm">
+    {loadError} {dash && 'Showing the last successful response.'} <button className="g-btn g-btn-ghost" onClick={onRetry}>Retry</button>
+  </div>;
+  if (!dash) return warning || <p role="status">Loading the report dashboard…</p>;
+
+  const maxCategoryCount = Math.max(1, ...dash.by_category.map(category => category.count));
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {warning}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-        <MetricCard label="Total Reports"      value={dash.total_reports || 0}       color="var(--accent)" />
-        <MetricCard label="Scheduled"          value={dash.scheduled_reports || 0}    color="#f97316" />
-        <MetricCard label="Generated Today"    value={dash.generated_today || 0}      color="#22c55e" />
-        <MetricCard label="Failed"             value={dash.failed_reports || 0}        color="#ef4444" />
-        <MetricCard label="Templates"          value={dash.report_templates || 0}     color="#3b82f6" />
-        <MetricCard label="Shared"             value={dash.shared_reports || 0}       color="#a855f7" />
-        <MetricCard label="Exports"            value={dash.export_history || 0}       color="#06b6d4" />
-        <MetricCard label="Storage Used"       value={bytes(dash.storage_bytes || 0)} color="#eab308" />
+        <MetricCard label="Active Reports" value={dash.total_reports} color="var(--accent)" />
+        <MetricCard label="Active Schedules" value={dash.scheduled_reports} color="#f97316" />
+        <MetricCard label="Generated (24h)" value={dash.generated_today} color="#22c55e" />
+        <MetricCard label="Failed (24h)" value={dash.failed_reports} color="#ef4444" />
+        <MetricCard label="Templates" value={dash.report_templates} color="#3b82f6" />
+        <MetricCard label="Active Shares" value={dash.shared_reports} color="#a855f7" />
+        <MetricCard label="Retained Exports" value={dash.export_history} color="#06b6d4" />
+        <MetricCard label="Export Storage" value={bytes(dash.storage_bytes)} color="#eab308" />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: 16 }}>
         <SectionCard title="Reports by Category">
-          {(!dash.by_category || dash.by_category.length === 0) && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No data</div>}
-          {(dash.by_category || []).map((c: any) => {
+          {dash.by_category.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No data</div>}
+          {dash.by_category.map(c => {
             const cat = CATEGORIES[c.category];
             const color = cat?.color || '#6b7280';
             return (
@@ -94,7 +137,7 @@ function DashboardTab({ dash }: { dash: any }) {
                   <span style={{ fontWeight: 700, color }}>{c.count}</span>
                 </div>
                 <div style={{ background: 'var(--border)', borderRadius: 3, height: 4 }}>
-                  <div style={{ background: color, borderRadius: 3, height: 4, width: `${Math.min(100, (c.count / Math.max(...(dash.by_category || []).map((x: any) => x.count), 1)) * 100)}%` }} />
+                  <div style={{ background: color, borderRadius: 3, height: 4, width: `${Math.min(100, (c.count / maxCategoryCount) * 100)}%` }} />
                 </div>
               </div>
             );
@@ -102,26 +145,26 @@ function DashboardTab({ dash }: { dash: any }) {
         </SectionCard>
 
         <SectionCard title="Recent Executions">
-          {(!dash.recent_executions || dash.recent_executions.length === 0) && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No recent activity</div>}
-          {(dash.recent_executions || []).slice(0, 6).map((e: any, i: number) => (
-            <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderBottom: '1px solid var(--border)' }}>
+          {dash.recent_executions.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No recent activity</div>}
+          {dash.recent_executions.map(e => (
+            <div key={e.execution_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderBottom: '1px solid var(--border)' }}>
               <div>
                 <div style={{ fontSize: 12, fontWeight: 500, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.report_name}</div>
-                <div style={{ fontSize: 10, color: 'var(--text-3)' }}>{timeAgo(e.started_at)}</div>
+                <div style={{ fontSize: 10, color: 'var(--text-3)' }}>{e.started_at ? timeAgo(e.started_at) : 'Start time unavailable'}</div>
               </div>
               {pill(e.status, STATUS_COLOR[e.status] || '#6b7280')}
             </div>
           ))}
         </SectionCard>
 
-        <SectionCard title="Upcoming Schedules">
-          {(!dash.upcoming_schedules || dash.upcoming_schedules.length === 0) && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No upcoming schedules</div>}
-          {(dash.upcoming_schedules || []).map((s: any, i: number) => (
-            <div key={i} style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+        <SectionCard title="Next Scheduled Runs">
+          {dash.upcoming_schedules.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No upcoming schedules</div>}
+          {dash.upcoming_schedules.map(s => (
+            <div key={s.schedule_id} style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
               <div style={{ fontSize: 12, fontWeight: 500 }}>{s.report_name}</div>
               <div style={{ fontSize: 10, color: 'var(--text-3)', marginTop: 2 }}>
                 <span style={{ color: '#f97316', marginRight: 6 }}>{s.frequency}</span>
-                {s.next_run_at ? `Next: ${scheduleDate(s.next_run_at)}` : 'Not scheduled'}
+                {scheduleDate(s.next_run_at)}
               </div>
             </div>
           ))}
@@ -131,17 +174,14 @@ function DashboardTab({ dash }: { dash: any }) {
       {/* Quick actions */}
       <SectionCard title="Quick Exports">
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          {[
-            { label: 'Alerts CSV', url: exportAPI.alertsCSV() },
-            { label: 'Incidents CSV', url: exportAPI.incidentsCSV() },
-            { label: 'Vulns CSV', url: exportAPI.vulnsCSV() },
-            { label: 'Audit JSON', url: exportAPI.auditJSON() },
-          ].map(e => (
-            <a key={e.label} href={e.url} download className="g-btn g-btn-ghost" style={{ fontSize: 11 }}>
-              <Download className="h-3.5 w-3.5" /> {e.label}
-            </a>
+          {QUICK_EXPORTS.filter(item => item.kind !== 'audit' || dash.can_export_audit).map(item => (
+            <button key={item.kind} type="button" onClick={() => void download(item)}
+              disabled={!!downloading} className="g-btn g-btn-ghost" style={{ fontSize: 11 }}>
+              <Download className="h-3.5 w-3.5" /> {downloading === item.kind ? 'Preparing download…' : item.label}
+            </button>
           ))}
         </div>
+        {exportError && <p role="alert" className="mt-2 text-sm">{exportError}</p>}
       </SectionCard>
     </div>
   );
@@ -918,7 +958,8 @@ function AIPanel({ onClose }: { onClose: () => void }) {
 export default function CompliancePage() {
   const [tab, setTab] = useState<Tab>('dashboard');
   const [deliveryAttemptId, setDeliveryAttemptId] = useState<string>();
-  const [dash, setDash] = useState<any>(null);
+  const [dash, setDash] = useState<ReportDashboard>();
+  const [dashboardError, setDashboardError] = useState('');
   const [reports, setReports] = useState<SavedReport[]>([]);
   const [reportsLoaded, setReportsLoaded] = useState(false);
   const [reportsError, setReportsError] = useState('');
@@ -990,20 +1031,25 @@ export default function CompliancePage() {
     setCanManageReports(options.status === 'fulfilled' && options.value.data.can_manage === true);
   }, []);
 
+  const loadDashboard = useCallback(async () => {
+    try {
+      const { data } = await rpeAPI.getDashboard();
+      setDash(data);
+      setDashboardError('');
+    } catch (err) {
+      setDashboardError(reportError(err, 'Could not load the report dashboard.'));
+    }
+  }, []);
+
   const loadAll = useCallback(async (spin = false) => {
     if (spin) {
       setRefreshing(true);
       setHistoryRefresh(value => value + 1);
     }
     try {
-      const [d] = await Promise.all([
-        rpeAPI.getDashboard(),
-        loadSchedules(),
-        loadBuilder(),
-      ]);
-      setDash(d.data);
+      await Promise.all([loadDashboard(), loadSchedules(), loadBuilder()]);
     } finally { setRefreshing(false); }
-  }, [loadSchedules, loadBuilder]);
+  }, [loadDashboard, loadSchedules, loadBuilder]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
 
@@ -1056,7 +1102,7 @@ export default function CompliancePage() {
         }} />
       </div>
 
-      {tab === 'dashboard'     && <DashboardTab dash={dash} />}
+      {tab === 'dashboard'     && <DashboardTab dash={dash} loadError={dashboardError} onRetry={loadDashboard} />}
       {tab === 'library'       && <LibraryTab reports={reports} canManage={canManageReports} loaded={reportsLoaded} loadError={reportsError}
         onRefresh={() => loadAll()} onEdit={report => { setEditingReport(report); setTab('builder'); }} />}
       {tab === 'builder'       && <ReportBuilder key={editingReport?.id ?? 'new'} report={editingReport} templates={templates} categories={CATEGORIES}

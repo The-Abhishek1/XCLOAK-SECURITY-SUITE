@@ -210,6 +210,9 @@ postgresql:
 
 redis:
   enabled: true
+  image:
+    repository: bitnamilegacy/redis
+    tag: latest
   # App only uses Redis for rate-limit/token-revocation cache state — no
   # need for the chart's replication default.
   architecture: standalone

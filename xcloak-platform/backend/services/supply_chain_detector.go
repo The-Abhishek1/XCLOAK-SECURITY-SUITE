@@ -125,7 +125,7 @@ func detectSupplyChainEvents(tenantID int) {
 		       el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.created_at > NOW() - INTERVAL '5 minutes'
+		WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
 		  AND (
 		       el.parsed_fields->>'event_id' = '4688'
 		    OR el.log_message ILIKE '%pip install%'

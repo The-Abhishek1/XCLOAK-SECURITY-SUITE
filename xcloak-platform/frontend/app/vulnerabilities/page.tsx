@@ -439,16 +439,15 @@ function InventoryTab({
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <ActionButton variant="primary" onClick={() => onAction(findingDetail.id, 'mark_patched')} style={{ fontSize: 12 }}>Mark as Patched</ActionButton>
-                    <ActionButton variant="ghost" style={{ fontSize: 12 }}>Launch Patch Job</ActionButton>
-                    <ActionButton variant="ghost" style={{ fontSize: 12 }}>Create Ticket</ActionButton>
+                    <ActionButton variant="ghost" onClick={() => window.location.assign('/script-runner')} style={{ fontSize: 12 }}>Launch Patch Job</ActionButton>
+                    <ActionButton variant="ghost" onClick={() => window.location.assign('/cases')} style={{ fontSize: 12 }}>Open Case</ActionButton>
                   </div>
                 </div>
                 <SectionCard title="Response Actions">
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <ActionButton variant="ghost" icon={ClipboardList} style={{ fontSize: 12 }}>Create Incident</ActionButton>
-                    <ActionButton variant="ghost" icon={Play} style={{ fontSize: 12 }}>Run SOAR Playbook</ActionButton>
-                    <ActionButton variant="ghost" icon={Mail} style={{ fontSize: 12 }}>Notify Asset Owner</ActionButton>
-                    <ActionButton variant="ghost" icon={Check} style={{ fontSize: 12 }}>Verify Remediation</ActionButton>
+                    <ActionButton variant="ghost" icon={ClipboardList} onClick={() => window.location.assign('/incidents')} style={{ fontSize: 12 }}>Create Incident</ActionButton>
+                    <ActionButton variant="ghost" icon={Play} onClick={() => window.location.assign('/playbooks')} style={{ fontSize: 12 }}>Run SOAR Playbook</ActionButton>
+                    <ActionButton variant="ghost" icon={Check} onClick={() => onAction(findingDetail.id, 'mark_patched')} style={{ fontSize: 12 }}>Verify Remediation</ActionButton>
                     <ActionButton variant="ghost" onClick={() => onAction(findingDetail.id, 'accept_risk')} style={{ fontSize: 12 }}>Accept Risk</ActionButton>
                     <ActionButton variant="ghost" onClick={() => onAction(findingDetail.id, 'defer')} style={{ fontSize: 12 }}>Defer</ActionButton>
                   </div>
@@ -982,7 +981,7 @@ function ReportsTab() {
               <div style={{ fontWeight: 700, fontSize: 15 }}>{result.title}</div>
               <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 2 }}>Generated {new Date(result.generated_at).toLocaleString()} · {result.classification}</div>
             </div>
-            <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }}>Export PDF</ActionButton>
+            <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }} onClick={() => window.print()}>Print / Save PDF</ActionButton>
           </div>
           <div className="g-card" style={{ padding: 12, marginBottom: 16, borderLeft: '3px solid var(--accent)' }}>
             <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>Executive Summary</div>

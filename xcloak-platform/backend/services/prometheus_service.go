@@ -200,7 +200,7 @@ func RefreshMetrics() {
 	IOCsActive.Set(v)
 
 	// Quarantine
-	db.QueryRow(`SELECT COUNT(*) FROM quarantine_files`).Scan(&v)
+	db.QueryRow(`SELECT COUNT(*) FROM quarantined_files`).Scan(&v)
 	QuarantinedFiles.Set(v)
 
 	// Rules

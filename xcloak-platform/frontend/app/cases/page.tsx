@@ -1,4 +1,5 @@
 'use client';
+import { showToast } from '@/lib/toast';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { Pagination } from '@/components/ui/Pagination';
@@ -180,7 +181,7 @@ function CasesTab({ selectedCase, onSelect, onUpdated, onRefresh, canWrite, refr
       const r = await casesAPI.createCase(form);
       if (r.data?.ok) { setShowCreate(false); setForm({ title: '', description: '', severity: 'high', owner: '', tags: '', template: '' }); onRefresh(); }
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to create case');
+      showToast(err?.response?.data?.error || 'Failed to create case', 'error');
     }
     setCreating(false);
   };
@@ -342,7 +343,7 @@ function TasksTab({ caseId, caseTitle, canWrite }: { caseId: number | null; case
       setShowAdd(false);
       load();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to add task');
+      showToast(err?.response?.data?.error || 'Failed to add task', 'error');
     }
   };
 
@@ -471,7 +472,7 @@ function EvidenceTab({ caseId, caseTitle, canWrite }: { caseId: number | null; c
       setForm({ title: '', evidence_type: 'log', file_hash: '', collector: '', notes: '' });
       load();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to add evidence');
+      showToast(err?.response?.data?.error || 'Failed to add evidence', 'error');
     }
   };
 
@@ -606,7 +607,7 @@ function NotebookTab({ caseId, caseTitle, canWrite }: { caseId: number | null; c
       setDraft('');
       load();
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to save note');
+      showToast(err?.response?.data?.error || 'Failed to save note', 'error');
     }
     setSaving(false);
   };
@@ -824,7 +825,7 @@ function ResponseTab({ selectedCase, canWrite }: { selectedCase: any; canWrite: 
       setComment('');
       casesAPI.getComments(caseId).then(r => setComments(r.data || []));
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to add comment');
+      showToast(err?.response?.data?.error || 'Failed to add comment', 'error');
     }
   };
 

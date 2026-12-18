@@ -72,7 +72,7 @@ func detectBruteForcePerIP(tenantID int) {
 			FROM endpoint_logs el
 			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 			WHERE el.parsed_fields->>'auth_result' = 'failure'
-			  AND el.created_at > NOW() - INTERVAL '`+credBruteWindow+`'
+			  AND el.collected_at > NOW() - INTERVAL '`+credBruteWindow+`'
 			GROUP BY el.agent_id, src_ip
 			HAVING COUNT(*) >= $2
 		`, tenantID, credBruteThreshold)
@@ -124,7 +124,7 @@ func detectPasswordSpray(tenantID int) {
 		WHERE el.parsed_fields->>'auth_result' = 'failure'
 		  AND el.parsed_fields->>'user'     IS NOT NULL
 		  AND el.parsed_fields->>'src_ip'   IS NOT NULL
-		  AND el.created_at > NOW() - INTERVAL '`+credBruteWindow+`'
+		  AND el.collected_at > NOW() - INTERVAL '`+credBruteWindow+`'
 		GROUP BY el.agent_id, src_ip
 		HAVING COUNT(DISTINCT el.parsed_fields->>'user') >= $2
 	`, tenantID, credSprayThreshold)
@@ -176,7 +176,7 @@ func detectCredentialStuffing(tenantID int) {
 		WHERE el.parsed_fields->>'auth_result' = 'failure'
 		  AND el.parsed_fields->>'user'     IS NOT NULL
 		  AND el.parsed_fields->>'src_ip'   IS NOT NULL
-		  AND el.created_at > NOW() - INTERVAL '`+credStuffWindow+`'
+		  AND el.collected_at > NOW() - INTERVAL '`+credStuffWindow+`'
 		GROUP BY el.agent_id, username
 		HAVING COUNT(DISTINCT el.parsed_fields->>'src_ip') >= $2
 	`, tenantID, credStuffThreshold)
@@ -230,7 +230,7 @@ func detectBruteForceSuccess(tenantID int) {
 			JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 			WHERE el.parsed_fields->>'auth_result' IN ('failure','success')
 			  AND el.parsed_fields->>'src_ip' IS NOT NULL
-			  AND el.created_at > NOW() - INTERVAL '`+credBruteWindow+`'
+			  AND el.collected_at > NOW() - INTERVAL '`+credBruteWindow+`'
 		)
 		SELECT agent_id, src_ip,
 		       MAX(CASE WHEN result='success' THEN username END) AS succ_user,

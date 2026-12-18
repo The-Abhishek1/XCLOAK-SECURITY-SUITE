@@ -224,7 +224,7 @@ function InboxTab() {
                     {action.replace(/_/g, ' ')}
                   </ActionButton>
                 ))}
-                <ActionButton variant="ghost" icon={Search} className="text-xs w-full justify-start" style={{ color: 'var(--blue)' }} onClick={() => {}}>
+                <ActionButton variant="ghost" icon={Search} className="text-xs w-full justify-start" style={{ color: 'var(--blue)' }} onClick={() => window.location.assign(`/log-search?q=${encodeURIComponent(selected.sender_email || selected.subject || '')}`)}>
                   Pivot to SIEM
                 </ActionButton>
               </div>

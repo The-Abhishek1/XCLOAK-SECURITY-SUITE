@@ -680,7 +680,11 @@ function LoginContent() {
                     <div className="relative">
                       <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
                       <input value={regForm.org_name}
-                        onChange={e => setRegForm(f => ({ ...f, org_name: e.target.value, slug: f.slug || slugify(e.target.value) }))}
+                        onChange={e => setRegForm(f => {
+                          const auto = slugify(f.org_name);
+                          const nextSlug = !f.slug || f.slug === auto ? slugify(e.target.value) : f.slug;
+                          return { ...f, org_name: e.target.value, slug: nextSlug };
+                        })}
                         placeholder="Acme Corp" required className="g-input pl-9" />
                     </div>
                   </Field>

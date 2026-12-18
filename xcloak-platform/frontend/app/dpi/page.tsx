@@ -459,8 +459,19 @@ function FindingsPanel({ agentMap }: { agentMap: Record<number, string> }) {
 
 // ── Sessions Panel ──────────────────────────────────────────────────────────────
 
-function SessionsPanel({ data, loading }: { data: { sessions: Session[]; total: number } | null; loading: boolean }) {
+function SessionsPanel({ data, loading, error, onRetry }: {
+  data: { sessions: Session[]; total: number } | null;
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+}) {
   if (loading) return <Spinner />;
+  if (error) return (
+    <div role="alert" className="flex items-center justify-between gap-3 p-4 text-sm" style={{ color: 'var(--red)' }}>
+      <span>{error}</span>
+      <button onClick={onRetry} className="g-btn g-btn-ghost text-xs">Retry</button>
+    </div>
+  );
   if (!data || data.sessions.length === 0) return <Empty icon={Network} text="No active sessions in this window." />;
   return (
     <div className="overflow-x-auto">
@@ -1046,6 +1057,7 @@ export default function DPIPage() {
   const [summary,     setSummary]     = useState<DPISummary | null>(null);
   const [overview,    setOverview]    = useState<Overview | null>(null);
   const [sessions,    setSessions]    = useState<{ sessions: Session[]; total: number } | null>(null);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [http,        setHttp]        = useState<HTTPData | null>(null);
   const [httpQ,       setHttpQ]       = useState('');
   const [dns,         setDns]         = useState<DNSData | null>(null);
@@ -1104,6 +1116,19 @@ export default function DPIPage() {
     }
   }, [hours]);
 
+  const loadSessions = useCallback(async () => {
+    setLoadingS(true);
+    setSessionsError(null);
+    try {
+      const result = await dpiAPI.getSessions({ hours });
+      setSessions(result.data as { sessions: Session[]; total: number });
+    } catch {
+      setSessionsError('Could not load live sessions. Please retry.');
+    } finally {
+      setLoadingS(false);
+    }
+  }, [hours]);
+
   useEffect(() => { loadOverview(); loadAgents(); }, [loadOverview, loadAgents]);
 
   useEffect(() => {
@@ -1114,7 +1139,7 @@ export default function DPIPage() {
 
   // Lazy-load panels when the tab is first opened; reload when the window changes.
   useEffect(() => {
-    if (view === 'sessions')  { setLoadingS(true);   dpiAPI.getSessions({ hours }).then(r => { setSessions(r.data as any); setLoadingS(false); }); }
+    if (view === 'sessions')  { void loadSessions(); }
     if (view === 'http')      { setLoadingH(true);   dpiAPI.getHTTPInspection({ hours, q: httpQ || undefined }).then(r => { setHttp(r.data as HTTPData); setLoadingH(false); }); }
     if (view === 'dns')       { setLoadingD(true);   dpiAPI.getDNSInspection(hours).then(r => { setDns(r.data as DNSData); setLoadingD(false); }); }
     if (view === 'tls')       { setLoadingT(true);   dpiAPI.getTLSInspection(hours).then(r => { setTls(r.data as TLSData); setLoadingT(false); }); }
@@ -1124,7 +1149,7 @@ export default function DPIPage() {
     if (view === 'analytics') { setLoadingA(true);   dpiAPI.getAnalytics(hours).then(r => { setAnalytics(r.data as AnalyticsData); setLoadingA(false); }); }
     if (view === 'performance') { setLoadingPerf(true); dpiAPI.getPerformance().then(r => { setPerformance(r.data as PerformanceData); setLoadingPerf(false); }); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, hours]);
+  }, [view, hours, loadSessions]);
 
   // Debounced HTTP search
   useEffect(() => {
@@ -1263,7 +1288,7 @@ export default function DPIPage() {
         {view === 'sessions' && (
           <div className={CARD}>
             <SectionHeader icon={Network} title="Live Sessions" />
-            <SessionsPanel data={sessions} loading={loadingS} />
+            <SessionsPanel data={sessions} loading={loadingS} error={sessionsError} onRetry={() => void loadSessions()} />
           </div>
         )}
 

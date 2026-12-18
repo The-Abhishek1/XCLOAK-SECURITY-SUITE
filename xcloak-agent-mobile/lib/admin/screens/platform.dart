@@ -26,8 +26,17 @@ class AIAssistantScreen extends StatefulWidget {
 
 class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTickerProviderStateMixin {
   late final TabController _tabs;
+  final _chatKey = GlobalKey<_ChatTabState>();
   @override void initState() { super.initState(); _tabs = TabController(length: 3, vsync: this); }
   @override void dispose() { _tabs.dispose(); super.dispose(); }
+
+  void _runSavedPrompt(String content) {
+    if (content.trim().isEmpty) return;
+    _tabs.animateTo(0);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _chatKey.currentState?._send(content);
+    });
+  }
 
   @override
   Widget build(BuildContext context) => Column(children: [
@@ -37,16 +46,16 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
       tabs: const [Tab(text: 'Chat'), Tab(text: 'Recommendations'), Tab(text: 'Prompts')],
     ),
     Expanded(child: TabBarView(controller: _tabs, children: [
-      _ChatTab(api: widget.api),
+      _ChatTab(key: _chatKey, api: widget.api),
       _RecommendationsTab(api: widget.api),
-      _PromptsTab(api: widget.api),
+      _PromptsTab(api: widget.api, onSelectPrompt: _runSavedPrompt),
     ])),
   ]);
 }
 
 class _ChatTab extends StatefulWidget {
   final DashboardApi api;
-  const _ChatTab({required this.api});
+  const _ChatTab({super.key, required this.api});
   @override State<_ChatTab> createState() => _ChatTabState();
 }
 
@@ -320,7 +329,8 @@ class _RecommendationsTabState extends State<_RecommendationsTab> {
 
 class _PromptsTab extends StatefulWidget {
   final DashboardApi api;
-  const _PromptsTab({required this.api});
+  final void Function(String) onSelectPrompt;
+  const _PromptsTab({required this.api, required this.onSelectPrompt});
   @override State<_PromptsTab> createState() => _PromptsTabState();
 }
 
@@ -384,6 +394,7 @@ class _PromptsTabState extends State<_PromptsTab> {
                     title: Text(str(p['title']), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
                     subtitle: Text(str(p['content']), maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5)),
                     trailing: Text('${p['usage_count'] ?? 0}×', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                    onTap: () => widget.onSelectPrompt(str(p['content'], '')),
                   ),
                 );
               },
@@ -509,7 +520,8 @@ class _Msg {
 
 class SettingsScreen extends StatefulWidget {
   final DashboardApi api;
-  const SettingsScreen({super.key, required this.api});
+  final bool isPlatformAdmin;
+  const SettingsScreen({super.key, required this.api, this.isPlatformAdmin = false});
   @override State<SettingsScreen> createState() => _SettingsState();
 }
 
@@ -538,7 +550,7 @@ class _SettingsState extends State<SettingsScreen> with SingleTickerProviderStat
       _IntegrationsTab(api: widget.api),
       _RolesTab(api: widget.api),
       _SecurityTab(api: widget.api),
-      _SystemTab(api: widget.api),
+      _SystemTab(api: widget.api, isPlatformAdmin: widget.isPlatformAdmin),
     ])),
   ]);
 }
@@ -1169,7 +1181,8 @@ class _SecurityTabState extends State<_SecurityTab> with AutomaticKeepAliveClien
 
 class _SystemTab extends StatefulWidget {
   final DashboardApi api;
-  const _SystemTab({required this.api});
+  final bool isPlatformAdmin;
+  const _SystemTab({required this.api, this.isPlatformAdmin = false});
   @override State<_SystemTab> createState() => _SystemTabState();
 }
 
@@ -1185,8 +1198,11 @@ class _SystemTabState extends State<_SystemTab> with AutomaticKeepAliveClientMix
   Future<void> _load() async {
     setState(() => _loading = true);
     final res = await Future.wait([
-      widget.api.stteOrg(), widget.api.stteBackups(), widget.api.stteUpdates(),
-      widget.api.stteLicense(), widget.api.stteAgentsConfig(),
+      widget.api.stteOrg(),
+      widget.isPlatformAdmin ? widget.api.stteBackups() : Future.value(null),
+      widget.api.stteUpdates(),
+      widget.api.stteLicense(),
+      widget.api.stteAgentsConfig(),
     ]);
     final audit = await widget.api.stteAudit();
     if (!mounted) return;
@@ -1276,35 +1292,37 @@ class _SystemTabState extends State<_SystemTab> with AutomaticKeepAliveClientMix
           InfoPair('Current Version', str(upd['current_version'], '—')),
           InfoPair('Update Available', upd['update_available'] == true ? 'Yes' : 'No'),
 
-          const SizedBox(height: 20),
-          SectionTitle('Backup'),
-          const SizedBox(height: 6),
-          InfoPair('Schedule', '${str(backupCfg['schedule_type'], '—')} at ${str(backupCfg['schedule_time'], '—')}'),
-          InfoPair('Retention', '${str(backupCfg['retention_days'], '—')} days'),
-          const SizedBox(height: 8),
-          SizedBox(width: double.infinity, child: FilledButton.icon(
-            onPressed: _backingUp ? null : _runBackup,
-            icon: _backingUp
-              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.backup, size: 16),
-            label: Text(_backingUp ? 'Running…' : 'Run Backup Now'))),
-          if (backupJobs.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            ...backupJobs.take(5).map((j) {
-              final job = j as Map<String,dynamic>;
-              final ok  = str(job['status']) == 'completed';
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Row(children: [
-                  Icon(ok ? Icons.check_circle : Icons.error, size: 14,
-                    color: ok ? const Color(0xFF22C55E) : const Color(0xFFEF4444)),
-                  const SizedBox(width: 6),
-                  Expanded(child: Text('${str(job['backup_id'])}  ·  ${str(job['size_human'], '—')}',
-                    style: const TextStyle(fontSize: 11.5))),
-                  Text(timeAgo(job['created_at']), style: const TextStyle(fontSize: 10.5, color: Colors.grey)),
-                ]),
-              );
-            }),
+          if (widget.isPlatformAdmin) ...[
+            const SizedBox(height: 20),
+            SectionTitle('Backup'),
+            const SizedBox(height: 6),
+            InfoPair('Schedule', '${str(backupCfg['schedule_type'], '—')} at ${str(backupCfg['schedule_time'], '—')}'),
+            InfoPair('Retention', '${str(backupCfg['retention_days'], '—')} days'),
+            const SizedBox(height: 8),
+            SizedBox(width: double.infinity, child: FilledButton.icon(
+              onPressed: _backingUp ? null : _runBackup,
+              icon: _backingUp
+                ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.backup, size: 16),
+              label: Text(_backingUp ? 'Running…' : 'Run Backup Now'))),
+            if (backupJobs.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              ...backupJobs.take(5).map((j) {
+                final job = j as Map<String,dynamic>;
+                final ok  = str(job['status']) == 'completed';
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Row(children: [
+                    Icon(ok ? Icons.check_circle : Icons.error, size: 14,
+                      color: ok ? const Color(0xFF22C55E) : const Color(0xFFEF4444)),
+                    const SizedBox(width: 6),
+                    Expanded(child: Text('${str(job['backup_id'])}  ·  ${str(job['size_human'], '—')}',
+                      style: const TextStyle(fontSize: 11.5))),
+                    Text(timeAgo(job['created_at']), style: const TextStyle(fontSize: 10.5, color: Colors.grey)),
+                  ]),
+                );
+              }),
+            ],
           ],
 
           const SizedBox(height: 20),
@@ -1354,14 +1372,26 @@ class TenantsScreen extends StatefulWidget {
 
 class _TenantsState extends State<TenantsScreen> {
   List _tenants = [];
+  Map<int, String> _planByTenant = {};
   bool _loading = true;
 
   @override void initState() { super.initState(); _load(); }
   Future<void> _load() async {
     setState(() => _loading = true);
-    _tenants = await widget.api.tenants();
+    final res = await Future.wait([
+      widget.api.tenants(),
+      widget.api.saasSubscriptions(),
+    ]);
     if (!mounted) return;
-    setState(() => _loading = false);
+    final plans = <int, String>{};
+    for (final s in res[1]) {
+      if (s is Map<String,dynamic>) {
+        final tid = s['tenant_id'] as int?;
+        final pname = str(s['plan_name'] ?? s['plan'] ?? s['tier'], '');
+        if (tid != null && pname.isNotEmpty) plans[tid] = pname;
+      }
+    }
+    setState(() { _tenants = res[0]; _planByTenant = plans; _loading = false; });
   }
 
   @override
@@ -1384,7 +1414,7 @@ class _TenantsState extends State<TenantsScreen> {
                 final t       = _tenants[i] as Map<String,dynamic>;
                 final id      = t['id'] as int? ?? 0;
                 final active  = t['is_active'] != false;
-                final plan    = str(t['plan'] ?? t['subscription_plan'] ?? 'free');
+                final plan    = str(_planByTenant[id] ?? t['plan'] ?? t['subscription_plan'], '—');
                 return Card(
                   margin: const EdgeInsets.only(bottom: 8),
                   child: ListTile(
