@@ -8,7 +8,7 @@ state=${XCLOAK_STATE_DIR:-/opt/xcloak}
 fail() { printf 'XCloak: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'HELP'
-Usage: xcloak-setup install --host HOST [--tls public|internal]
+Usage: xcloak-setup install --host HOST [--tls public|internal] [--license xlk_v1...]
        xcloak-setup status | start | stop | setup-code | ca-cert | backup | upgrade | logs
        xcloak-setup restore BACKUP_DIRECTORY [--project NAME]
 
@@ -131,14 +131,15 @@ start() {
 }
 
 install_server() {
-  local host='' tls=public bind=0.0.0.0 http=80 https=443 project=xcloak url options='' code
+  local host='' tls=public bind=0.0.0.0 http=80 https=443 project=xcloak url options='' code license_key=''
   local db_password jwt_secret metrics_token code_hash
   while (( $# )); do
-    case "$1" in --host|--tls|--bind|--http-port|--https-port|--project)
+    case "$1" in --host|--tls|--bind|--http-port|--https-port|--project|--license)
       (( $# >= 2 )) || fail "Missing value for $1."
       case "$1" in
         --host) host=$2 ;; --tls) tls=$2 ;; --bind) bind=$2 ;;
         --http-port) http=$2 ;; --https-port) https=$2 ;; --project) project=$2 ;;
+        --license) license_key=$2 ;;
       esac
       shift 2 ;;
       *) fail "Unknown install option: $1" ;;
@@ -197,6 +198,8 @@ XCLOAK_DB_PASSWORD=$db_password
 XCLOAK_JWT_SECRET=$jwt_secret
 XCLOAK_METRICS_TOKEN=$metrics_token
 XCLOAK_SETUP_CODE_SHA256=$code_hash
+XCLOAK_ENFORCE_LICENSE=true
+XCLOAK_LICENSE_KEY=$license_key
 SETTINGS
   select_release "$bundle"
   mv -- "$state/.settings.tmp" "$state/settings.env"

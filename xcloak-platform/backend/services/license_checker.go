@@ -41,6 +41,7 @@ var (
 	licenseCheckState struct {
 		mu          sync.RWMutex
 		enforcement bool
+		hasToken    bool
 		valid       bool
 		claim       *LicenseClaim
 		lastChecked time.Time
@@ -123,6 +124,7 @@ func ActivateLocalLicense(token string) (*LicenseClaim, error) {
 	_ = repositories.SetSystemConfig(sysCfgLicenseFirstFailed, "")
 
 	licenseCheckState.mu.Lock()
+	licenseCheckState.hasToken = true
 	licenseCheckState.valid = true
 	licenseCheckState.claim = claim
 	licenseCheckState.lastChecked = time.Now()
@@ -141,14 +143,11 @@ func RefreshLocalLicense() {
 	if tok == "" {
 		licenseCheckState.mu.Lock()
 		licenseCheckState.enforcement = enforce
+		licenseCheckState.hasToken = false
 		licenseCheckState.valid = false
 		licenseCheckState.claim = nil
 		licenseCheckState.lastChecked = time.Now()
-		if enforce && licenseCheckState.firstFailed.IsZero() {
-			now := time.Now().UTC()
-			licenseCheckState.firstFailed = now
-			_ = repositories.SetSystemConfig(sysCfgLicenseFirstFailed, now.Format(time.RFC3339))
-		}
+		licenseCheckState.firstFailed = time.Time{}
 		licenseCheckState.mu.Unlock()
 		return
 	}
@@ -157,6 +156,7 @@ func RefreshLocalLicense() {
 	licenseCheckState.mu.Lock()
 	defer licenseCheckState.mu.Unlock()
 	licenseCheckState.enforcement = enforce
+	licenseCheckState.hasToken = true
 	licenseCheckState.lastChecked = time.Now()
 	if err != nil {
 		slog.Warn("LicenseChecker: local license validation failed", "err", err)
@@ -190,12 +190,13 @@ func InGracePeriod() bool {
 	return GraceDaysRemaining() > 0
 }
 
-// GraceDaysRemaining returns remaining grace-period days (0 when valid, not
-// enforced, or grace has expired).
+// GraceDaysRemaining returns remaining grace-period days for a previously
+// supplied commercial license key that failed validation/expired. Fresh
+// unlicensed installations run cleanly as Community Edition (0 grace days).
 func GraceDaysRemaining() int {
 	licenseCheckState.mu.RLock()
 	defer licenseCheckState.mu.RUnlock()
-	if !licenseCheckState.enforcement || licenseCheckState.valid {
+	if !licenseCheckState.enforcement || licenseCheckState.valid || !licenseCheckState.hasToken {
 		return 0
 	}
 	if licenseCheckState.firstFailed.IsZero() {
@@ -257,10 +258,11 @@ func runOnlineCheck(serverURL string) {
 	licenseCheckState.mu.Lock()
 	defer licenseCheckState.mu.Unlock()
 	licenseCheckState.enforcement = result.Enforcement || os.Getenv("XCLOAK_ENFORCE_LICENSE") == "true"
+	licenseCheckState.hasToken = key != ""
 	licenseCheckState.valid = result.Valid
 	licenseCheckState.claim = result.Claim
 	licenseCheckState.lastChecked = time.Now()
-	if licenseCheckState.enforcement && !result.Valid {
+	if licenseCheckState.enforcement && licenseCheckState.hasToken && !result.Valid {
 		if licenseCheckState.firstFailed.IsZero() {
 			now := time.Now().UTC()
 			licenseCheckState.firstFailed = now

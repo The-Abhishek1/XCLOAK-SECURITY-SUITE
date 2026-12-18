@@ -117,6 +117,9 @@ func UpdateSubscription(tenantID int, u SubUpdate) error {
 
 // GetSystemConfig reads a key from system_config; returns "" when missing.
 func GetSystemConfig(key string) string {
+	if database.DB == nil {
+		return ""
+	}
 	var val string
 	database.DB.QueryRow(`SELECT value FROM system_config WHERE key = $1`, key).Scan(&val)
 	return val
@@ -124,6 +127,9 @@ func GetSystemConfig(key string) string {
 
 // SetSystemConfig upserts a key in system_config.
 func SetSystemConfig(key, value string) error {
+	if database.DB == nil {
+		return nil
+	}
 	_, err := database.DB.Exec(`
 		INSERT INTO system_config (key, value) VALUES ($1, $2)
 		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
