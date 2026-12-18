@@ -14,6 +14,21 @@ Nothing pending — see [roadmap.md](roadmap.md) for planned work.
 
 ---
 
+## [1.0.0] — 2026-12-18
+
+### Added
+- **Commercial Licensing & Billing:** Offline-verifiable Ed25519-signed commercial license keys (`xlk_v1.*`) with `LICENSE_PUBLIC_KEY` baked into release builds, persistent 30-day grace window, tier enforcement, Stripe & Paddle checkout/portal/webhook integration, and optional license-key input on first-run `/setup`.
+- **Self-Hosted Installer & Helm Chart:** Hardened `install.sh`, `docker-compose.quickstart.yml`, and Helm chart `1.0.0` with pinned images and production security defaults.
+- **Unified Design System (Web & Android):** Single "Obsidian & Electric Cyan" theme with synced Dark/Light mode across all 70 web routes (shared `<AuthShell>`, fixed Tailwind tokens, uniform `MetricCard` grids, fixed light/dark contrast) and all Android screens (Agent Mode + Admin Console).
+- **Signed Android Release Builds:** Production PKCS12 release signing in Gradle & GitHub Actions (`app-release.apk`).
+
+### Fixed
+- **Backend Real Execution Bridges:** Wired `PostQEAction`/`PostQECollectEvidence`, `PostFWEBlock`, and `PostDFIRCollect` to real agent/firewall task dispatchers; replaced fake local-DB-only remediation responses with honest `501 Not Implemented` where external integrations are unconfigured.
+- **Web Frontend Quality Pass:** Wired Vulnerability Exception submission form, removed hardcoded asset/investigation sample data from live mode, fixed Playbooks HITL approval button and silent mutation error swallowing, fixed `/hunt-workbench` & `/timeline` URL query pivots, and deduplicated legacy routes.
+- **Android App Quality Pass:** Fixed `TimelineScreen`, `UEBAScreen`, `FirewallScreen`, `NBAScreen`/`ClustersScreen` empty-state triggers, `str()` em-dash bugs across edit forms/AI Chat/API Keys/Script Runner, and Agent Mode `Force Sync` + pending MDM command visibility.
+
+---
+
 ## [0.4.0] — 2026-08-08
 
 ### Fixed
