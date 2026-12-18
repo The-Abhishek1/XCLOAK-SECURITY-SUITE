@@ -9,14 +9,19 @@ fail() { printf 'XCloak: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'HELP'
 Usage: xcloak-setup install --host HOST [--tls public|internal] [--license xlk_v1...]
-       xcloak-setup status | start | stop | setup-code | ca-cert | backup | upgrade | logs
+       xcloak-setup status | start | stop | setup-code | ca-cert | backup | logs
+       xcloak-setup upgrade [--version vX.Y.Z] [--if-available]
+       xcloak-setup auto-update enable | disable | status
        xcloak-setup restore BACKUP_DIRECTORY [--project NAME]
 
 Set XCLOAK_STATE_DIR to choose an installation directory (default /opt/xcloak).
 For a local trial: install --host localhost --tls internal --bind 127.0.0.1
                          --http-port 8088 --https-port 8443 --project xcloak-trial
 Use ca-cert to export the internal CA and trust it on browsers and endpoints.
-Run upgrade from the extracted new release. Restore targets an empty installation.
+Run upgrade to fetch the latest verified release, back up automatically, and restart
+(or run from an extracted release directory for air-gapped upgrades).
+Use 'auto-update enable' for optional weekly unattended host-level upgrades.
+Restore targets an empty installation.
 HELP
 }
 
@@ -269,12 +274,174 @@ restore() {
   start
 }
 
+resolve_latest_version() {
+  local repo=$1 body tag
+  command -v curl >/dev/null || fail "curl is required to fetch releases."
+  body=$(curl -fsSL --max-time 15 -H 'Accept: application/vnd.github+json' \
+    "https://api.github.com/repos/$repo/releases?per_page=15") ||
+    fail "Could not reach GitHub Releases for $repo. For air-gapped servers, download the bundle and run ./xcloak-setup upgrade inside it."
+  tag=$(printf '%s\n' "$body" | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-zA-Z.-]+)?"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')
+  [[ -n "$tag" ]] || fail "Could not resolve latest release tag from $repo."
+  printf '%s\n' "$tag"
+}
+
+upgrade_server() {
+  local target_ver='' if_available=0 repo=${XCLOAK_RELEASE_REPO:-The-Abhishek1/XCLOAK-SECURITY-SUITE}
+  local current_ver src_dir tmp_dir tarball sha_file extracted
+  while (( $# )); do
+    case "$1" in
+      --version)
+        (( $# >= 2 )) || fail "Missing value for --version."
+        target_ver=$2
+        [[ "$target_ver" == v* ]] || target_ver="v$target_ver"
+        [[ "$target_ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-zA-Z.-]+)?$ ]] || fail "Invalid version: $2."
+        shift 2 ;;
+      --if-available)
+        if_available=1
+        shift ;;
+      *) fail "Unknown upgrade option: $1." ;;
+    esac
+  done
+
+  current_ver=$(value XCLOAK_RELEASE_VERSION "$state/current/release.env")
+
+  # Air-gapped / extracted-bundle path: if run from a newly extracted release folder
+  # without --version, upgrade directly from that local bundle.
+  if [[ -z "$target_ver" && -f "$bundle/release.env" ]]; then
+    local local_ver
+    local_ver=$(value XCLOAK_RELEASE_VERSION "$bundle/release.env")
+    if [[ -n "$local_ver" && "$local_ver" != "$current_ver" ]]; then
+      check_manifest "$bundle"
+      check_disk
+      backup
+      select_release "$bundle"
+      if [[ -w /usr/local/bin/xcloak-setup && -f "$bundle/xcloak-setup" ]]; then
+        install -m 755 -- "$bundle/xcloak-setup" /usr/local/bin/xcloak-setup
+      fi
+      start
+      return 0
+    fi
+  fi
+
+  if [[ -z "$target_ver" ]]; then
+    printf 'XCloak: Checking for latest release (%s)...\n' "$repo"
+    target_ver=$(resolve_latest_version "$repo")
+  fi
+
+  if [[ "$target_ver" == "$current_ver" ]]; then
+    if (( if_available )); then
+      printf 'XCloak: Already up to date (%s).\n' "$current_ver"
+    else
+      printf 'XCloak: Already running %s. Run "xcloak-setup start" to restart.\n' "$current_ver"
+    fi
+    return 0
+  fi
+
+  printf 'XCloak: Upgrading %s -> %s...\n' "${current_ver:-unknown}" "$target_ver"
+  tmp_dir=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf -- '$tmp_dir'" RETURN
+  tarball="$tmp_dir/xcloak-selfhost-$target_ver.tar.gz"
+  sha_file="$tarball.sha256"
+  local base_url="https://github.com/$repo/releases/download/$target_ver"
+
+  curl -fsSL --max-time 120 "$base_url/xcloak-selfhost-$target_ver.tar.gz" -o "$tarball" ||
+    fail "Failed to download $base_url/xcloak-selfhost-$target_ver.tar.gz"
+  curl -fsSL --max-time 30 "$base_url/xcloak-selfhost-$target_ver.tar.gz.sha256" -o "$sha_file" ||
+    fail "Failed to download SHA-256 checksum for $target_ver"
+
+  (cd -- "$tmp_dir" && sha256sum -c "$(basename -- "$sha_file")") ||
+    fail "SHA-256 checksum verification failed for $target_ver."
+
+  mkdir -p -- "$tmp_dir/extract"
+  tar -xzf "$tarball" -C "$tmp_dir/extract"
+  extracted=$(find "$tmp_dir/extract" -maxdepth 2 -name release.env -printf '%h\n' | head -n1)
+  [[ -n "$extracted" && -f "$extracted/release.env" ]] || fail "Downloaded bundle is missing release.env."
+
+  check_manifest "$extracted"
+  check_disk
+  backup
+  select_release "$extracted"
+  if [[ -f "$extracted/xcloak-setup" && ( -w /usr/local/bin/xcloak-setup || -w /usr/local/bin ) ]]; then
+    install -m 755 -- "$extracted/xcloak-setup" /usr/local/bin/xcloak-setup
+  fi
+  start
+  printf 'XCloak: Upgraded successfully to %s.\n' "$target_ver"
+}
+
+auto_update() {
+  local sub=${1:-status}
+  local systemd_dir=${XCLOAK_SYSTEMD_DIR:-/etc/systemd/system}
+  local bin_path=${XCLOAK_SETUP_BIN:-/usr/local/bin/xcloak-setup}
+  local svc="$systemd_dir/xcloak-auto-update.service"
+  local tmr="$systemd_dir/xcloak-auto-update.timer"
+  local manage_systemctl=1
+  [[ -z "${XCLOAK_SYSTEMD_DIR:-}" ]] || manage_systemctl=0
+
+  case "$sub" in
+    enable)
+      mkdir -p -- "$systemd_dir"
+      cat > "$svc" <<UNIT
+[Unit]
+Description=XCloak Security Suite automatic upgrade check
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=XCLOAK_STATE_DIR=$state
+ExecStart=$bin_path upgrade --if-available
+UNIT
+      cat > "$tmr" <<UNIT
+[Unit]
+Description=Weekly XCloak Security Suite automatic upgrade timer
+
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00
+RandomizedDelaySec=1800
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+      chmod 644 -- "$svc" "$tmr"
+      if (( manage_systemctl )); then
+        command -v systemctl >/dev/null || fail "systemd (systemctl) is required for auto-update."
+        systemctl daemon-reload
+        systemctl enable --now xcloak-auto-update.timer
+      fi
+      printf 'XCloak: Automatic weekly upgrades enabled (Sundays ~03:00 with automatic pre-upgrade backup).\n'
+      ;;
+    disable)
+      if (( manage_systemctl )) && command -v systemctl >/dev/null; then
+        systemctl disable --now xcloak-auto-update.timer 2>/dev/null || true
+      fi
+      rm -f -- "$svc" "$tmr"
+      if (( manage_systemctl )) && command -v systemctl >/dev/null; then
+        systemctl daemon-reload
+      fi
+      printf 'XCloak: Automatic weekly upgrades disabled.\n'
+      ;;
+    status)
+      if [[ -f "$tmr" ]]; then
+        printf 'XCloak auto-update: enabled (%s)\n' "$tmr"
+        if (( manage_systemctl )) && command -v systemctl >/dev/null; then
+          systemctl list-timers --no-pager xcloak-auto-update.timer 2>/dev/null || true
+        fi
+      else
+        printf 'XCloak auto-update: disabled\n'
+      fi
+      ;;
+    *) fail "Usage: xcloak-setup auto-update enable | disable | status" ;;
+  esac
+}
+
 action=${1:-help}
 caller_argc=$#
 case "$action" in -h|--help|help) usage; exit ;; esac
 shift
 case "$action" in
-  install|status|start|stop|setup-code|ca-cert|backup|upgrade|restore|logs|promote-admin|uninstall) ;;
+  install|status|start|stop|setup-code|ca-cert|backup|upgrade|auto-update|restore|logs|promote-admin|uninstall) ;;
   *) usage >&2; fail "Unknown command: $action." ;;
 esac
 case "$action" in
@@ -293,6 +460,10 @@ if [[ -e "$state/.restore-in-progress" && "$action" != logs && "$action" != stop
 fi
 if [[ "$action" == setup-code ]]; then
   cat -- "$state/setup.code"
+  exit
+fi
+if [[ "$action" == auto-update ]]; then
+  auto_update "$@"
   exit
 fi
 check_docker
@@ -320,12 +491,5 @@ case "$action" in
       compose down --remove-orphans
     fi
     printf 'XCloak containers removed.\n' ;;
-  upgrade)
-    check_manifest "$bundle"
-    [[ "$version" != "$(value XCLOAK_RELEASE_VERSION "$state/current/release.env")" ]] ||
-      fail "$version is already selected. Run xcloak-setup start to retry starting it."
-    check_disk
-    backup
-    select_release "$bundle"
-    start ;;
+  upgrade) upgrade_server "$@" ;;
 esac

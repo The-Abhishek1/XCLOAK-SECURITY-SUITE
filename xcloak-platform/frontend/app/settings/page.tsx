@@ -491,6 +491,9 @@ function SettingsEnterpriseInner() {
   async function checkUpdates() {
     try {
       const res = await stteAPI.checkUpdates();
+      if (res?.data) {
+        setData((prev: any) => ({ ...prev, updates: { ...(prev?.updates ?? {}), ...res.data } }));
+      }
       flash(res?.data?.message ?? 'Update check complete.');
     } catch (err: any) { fail(err, 'Failed to check for updates.'); }
   }
@@ -1452,19 +1455,20 @@ function SettingsEnterpriseInner() {
                   <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>Version management and platform update history.</p>
 
                   <SectionCard className="mb-5">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap', marginBottom: 16 }}>
                       <div>
-                        <div style={{ fontWeight: 700, fontSize: 20, color: 'var(--text-1)' }}>v{d.updates?.current_version ?? '1.0.0'}</div>
+                        <div style={{ fontWeight: 700, fontSize: 20, color: 'var(--text-1)' }}>v{d.updates?.current_version ?? '1.0.1'}</div>
                         <div style={{ fontSize: 13, color: 'var(--text-3)', marginTop: 2 }}>Current Version — {pill(d.updates?.channel ?? 'stable')}</div>
                       </div>
                       <div style={{ textAlign: 'right' }}>
                         {d.updates?.update_available ? (
-                          <ActionButton variant="primary" icon={Download} onClick={() => window.open('https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases', '_blank', 'noopener,noreferrer')}>
-                            Download v{d.updates?.latest_version}
+                          <ActionButton variant="primary" icon={Download} onClick={() => window.open(d.updates?.release_url || 'https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases', '_blank', 'noopener,noreferrer')}>
+                            Release Notes v{d.updates?.latest_version}
                           </ActionButton>
                         ) : (
-                          <div className="flex items-center gap-1.5 justify-end" style={{ fontSize: 13, color: 'var(--green)', fontWeight: 600 }}>
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Up to date
+                          <div className="flex items-center gap-1.5 justify-end" style={{ fontSize: 13, color: d.updates?.check_status === 'offline' ? 'var(--text-3)' : 'var(--green)', fontWeight: 600 }}>
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            {d.updates?.check_status === 'offline' ? 'Offline / Air-gapped' : d.updates?.check_status === 'disabled' ? 'Checks disabled' : 'Up to date'}
                           </div>
                         )}
                         <ActionButton variant="ghost" icon={RefreshCw} onClick={checkUpdates} style={{ marginTop: 8, display: 'flex', width: '100%', justifyContent: 'center' }}>Check for Updates</ActionButton>
@@ -1472,6 +1476,38 @@ function SettingsEnterpriseInner() {
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
                       Last checked: {d.updates?.last_checked ? new Date(d.updates.last_checked).toLocaleString() : '—'}
+                    </div>
+                  </SectionCard>
+
+                  <SectionCard title="Upgrade Server (Host CLI)" className="mb-5">
+                    <p style={{ fontSize: 12, color: 'var(--text-2)', marginBottom: 12 }}>
+                      For security, XCloak containers never mount the host Docker socket. Upgrades run safely from the host with SHA-256 verification and an automatic pre-upgrade backup.
+                    </p>
+                    <div className="space-y-3">
+                      <div>
+                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-3)', marginBottom: 4 }}>One-command manual upgrade</div>
+                        <div className="flex items-center gap-2 rounded-lg px-3 py-2" style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
+                          <code className="text-xs font-mono flex-1 overflow-x-auto" style={{ color: 'var(--accent)' }}>
+                            {d.updates?.upgrade_command ?? 'sudo xcloak-setup upgrade'}
+                          </code>
+                          <button type="button" className="g-btn g-btn-ghost text-xs py-1 px-2"
+                            onClick={() => { navigator.clipboard.writeText(d.updates?.upgrade_command ?? 'sudo xcloak-setup upgrade'); flash('Upgrade command copied.'); }}>
+                            <Copy className="h-3 w-3" /> Copy
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-3)', marginBottom: 4 }}>Optional automatic weekly upgrades (host systemd timer)</div>
+                        <div className="flex items-center gap-2 rounded-lg px-3 py-2" style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
+                          <code className="text-xs font-mono flex-1 overflow-x-auto" style={{ color: 'var(--text-1)' }}>
+                            {d.updates?.auto_update_command ?? 'sudo xcloak-setup auto-update enable'}
+                          </code>
+                          <button type="button" className="g-btn g-btn-ghost text-xs py-1 px-2"
+                            onClick={() => { navigator.clipboard.writeText(d.updates?.auto_update_command ?? 'sudo xcloak-setup auto-update enable'); flash('Auto-update command copied.'); }}>
+                            <Copy className="h-3 w-3" /> Copy
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </SectionCard>
 

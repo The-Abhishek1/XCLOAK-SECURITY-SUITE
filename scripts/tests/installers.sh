@@ -204,4 +204,21 @@ grep -Fq 'Authentication log source must be auto, file, or journal' "$scratch/er
 grep -Fqx 'XCLOAK_AUTH_LOG_SOURCE=file' "$agent_env"
 bash "$scratch/agent-install" --auth-log-source auto --assets "$scratch/agent-assets" >/dev/null
 grep -Fqx 'XCLOAK_AUTH_LOG_SOURCE=auto' "$agent_env"
+
+# Verify xcloak-setup auto-update enable / status / disable without touching host systemd.
+mkdir -m 700 "$scratch/autoupdate-state" "$scratch/autoupdate-systemd"
+printf 'XCLOAK_PROJECT=au-test\nXCLOAK_URL=https://localhost:8443\n' > "$scratch/autoupdate-state/settings.env"
+XCLOAK_STATE_DIR="$scratch/autoupdate-state" XCLOAK_SYSTEMD_DIR="$scratch/autoupdate-systemd" \
+  "$root/deploy/self-hosted/xcloak-setup" auto-update enable >/dev/null
+[[ -f "$scratch/autoupdate-systemd/xcloak-auto-update.service" ]]
+[[ -f "$scratch/autoupdate-systemd/xcloak-auto-update.timer" ]]
+grep -Fq 'upgrade --if-available' "$scratch/autoupdate-systemd/xcloak-auto-update.service"
+XCLOAK_STATE_DIR="$scratch/autoupdate-state" XCLOAK_SYSTEMD_DIR="$scratch/autoupdate-systemd" \
+  "$root/deploy/self-hosted/xcloak-setup" auto-update status | grep -Fq 'enabled'
+XCLOAK_STATE_DIR="$scratch/autoupdate-state" XCLOAK_SYSTEMD_DIR="$scratch/autoupdate-systemd" \
+  "$root/deploy/self-hosted/xcloak-setup" auto-update disable >/dev/null
+[[ ! -e "$scratch/autoupdate-systemd/xcloak-auto-update.timer" ]]
+XCLOAK_STATE_DIR="$scratch/autoupdate-state" XCLOAK_SYSTEMD_DIR="$scratch/autoupdate-systemd" \
+  "$root/deploy/self-hosted/xcloak-setup" auto-update status | grep -Fq 'disabled'
+
 printf 'Installer regression checks passed.\n'

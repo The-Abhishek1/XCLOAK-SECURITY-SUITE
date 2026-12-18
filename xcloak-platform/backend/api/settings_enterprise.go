@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -21,9 +23,138 @@ import (
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
-// currentAppVersion is a static build marker — see GetSTTEUpdates for why
-// this isn't backed by a real build-stamped version anywhere in this repo.
-const currentAppVersion = "1.0.0"
+const currentAppVersion = "1.0.1"
+
+type releaseCheckCache struct {
+	mu            sync.Mutex
+	checkedAt     time.Time
+	latestVersion string
+	releaseURL    string
+	releaseName   string
+	releaseNotes  string
+	status        string // "ok" | "offline" | "disabled"
+}
+
+var stteReleaseCache releaseCheckCache
+
+func runningAppVersion() string {
+	if v := strings.TrimSpace(os.Getenv("XCLOAK_RELEASE_VERSION")); v != "" {
+		return strings.TrimPrefix(v, "v")
+	}
+	return currentAppVersion
+}
+
+func parseSemverParts(v string) [3]int {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if idx := strings.IndexAny(v, "-+"); idx != -1 {
+		v = v[:idx]
+	}
+	parts := strings.Split(v, ".")
+	var out [3]int
+	for i := 0; i < 3 && i < len(parts); i++ {
+		if n, err := strconv.Atoi(parts[i]); err == nil && n >= 0 {
+			out[i] = n
+		}
+	}
+	return out
+}
+
+func isNewerSemver(latest, current string) bool {
+	l := parseSemverParts(latest)
+	c := parseSemverParts(current)
+	for i := 0; i < 3; i++ {
+		if l[i] != c[i] {
+			return l[i] > c[i]
+		}
+	}
+	return false
+}
+
+func fetchLatestAppRelease(force bool) (latestVersion, releaseURL, releaseName, releaseNotes, checkStatus string, checkedAt *time.Time) {
+	current := runningAppVersion()
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("XCLOAK_DISABLE_UPDATE_CHECK")), "true") {
+		return current, "https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases", "", "", "disabled", nil
+	}
+
+	stteReleaseCache.mu.Lock()
+	defer stteReleaseCache.mu.Unlock()
+
+	if !force && !stteReleaseCache.checkedAt.IsZero() && time.Since(stteReleaseCache.checkedAt) < 6*time.Hour {
+		ts := stteReleaseCache.checkedAt
+		return stteReleaseCache.latestVersion, stteReleaseCache.releaseURL, stteReleaseCache.releaseName, stteReleaseCache.releaseNotes, stteReleaseCache.status, &ts
+	}
+
+	repo := strings.TrimSpace(os.Getenv("XCLOAK_RELEASE_REPO"))
+	if repo == "" {
+		repo = "The-Abhishek1/XCLOAK-SECURITY-SUITE"
+	}
+	apiURL := "https://api.github.com/repos/" + repo + "/releases?per_page=15"
+	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
+	if err != nil {
+		return current, "https://github.com/" + repo + "/releases", "", "", "offline", nil
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "XCloak-Security-Suite/"+current)
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return current, "https://github.com/" + repo + "/releases", "", "", "offline", nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return current, "https://github.com/" + repo + "/releases", "", "", "offline", nil
+	}
+
+	var releases []struct {
+		TagName    string `json:"tag_name"`
+		Name       string `json:"name"`
+		HTMLURL    string `json:"html_url"`
+		Body       string `json:"body"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
+		return current, "https://github.com/" + repo + "/releases", "", "", "offline", nil
+	}
+
+	bestVer := current
+	bestURL := "https://github.com/" + repo + "/releases"
+	bestName := ""
+	bestBody := ""
+	found := false
+	for _, r := range releases {
+		if r.Draft || r.Prerelease {
+			continue
+		}
+		if !strings.HasPrefix(r.TagName, "v") {
+			continue // skip Helm chart tags such as xcloak-1.0.0
+		}
+		ver := strings.TrimPrefix(r.TagName, "v")
+		if !found || isNewerSemver(ver, bestVer) {
+			found = true
+			bestVer = ver
+			if r.HTMLURL != "" {
+				bestURL = r.HTMLURL
+			}
+			bestName = r.Name
+			if len(r.Body) > 600 {
+				bestBody = r.Body[:600] + "…"
+			} else {
+				bestBody = r.Body
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	stteReleaseCache.checkedAt = now
+	stteReleaseCache.latestVersion = bestVer
+	stteReleaseCache.releaseURL = bestURL
+	stteReleaseCache.releaseName = bestName
+	stteReleaseCache.releaseNotes = bestBody
+	stteReleaseCache.status = "ok"
+	return bestVer, bestURL, bestName, bestBody, "ok", &now
+}
 
 func stteID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano()+int64(rand.Intn(9999)))
@@ -654,6 +785,17 @@ func GetSTTEUpdates(c *gin.Context) {
 	db := database.DB
 	tid := tenantIDFromContext(c)
 	tidStr := fmt.Sprintf("%d", tid)
+	current := runningAppVersion()
+
+	// Ensure the running release version is recorded once in history.
+	if db != nil {
+		var exists int
+		if db.QueryRow(`SELECT COUNT(*) FROM stte_updates WHERE tenant_id=$1 AND version=$2`, tidStr, current).Scan(&exists) == nil && exists == 0 {
+			_, _ = db.Exec(`INSERT INTO stte_updates (tenant_id, version, release_type, title, description, status, applied_by, applied_at)
+				VALUES ($1, $2, 'stable', $3, 'Active self-hosted deployment release', 'completed', 'system', NOW())`,
+				tidStr, current, "XCloak Security Suite v"+current)
+		}
+	}
 
 	history := []map[string]interface{}{}
 	rows, _ := db.Query(`SELECT version,release_type,title,description,status,applied_by,applied_at,created_at
@@ -671,30 +813,58 @@ func GetSTTEUpdates(c *gin.Context) {
 			}
 		}
 	}
-	// current_version is a static build marker — this codebase has no build
-	// pipeline stamping a real semver anywhere (checked: no VERSION file, no
-	// version in go.mod, only frontend/package.json's unmaintained "1.0.0").
-	// No real update-manifest URL or changelog service exists either (this
-	// is a self-hosted appliance, not something with an upstream release
-	// channel to poll) — "last_checked" was previously `time.Now()`-relative
-	// on every request, an ever-refreshing fake timestamp implying a real
-	// check that never happened. Dropped rather than faked further.
-	c.JSON(http.StatusOK, gin.H{
-		"current_version":  currentAppVersion,
-		"latest_version":   currentAppVersion,
-		"update_available": false,
-		"channel":          "stable",
-		"history":          history,
-	})
+
+	latest, relURL, relName, relNotes, status, checkedAt := fetchLatestAppRelease(false)
+	updateAvail := status == "ok" && isNewerSemver(latest, current)
+	resp := gin.H{
+		"current_version":     current,
+		"latest_version":      latest,
+		"update_available":    updateAvail,
+		"release_url":         relURL,
+		"release_name":        relName,
+		"release_notes":       relNotes,
+		"check_status":        status,
+		"upgrade_command":     "sudo xcloak-setup upgrade",
+		"auto_update_command": "sudo xcloak-setup auto-update enable",
+		"channel":             "stable",
+		"history":             history,
+	}
+	if checkedAt != nil {
+		resp["last_checked"] = checkedAt.Format(time.RFC3339)
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 func PostSTTECheckUpdates(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
-		"update_available": false,
-		"current_version":  currentAppVersion,
-		"latest_version":   currentAppVersion,
-		"message":          "No update channel is configured for this self-hosted deployment.",
-	})
+	current := runningAppVersion()
+	latest, relURL, relName, relNotes, status, checkedAt := fetchLatestAppRelease(true)
+	updateAvail := status == "ok" && isNewerSemver(latest, current)
+
+	msg := fmt.Sprintf("You are up to date on v%s.", current)
+	if status == "disabled" {
+		msg = "Online update checks are disabled (XCLOAK_DISABLE_UPDATE_CHECK=true)."
+	} else if status == "offline" {
+		msg = "Could not reach GitHub Releases (air-gapped or offline network). You can still upgrade from a downloaded release bundle."
+	} else if updateAvail {
+		msg = fmt.Sprintf("Update available: v%s → v%s. Run 'sudo xcloak-setup upgrade' on your host.", current, latest)
+	}
+
+	resp := gin.H{
+		"update_available":    updateAvail,
+		"current_version":     current,
+		"latest_version":      latest,
+		"release_url":         relURL,
+		"release_name":        relName,
+		"release_notes":       relNotes,
+		"check_status":        status,
+		"upgrade_command":     "sudo xcloak-setup upgrade",
+		"auto_update_command": "sudo xcloak-setup auto-update enable",
+		"message":             msg,
+	}
+	if checkedAt != nil {
+		resp["last_checked"] = checkedAt.Format(time.RFC3339)
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // ── License ───────────────────────────────────────────────────────────────────
