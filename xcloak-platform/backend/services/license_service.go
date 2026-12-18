@@ -109,6 +109,35 @@ type LicenseCheckResponse struct {
 
 const licenseKeyPrefix = "xlk_v1."
 
+// MintOfflineLicenseKey creates and signs a standalone offline Ed25519
+// xlk_v1.* license key without requiring a database connection.
+func MintOfflineLicenseKey(customerName, tier string, agentLimit, userLimit int, expiresAt time.Time) (string, *LicenseClaim, error) {
+	defAgents, defUsers, _ := TierDefaults(tier)
+	if agentLimit == 0 {
+		agentLimit = defAgents
+	}
+	if userLimit == 0 {
+		userLimit = defUsers
+	}
+	claim := LicenseClaim{
+		KeyID:        newKeyID(),
+		CustomerName: strings.TrimSpace(customerName),
+		Tier:         strings.ToLower(strings.TrimSpace(tier)),
+		AgentLimit:   agentLimit,
+		UserLimit:    userLimit,
+		IssuedAt:     time.Now().UTC(),
+		ExpiresAt:    expiresAt.UTC(),
+	}
+	token, err := signLicenseClaim(claim)
+	if err != nil {
+		return "", nil, fmt.Errorf("sign license: %w", err)
+	}
+	if _, err := ValidateLicenseToken(token); err != nil {
+		return "", nil, fmt.Errorf("self-verify license: %w", err)
+	}
+	return token, &claim, nil
+}
+
 // GenerateLicenseKey creates a signed license token and stores its metadata.
 func GenerateLicenseKey(customerName, customerEmail, tier string, agentLimit, userLimit int, expiresAt time.Time, notes, createdBy string) (*LicenseKeyRecord, error) {
 	keyID := newKeyID()
