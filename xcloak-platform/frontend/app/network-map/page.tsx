@@ -2194,13 +2194,13 @@ export default function NetworkMapPage() {
                     {n.alert_count > 0 && (
                       <div className="flex items-center justify-between text-[11px]">
                         <span style={{ color: '#94a3b8' }}>Alerts</span>
-                        <span style={{ color: '#f87171' }}>⚠ {n.alert_count}</span>
+                        <span className="inline-flex items-center gap-1" style={{ color: '#f87171' }}><AlertTriangle className="h-3 w-3" /> {n.alert_count}</span>
                       </div>
                     )}
                     {n.is_ioc && (
                       <div className="flex items-center justify-between text-[11px]">
                         <span style={{ color: '#94a3b8' }}>IOC</span>
-                        <span style={{ color: '#e879f9' }}>🚨 {n.ioc_severity}</span>
+                        <span className="inline-flex items-center gap-1" style={{ color: '#e879f9' }}><ShieldAlert className="h-3 w-3" /> {n.ioc_severity}</span>
                       </div>
                     )}
                     {enriched && enriched !== 'none' && (
@@ -2498,8 +2498,8 @@ export default function NetworkMapPage() {
                                     {e.edge_type}
                                   </span>
                                   {e.port_note && (
-                                    <span className="text-[10px] truncate" style={{ color: 'var(--text-3)' }}>
-                                      ⚠ {e.port_note.slice(0, 50)}{e.port_note.length > 50 ? '…' : ''}
+                                    <span className="text-[10px] truncate inline-flex items-center gap-1" style={{ color: 'var(--text-3)' }}>
+                                      <AlertTriangle className="h-3 w-3 shrink-0" /> {e.port_note.slice(0, 50)}{e.port_note.length > 50 ? '…' : ''}
                                     </span>
                                   )}
                                   <span className="text-[10px] ml-auto flex items-center gap-0.5" style={{ color: 'var(--text-3)' }}>

@@ -889,10 +889,14 @@ Task: %s
 
 Base your answer strictly on the data above. If data is sparse, say so rather than inventing specifics. Respond in plain text (no markdown headers), suitable for direct display to the user.`, compliancectx, task)
 
-	resp, err := services.CallLLM(prompt)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	if resp, err := callTenantLLM(tid, prompt); err == nil && strings.TrimSpace(resp) != "" {
+		c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": body.Action})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": body.Action})
+	fallback := fmt.Sprintf(
+		"Compliance Framework Telemetry Summary (%s)\n\n%s\nRecommended Next Steps:\n- Remediate failing controls and overdue tasks under Remediation.\n- Configure an LLM provider in Settings → AI → Models for AI-authored audit guidance.",
+		strings.ReplaceAll(body.Action, "_", " "),
+		strings.TrimSpace(compliancectx),
+	)
+	c.JSON(http.StatusOK, gin.H{"response": fallback, "action": body.Action})
 }

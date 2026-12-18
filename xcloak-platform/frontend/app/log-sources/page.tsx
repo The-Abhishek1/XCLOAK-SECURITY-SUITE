@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Activity, Code2, Copy, FileText, Plus, RefreshCw, Server, Workflow, X } from 'lucide-react';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { Modal } from '@/components/design-system';
 import { authAPI, logSourcesAPI } from '@/lib/api';
 import { formatDate } from '@/lib/utils';
 
@@ -579,6 +580,7 @@ export default function LogSourcesPage() {
   const [tab, setTab] = useState<MainTab>('Sources');
   const [selectedID, setSelectedID] = useState<number>();
   const [selection, setSelection] = useState<number[]>([]);
+  const [confirmDelete, setConfirmDelete] = useState<{ ids: number[]; single?: LogSource } | null>(null);
   const [preset, setPreset] = useState<Preset>();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
@@ -646,10 +648,7 @@ export default function LogSourcesPage() {
     else setSelection(previous => [...new Set([...previous, ...visible])]);
   }
 
-  async function change(action: keyof typeof bulkActions, ids: number[], single?: LogSource) {
-    if (action === 'delete' && !window.confirm(single ?
-      `Delete ${single.name}? Ingestion will stop and stored history will follow the retention policy.` :
-      `Delete ${ids.length} selected sources? Ingestion will stop and stored history will follow the retention policy.`)) return;
+  async function executeChange(action: keyof typeof bulkActions, ids: number[], single?: LogSource) {
     setMutating(true);
     setNotice('');
     setActionError('');
@@ -666,6 +665,14 @@ export default function LogSourcesPage() {
     } finally {
       setMutating(false);
     }
+  }
+
+  function change(action: keyof typeof bulkActions, ids: number[], single?: LogSource) {
+    if (action === 'delete') {
+      setConfirmDelete({ ids, single });
+      return;
+    }
+    void executeChange(action, ids, single);
   }
 
   function openSource(id: number) {
@@ -752,5 +759,31 @@ export default function LogSourcesPage() {
           </div>}
       </section>}
     </div>
+    {confirmDelete && (
+      <Modal
+        open={Boolean(confirmDelete)}
+        title={confirmDelete.single ? `Delete ${confirmDelete.single.name}?` : `Delete ${confirmDelete.ids.length} selected sources?`}
+        onClose={() => setConfirmDelete(null)}>
+        <div className="space-y-4">
+          <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+            Ingestion will stop immediately and stored history will follow your retention policy.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmDelete(null)}>Cancel</button>
+            <button
+              type="button"
+              className="g-btn text-xs"
+              style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+              onClick={() => {
+                const target = confirmDelete;
+                setConfirmDelete(null);
+                void executeChange('delete', target.ids, target.single);
+              }}>
+              Delete
+            </button>
+          </div>
+        </div>
+      </Modal>
+    )}
   </RootLayout>;
 }

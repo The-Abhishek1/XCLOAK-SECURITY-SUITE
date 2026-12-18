@@ -423,7 +423,15 @@ Return ONLY this JSON (no markdown):
 
 	raw, err := services.CallLLM(prompt)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "AI unavailable"})
+		c.JSON(http.StatusOK, gin.H{
+			"summary":         "No LLM provider configured — connect Claude, OpenAI, Gemini, or local Ollama in Settings → AI → Models to enable AI-assisted analysis.",
+			"analysis":        "No LLM provider configured — connect Claude, OpenAI, Gemini, or local Ollama in Settings → AI → Models to enable AI-assisted analysis.",
+			"explanation":     "No LLM provider configured — connect Claude, OpenAI, Gemini, or local Ollama in Settings → AI → Models to enable AI-assisted analysis.",
+			"response":        "No LLM provider configured — connect Claude, OpenAI, Gemini, or local Ollama in Settings → AI → Models to enable AI-assisted analysis.",
+			"answer":          "No LLM provider configured — connect Claude, OpenAI, Gemini, or local Ollama in Settings → AI → Models to enable AI-assisted analysis.",
+			"llm_configured":  false,
+			"recommendations": []string{"Configure an LLM provider in Settings → AI → Models"},
+		})
 		return
 	}
 	raw = strings.TrimSpace(raw)

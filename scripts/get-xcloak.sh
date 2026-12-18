@@ -109,11 +109,11 @@ fi
 
 if [[ -z "$VERSION" ]]; then
   info "Resolving latest XCloak release..."
-  VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
-    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+  VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=20" 2>/dev/null \
+    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' | head -n 1 || true)"
   if [[ -z "$VERSION" ]]; then
     VERSION="$DEFAULT_VERSION"
-    warn "Could not query GitHub latest release API; defaulting to ${VERSION}."
+    warn "Could not query GitHub releases API; defaulting to ${VERSION}."
   fi
 fi
 
@@ -156,7 +156,17 @@ fi
 info "Starting XCloak Security Suite (${HOST}, TLS: ${TLS})..."
 "${BUNDLE_DIR}/xcloak-setup" "${INSTALL_ARGS[@]}"
 
-SETUP_CODE="$(xcloak-setup setup-code)"
+if [[ "$TLS" == "internal" && -f /opt/xcloak/ca.crt ]]; then
+  if command -v update-ca-certificates >/dev/null 2>&1; then
+    install -m 644 /opt/xcloak/ca.crt /usr/local/share/ca-certificates/xcloak-local.crt
+    update-ca-certificates >/dev/null 2>&1 && info "Installed local CA certificate into system trust store."
+  elif command -v update-ca-trust >/dev/null 2>&1; then
+    install -m 644 /opt/xcloak/ca.crt /etc/pki/ca-trust/source/anchors/xcloak-local.crt
+    update-ca-trust extract >/dev/null 2>&1 && info "Installed local CA certificate into system trust store."
+  fi
+fi
+
+SETUP_CODE="$(/usr/local/bin/xcloak-setup setup-code)"
 if [[ "$HTTPS_PORT" == "443" ]]; then
   DASH_URL="https://${HOST}"
 else

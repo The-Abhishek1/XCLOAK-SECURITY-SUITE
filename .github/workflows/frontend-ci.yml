@@ -85,6 +85,7 @@ jobs:
         # All /api/* routes are stubbed in the tests via page.route(), so no
         # live backend is required.
         run: |
+          mkdir -p public
           cp -r public .next/standalone/public
           cp -r .next/static .next/standalone/.next/static
           PORT=3000 node .next/standalone/server.js &

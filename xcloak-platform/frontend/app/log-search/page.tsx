@@ -4,6 +4,7 @@ import {
   useState, useEffect, useCallback, useRef, useMemo, ReactNode,
 } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { Modal } from '@/components/design-system';
 import { logSearchAPI, agentsAPI } from '@/lib/api';
 import { useUser } from '@/context/UserContext';
 import type { Agent, UserProfile } from '@/types';
@@ -11,7 +12,7 @@ import {
   AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell,
   XAxis, YAxis, Tooltip, ResponsiveContainer, Legend,
 } from 'recharts';
-import { AlertCircle, AlertTriangle, AlignLeft, ArrowRight, BarChart2, BookOpen, Bookmark as BookmarkIcon, BookmarkCheck, Calendar, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Code, Copy, Download, ExternalLink, Eye, EyeOff, FileJson, FileText, Filter, GitMerge, Globe, Hash, Layers, Link2, Monitor, Play, Plus, RefreshCw, Search, ShieldAlert, SlidersHorizontal, Sparkles, Star, Table2, Terminal, TrendingUp, User, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, AlignLeft, ArrowRight, BarChart2, BookOpen, Bookmark as BookmarkIcon, BookmarkCheck, Calendar, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Code, Copy, Download, ExternalLink, Eye, EyeOff, FileJson, FileText, Filter, GitMerge, Globe, Hash, Layers, Link2, Monitor, Play, Plus, RefreshCw, Search, ShieldAlert, SlidersHorizontal, Sparkles, Star, Table2, Terminal, Trash2, TrendingUp, User, X } from 'lucide-react';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -1015,9 +1016,9 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
     try { await refreshSaved(); } catch (err) { setError(actionError(err, 'Could not refresh saved searches')); }
   };
 
-  const toggleSavedVisibility = async (item: SavedLogSearch) => {
-    const share = !item.shared_with_viewers;
-    if (share && !window.confirm('Share this search name, query and filters with viewers in your organization?')) return;
+  const [pendingShare, setPendingShare] = useState<SavedLogSearch | null>(null);
+
+  const applySavedVisibility = async (item: SavedLogSearch, share: boolean) => {
     setError('');
     try {
       const { data } = await logSearchAPI.setSavedVisibility(item.id, share);
@@ -1025,6 +1026,15 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
     } catch (err) {
       setError(actionError(err, 'Could not change viewer visibility'));
     }
+  };
+
+  const toggleSavedVisibility = async (item: SavedLogSearch) => {
+    const share = !item.shared_with_viewers;
+    if (share) {
+      setPendingShare(item);
+      return;
+    }
+    await applySavedVisibility(item, false);
   };
 
   const deleteSaved = async (id: number) => {
@@ -1170,7 +1180,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
               {s.shared_with_viewers ? 'Shared' : 'Share'}
             </button>}
             {canEdit && <button aria-label={`Delete saved search ${s.name}`} onClick={() => deleteSaved(s.id)}
-              className="g-btn g-btn-ghost text-[10px] py-0.5 px-1.5" style={{ color: 'var(--red)' }} title="Delete">🗑️</button>}
+              className="g-btn g-btn-ghost text-[10px] py-0.5 px-1.5" style={{ color: 'var(--red)' }} title="Delete"><Trash2 className="h-3 w-3" /></button>}
           </div>
         </div>
       ))}
@@ -1874,6 +1884,31 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
           onBookmark={() => toggleBookmark({ id: String(Date.now()), type: 'event', label: ctxMenu.log.log_message.slice(0, 60), logId: ctxMenu.log.id, ts: Date.now() })}
           onBuildDetection={() => setShowDetect(true)}
         />
+      )}
+      {pendingShare && (
+        <Modal
+          open={Boolean(pendingShare)}
+          title={`Share "${pendingShare.name}" with viewers?`}
+          onClose={() => setPendingShare(null)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Share this search name, query, and filters with viewers in your organization?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setPendingShare(null)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn g-btn-primary text-xs"
+                onClick={() => {
+                  const target = pendingShare;
+                  setPendingShare(null);
+                  void applySavedVisibility(target, true);
+                }}>
+                Share Search
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </RootLayout>
   );

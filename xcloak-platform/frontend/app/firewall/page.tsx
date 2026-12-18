@@ -83,7 +83,7 @@ function DashboardTab({ dash, onTabChange }: { dash: any; onTabChange: (t: Tab) 
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 16 }}>
         <SectionCard title="Threat Breakdown">
           {[
             ['Port Scans', dash.port_scan_blocks, '#f97316'],
@@ -327,7 +327,7 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
 
       <Modal open={showNew} onClose={() => setShowNew(false)} title="New Firewall Rule" maxWidth={560}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxHeight: '60vh', overflow: 'auto' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12 }}>
             {[['Rule Name *', 'name', 'text'], ['Group', 'group_name', 'text'], ['Source IP/CIDR', 'source_ip', 'text'], ['Destination IP/CIDR', 'destination_ip', 'text'], ['Port / Range', 'port_range', 'text'], ['Tags', 'tags', 'text']].map(([label, key, type]) => (
               <div key={key}>
                 <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>{label}</label>
@@ -335,7 +335,7 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
               </div>
             ))}
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 12 }}>
             <div>
               <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Action</label>
               <select className="g-select w-full" value={form.action} onChange={e => setForm(f => ({ ...f, action: e.target.value }))}>
@@ -421,7 +421,7 @@ function NATTab({ items, onRefresh }: { items: any[]; onRefresh: () => void }) {
 
       <Modal open={showNew} onClose={() => setShowNew(false)} title="New NAT Rule" maxWidth={560}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
             <div>
               <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Name *</label>
               <input className="g-input w-full" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Web Server DNAT" />
@@ -433,7 +433,7 @@ function NATTab({ items, onRefresh }: { items: any[]; onRefresh: () => void }) {
               </select>
             </div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 10 }}>
             {[['Source IP', 'src_ip'], ['Source Port', 'src_port'], ['Destination IP', 'dst_ip'],
               ['Destination Port', 'dst_port'], ['Translated IP', 'translated_ip'], ['Translated Port', 'translated_port']].map(([label, key]) => (
               <div key={key}>
@@ -442,7 +442,7 @@ function NATTab({ items, onRefresh }: { items: any[]; onRefresh: () => void }) {
               </div>
             ))}
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
             <div>
               <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Protocol</label>
               <select className="g-select w-full" value={form.protocol} onChange={e => setForm(f => ({ ...f, protocol: e.target.value }))}>
@@ -517,7 +517,7 @@ function ZonesTab({ zones, onRefresh }: { zones: any[]; onRefresh: () => void })
             <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Zone Name *</label>
             <input className="g-input w-full" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Production DMZ" />
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
             <div>
               <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Zone Type</label>
               <select className="g-select w-full" value={form.zone_type} onChange={e => setForm(f => ({ ...f, zone_type: e.target.value }))}>
@@ -715,7 +715,7 @@ function AnalyticsTab({ data }: { data: any }) {
         <MetricCard label="Total Threats"   value={data.total_threats}  color="#ef4444" />
         <MetricCard label="Threats (24h)"   value={data.threats_24h}    color="#f97316" sub="last 24 hours" />
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 16 }}>
         <SectionCard title="Threats by Type">
           {(!data.by_threat_type || data.by_threat_type.length === 0) && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No data</div>}
           {(data.by_threat_type || []).map((t: any) => (
@@ -929,7 +929,7 @@ function ReportsTab({ onGenerate }: { onGenerate: (t: string) => Promise<any> })
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {toast && <div className="g-card" style={{ padding: '8px 14px', borderLeft: '3px solid var(--accent)', fontSize: 13 }}>{toast}</div>}
       <div style={{ fontWeight: 600, fontSize: 14 }}>Generate Reports</div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12 }}>
         {reports.map(r => (
           <SectionCard key={r.id}>
             <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{r.label}</div>
@@ -992,7 +992,9 @@ function AIPanel({ onClose }: { onClose: () => void }) {
     catch { setResponse('AI unavailable.'); } finally { setLoading(false); }
   };
   return (
-    <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, width: 440, background: 'var(--glass-bg)', borderLeft: '1px solid var(--border)', zIndex: 100, display: 'flex', flexDirection: 'column', boxShadow: '-4px 0 24px rgba(0,0,0,0.3)' }}>
+    <>
+      <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 99 }} />
+      <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, width: 'min(440px, 100vw)', background: 'var(--glass-bg)', borderLeft: '1px solid var(--border)', zIndex: 100, display: 'flex', flexDirection: 'column', boxShadow: '-4px 0 24px rgba(0,0,0,0.3)' }}>
       <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <span className="flex items-center gap-2" style={{ fontWeight: 700, fontSize: 14 }}>
           <Shield className="h-4 w-4" style={{ color: 'var(--accent)' }} /> Firewall AI Assistant
@@ -1011,7 +1013,8 @@ function AIPanel({ onClose }: { onClose: () => void }) {
           <div className="g-card" style={{ padding: 14, fontSize: 13, color: 'var(--text-1)', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>{response}</div>
         )}
       </div>
-    </div>
+      </div>
+    </>
   );
 }
 

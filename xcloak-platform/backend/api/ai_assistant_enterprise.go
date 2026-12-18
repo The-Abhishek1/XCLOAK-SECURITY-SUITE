@@ -142,6 +142,124 @@ func InitAIATables() {
 	}
 }
 
+func init() {
+	services.DefaultLLMConfigResolver = func() *services.LLMConfig {
+		db := database.DB
+		if db == nil {
+			return nil
+		}
+		var prov, model string
+		var keyEnc, ep *string
+		var maxTok int
+		var temp float64
+		err := db.QueryRow(`SELECT provider, model, api_key_secret, endpoint, COALESCE(max_tokens, 1536), COALESCE(temperature, 0.3)
+			FROM stte_ai_config
+			WHERE enabled=TRUE
+			ORDER BY is_default DESC, updated_at DESC LIMIT 1`).
+			Scan(&prov, &model, &keyEnc, &ep, &maxTok, &temp)
+		if err != nil || strings.TrimSpace(prov) == "" {
+			return nil
+		}
+		cfg := &services.LLMConfig{
+			Provider:    strings.ToLower(strings.TrimSpace(prov)),
+			Model:       strings.TrimSpace(model),
+			MaxTokens:   maxTok,
+			Temperature: temp,
+		}
+		if ep != nil {
+			cfg.Endpoint = strings.TrimSpace(*ep)
+		}
+		if keyEnc != nil && strings.TrimSpace(*keyEnc) != "" {
+			if dec, derr := services.DecryptTOTPSecret(*keyEnc); derr == nil {
+				cfg.APIKey = strings.TrimSpace(dec)
+			} else {
+				cfg.APIKey = strings.TrimSpace(*keyEnc)
+			}
+		}
+		if cfg.Provider == "ollama" || cfg.Provider == "local" || cfg.APIKey != "" {
+			return cfg
+		}
+		return nil
+	}
+}
+
+// resolveTenantLLMConfig checks Settings -> AI -> Models (stte_ai_config) for
+// an enabled provider for this tenant and falls back to server env vars.
+func resolveTenantLLMConfig(tid int) (*services.LLMConfig, bool) {
+	db := database.DB
+	tidStr := fmt.Sprintf("%d", tid)
+	if db != nil {
+		var prov, model string
+		var keyEnc, ep *string
+		var maxTok int
+		var temp float64
+		err := db.QueryRow(`SELECT provider, model, api_key_secret, endpoint, COALESCE(max_tokens, 1536), COALESCE(temperature, 0.3)
+			FROM stte_ai_config
+			WHERE tenant_id=$1 AND enabled=TRUE
+			ORDER BY is_default DESC, updated_at DESC LIMIT 1`, tidStr).
+			Scan(&prov, &model, &keyEnc, &ep, &maxTok, &temp)
+		if err == nil && strings.TrimSpace(prov) != "" {
+			cfg := &services.LLMConfig{
+				Provider:    strings.ToLower(strings.TrimSpace(prov)),
+				Model:       strings.TrimSpace(model),
+				MaxTokens:   maxTok,
+				Temperature: temp,
+			}
+			if ep != nil {
+				cfg.Endpoint = strings.TrimSpace(*ep)
+			}
+			if keyEnc != nil && strings.TrimSpace(*keyEnc) != "" {
+				if dec, derr := services.DecryptTOTPSecret(*keyEnc); derr == nil {
+					cfg.APIKey = strings.TrimSpace(dec)
+				} else {
+					cfg.APIKey = strings.TrimSpace(*keyEnc)
+				}
+			}
+			if cfg.Provider == "ollama" || cfg.Provider == "local" || cfg.APIKey != "" {
+				return cfg, true
+			}
+		}
+	}
+
+	// Environment fallback
+	envProv := strings.ToLower(strings.TrimSpace(os.Getenv("LLM_PROVIDER")))
+	if envProv == "ollama" {
+		model := strings.TrimSpace(os.Getenv("OLLAMA_MODEL"))
+		if model == "" {
+			model = "qwen2.5:3b"
+		}
+		ep := strings.TrimSpace(os.Getenv("OLLAMA_URL"))
+		if ep == "" {
+			ep = "http://localhost:11434"
+		}
+		return &services.LLMConfig{Provider: "ollama", Model: model, Endpoint: ep}, true
+	}
+	if key := strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")); key != "" {
+		model := strings.TrimSpace(os.Getenv("ANTHROPIC_MODEL"))
+		if model == "" {
+			model = "claude-haiku-4-5-20251001"
+		}
+		return &services.LLMConfig{Provider: "anthropic", Model: model, APIKey: key}, true
+	}
+	if key := strings.TrimSpace(os.Getenv("OPENAI_API_KEY")); key != "" {
+		return &services.LLMConfig{Provider: "openai", Model: "gpt-4o-mini", APIKey: key}, true
+	}
+	if key := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); key != "" {
+		return &services.LLMConfig{Provider: "gemini", Model: "gemini-2.0-flash", APIKey: key}, true
+	}
+	return nil, false
+}
+
+// callTenantLLM invokes the LLM configured in Settings -> AI -> Models for tid
+// (falling back to environment variables). Returns an error if unconfigured or unreachable.
+func callTenantLLM(tid int, prompt string) (string, error) {
+	cfg, ok := resolveTenantLLMConfig(tid)
+	if !ok || cfg == nil {
+		return "", fmt.Errorf("no LLM provider configured")
+	}
+	return services.CallLLMWithConfig(prompt, cfg)
+}
+
 // ── Dashboard ─────────────────────────────────────────────────────────────────
 
 func GetAIADashboard(c *gin.Context) {
@@ -193,22 +311,26 @@ func GetAIADashboard(c *gin.Context) {
 
 	// top prompts
 	topPrompts := []map[string]interface{}{}
-	pr, _ := db.Query(`SELECT title, category, usage_count FROM aia_prompts WHERE tenant_id=$1 ORDER BY usage_count DESC LIMIT 5`, tidStr)
+	pr, _ := db.Query(`SELECT prompt_id, title, content, category, usage_count FROM aia_prompts WHERE tenant_id=$1 ORDER BY usage_count DESC, created_at DESC LIMIT 6`, tidStr)
 	if pr != nil {
 		defer pr.Close()
 		for pr.Next() {
-			var title, cat string
+			var pid, title, content, cat string
 			var cnt int
-			pr.Scan(&title, &cat, &cnt)
-			topPrompts = append(topPrompts, map[string]interface{}{"title": title, "category": cat, "usage_count": cnt})
+			if err := pr.Scan(&pid, &title, &content, &cat, &cnt); err == nil {
+				topPrompts = append(topPrompts, map[string]interface{}{
+					"prompt_id": pid, "title": title, "content": content, "category": cat, "usage_count": cnt,
+				})
+			}
 		}
 	}
 
 	// connected data sources — real count of enrolled endpoint agents + configured log sources for this tenant
-	var connectedSources int
-	db.QueryRow(`SELECT
-		(SELECT COUNT(*) FROM agents WHERE tenant_id=$1) +
-		(SELECT COUNT(*) FROM log_sources WHERE tenant_id=$1 AND enabled=TRUE)`, tid).Scan(&connectedSources)
+	var enrolledAgents, enabledLogSources, sigmaRules int
+	db.QueryRow(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1`, tid).Scan(&enrolledAgents)
+	db.QueryRow(`SELECT COUNT(*) FROM log_sources WHERE tenant_id=$1 AND enabled=TRUE`, tid).Scan(&enabledLogSources)
+	db.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 OR tenant_id IS NULL`, tid).Scan(&sigmaRules)
+	connectedSources := enrolledAgents + enabledLogSources
 
 	// avg assistant response latency — real, from stored message latencies
 	var avgLatency float64
@@ -228,13 +350,15 @@ func GetAIADashboard(c *gin.Context) {
 		successRate = int(100 * float64(approvedActions) / float64(approvedActions+rejectedActions))
 	}
 
-	// health score — real, based on whether the configured LLM provider is reachable/configured
+	// health score & configured LLM info — real, from Settings -> AI -> Models or env
+	llmCfg, llmConfigured := resolveTenantLLMConfig(tid)
 	healthScore := 0
-	provider := strings.ToLower(os.Getenv("LLM_PROVIDER"))
-	if provider == "ollama" {
-		healthScore = 100 // ollama defaults to localhost:11434, treated as configured
-	} else if os.Getenv("ANTHROPIC_API_KEY") != "" {
+	activeProvider := ""
+	activeModel := ""
+	if llmConfigured && llmCfg != nil {
 		healthScore = 100
+		activeProvider = llmCfg.Provider
+		activeModel = llmCfg.Model
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -243,7 +367,12 @@ func GetAIADashboard(c *gin.Context) {
 		"saved_prompts": savedPrompts, "open_recommendations": openRecs,
 		"pending_actions":   openActions,
 		"connected_sources": connectedSources,
+		"enrolled_agents":   enrolledAgents,
+		"sigma_rules":       sigmaRules,
 		"health_score":      healthScore,
+		"llm_configured":    llmConfigured,
+		"provider":          activeProvider,
+		"model":             activeModel,
 		"recent_sessions":   recent, "by_mode": modes, "top_prompts": topPrompts,
 		// automation_rate and analyst_hours_saved were dropped rather than
 		// left hardcoded at 0 — no real formula or tracked signal exists
@@ -382,6 +511,19 @@ func PatchAIASession(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "updated"})
 }
 
+func DeleteAIASession(c *gin.Context) {
+	db := database.DB
+	tid := tenantIDFromContext(c)
+	tidStr := fmt.Sprintf("%d", tid)
+	sessionID := c.Param("id")
+	actor := usernameFromContext(c)
+
+	db.Exec(`DELETE FROM aia_messages WHERE tenant_id=$1 AND session_id=$2`, tidStr, sessionID)
+	db.Exec(`DELETE FROM aia_sessions WHERE tenant_id=$1 AND session_id=$2`, tidStr, sessionID)
+	aiaAudit(tid, "session_deleted", "session", sessionID, actor, "")
+	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
+}
+
 // ── Chat (enterprise) ─────────────────────────────────────────────────────────
 
 func PostAIAChat(c *gin.Context) {
@@ -400,8 +542,13 @@ func PostAIAChat(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "message required"})
 		return
 	}
+	llmCfg, llmConfigured := resolveTenantLLMConfig(tid)
 	if body.Model == "" {
-		body.Model = "claude-sonnet-4-6"
+		if llmCfg != nil && llmCfg.Model != "" {
+			body.Model = llmCfg.Model
+		} else {
+			body.Model = "unconfigured"
+		}
 	}
 	if body.Mode == "" {
 		body.Mode = "chat"
@@ -417,21 +564,32 @@ func PostAIAChat(c *gin.Context) {
 		}
 		db.Exec(`INSERT INTO aia_sessions (tenant_id,session_id,title,mode,model,created_by)
 			VALUES ($1,$2,$3,$4,$5,$6)`, tidStr, sessionID, title, body.Mode, body.Model, actor)
+		aiaAudit(tid, "session_created", "session", sessionID, actor, fmt.Sprintf("mode:%s model:%s", body.Mode, body.Model))
 	}
+
+	// load recent conversation history for multi-turn context before inserting current user message
+	history := aiaLoadRecentHistory(tidStr, sessionID, 6)
 
 	// store user message
 	db.Exec(`INSERT INTO aia_messages (tenant_id,session_id,role,content,model)
 		VALUES ($1,$2,'user',$3,$4)`, tidStr, sessionID, body.Message, body.Model)
 
-	// build a real prompt grounded in this tenant's live security data, then call the LLM
-	prompt := aiaBuildPrompt(tid, body.Message, body.Mode)
+	// build a real prompt grounded in this tenant's live security data + recent turns
+	prompt := aiaBuildPrompt(tid, body.Message, body.Mode, history)
 	start := time.Now()
-	response, err := services.CallLLM(prompt)
-	latency := int(time.Since(start).Milliseconds())
-	if err != nil {
-		response = fmt.Sprintf("I couldn't reach the AI model to answer that: %s", err.Error())
+	var response string
+	if !llmConfigured {
+		ctxStr := aiaGatherContext(tid)
+		response = fmt.Sprintf("## No AI Provider Configured\n\nTo enable live AI responses, configure an LLM provider (Anthropic Claude, OpenAI, Google Gemini, or local Ollama) in **Settings → AI → Models**, or set `LLM_PROVIDER=ollama` / `ANTHROPIC_API_KEY` on the server.\n\n### Live Workspace Snapshot\n%s", ctxStr)
+	} else {
+		resp, err := services.CallLLMWithConfig(prompt, llmCfg)
+		if err != nil {
+			response = fmt.Sprintf("### AI Provider Unreachable\n\nI couldn't reach `%s` (%s): %s\n\nCheck your provider credentials or endpoint in **Settings → AI → Models**.", llmCfg.Provider, llmCfg.Model, err.Error())
+		} else {
+			response = resp
+		}
 	}
-	// rough token estimate (~4 chars/token) — CallLLM doesn't expose provider usage counts
+	latency := int(time.Since(start).Milliseconds())
 	tokens := (len(prompt) + len(response)) / 4
 
 	// store assistant response
@@ -447,6 +605,33 @@ func PostAIAChat(c *gin.Context) {
 		"session_id": sessionID, "response": response,
 		"model": body.Model, "tokens_used": tokens, "latency_ms": latency,
 	})
+}
+
+func aiaLoadRecentHistory(tidStr, sessionID string, limit int) string {
+	db := database.DB
+	if db == nil || sessionID == "" {
+		return ""
+	}
+	rows, err := db.Query(`SELECT role, content FROM (
+		SELECT role, content, created_at FROM aia_messages
+		WHERE tenant_id=$1 AND session_id=$2
+		ORDER BY created_at DESC LIMIT $3
+	) sub ORDER BY created_at ASC`, tidStr, sessionID, limit)
+	if err != nil || rows == nil {
+		return ""
+	}
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var role, content string
+		if rows.Scan(&role, &content) == nil {
+			if len(content) > 600 {
+				content = content[:597] + "…"
+			}
+			fmt.Fprintf(&b, "[%s]: %s\n", role, content)
+		}
+	}
+	return b.String()
 }
 
 // aiaGatherContext collects real per-tenant security context (open alerts,
@@ -498,23 +683,34 @@ func aiaGatherContext(tid int) string {
 }
 
 // aiaBuildPrompt combines the real per-tenant context above with the
-// analyst's question so the LLM answers grounded in this tenant's actual
-// environment rather than fabricating one.
-func aiaBuildPrompt(tid int, message, mode string) string {
+// analyst's question and recent conversation history so the LLM answers
+// grounded in this tenant's actual environment rather than fabricating one.
+func aiaBuildPrompt(tid int, message, mode, history string) string {
 	ctxStr := aiaGatherContext(tid)
 
 	var task string
-	switch {
-	case mode == "investigate":
-		task = "You are assisting a SOC analyst with an incident investigation. Analyze the environment data below and answer their question with concrete findings, root-cause reasoning where possible, and recommended next steps."
-	case mode == "hunt":
-		task = "You are assisting with proactive threat hunting. Use the environment data below to answer the analyst's question, calling out any indicators worth pursuing."
+	switch mode {
+	case "investigate":
+		task = "You are assisting a SOC analyst with an incident investigation. Analyze the environment data below and answer their question with concrete findings, root-cause reasoning where possible, and recommended containment steps."
+	case "copilot":
+		task = "You are XCloak's Security Copilot. Explain alerts, detection rules, log entries, MITRE ATT&CK techniques, and response playbooks clearly in plain English with actionable analyst guidance."
+	case "automation":
+		task = "You are XCloak's Detection & Automation Engineer. Produce clean, production-ready Sigma rules, YARA signatures, SOAR playbooks, queries, or scripts inside properly formatted fenced markdown code blocks."
+	case "executive":
+		task = "You are XCloak's Executive Security Advisor. Produce clear, board-ready summaries focused on business risk, posture trends, and prioritized investments strictly grounded in the real metrics below."
+	case "threat_intel", "hunt":
+		task = "You are assisting with proactive threat hunting and threat intelligence analysis. Map activity to MITRE ATT&CK where applicable and call out concrete indicators or hunt hypotheses worth pursuing."
 	default:
 		task = "You are XCloak's AI security assistant embedded in a SOC platform. Answer the analyst's question using the real environment data below. If the data doesn't contain enough information to answer confidently, say so plainly rather than inventing details."
 	}
 
-	return fmt.Sprintf("%s\n\nCurrent environment data for this tenant:\n%s\nAnalyst question: %s\n\nRespond in concise markdown.",
-		task, ctxStr, message)
+	histSection := ""
+	if strings.TrimSpace(history) != "" {
+		histSection = "\nRecent conversation history:\n" + history
+	}
+
+	return fmt.Sprintf("%s\n\nCurrent environment data for this tenant:\n%s%s\nAnalyst question: %s\n\nRespond in concise markdown.",
+		task, ctxStr, histSection, message)
 }
 
 // ── Recommendations ───────────────────────────────────────────────────────────
@@ -568,6 +764,110 @@ func PatchAIARecommendation(c *gin.Context) {
 		WHERE tenant_id=$3 AND rec_id=$4`, body.Status, actor, tidStr, recID)
 	aiaAudit(tid, "recommendation_updated", "recommendation", recID, actor, fmt.Sprintf("status→%s", body.Status))
 	c.JSON(http.StatusOK, gin.H{"status": "updated"})
+}
+
+// PostAIARecommendationsGenerate analyzes this tenant's live security posture
+// (alerts, incidents, agents, log sources, vulnerabilities, MFA/AI setup) and
+// creates deduplicated, actionable recommendations in aia_recommendations.
+func PostAIARecommendationsGenerate(c *gin.Context) {
+	db := database.DB
+	tid := tenantIDFromContext(c)
+	tidStr := fmt.Sprintf("%d", tid)
+	actor := usernameFromContext(c)
+
+	type candidate struct {
+		title    string
+		desc     string
+		category string
+		priority string
+		impact   string
+		effort   string
+	}
+	var candidates []candidate
+
+	var openCritAlerts, openHighAlerts, openIncidents, totalAgents, offlineAgents, enabledLogSources, unpatchedCritVulns int
+	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND severity='critical' AND status NOT IN ('closed','resolved')`, tid).Scan(&openCritAlerts)
+	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND severity='high' AND status NOT IN ('closed','resolved')`, tid).Scan(&openHighAlerts)
+	db.QueryRow(`SELECT COUNT(*) FROM incidents WHERE tenant_id=$1 AND status NOT IN ('closed','resolved')`, tid).Scan(&openIncidents)
+	db.QueryRow(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1`, tid).Scan(&totalAgents)
+	db.QueryRow(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1 AND (last_seen IS NULL OR last_seen < NOW() - INTERVAL '15 minutes')`, tid).Scan(&offlineAgents)
+	db.QueryRow(`SELECT COUNT(*) FROM log_sources WHERE tenant_id=$1 AND enabled=TRUE`, tid).Scan(&enabledLogSources)
+	db.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE tenant_id=$1 AND LOWER(severity)='critical' AND status NOT IN ('resolved','patched','false_positive')`, tid).Scan(&unpatchedCritVulns)
+
+	if openCritAlerts > 0 {
+		candidates = append(candidates, candidate{
+			title:    fmt.Sprintf("Triage %d open critical alert(s)", openCritAlerts),
+			desc:     fmt.Sprintf("There are %d unresolved critical alerts in your queue. Escalate confirmed threats to incidents and apply containment playbooks.", openCritAlerts),
+			category: "detection", priority: "critical", impact: "High risk reduction", effort: "15-30 min",
+		})
+	}
+	if openIncidents > 0 {
+		candidates = append(candidates, candidate{
+			title:    fmt.Sprintf("Review %d active security incident(s)", openIncidents),
+			desc:     fmt.Sprintf("You have %d open incident(s) awaiting investigation or containment. Use Investigation mode to trace root cause and assign owners.", openIncidents),
+			category: "investigation", priority: "high", impact: "Faster MTTR", effort: "30-60 min",
+		})
+	}
+	if unpatchedCritVulns > 0 {
+		candidates = append(candidates, candidate{
+			title:    fmt.Sprintf("Remediate %d critical vulnerability finding(s)", unpatchedCritVulns),
+			desc:     fmt.Sprintf("Package and endpoint scans identified %d unpatched critical CVEs. Prioritize internet-facing and privileged hosts first.", unpatchedCritVulns),
+			category: "compliance", priority: "critical", impact: "Shrink attack surface", effort: "1-2 hours",
+		})
+	}
+	if offlineAgents > 0 {
+		candidates = append(candidates, candidate{
+			title:    fmt.Sprintf("Investigate %d offline endpoint agent(s)", offlineAgents),
+			desc:     fmt.Sprintf("%d of %d enrolled endpoint(s) have not sent a heartbeat in over 15 minutes. Verify network reachability and xcloak-agent service status.", offlineAgents, totalAgents),
+			category: "detection", priority: "medium", impact: "Restore telemetry coverage", effort: "10-20 min",
+		})
+	}
+	if enabledLogSources == 0 {
+		candidates = append(candidates, candidate{
+			title:    "Connect external SIEM log sources (Syslog / HTTP)",
+			desc:     "Only endpoint agent telemetry is currently active. Configure firewall, identity provider, or cloud log sources under Log Sources to broaden correlation coverage.",
+			category: "detection", priority: "medium", impact: "Broader visibility", effort: "15 min",
+		})
+	}
+	if openHighAlerts > 0 {
+		candidates = append(candidates, candidate{
+			title:    fmt.Sprintf("Tune or triage %d high-severity open alert(s)", openHighAlerts),
+			desc:     "Review recurring high-severity rules to suppress confirmed benign activity or promote true positives into automated SOAR playbooks.",
+			category: "automation", priority: "high", impact: "Lower alert fatigue", effort: "20-40 min",
+		})
+	}
+	if _, llmReady := resolveTenantLLMConfig(tid); !llmReady {
+		candidates = append(candidates, candidate{
+			title:    "Configure an LLM provider for AI-assisted investigations",
+			desc:     "Connect Anthropic Claude, OpenAI, Google Gemini, or a private local Ollama instance in Settings → AI → Models to unlock natural-language investigations and automated Sigma/YARA authoring.",
+			category: "automation", priority: "low", impact: "Accelerate SOC workflows", effort: "5 min",
+		})
+	}
+	if len(candidates) == 0 {
+		candidates = append(candidates, candidate{
+			title:    "Schedule recurring compliance & posture snapshots",
+			desc:     "Your alert and incident queues are clear. Run a periodic compliance evaluation and verify automated backup schedules under Settings → System → Backup & Recovery.",
+			category: "compliance", priority: "low", impact: "Audit readiness", effort: "10 min",
+		})
+	}
+
+	created := 0
+	for _, item := range candidates {
+		var exists int
+		db.QueryRow(`SELECT COUNT(*) FROM aia_recommendations WHERE tenant_id=$1 AND title=$2 AND status='open'`, tidStr, item.title).Scan(&exists)
+		if exists > 0 {
+			continue
+		}
+		id := aiaID("AIA-REC")
+		if _, err := db.Exec(`INSERT INTO aia_recommendations (tenant_id,rec_id,title,description,category,priority,status,impact,effort)
+			VALUES ($1,$2,$3,$4,$5,$6,'open',$7,$8)`,
+			tidStr, id, item.title, item.desc, item.category, item.priority, item.impact, item.effort); err == nil {
+			created++
+		}
+	}
+
+	aiaAudit(tid, "recommendations_generated", "recommendation", "", actor, fmt.Sprintf("created:%d", created))
+	c.JSON(http.StatusOK, gin.H{"created": created, "evaluated": len(candidates)})
 }
 
 // ── AI Actions ────────────────────────────────────────────────────────────────
@@ -635,13 +935,49 @@ func PatchAIAActionApprove(c *gin.Context) {
 	}
 	c.BindJSON(&body)
 	status := "rejected"
+	execResult := "Rejected by " + actor
 	if body.Approve {
 		status = "approved"
+		var actType, actDesc string
+		_ = db.QueryRow(`SELECT action_type, description FROM aia_actions WHERE tenant_id=$1 AND action_id=$2`, tidStr, actionID).
+			Scan(&actType, &actDesc)
+		execResult = "Approved by " + actor
+		switch actType {
+		case "create_incident":
+			var incID int
+			if err := db.QueryRow(`INSERT INTO incidents (tenant_id, title, description, severity, status)
+				VALUES ($1,$2,$3,'high','open') RETURNING id`, tid, truncateStr(actDesc, 120), actDesc).Scan(&incID); err == nil {
+				execResult = fmt.Sprintf("Created Incident #%d", incID)
+			}
+		case "create_case":
+			var caseID int
+			if err := db.QueryRow(`INSERT INTO cases (tenant_id, title, description, severity, status, assigned_to_name)
+				VALUES ($1,$2,$3,'medium','open',$4) RETURNING id`, tid, truncateStr(actDesc, 120), actDesc, actor).Scan(&caseID); err == nil {
+				execResult = fmt.Sprintf("Created Case #%d", caseID)
+			}
+		case "generate_report":
+			repID := aiaID("AIA-RPT")
+			content := generateAIAReportContent(tid, truncateStr(actDesc, 100), "executive_summary", "")
+			if _, err := db.Exec(`INSERT INTO aia_reports (tenant_id,report_id,title,report_type,content,generated_by,format)
+				VALUES ($1,$2,$3,'executive_summary',$4,$5,'markdown')`, tidStr, repID, truncateStr(actDesc, 100), content, actor); err == nil {
+				execResult = fmt.Sprintf("Generated report %s", repID)
+			}
+		default:
+			execResult = fmt.Sprintf("Approved for execution (%s)", strings.ReplaceAll(actType, "_", " "))
+		}
 	}
-	db.Exec(`UPDATE aia_actions SET status=$1,approved_by=$2,executed_at=NOW() WHERE tenant_id=$3 AND action_id=$4`,
-		status, actor, tidStr, actionID)
-	aiaAudit(tid, "action_"+status, "action", actionID, actor, "")
-	c.JSON(http.StatusOK, gin.H{"status": status})
+	db.Exec(`UPDATE aia_actions SET status=$1,approved_by=$2,result=$3,executed_at=NOW() WHERE tenant_id=$4 AND action_id=$5`,
+		status, actor, execResult, tidStr, actionID)
+	aiaAudit(tid, "action_"+status, "action", actionID, actor, execResult)
+	c.JSON(http.StatusOK, gin.H{"status": status, "result": execResult})
+}
+
+func truncateStr(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= max {
+		return s
+	}
+	return s[:max-3] + "..."
 }
 
 // ── Prompt Library ────────────────────────────────────────────────────────────
@@ -714,7 +1050,30 @@ func PostAIAPrompt(c *gin.Context) {
 	id := aiaID("AIA-PRM")
 	db.Exec(`INSERT INTO aia_prompts (tenant_id,prompt_id,title,content,category,is_template,variables,created_by)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, tidStr, id, body.Title, body.Content, body.Category, body.IsTemplate, vars, actor)
+	aiaAudit(tid, "prompt_created", "prompt", id, actor, body.Title)
 	c.JSON(http.StatusOK, gin.H{"prompt_id": id})
+}
+
+func DeleteAIAPrompt(c *gin.Context) {
+	db := database.DB
+	tid := tenantIDFromContext(c)
+	tidStr := fmt.Sprintf("%d", tid)
+	promptID := c.Param("id")
+	actor := usernameFromContext(c)
+
+	db.Exec(`DELETE FROM aia_prompts WHERE tenant_id=$1 AND prompt_id=$2`, tidStr, promptID)
+	aiaAudit(tid, "prompt_deleted", "prompt", promptID, actor, "")
+	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
+}
+
+func PostAIAPromptUse(c *gin.Context) {
+	db := database.DB
+	tid := tenantIDFromContext(c)
+	tidStr := fmt.Sprintf("%d", tid)
+	promptID := c.Param("id")
+
+	db.Exec(`UPDATE aia_prompts SET usage_count=usage_count+1 WHERE tenant_id=$1 AND prompt_id=$2`, tidStr, promptID)
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
 // ── Analytics ─────────────────────────────────────────────────────────────────
@@ -860,9 +1219,10 @@ func GetAIAReports(c *gin.Context) {
 // security context aiaBuildPrompt gathers for chat.
 func generateAIAReportContent(tid int, title, reportType, sessionID string) string {
 	db := database.DB
+	tidStr := fmt.Sprintf("%d", tid)
 	var ctx strings.Builder
 	if sessionID != "" {
-		rows, _ := db.Query(`SELECT role, content FROM aia_messages WHERE tenant_id=$1 AND session_id=$2 ORDER BY created_at ASC`, tid, sessionID)
+		rows, _ := db.Query(`SELECT role, content FROM aia_messages WHERE tenant_id=$1 AND session_id=$2 ORDER BY created_at ASC`, tidStr, sessionID)
 		if rows != nil {
 			ctx.WriteString("Source conversation:\n")
 			for rows.Next() {
@@ -883,10 +1243,25 @@ func generateAIAReportContent(tid int, title, reportType, sessionID string) stri
 
 Respond in concise markdown suitable for direct display.`, strings.ReplaceAll(reportType, "_", " "), title, ctx.String())
 
-	if resp, err := services.CallLLM(prompt); err == nil && strings.TrimSpace(resp) != "" {
-		return strings.TrimSpace(resp)
+	if llmCfg, ok := resolveTenantLLMConfig(tid); ok {
+		if resp, err := services.CallLLMWithConfig(prompt, llmCfg); err == nil && strings.TrimSpace(resp) != "" {
+			return strings.TrimSpace(resp)
+		}
 	}
-	return fmt.Sprintf("# %s\n\nUnable to reach the AI model to generate this report's narrative. Real underlying data was gathered but could not be summarized.", title)
+	return fmt.Sprintf("# %s\n\n**Report Type:** %s  \n**Generated:** %s\n\n## Live Workspace Telemetry\n\n%s\n---\n\n*Note: Generated directly from live workspace telemetry. Configure an LLM provider in Settings → AI → Models to include an AI-authored executive narrative.*",
+		title, strings.ReplaceAll(reportType, "_", " "), time.Now().UTC().Format("2006-01-02 15:04 UTC"), ctx.String())
+}
+
+func DeleteAIAReport(c *gin.Context) {
+	db := database.DB
+	tid := tenantIDFromContext(c)
+	tidStr := fmt.Sprintf("%d", tid)
+	reportID := c.Param("id")
+	actor := usernameFromContext(c)
+
+	db.Exec(`DELETE FROM aia_reports WHERE tenant_id=$1 AND report_id=$2`, tidStr, reportID)
+	aiaAudit(tid, "report_deleted", "report", reportID, actor, "")
+	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
 }
 
 func PostAIAReport(c *gin.Context) {

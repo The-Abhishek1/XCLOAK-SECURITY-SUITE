@@ -85,7 +85,7 @@ function DashboardTab({ dash }: { dash: any }) {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Execution Health">
           {[
             ['Successful Executions', dash.successful_executions, '#22c55e'],
@@ -486,7 +486,7 @@ function ExecutionsTab({ executions, onRefresh }: { executions: any[]; onRefresh
             </div>
           </div>
           <div style={{ flex: 1, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 10 }}>
               <MetricCard label="Duration" value={durationMs(selected)} />
               <MetricCard label="Target Count" value={selected.target_count} />
               <MetricCard label="Exit Code" value={selected.exit_code ?? '—'} color={selected.exit_code === 0 ? '#22c55e' : selected.exit_code ? '#ef4444' : 'var(--text-1)'} />
@@ -898,7 +898,7 @@ function AnalyticsTab({ analytics }: { analytics: any }) {
         <MetricCard label="Time Saved" value={`${analytics.automation_time_saved_hours}h`} color="#a855f7" sub="analyst hours" />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Execution Trend (7d)">
           <div style={{ display: 'flex', gap: 3, alignItems: 'flex-end', height: 80 }}>
             {analytics.execution_trend?.map((d: any) => (

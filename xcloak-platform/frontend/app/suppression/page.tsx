@@ -94,7 +94,7 @@ function DashboardTab({ dash }: { dash: any }) {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Suppression Trend (7d)">
           <div style={{ display: 'flex', gap: 4, alignItems: 'flex-end', height: 80 }}>
             {dash.suppression_trend?.map((d: any) => (
@@ -287,7 +287,7 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
           )}
 
           <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, marginBottom: 14 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 14, marginBottom: 14 }}>
               <div className="g-card" style={{ padding: 12 }}>
                 <div style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', marginBottom: 8 }}>Rule Details</div>
                 {[
@@ -427,7 +427,7 @@ function BuilderTab({ onRefresh }: { onRefresh: () => void }) {
       {/* Builder left */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 14 }}>
         <SectionCard title="Rule Information">
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
             <div style={{ gridColumn: '1 / -1' }}>
               <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Rule Name</label>
               <input className="g-input" value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Backup Window Suppression" style={{ width: '100%' }} />
@@ -486,7 +486,7 @@ function BuilderTab({ onRefresh }: { onRefresh: () => void }) {
         </SectionCard>
 
         <SectionCard title="Scope &amp; Time">
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 10 }}>
             <div>
               <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Apply To</label>
               <select className="g-select" value={scope} onChange={e => setScope(e.target.value)} style={{ width: '100%' }}>
@@ -638,7 +638,7 @@ function AnalyticsTab({ analytics }: { analytics: any }) {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Most Suppressed Rules">
           {analytics.most_suppressed_rules?.map((r: any) => (
             <div key={r.rule_name} style={{ marginBottom: 10 }}>
@@ -670,7 +670,7 @@ function AnalyticsTab({ analytics }: { analytics: any }) {
         </SectionCard>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Suppression by Team" padded={false}>
           <DataTable<any>
             rows={analytics.suppression_by_team || []}

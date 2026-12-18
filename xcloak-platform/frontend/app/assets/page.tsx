@@ -7,6 +7,7 @@ import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, M
 import {
   LayoutDashboard, Boxes, LayoutGrid, Share2, Radar, HeartPulse, ShieldAlert,
   ShieldCheck, BarChart3, Sparkles, FileBarChart2, ScrollText, X, Check, FilePlus2, Bell, Eye, Pencil,
+  Plus, Trash2, Download,
 } from 'lucide-react';
 
 type Tab = 'dashboard' | 'inventory' | 'categories' | 'relationships' | 'discovery' | 'health' | 'risk' | 'compliance' | 'analytics' | 'ai' | 'reports' | 'notifications' | 'audit';
@@ -109,44 +110,49 @@ function AIPanel({ onClose, selectedAsset }: { onClose: () => void; selectedAsse
   }, [selectedAsset]);
 
   return (
-    <div style={{ position: 'fixed', inset: '0 0 0 auto', width: 420, background: 'var(--bg-1)', borderLeft: '1px solid var(--border)', zIndex: 200, display: 'flex', flexDirection: 'column' }}>
-      <div style={{ padding: '20px 24px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 16 }}>AI Asset Advisor</div>
-            {selectedAsset && <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>{selectedAsset.name}</div>}
+    <>
+      <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 199 }} />
+      <div style={{ position: 'fixed', inset: '0 0 0 auto', width: 'min(420px, 100vw)', background: 'var(--bg-1)', borderLeft: '1px solid var(--border)', zIndex: 200, display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '20px 24px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4" style={{ color: 'var(--accent)' }} />
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 16 }}>AI Asset Advisor</div>
+              {selectedAsset && <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>{selectedAsset.name}</div>}
+            </div>
           </div>
+          <ActionButton variant="ghost" icon={X} onClick={onClose} style={{ padding: '4px 8px' }} />
         </div>
-        <ActionButton variant="ghost" icon={X} onClick={onClose} style={{ padding: '4px 8px' }} />
+        <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--border)', display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          {AI_ACTIONS.map(a => (
+            <ActionButton key={a.id} variant={action === a.id ? 'primary' : 'ghost'}
+              onClick={() => run(a.id)} style={{ fontSize: 12, padding: '6px 12px' }}>
+              {a.label}
+            </ActionButton>
+          ))}
+        </div>
+        <div style={{ flex: 1, overflowY: 'auto', padding: '20px 24px' }}>
+          {loading && <div style={{ color: 'var(--text-2)', fontStyle: 'italic' }}>Analyzing…</div>}
+          {!loading && response && (
+            <div style={{ fontSize: 13, lineHeight: 1.7, color: 'var(--text-1)', whiteSpace: 'pre-wrap' }}>{response}</div>
+          )}
+          {!loading && !response && (
+            <div style={{ color: 'var(--text-3)', fontSize: 13 }}>Select an analysis type above to get AI insights about {selectedAsset?.name ?? 'the fleet'}.</div>
+          )}
+        </div>
       </div>
-      <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--border)', display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-        {AI_ACTIONS.map(a => (
-          <ActionButton key={a.id} variant={action === a.id ? 'primary' : 'ghost'}
-            onClick={() => run(a.id)} style={{ fontSize: 12, padding: '6px 12px' }}>
-            {a.label}
-          </ActionButton>
-        ))}
-      </div>
-      <div style={{ flex: 1, overflowY: 'auto', padding: '20px 24px' }}>
-        {loading && <div style={{ color: 'var(--text-2)', fontStyle: 'italic' }}>Analyzing…</div>}
-        {!loading && response && (
-          <div style={{ fontSize: 13, lineHeight: 1.7, color: 'var(--text-1)', whiteSpace: 'pre-wrap' }}>{response}</div>
-        )}
-        {!loading && !response && (
-          <div style={{ color: 'var(--text-3)', fontSize: 13 }}>Select an analysis type above to get AI insights about {selectedAsset?.name ?? 'the selected asset'}.</div>
-        )}
-      </div>
-    </div>
+    </>
   );
 }
 
 // ── Asset Detail Panel ────────────────────────────────────────────────────────
 
-function AssetDetailPanel({ assetId, onClose }: { assetId: string; onClose: () => void }) {
+function AssetDetailPanel({ assetId, onClose, onMutated }: { assetId: string; onClose: () => void; onMutated: () => void }) {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [form, setForm] = useState({ owner: '', business_unit: '', department: '', criticality: 'medium', location: '', status: 'online' });
   const [saving, setSaving] = useState(false);
 
@@ -159,8 +165,9 @@ function AssetDetailPanel({ assetId, onClose }: { assetId: string; onClose: () =
         department: r.data?.department ?? '', criticality: r.data?.criticality ?? 'medium',
         location: r.data?.location ?? '', status: r.data?.status ?? 'online',
       });
-      setLoading(false);
-    });
+    }).catch(() => {
+      setData(null);
+    }).finally(() => setLoading(false));
   }, [assetId]);
 
   useEffect(() => { load(); }, [load]);
@@ -170,7 +177,9 @@ function AssetDetailPanel({ assetId, onClose }: { assetId: string; onClose: () =
     try {
       await cmdbAPI.updateAsset(assetId, form);
       setEditing(false);
+      showToast('Asset updated', 'success');
       load();
+      onMutated();
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to update asset', 'error');
     } finally {
@@ -178,18 +187,40 @@ function AssetDetailPanel({ assetId, onClose }: { assetId: string; onClose: () =
     }
   };
 
+  const remove = async () => {
+    setDeleting(true);
+    try {
+      await cmdbAPI.deleteAsset(assetId);
+      showToast('Asset deleted from CMDB', 'info');
+      setConfirmDelete(false);
+      onClose();
+      onMutated();
+    } catch (err: any) {
+      showToast(err?.response?.data?.error || 'Failed to delete asset', 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
-    <div style={{ position: 'fixed', inset: '0 0 0 auto', width: 520, background: 'var(--bg-1)', borderLeft: '1px solid var(--border)', zIndex: 150, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
-      <div style={{ padding: '20px 24px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', position: 'sticky', top: 0, background: 'var(--bg-1)', zIndex: 10 }}>
-        <div>
-          <div style={{ fontWeight: 700, fontSize: 15 }}>{loading ? '…' : data?.name}</div>
-          {data && <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>{data.hostname} · {data.asset_type} · {data.category}</div>}
+    <>
+      <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 149 }} />
+      <div style={{ position: 'fixed', inset: '0 0 0 auto', width: 'min(520px, 100vw)', background: 'var(--bg-1)', borderLeft: '1px solid var(--border)', zIndex: 150, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
+        <div style={{ padding: '20px 24px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', position: 'sticky', top: 0, background: 'var(--bg-1)', zIndex: 10 }}>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>{loading ? '…' : data?.name || 'Asset unavailable'}</div>
+            {data && <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>{data.hostname} · {data.asset_type} · {data.category}</div>}
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {!loading && data && !editing && (
+              <>
+                <ActionButton variant="ghost" icon={Pencil} onClick={() => setEditing(true)} style={{ padding: '4px 8px' }} />
+                <ActionButton variant="ghost" icon={Trash2} onClick={() => setConfirmDelete(true)} style={{ padding: '4px 8px', color: '#ef4444' }} />
+              </>
+            )}
+            <ActionButton variant="ghost" icon={X} onClick={onClose} style={{ padding: '4px 8px' }} />
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: 6 }}>
-          {!loading && data && !editing && <ActionButton variant="ghost" icon={Pencil} onClick={() => setEditing(true)} style={{ padding: '4px 8px' }} />}
-          <ActionButton variant="ghost" icon={X} onClick={onClose} style={{ padding: '4px 8px' }} />
-        </div>
-      </div>
 
       {loading && <div style={{ padding: 32, color: 'var(--text-2)', textAlign: 'center' }}>Loading…</div>}
       {!loading && data && editing && (
@@ -334,7 +365,19 @@ function AssetDetailPanel({ assetId, onClose }: { assetId: string; onClose: () =
           )}
         </div>
       )}
-    </div>
+      </div>
+      <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title="Delete CMDB Asset" maxWidth={420}>
+        <div className="space-y-4">
+          <p style={{ fontSize: 13, color: 'var(--text-2)' }}>
+            Remove <strong>{data?.name}</strong> and its mapped relationships from CMDB?
+          </p>
+          <div className="flex justify-end gap-2">
+            <ActionButton variant="ghost" onClick={() => setConfirmDelete(false)}>Cancel</ActionButton>
+            <ActionButton variant="danger" disabled={deleting} onClick={remove}>{deleting ? 'Deleting…' : 'Delete Asset'}</ActionButton>
+          </div>
+        </div>
+      </Modal>
+    </>
   );
 }
 
@@ -355,7 +398,7 @@ function DashboardTab({ d }: { d: any }) {
         <MetricCard label="New (7d)" value={d.new_last_7d?.toLocaleString() ?? 0} color="#6366f1" />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <SectionCard>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>CMDB Coverage</div>
           <div style={{ fontSize: 32, fontWeight: 700, color: '#22c55e' }}>{d.cmdb_coverage ?? 0}%</div>
@@ -373,14 +416,16 @@ function DashboardTab({ d }: { d: any }) {
         </SectionCard>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard title="By Asset Type">
+          {(d.by_type ?? []).length === 0 && <EmptyState title="No assets recorded yet" />}
           {(d.by_type ?? []).map((t: any) => (
             <HorizBar key={t.type} label={t.type} value={t.count} max={d.total}
               color={TYPE_COLORS[t.type] ?? '#6b7280'} />
           ))}
         </SectionCard>
         <SectionCard title="By Criticality">
+          {(d.by_criticality ?? []).length === 0 && <EmptyState title="No criticality data yet" />}
           {(d.by_criticality ?? []).map((c: any) => (
             <HorizBar key={c.criticality} label={c.criticality} value={c.count} max={d.total}
               color={c.criticality === 'critical' ? '#ef4444' : c.criticality === 'high' ? '#f97316' : c.criticality === 'medium' ? '#eab308' : '#22c55e'} />
@@ -407,7 +452,7 @@ function DashboardTab({ d }: { d: any }) {
 
 // ── Tab: Asset Inventory ──────────────────────────────────────────────────────
 
-function InventoryTab({ assets, onSelect }: { assets: any[]; onSelect: (a: any) => void }) {
+function InventoryTab({ assets, onSelect, onRefresh }: { assets: any[]; onSelect: (a: any) => void; onRefresh: () => void }) {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -415,10 +460,16 @@ function InventoryTab({ assets, onSelect }: { assets: any[]; onSelect: (a: any) 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkOp, setBulkOp] = useState('assign_owner');
   const [bulkVal, setBulkVal] = useState('');
-  const [bulkDone, setBulkDone] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [newAsset, setNewAsset] = useState({
+    name: '', hostname: '', asset_type: 'server', category: 'linux', status: 'online',
+    criticality: 'medium', owner: '', ip_address: '', os_name: '', location: '', internet_facing: false,
+  });
 
+  const hasFilters = !!(search || typeFilter || statusFilter || critFilter);
   const filtered = (assets ?? []).filter(a => {
-    if (search && !`${a.name}${a.hostname}${a.asset_id}`.toLowerCase().includes(search.toLowerCase())) return false;
+    if (search && !`${a.name}${a.hostname}${a.asset_id}${a.ip_addresses ?? ''}`.toLowerCase().includes(search.toLowerCase())) return false;
     if (typeFilter && a.asset_type !== typeFilter) return false;
     if (statusFilter && a.status !== statusFilter) return false;
     if (critFilter && a.criticality !== critFilter) return false;
@@ -433,14 +484,35 @@ function InventoryTab({ assets, onSelect }: { assets: any[]; onSelect: (a: any) 
   const toggleAll = () => setSelected(selected.size === filtered.length ? new Set() : new Set(filtered.map(a => a.asset_id)));
 
   const doBulk = async () => {
-    if (!selected.size || !bulkVal) return;
+    const val = bulkOp === 'update_criticality' ? (bulkVal || 'medium') : bulkVal.trim();
+    if (!selected.size || !val) return;
     try {
-      await cmdbAPI.bulkOperation({ operation: bulkOp, asset_ids: Array.from(selected), value: bulkVal });
-      setBulkDone(`Applied "${bulkOp}" to ${selected.size} assets.`);
+      await cmdbAPI.bulkOperation({ operation: bulkOp, asset_ids: Array.from(selected), value: val });
+      showToast(`Updated ${selected.size} asset(s)`, 'success');
       setSelected(new Set());
       setBulkVal('');
+      onRefresh();
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to apply bulk operation', 'error');
+    }
+  };
+
+  const createAsset = async () => {
+    if (!newAsset.name.trim()) return;
+    setCreating(true);
+    try {
+      await cmdbAPI.createAsset(newAsset);
+      showToast(`Added "${newAsset.name.trim()}" to CMDB`, 'success');
+      setAddOpen(false);
+      setNewAsset({
+        name: '', hostname: '', asset_type: 'server', category: 'linux', status: 'online',
+        criticality: 'medium', owner: '', ip_address: '', os_name: '', location: '', internet_facing: false,
+      });
+      onRefresh();
+    } catch (err: any) {
+      showToast(err?.response?.data?.error || 'Failed to add asset', 'error');
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -449,7 +521,7 @@ function InventoryTab({ assets, onSelect }: { assets: any[]; onSelect: (a: any) 
       {/* filters */}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
         <input className="g-input" value={search} onChange={e => setSearch(e.target.value)}
-          placeholder="Search name, hostname, IP…" style={{ minWidth: 240 }} />
+          placeholder="Search name, hostname, IP…" style={{ minWidth: 220 }} />
         <select className="g-input" value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
           <option value="">All Types</option>
           {['endpoint','server','network','cloud','application','ot-iot'].map(t => <option key={t} value={t}>{t}</option>)}
@@ -462,7 +534,13 @@ function InventoryTab({ assets, onSelect }: { assets: any[]; onSelect: (a: any) 
           <option value="">All Criticality</option>
           {['critical','high','medium','low'].map(c => <option key={c} value={c}>{c}</option>)}
         </select>
+        {hasFilters && (
+          <ActionButton variant="ghost" onClick={() => { setSearch(''); setTypeFilter(''); setStatusFilter(''); setCritFilter(''); }}>
+            Clear
+          </ActionButton>
+        )}
         <span style={{ fontSize: 12, color: 'var(--text-3)', marginLeft: 'auto' }}>{filtered.length.toLocaleString()} assets</span>
+        <ActionButton variant="primary" icon={Plus} onClick={() => setAddOpen(true)}>Add Asset</ActionButton>
       </div>
 
       {/* bulk bar */}
@@ -470,18 +548,75 @@ function InventoryTab({ assets, onSelect }: { assets: any[]; onSelect: (a: any) 
         <SectionCard>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
             <span style={{ fontSize: 13, color: 'var(--accent)', fontWeight: 600 }}>{selected.size} selected</span>
-            <select className="g-input" value={bulkOp} onChange={e => setBulkOp(e.target.value)} style={{ width: 180 }}>
+            <select className="g-input" value={bulkOp} onChange={e => { setBulkOp(e.target.value); setBulkVal(e.target.value === 'update_criticality' ? 'high' : ''); }} style={{ width: 180 }}>
               <option value="assign_owner">Assign Owner</option>
               <option value="update_criticality">Update Criticality</option>
             </select>
-            <input className="g-input" value={bulkVal} onChange={e => setBulkVal(e.target.value)}
-              placeholder="New value…" style={{ width: 160 }} />
+            {bulkOp === 'update_criticality' ? (
+              <select className="g-input" value={bulkVal || 'medium'} onChange={e => setBulkVal(e.target.value)} style={{ width: 160 }}>
+                {['critical', 'high', 'medium', 'low'].map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            ) : (
+              <input className="g-input" value={bulkVal} onChange={e => setBulkVal(e.target.value)}
+                placeholder="Owner name / email…" style={{ width: 180 }} />
+            )}
             <ActionButton variant="primary" icon={Check} onClick={doBulk} style={{ fontSize: 13 }}>Apply</ActionButton>
             <ActionButton variant="ghost" icon={X} onClick={() => setSelected(new Set())} style={{ fontSize: 13 }}>Clear</ActionButton>
-            {bulkDone && <span style={{ fontSize: 12, color: 'var(--green)' }}>{bulkDone}</span>}
           </div>
         </SectionCard>
       )}
+
+      <Modal open={addOpen} onClose={() => setAddOpen(false)} title="Add CMDB Asset" maxWidth={540}>
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="text-xs text-[var(--text-2)]">Asset Name *
+              <input className="g-input w-full mt-1" placeholder="e.g. prod-db-01" value={newAsset.name}
+                onChange={e => setNewAsset(a => ({ ...a, name: e.target.value }))} />
+            </label>
+            <label className="text-xs text-[var(--text-2)]">Hostname / FQDN
+              <input className="g-input w-full mt-1" placeholder="prod-db-01.internal" value={newAsset.hostname}
+                onChange={e => setNewAsset(a => ({ ...a, hostname: e.target.value }))} />
+            </label>
+            <label className="text-xs text-[var(--text-2)]">Asset Type
+              <select className="g-input w-full mt-1" value={newAsset.asset_type} onChange={e => setNewAsset(a => ({ ...a, asset_type: e.target.value }))}>
+                {['endpoint', 'server', 'network', 'cloud', 'application', 'ot-iot'].map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </label>
+            <label className="text-xs text-[var(--text-2)]">Criticality
+              <select className="g-input w-full mt-1" value={newAsset.criticality} onChange={e => setNewAsset(a => ({ ...a, criticality: e.target.value }))}>
+                {['critical', 'high', 'medium', 'low'].map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </label>
+            <label className="text-xs text-[var(--text-2)]">IP Address
+              <input className="g-input w-full mt-1" placeholder="10.0.1.25" value={newAsset.ip_address}
+                onChange={e => setNewAsset(a => ({ ...a, ip_address: e.target.value }))} />
+            </label>
+            <label className="text-xs text-[var(--text-2)]">OS / Platform
+              <input className="g-input w-full mt-1" placeholder="Ubuntu 24.04 / Cisco IOS" value={newAsset.os_name}
+                onChange={e => setNewAsset(a => ({ ...a, os_name: e.target.value }))} />
+            </label>
+            <label className="text-xs text-[var(--text-2)]">Owner
+              <input className="g-input w-full mt-1" placeholder="Infra Team" value={newAsset.owner}
+                onChange={e => setNewAsset(a => ({ ...a, owner: e.target.value }))} />
+            </label>
+            <label className="text-xs text-[var(--text-2)]">Location / Region
+              <input className="g-input w-full mt-1" placeholder="us-east-1 / DC-1" value={newAsset.location}
+                onChange={e => setNewAsset(a => ({ ...a, location: e.target.value }))} />
+            </label>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-[var(--text-2)] cursor-pointer">
+            <input type="checkbox" checked={newAsset.internet_facing}
+              onChange={e => setNewAsset(a => ({ ...a, internet_facing: e.target.checked }))} />
+            Internet-facing asset
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <ActionButton variant="ghost" onClick={() => setAddOpen(false)}>Cancel</ActionButton>
+            <ActionButton variant="primary" icon={Plus} disabled={creating || !newAsset.name.trim()} onClick={createAsset}>
+              {creating ? 'Adding…' : 'Add Asset'}
+            </ActionButton>
+          </div>
+        </div>
+      </Modal>
 
       <SectionCard padded={false} className="max-h-[62vh] overflow-auto">
         <DataTable<any>
@@ -533,7 +668,7 @@ function InventoryTab({ assets, onSelect }: { assets: any[]; onSelect: (a: any) 
 
 // ── Tab: Categories ────────────────────────────────────────────────────────────
 
-function CategoriesTab({ assets }: { assets: any[] }) {
+function CategoriesTab({ assets, onSelect }: { assets: any[]; onSelect: (a: any) => void }) {
   const [activeType, setActiveType] = useState<string | null>(null);
   const types = ['endpoint', 'server', 'network', 'cloud', 'application', 'ot-iot'];
 
@@ -585,6 +720,7 @@ function CategoriesTab({ assets }: { assets: any[] }) {
           <DataTable<any>
             rows={b.items.slice(0, 10)}
             rowKey={(a: any) => a.asset_id}
+            onRowClick={a => onSelect(a)}
             columns={[
               { key: 'name', header: 'Name', render: (a: any) => (
                 <div>
@@ -610,17 +746,48 @@ function CategoriesTab({ assets }: { assets: any[] }) {
 
 // ── Tab: Relationships ────────────────────────────────────────────────────────
 
-function RelationshipsTab({ rel }: { rel: any }) {
+function RelationshipsTab({ rel, assets, onRefresh }: { rel: any; assets: any[]; onRefresh: () => void }) {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [srcId, setSrcId] = useState('');
+  const [tgtId, setTgtId] = useState('');
+  const [relType, setRelType] = useState('depends_on');
+  const [desc, setDesc] = useState('');
+  const [saving, setSaving] = useState(false);
+
   if (!rel) return <div style={{ color: 'var(--text-3)' }}>Loading…</div>;
   const nodes: any[] = rel.nodes ?? [];
   const edges: any[] = rel.edges ?? [];
 
+  const createRel = async () => {
+    if (!srcId || !tgtId || srcId === tgtId) {
+      showToast('Select two distinct assets', 'error');
+      return;
+    }
+    setSaving(true);
+    try {
+      await cmdbAPI.createRelationship({ source_id: srcId, target_id: tgtId, relationship_type: relType, description: desc.trim() });
+      showToast('Relationship mapped', 'success');
+      setModalOpen(false);
+      setDesc('');
+      onRefresh();
+    } catch (err: any) {
+      showToast(err?.response?.data?.error || 'Failed to add relationship', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-        <MetricCard label="Nodes" value={nodes.length} />
-        <MetricCard label="Relationships" value={edges.length} />
-        <MetricCard label="Unique Types" value={new Set(edges.map(e => e.type)).size} />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+          <MetricCard label="Nodes" value={nodes.length} />
+          <MetricCard label="Relationships" value={edges.length} />
+          <MetricCard label="Unique Types" value={new Set(edges.map(e => e.type)).size} />
+        </div>
+        <ActionButton variant="primary" icon={Plus} onClick={() => setModalOpen(true)} disabled={assets.length < 2}>
+          Map Relationship
+        </ActionButton>
       </div>
 
       {/* relationship type breakdown */}
@@ -637,7 +804,7 @@ function RelationshipsTab({ rel }: { rel: any }) {
         <DataTable<any>
           rows={edges}
           rowKey={(_e: any, i: number) => i}
-          emptyState={<EmptyState title="No relationship data" />}
+          emptyState={<EmptyState title="No relationship data" message="Map dependencies between assets to visualize blast radius." />}
           columns={[
             { key: 'source', header: 'Source', render: (e: any) => {
               const src = nodes.find(n => n.id === e.source);
@@ -662,6 +829,39 @@ function RelationshipsTab({ rel }: { rel: any }) {
           ]}
         />
       </SectionCard>
+
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Map Asset Relationship" maxWidth={480}>
+        <div className="space-y-3">
+          <label className="block text-xs text-[var(--text-2)]">Source Asset
+            <select className="g-input w-full mt-1" value={srcId} onChange={e => setSrcId(e.target.value)}>
+              <option value="">Select source asset…</option>
+              {assets.map(a => <option key={a.asset_id} value={a.asset_id}>{a.name} ({a.asset_type})</option>)}
+            </select>
+          </label>
+          <label className="block text-xs text-[var(--text-2)]">Relationship Type
+            <select className="g-input w-full mt-1" value={relType} onChange={e => setRelType(e.target.value)}>
+              {['depends_on', 'connects_to', 'hosted_on', 'authenticates_to', 'backs_up_to', 'managed_by'].map(r => (
+                <option key={r} value={r}>{r.replace(/_/g, ' ')}</option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs text-[var(--text-2)]">Target Asset
+            <select className="g-input w-full mt-1" value={tgtId} onChange={e => setTgtId(e.target.value)}>
+              <option value="">Select target asset…</option>
+              {assets.map(a => <option key={a.asset_id} value={a.asset_id}>{a.name} ({a.asset_type})</option>)}
+            </select>
+          </label>
+          <label className="block text-xs text-[var(--text-2)]">Description (optional)
+            <input className="g-input w-full mt-1" placeholder="e.g. PostgreSQL primary connection" value={desc} onChange={e => setDesc(e.target.value)} />
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <ActionButton variant="ghost" onClick={() => setModalOpen(false)}>Cancel</ActionButton>
+            <ActionButton variant="primary" icon={Plus} disabled={saving || !srcId || !tgtId} onClick={createRel}>
+              {saving ? 'Saving…' : 'Create Link'}
+            </ActionButton>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
@@ -690,11 +890,12 @@ function DiscoveryTab({ d }: { d: any }) {
         />
       </SectionCard>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard title="Assets by Source">
+          {bySource.length === 0 && <EmptyState title="No assets discovered yet" />}
           {bySource.map(s => (
             <HorizBar key={s.source} label={s.source} value={s.count}
-              max={Math.max(...bySource.map(x => x.count))} color="#6366f1" />
+              max={Math.max(...bySource.map(x => x.count), 1)} color="#6366f1" />
           ))}
         </SectionCard>
         <SectionCard title={<>Unmanaged Assets <span style={{ color: '#ef4444', fontWeight: 700 }}>({unmanaged.length})</span></>}>
@@ -740,7 +941,7 @@ function HealthTab({ d }: { d: any }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 14 }}>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
         {renderHealth('EDR Agent Coverage', d.agent_status ?? {}, 'active')}
         {renderHealth('Patch Compliance', d.patch_status ?? {}, 'current')}
         {renderHealth('Antivirus Coverage', d.antivirus_status ?? {}, 'active')}
@@ -748,7 +949,7 @@ function HealthTab({ d }: { d: any }) {
         {renderHealth('Backup Status', d.backup_status ?? {}, 'active')}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard title="Certificate Expiring Soon">
           {(d.cert_expiring_soon ?? []).map((c: any) => (
             <div key={c.asset_id} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--border)', fontSize: 13 }}>
@@ -782,8 +983,8 @@ function RiskTab({ d }: { d: any }) {
   if (!d) return <div style={{ color: 'var(--text-3)' }}>Loading…</div>;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 16 }}>
-        <SectionCard title="Top Risky Assets" padded={false}>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <SectionCard title="Top Risky Assets" padded={false} className="lg:col-span-2">
           <DataTable<any>
             rows={d.top_risky_assets ?? []}
             rowKey={(a: any) => a.asset_id}
@@ -868,7 +1069,7 @@ function ComplianceTab({ d }: { d: any }) {
         </div>
       </SectionCard>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard title="Security Controls">
           {(d.controls ?? []).map((c: any) => (
             <div key={c.control} style={{ marginBottom: 12 }}>
@@ -917,29 +1118,31 @@ function AnalyticsTab({ d }: { d: any }) {
   if (!d) return <div style={{ color: 'var(--text-3)' }}>Loading…</div>;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 14 }}>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
         <MetricCard label="No Agent" value={d.missing_agents?.no_agent ?? 0} color="#ef4444" sub="immediate action" />
         <MetricCard label="Inactive Agent" value={d.missing_agents?.inactive ?? 0} color="#f97316" sub="needs investigation" />
         <MetricCard label="Unsupported OS Types" value={(d.unsupported_os ?? []).length} color="#f97316" sub="end-of-life" />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard title="OS Distribution">
+          {(d.os_distribution ?? []).length === 0 && <EmptyState title="No OS telemetry yet" />}
           {(d.os_distribution ?? []).map((o: any) => (
             <HorizBar key={o.os} label={o.os} value={o.count}
-              max={Math.max(...(d.os_distribution ?? [{ count: 1 }]).map((x: any) => x.count))} color="#6366f1" />
+              max={Math.max(...(d.os_distribution ?? [{ count: 1 }]).map((x: any) => x.count), 1)} color="#6366f1" />
           ))}
         </SectionCard>
         <SectionCard title="Asset Type Distribution">
+          {(d.type_distribution ?? []).length === 0 && <EmptyState title="No asset type data yet" />}
           {(d.type_distribution ?? []).map((t: any) => (
             <HorizBar key={t.type} label={t.type} value={t.count}
-              max={Math.max(...(d.type_distribution ?? [{ count: 1 }]).map((x: any) => x.count))}
+              max={Math.max(...(d.type_distribution ?? [{ count: 1 }]).map((x: any) => x.count), 1)}
               color={TYPE_COLORS[t.type] ?? '#6b7280'} />
           ))}
         </SectionCard>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard title="Asset Growth (6 months)">
           <div style={{ display: 'flex', gap: 2, alignItems: 'flex-end', height: 80 }}>
             {(d.asset_growth ?? []).map((g: any) => {
@@ -1045,6 +1248,25 @@ function AIInsightsTab({ selectedAsset }: { selectedAsset: any }) {
 
 // ── Tab: Reports ──────────────────────────────────────────────────────────────
 
+function downloadCMDBReport(r: any) {
+  const ext = r.format === 'csv' ? 'csv' : r.format === 'json' ? 'json' : 'txt';
+  let body = '';
+  if (ext === 'json') {
+    body = JSON.stringify(r, null, 2);
+  } else if (ext === 'csv') {
+    body = `title,report_type,generated_by,asset_count,created_at,summary\n"${(r.title || '').replace(/"/g, '""')}","${r.report_type || ''}","${r.generated_by || ''}",${r.asset_count ?? 0},"${r.created_at || ''}","${(r.summary || '').replace(/"/g, '""')}"\n`;
+  } else {
+    body = `${r.title || 'CMDB Report'}\nType: ${r.report_type || ''}\nGenerated By: ${r.generated_by || ''}\nAssets: ${r.asset_count ?? 0}\nDate: ${r.created_at ? new Date(r.created_at).toLocaleString() : ''}\n\n${r.summary || 'No summary available.'}\n`;
+  }
+  const blob = new Blob([body], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${(r.title || 'cmdb-report').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.${ext}`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => void }) {
   const [title, setTitle] = useState('');
   const [rtype, setRtype] = useState('asset_inventory');
@@ -1053,16 +1275,28 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
   const [viewing, setViewing] = useState<any>(null);
 
   const generate = async () => {
-    if (!title) return;
+    if (!title.trim()) return;
     setGen(true);
     try {
-      await cmdbAPI.generateReport({ title, report_type: rtype, format });
+      await cmdbAPI.generateReport({ title: title.trim(), report_type: rtype, format });
       setTitle('');
+      showToast('CMDB report generated', 'success');
       onRefresh();
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to generate report', 'error');
     } finally {
       setGen(false);
+    }
+  };
+
+  const removeReport = async (reportId: string) => {
+    try {
+      await cmdbAPI.deleteReport(reportId);
+      if (viewing?.report_id === reportId) setViewing(null);
+      showToast('Report deleted', 'info');
+      onRefresh();
+    } catch (err: any) {
+      showToast(err?.response?.data?.error || 'Failed to delete report', 'error');
     }
   };
 
@@ -1107,15 +1341,26 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
             { key: 'size_bytes', header: 'Size', render: (r: any) => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{r.size_bytes ? (r.size_bytes < 1024 ? `${r.size_bytes} B` : `${(r.size_bytes / 1024).toFixed(0)} KB`) : '—'}</span> },
             { key: 'created_at', header: 'Date', render: (r: any) => <span style={{ fontSize: 12, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{r.created_at ? new Date(r.created_at).toLocaleDateString() : '—'}</span> },
             { key: 'view', header: '', render: (r: any) => (
-              <ActionButton variant="ghost" icon={Eye} onClick={() => setViewing(r)} style={{ padding: '2px 8px', fontSize: 11 }}>View</ActionButton>
+              <div className="flex items-center gap-1">
+                <ActionButton variant="ghost" icon={Eye} onClick={() => setViewing(r)} style={{ padding: '2px 8px', fontSize: 11 }}>View</ActionButton>
+                <ActionButton variant="ghost" icon={Download} onClick={() => downloadCMDBReport(r)} style={{ padding: '2px 8px', fontSize: 11 }}>Export</ActionButton>
+                <ActionButton variant="ghost" icon={Trash2} onClick={() => void removeReport(r.report_id)} style={{ padding: '2px 6px', fontSize: 11, color: '#ef4444' }}>{''}</ActionButton>
+              </div>
             ) },
           ]}
         />
       </SectionCard>
       <Modal open={!!viewing} onClose={() => setViewing(null)} title={viewing?.title} maxWidth={560}>
         {viewing && (
-          <div style={{ fontSize: 12, lineHeight: 1.6, color: 'var(--text-1)', whiteSpace: 'pre-wrap' }}>
-            {viewing.summary || 'No summary available.'}
+          <div className="space-y-4">
+            <div className="flex justify-end">
+              <ActionButton variant="ghost" icon={Download} style={{ fontSize: 12 }} onClick={() => downloadCMDBReport(viewing)}>
+                Download
+              </ActionButton>
+            </div>
+            <div style={{ fontSize: 13, lineHeight: 1.65, color: 'var(--text-1)', whiteSpace: 'pre-wrap' }}>
+              {viewing.summary || 'No summary available.'}
+            </div>
           </div>
         )}
       </Modal>
@@ -1154,11 +1399,39 @@ function NotificationsTab({ notifs, onMarkRead }: { notifs: any[]; onMarkRead: (
 // ── Tab: Audit ────────────────────────────────────────────────────────────────
 
 function AuditTab({ entries }: { entries: any[] }) {
+  const [search, setSearch] = useState('');
+  const [actionFilter, setActionFilter] = useState('all');
+  const actions = Array.from(new Set((entries ?? []).map((e: any) => e.action).filter(Boolean))) as string[];
+  const filtered = (entries ?? []).filter((e: any) => {
+    if (actionFilter !== 'all' && e.action !== actionFilter) return false;
+    if (!search.trim()) return true;
+    const q = search.toLowerCase();
+    return (
+      String(e.action ?? '').toLowerCase().includes(q) ||
+      String(e.actor ?? '').toLowerCase().includes(q) ||
+      String(e.object_name ?? e.object_id ?? '').toLowerCase().includes(q) ||
+      String(e.details ?? '').toLowerCase().includes(q)
+    );
+  });
   return (
-    <SectionCard padded={false}>
+    <SectionCard
+      title={`Audit Trail (${filtered.length} of ${(entries ?? []).length})`}
+      padded={false}
+      actions={
+        <div className="flex flex-wrap gap-2">
+          <input className="g-input" style={{ fontSize: 12, padding: '5px 10px', width: 200 }}
+            placeholder="Filter actor, object, details…" value={search} onChange={e => setSearch(e.target.value)} />
+          <select className="g-input" style={{ fontSize: 12, padding: '5px 10px' }}
+            value={actionFilter} onChange={e => setActionFilter(e.target.value)}>
+            <option value="all">All Actions</option>
+            {actions.map(a => <option key={a} value={a}>{a.replace(/_/g, ' ')}</option>)}
+          </select>
+        </div>
+      }
+    >
       <DataTable<any>
-        rows={entries ?? []}
-        rowKey={(_e: any, i: number) => i}
+        rows={filtered}
+        rowKey={(e: any, i: number) => `${e.created_at ?? ''}-${e.object_id ?? i}-${i}`}
         emptyState={<EmptyState title="No audit entries" />}
         columns={[
           { key: 'created_at', header: 'Time', render: (e: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{e.created_at ? new Date(e.created_at).toLocaleString() : '—'}</span> },
@@ -1281,9 +1554,9 @@ export default function AssetsPage() {
       </div>
 
       {tab === 'dashboard'     && <DashboardTab d={dashboard} />}
-      {tab === 'inventory'     && <InventoryTab assets={assets} onSelect={handleAssetSelect} />}
-      {tab === 'categories'    && <CategoriesTab assets={assets} />}
-      {tab === 'relationships' && <RelationshipsTab rel={relationships} />}
+      {tab === 'inventory'     && <InventoryTab assets={assets} onSelect={handleAssetSelect} onRefresh={loadAll} />}
+      {tab === 'categories'    && <CategoriesTab assets={assets} onSelect={handleAssetSelect} />}
+      {tab === 'relationships' && <RelationshipsTab rel={relationships} assets={assets} onRefresh={loadAll} />}
       {tab === 'discovery'     && <DiscoveryTab d={discovery} />}
       {tab === 'health'        && <HealthTab d={health} />}
       {tab === 'risk'          && <RiskTab d={risk} />}
@@ -1295,7 +1568,7 @@ export default function AssetsPage() {
       {tab === 'audit'         && <AuditTab entries={audit} />}
 
       {showDetail && selectedAsset && (
-        <AssetDetailPanel assetId={selectedAsset.asset_id} onClose={() => setShowDetail(false)} />
+        <AssetDetailPanel assetId={selectedAsset.asset_id} onClose={() => setShowDetail(false)} onMutated={loadAll} />
       )}
       {showAI && (
         <AIPanel onClose={() => setShowAI(false)} selectedAsset={selectedAsset} />

@@ -1415,10 +1415,14 @@ Task: %s
 
 Base your answer strictly on the data above — do not invent specific CVE numbers, IP addresses, or asset names not present in the data. If a metric is zero, treat that as a genuinely quiet period rather than fabricating an issue. Respond in plain text (no markdown headers), suitable for direct display to the user.`, reportctx, task)
 
-	resp, err := services.CallLLM(prompt)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	if resp, err := callTenantLLM(tid, prompt); err == nil && strings.TrimSpace(resp) != "" {
+		c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": body.Action})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": body.Action})
+	fallback := fmt.Sprintf(
+		"Compliance & Reporting Telemetry Summary (%s)\n\n%s\nRecommended Next Steps:\n- Export PDF/CSV summaries from Report Library or schedule recurring deliveries under Scheduled.\n- Configure an LLM provider in Settings → AI → Models for narrative report commentary.",
+		strings.ReplaceAll(body.Action, "_", " "),
+		strings.TrimSpace(reportctx),
+	)
+	c.JSON(http.StatusOK, gin.H{"response": fallback, "action": body.Action})
 }

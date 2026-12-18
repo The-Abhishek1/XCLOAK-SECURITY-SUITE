@@ -917,13 +917,17 @@ Respond with JSON: { "risk_summary": string, "business_impact": string, "recomme
 	raw, err := services.CallLLM(prompt)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
-			"risk_summary":         "This action will isolate a potentially compromised endpoint from the network, preventing lateral movement but disrupting the user's workflow.",
-			"business_impact":      "Medium — user will lose network access for estimated 2-4 hours during investigation. No production services on this host.",
-			"recommendation":       "approve",
-			"reasons":              []interface{}{"Cobalt Strike C2 communication confirmed to known malicious IP", "LSASS credential dump detected — high risk of lateral movement if not isolated", "Host is a workstation, not production infrastructure — business impact is manageable", "Isolation is reversible and is standard procedure for confirmed IOCs"},
-			"confidence":           94,
-			"mitre_context":        "T1055.012 Process Hollowing, T1003.001 LSASS Memory, T1562.001 Defense Evasion — standard pre-ransomware pattern",
-			"suggested_conditions": []interface{}{"Collect memory dump before isolation", "Notify user manager before executing", "Verify backup approver is available for 24h coverage"},
+			"risk_summary":    fmt.Sprintf("Pending manual review for action %q on target %q.", body.Action, body.Asset),
+			"business_impact": "Verify target criticality and service dependencies in CMDB before approving.",
+			"recommendation":  "more_info",
+			"reasons": []interface{}{
+				"No LLM provider configured — displaying structured operator safety checklist instead of AI scoring.",
+				"Confirm triggering alert/incident evidence and target scope before approving execution.",
+				"Configure an LLM provider in Settings → AI → Models for automated AI risk evaluation.",
+			},
+			"confidence":           0,
+			"mitre_context":        "Not evaluated (configure an LLM provider in Settings → AI → Models)",
+			"suggested_conditions": []interface{}{"Verify target identity and blast radius", "Confirm rollback procedure before execution"},
 		})
 		return
 	}

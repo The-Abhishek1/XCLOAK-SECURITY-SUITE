@@ -89,7 +89,7 @@ func main() {
 	fmt.Printf("License Details:\n- Tier: %s\n- Endpoints: %d\n- Users: %d\n- Valid through: %s\n\n",
 		strings.Title(claim.Tier), claim.AgentLimit, claim.UserLimit, claim.ExpiresAt.Format("2006-01-02"))
 	fmt.Println("How to activate (works 100% offline, zero phone-home):")
-	fmt.Println("1. Open your self-hosted XCloak dashboard -> Settings -> Billing & License.")
+	fmt.Println("1. Open your self-hosted XCloak dashboard -> Billing & License (Settings -> System -> Licensing).")
 	fmt.Println("2. Paste the license key above and click Activate License.")
 	fmt.Println("   (Or set XCLOAK_LICENSE_KEY in your .env file and restart the backend container.)")
 	fmt.Println("\nNeed help deploying? Reply to this email or check https://docs.xcloak.tech/security-suite/installation/")

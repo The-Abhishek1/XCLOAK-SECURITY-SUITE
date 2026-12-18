@@ -110,7 +110,7 @@ function DashboardTab({ dash, onTabChange }: { dash: any; onTabChange: (t: Tab) 
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Upcoming Executions">
           {(!dash.upcoming_executions || dash.upcoming_executions.length === 0) && (
             <div style={{ fontSize: 13, color: 'var(--text-3)' }}>No upcoming executions scheduled</div>
@@ -136,7 +136,7 @@ function DashboardTab({ dash, onTabChange }: { dash: any; onTabChange: (t: Tab) 
       </div>
 
       <SectionCard title="Task Coverage">
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: 10 }}>
           {[
             ['Active Tasks', dash.active_tasks, dash.total_tasks, '#22c55e'],
             ['Completed Runs', dash.completed_executions, Math.max(dash.total_executions, 1), '#3b82f6'],
@@ -483,7 +483,7 @@ function AnalyticsTab({ data }: { data: any }) {
         <MetricCard label="Avg Duration"          value={`${((data.avg_duration_ms||0)/1000).toFixed(1)}s`} color="#f97316" />
         <MetricCard label="Completed Run Time" value={`${(data.completed_runtime_hours ?? data.automation_hours ?? 0).toFixed(1)}h`} color="#06b6d4" />
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Executions by Category">
           {(!data.by_category || data.by_category.length === 0) && <div style={{ fontSize: 13, color: 'var(--text-3)' }}>No execution data yet</div>}
           {(data.by_category || []).map((c: any) => (
@@ -559,30 +559,33 @@ function AIPanel({ onClose }: { onClose: () => void }) {
     finally { setLoading(false); }
   };
   return (
-    <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, width: 420, background: 'var(--glass-bg)', borderLeft: '1px solid var(--border)', zIndex: 100, display: 'flex', flexDirection: 'column', boxShadow: '-4px 0 24px rgba(0,0,0,0.3)' }}>
-      <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span className="flex items-center gap-2" style={{ fontWeight: 700, fontSize: 14 }}>
-          <Sparkles className="h-4 w-4" style={{ color: 'var(--accent)' }} /> AI Schedule Assistant
-        </span>
-        <ActionButton variant="ghost" icon={X} onClick={onClose} />
-      </div>
-      <div style={{ padding: 16, flex: 1, display: 'flex', flexDirection: 'column', gap: 12, overflow: 'auto' }}>
-        <textarea className="g-input" placeholder="Describe your task, environment, or paste a config…" value={input} onChange={e => setInput(e.target.value)} style={{ fontSize: 12, minHeight: 80, resize: 'vertical' }} />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {actions.map(a => (
-            <ActionButton key={a.id} variant="ghost" style={{ fontSize: 11, justifyContent: 'flex-start' }} onClick={() => ask(a.id)} disabled={loading}>
-              {a.label}
-            </ActionButton>
-          ))}
+    <>
+      <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 99 }} />
+      <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, width: 'min(420px, 100vw)', background: 'var(--glass-bg)', borderLeft: '1px solid var(--border)', zIndex: 100, display: 'flex', flexDirection: 'column', boxShadow: '-4px 0 24px rgba(0,0,0,0.3)' }}>
+        <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span className="flex items-center gap-2" style={{ fontWeight: 700, fontSize: 14 }}>
+            <Sparkles className="h-4 w-4" style={{ color: 'var(--accent)' }} /> AI Schedule Assistant
+          </span>
+          <ActionButton variant="ghost" icon={X} onClick={onClose} />
         </div>
-        {loading && <div style={{ fontSize: 12, color: 'var(--text-3)', textAlign: 'center', padding: 12 }}>Analyzing…</div>}
-        {response && (
-          <div className="g-card" style={{ padding: 14, fontSize: 13, color: 'var(--text-1)', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
-            {response}
+        <div style={{ padding: 16, flex: 1, display: 'flex', flexDirection: 'column', gap: 12, overflow: 'auto' }}>
+          <textarea className="g-input" placeholder="Describe your task, environment, or paste a config…" value={input} onChange={e => setInput(e.target.value)} style={{ fontSize: 12, minHeight: 80, resize: 'vertical' }} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {actions.map(a => (
+              <ActionButton key={a.id} variant="ghost" style={{ fontSize: 11, justifyContent: 'flex-start' }} onClick={() => ask(a.id)} disabled={loading}>
+                {a.label}
+              </ActionButton>
+            ))}
           </div>
-        )}
+          {loading && <div style={{ fontSize: 12, color: 'var(--text-3)', textAlign: 'center', padding: 12 }}>Analyzing…</div>}
+          {response && (
+            <div className="g-card" style={{ padding: 14, fontSize: 13, color: 'var(--text-1)', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
+              {response}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 

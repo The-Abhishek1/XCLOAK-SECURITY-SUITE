@@ -126,7 +126,7 @@ function EvidencePanel({ ev, onClose, bookmarked, onBookmark }: {
   return (
     <div
       style={{
-        width: 380, minHeight: '100%', background: 'var(--glass-bg)',
+        width: 'min(380px, 100vw)', minHeight: '100%', background: 'var(--glass-bg)',
         borderLeft: '1px solid var(--border)', display: 'flex', flexDirection: 'column',
         flexShrink: 0,
       }}

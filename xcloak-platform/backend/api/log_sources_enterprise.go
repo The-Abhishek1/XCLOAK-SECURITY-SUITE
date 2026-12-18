@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -217,7 +218,7 @@ func AILogSourceInsights(c *gin.Context) {
 	}
 	raw, err := services.CallLLM("Review these log receipt measurements. Refer to sources by ID. Only discuss observed data. Return a JSON array of strings with up to five insights.\n" + summary.String())
 	if err != nil {
-		c.JSON(503, gin.H{"error": "AI service unavailable"})
+		c.JSON(http.StatusOK, gin.H{"insights": []string{"No LLM provider configured — connect an AI provider in Settings → AI → Models for automated log ingestion insights."}})
 		return
 	}
 	raw = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(raw), "```json"), "```"), "```"))

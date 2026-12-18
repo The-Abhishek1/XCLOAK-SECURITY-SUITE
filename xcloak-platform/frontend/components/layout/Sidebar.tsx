@@ -15,7 +15,7 @@ import {
   Target, Wifi, Layers, HardDrive, ScrollText, PlugZap, Fingerprint, UserX,
   Cloud, Mail, Container, ShieldOff, Package, Download,
   EyeOff, Wrench, Smartphone, DatabaseZap,
-  PanelLeft,
+  PanelLeft, KeyRound,
 } from 'lucide-react';
 import api from '@/lib/api';
 import { logout } from '@/lib/auth';
@@ -90,8 +90,9 @@ const NAV = [
     { href: '/mdm',    label: 'Mobile (MDM)',  icon: Smartphone },
   ]},
   { group: 'AI & SYSTEM', icon: Bot, items: [
-    { href: '/ai-assistant', label: 'AI Assistant', icon: Bot },
-    { href: '/settings',     label: 'Settings',     icon: Settings },
+    { href: '/ai-assistant',           label: 'AI Assistant',      icon: Bot },
+    { href: '/settings?tab=licensing', label: 'Billing & License', icon: KeyRound },
+    { href: '/settings',               label: 'Settings',          icon: Settings },
   ]},
   { group: 'PLATFORM', icon: Building2, platformOnly: true, items: [
     { href: '/platform', label: 'Tenants', icon: Building2 },
@@ -150,7 +151,7 @@ function showPreviewModules(): boolean {
 function filterNav(profile: UserProfile | null) {
   const showPreview = showPreviewModules();
   return (NAV as unknown as any[]).filter((s: any) =>
-    (!s.platformOnly || profile?.is_platform_admin) &&
+    (!s.platformOnly || (profile?.is_platform_admin && profile?.saas_mode)) &&
     (!s.previewOnly || showPreview)
   );
 }

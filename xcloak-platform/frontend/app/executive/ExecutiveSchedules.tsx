@@ -50,6 +50,7 @@ export function ExecutiveSchedules() {
   const [notice, setNotice] = useState('');
   const [editing, setEditing] = useState<ExecutiveSchedule | 'new' | null>(null);
   const [removing, setRemoving] = useState<ExecutiveSchedule | null>(null);
+  const [skipping, setSkipping] = useState<ExecutiveSchedule | null>(null);
   const [form, setForm] = useState(DEFAULT_FORM);
   const [pending, setPending] = useState(false);
 
@@ -94,10 +95,9 @@ export function ExecutiveSchedules() {
   }
 
   function skipOverdue(row: ExecutiveSchedule) {
-    const due = row.next_run_at;
-    if (!due || pending) return;
-    if (!window.confirm(`Skip the overdue run of "${row.name}" scheduled for ${localTime(due)}? The schedule will advance to its next future time.`)) return;
-    void change(() => scheduledReportsAPI.skipOverdue(row.id, due), 'Overdue run skipped.');
+    if (!row.next_run_at || pending) return;
+    setError('');
+    setSkipping(row);
   }
 
   function save() {
@@ -201,6 +201,20 @@ export function ExecutiveSchedules() {
         <ActionButton variant="danger" disabled={pending}
           onClick={() => removing && void change(() => scheduledReportsAPI.delete(removing.id), 'Schedule deleted.', () => setRemoving(null))}>
           Delete Schedule
+        </ActionButton>
+      </div>
+    </Modal>
+
+    <Modal open={skipping !== null} title="Skip Overdue Executive Run" onClose={() => { if (!pending) setSkipping(null); }}>
+      {error && <p role="alert" className="mb-2 text-sm text-[var(--red)]">{error}</p>}
+      <p className="text-sm">
+        Skip the overdue run of <strong>{skipping?.name}</strong> scheduled for {skipping?.next_run_at ? localTime(skipping.next_run_at) : '—'}? The schedule will advance to its next future time.
+      </p>
+      <div className="mt-4 flex justify-end gap-2">
+        <ActionButton variant="ghost" disabled={pending} onClick={() => setSkipping(null)}>Cancel</ActionButton>
+        <ActionButton variant="primary" disabled={pending}
+          onClick={() => skipping?.next_run_at && void change(() => scheduledReportsAPI.skipOverdue(skipping.id, skipping.next_run_at!), 'Overdue run skipped.', () => setSkipping(null))}>
+          Skip Overdue Run
         </ActionButton>
       </div>
     </Modal>

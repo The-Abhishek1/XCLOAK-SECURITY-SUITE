@@ -1122,12 +1122,16 @@ Task: %s
 
 Base your answer strictly on the data above — do not invent specific rule names, IPs, or figures not present in the data. If data is sparse, say so rather than inventing specifics. Respond in plain text (no markdown headers), suitable for direct display to the user.`, firewallCtx, task)
 
-	resp, err := services.CallLLM(prompt)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	if resp, err := services.CallLLM(prompt); err == nil && strings.TrimSpace(resp) != "" {
+		c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": b.Action})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": b.Action})
+	fallback := fmt.Sprintf(
+		"Firewall Telemetry Summary (%s)\n\n%s\nRecommended Next Steps:\n- Review active deny/allow policies, NAT rules, and blocked IPs under Policies and Blocked List.\n- Configure an LLM provider in Settings → AI → Models for AI-authored rule recommendations.",
+		strings.ReplaceAll(b.Action, "_", " "),
+		strings.TrimSpace(firewallCtx),
+	)
+	c.JSON(http.StatusOK, gin.H{"response": fallback, "action": b.Action})
 }
 
 func strOrDefault(s *string, def string) string {

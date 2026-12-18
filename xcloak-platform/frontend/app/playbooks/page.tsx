@@ -410,7 +410,7 @@ function LibraryTab({ onEdit, onExecute }: { onEdit: (pb: any) => void; onExecut
 
       {showCreate && (
         <div className="g-card" style={{ padding: '1.25rem', border: '1px solid rgba(99,102,241,0.3)' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '0.6rem' }}>
             <div style={{ gridColumn: '1/-1' }}><input className="g-input" style={{ width: '100%' }} placeholder="Name *" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} /></div>
             <div style={{ gridColumn: '1/-1' }}><textarea className="g-input" style={{ width: '100%', height: '50px', resize: 'none' }} placeholder="Description" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} /></div>
             <select className="g-select" value={form.category} onChange={e => setForm(f => ({ ...f, category: e.target.value }))}>
@@ -738,7 +738,7 @@ function AnalyticsTab() {
         </div>
       </SectionCard>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '1rem' }}>
         <SectionCard title="Most Used Playbooks">
           {data.most_used?.map((pb: any) => (
             <div key={pb.name} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.55rem' }}>

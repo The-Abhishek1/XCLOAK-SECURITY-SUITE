@@ -249,7 +249,10 @@ Return ONLY the raw JSON. No markdown fences. No text outside the JSON.`, body.P
 
 	raw, err := services.CallLLM(genPrompt)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "AI service unavailable"})
+		c.JSON(http.StatusOK, gin.H{
+			"query":       map[string]interface{}{"query": map[string]interface{}{"match_all": map[string]interface{}{}}},
+			"explanation": "No LLM provider configured — connect an AI provider in Settings → AI → Models to generate custom Elasticsearch DSL queries from natural language.",
+		})
 		return
 	}
 

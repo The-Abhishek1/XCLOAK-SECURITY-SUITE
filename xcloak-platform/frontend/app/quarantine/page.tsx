@@ -95,7 +95,7 @@ function DashboardTab({ dash }: { dash: any }) {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Quarantined by Asset Type">
           {[
             ['endpoint', 'Endpoint', dash.quarantined_endpoints, '#ef4444'],
@@ -363,7 +363,7 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
           <div style={{ flex: 1, overflowY: 'auto', padding: 14 }}>
             {activeDetail === 'detail' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12 }}>
                   <div className="g-card" style={{ padding: 12 }}>
                     <div style={{ fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase', marginBottom: 8 }}>Quarantine Details</div>
                     {[
@@ -494,7 +494,7 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
 
     <Modal open={showCreate} onClose={() => setShowCreate(false)} title="Quarantine Asset" maxWidth={560}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: 10 }}>
           <div>
             <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Asset Name *</label>
             <input className="g-input" value={createForm.asset_name} onChange={e => setCreateForm(f => ({ ...f, asset_name: e.target.value }))} placeholder="win-workstation-07" style={{ width: '100%' }} />
@@ -506,7 +506,7 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
             </select>
           </div>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 10 }}>
           <div>
             <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Severity</label>
             <select className="g-select" value={createForm.severity} onChange={e => setCreateForm(f => ({ ...f, severity: e.target.value }))} style={{ width: '100%' }}>
@@ -532,7 +532,7 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
           <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Quarantine Reason</label>
           <textarea className="g-input" rows={2} value={createForm.quarantine_reason} onChange={e => setCreateForm(f => ({ ...f, quarantine_reason: e.target.value }))} placeholder="Why this asset is being isolated…" style={{ width: '100%', resize: 'none' }} />
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
           <div>
             <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Source Detection</label>
             <input className="g-input" value={createForm.source_detection} onChange={e => setCreateForm(f => ({ ...f, source_detection: e.target.value }))} placeholder="EDR alert / rule name" style={{ width: '100%' }} />
@@ -542,7 +542,7 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
             <input className="g-input" value={createForm.detection_rule} onChange={e => setCreateForm(f => ({ ...f, detection_rule: e.target.value }))} style={{ width: '100%' }} />
           </div>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
           <div>
             <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Incident ID</label>
             <input className="g-input" value={createForm.incident_id} onChange={e => setCreateForm(f => ({ ...f, incident_id: e.target.value }))} style={{ width: '100%' }} />
@@ -756,7 +756,7 @@ function AnalyticsTab({ analytics }: { analytics: any }) {
         <MetricCard label="Avg Duration" value={`${analytics.avg_duration_hours || 0}h`} color="#f97316" sub="quarantine time" />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Quarantine Trend (7d)">
           <div style={{ display: 'flex', gap: 4, alignItems: 'flex-end', height: 80 }}>
             {analytics.quarantine_trend?.map((d: any) => (
@@ -785,7 +785,7 @@ function AnalyticsTab({ analytics }: { analytics: any }) {
         </SectionCard>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Top Detection Sources">
           {analytics.top_detection_sources?.map((d: any) => (
             <div key={d.source} style={{ marginBottom: 8 }}>

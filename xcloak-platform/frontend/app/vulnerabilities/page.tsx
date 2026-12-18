@@ -80,7 +80,7 @@ function OverviewTab({ dash }: { dash: any }) {
         <MetricCard label="Patch SLA" value={`${dash.patch_sla_compliance}%`} color={dash.patch_sla_compliance >= 90 ? '#22c55e' : '#f97316'} />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Severity Breakdown">
           {[{ l: 'Critical', c: dash.critical, col: '#ef4444' }, { l: 'High', c: dash.high, col: '#f97316' }, { l: 'Medium', c: dash.medium, col: '#eab308' }, { l: 'Low', c: dash.low, col: '#22c55e' }].map(item => (
             <div key={item.l} style={{ marginBottom: 8 }}>
@@ -254,7 +254,7 @@ function InventoryTab({
                   <div style={{ fontWeight: 600, marginBottom: 8 }}>Description</div>
                   <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>{findingDetail.description}</div>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12 }}>
                   <div className="g-card" style={{ padding: 12 }}>
                     <div style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', marginBottom: 8 }}>CVE Details</div>
                     {[['CVSS Score', findingDetail.cvss_score.toFixed(1)], ['CVSS Vector', findingDetail.cvss_vector], ['EPSS Score', `${(findingDetail.epss_score*100).toFixed(1)}% (${findingDetail.epss_percentile.toFixed(0)}th percentile)`], ['KEV Listed', findingDetail.kev_listed ? `Yes (added ${findingDetail.kev_date_added})` : 'No'], ['Exploit Maturity', findingDetail.exploit_maturity], ['Published', findingDetail.published_at ? new Date(findingDetail.published_at).toLocaleDateString() : '—']].map(([k,v]) => (
@@ -287,7 +287,7 @@ function InventoryTab({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div className="g-card" style={{ padding: 14 }}>
                   <div style={{ fontWeight: 600, marginBottom: 10 }}>Asset: {findingDetail.asset_name}</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 8 }}>
                     {[['IP Address', findingDetail.asset_ip], ['Criticality', findingDetail.asset_criticality], ['Internet Facing', findingDetail.internet_facing ? 'YES' : 'No'], ['Risk Score', findingDetail.risk_score]].map(([k,v]) => (
                       <div key={k}>
                         <div style={{ fontSize: 10, color: 'var(--text-3)' }}>{k}</div>
@@ -325,7 +325,7 @@ function InventoryTab({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div className="g-card" style={{ padding: 14, borderLeft: '3px solid #ef4444' }}>
                   <div style={{ fontWeight: 600, marginBottom: 8 }}>Exploitation Status</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 8 }}>
                     <div style={{ textAlign: 'center', padding: 10, background: findingDetail.actively_exploited ? '#ef444422' : 'var(--bg)', borderRadius: 6, border: `1px solid ${findingDetail.actively_exploited ? '#ef4444' : 'var(--border)'}` }}>
                       {findingDetail.actively_exploited ? <Zap style={{ width: 20, height: 20, margin: '0 auto', color: '#ef4444' }} /> : <span style={{ fontSize: 20, color: 'var(--text-3)' }}>—</span>}
                       <div style={{ fontSize: 11, fontWeight: 600, color: findingDetail.actively_exploited ? '#ef4444' : 'var(--text-3)' }}>In-the-Wild</div>
@@ -407,7 +407,7 @@ function InventoryTab({
                         <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>{aiResult.attack_scenario}</div>
                       </div>
                     )}
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12 }}>
                       {aiResult.risk_factors?.length > 0 && (
                         <div className="g-card" style={{ padding: 12 }}>
                           <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>Risk Factors</div>
@@ -529,7 +529,7 @@ function AssetsTab({ assets }: { assets: any[] }) {
       {selectedAsset && (
         <div style={{ padding: '16px', borderTop: '1px solid var(--border)', background: 'var(--bg)' }}>
           <div style={{ fontWeight: 600, marginBottom: 10 }}>Asset Context: {selectedAsset.hostname}</div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12, fontSize: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 12, fontSize: 12 }}>
             <div><div style={{ color: 'var(--text-3)', marginBottom: 2 }}>Network Zone</div><div style={{ fontWeight: 600 }}>{selectedAsset.network_zone}</div></div>
             <div><div style={{ color: 'var(--text-3)', marginBottom: 2 }}>Asset Value</div><div style={{ fontWeight: 600, textTransform: 'capitalize' }}>{selectedAsset.asset_value}</div></div>
             <div><div style={{ color: 'var(--text-3)', marginBottom: 2 }}>Open Vulnerabilities</div><div style={{ fontWeight: 700, color: '#ef4444' }}>{selectedAsset.critical_count} critical, {selectedAsset.high_count} high</div></div>
@@ -668,7 +668,7 @@ function ThreatIntelTab({ ti }: { ti: any }) {
           </div>
         ))}
       </SectionCard>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Exploit Availability">
           {(ti.exploit_availability || []).length === 0 ? (
             <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No findings with a known exploit maturity.</div>
@@ -759,7 +759,7 @@ function AnalyticsTab({ analytics }: { analytics: any }) {
         <MetricCard label="Patch SLA" value={`${analytics.patch_sla}%`} color={analytics.patch_sla >= 90 ? '#22c55e' : '#f97316'} />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Top Vulnerable Assets">
           {analytics.top_vulnerable_assets?.map((a: any) => (
             <div key={a.asset} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
@@ -940,7 +940,7 @@ function ExceptionsTab({ exceptions, onCreate, onApprove, onDelete }: {
 
       {showForm && (
         <SectionCard title="New Exception Request">
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10, marginBottom: 10 }}>
             <div>
               <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>CVE ID</label>
               <input className="g-input" value={cveId} onChange={e => setCveId(e.target.value)} placeholder="CVE-2024-XXXXX" style={{ fontSize: 12 }} />

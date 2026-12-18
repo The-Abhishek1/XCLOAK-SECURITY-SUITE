@@ -91,6 +91,7 @@ func InitSTTETables() {
 			updated_at TIMESTAMP DEFAULT NOW(),
 			UNIQUE(tenant_id, provider))`,
 
+		`ALTER TABLE stte_ai_config ADD COLUMN IF NOT EXISTS api_key_secret TEXT`,
 		`CREATE TABLE IF NOT EXISTS stte_ai_guardrails (
 			id SERIAL PRIMARY KEY,
 			tenant_id TEXT NOT NULL UNIQUE,
@@ -396,26 +397,58 @@ func PatchSTTEAIConfig(c *gin.Context) {
 
 	if body.Provider != "" {
 		masked := ""
+		encryptedKey := ""
 		if body.APIKey != "" {
 			if len(body.APIKey) > 8 {
 				masked = body.APIKey[:4] + "****" + body.APIKey[len(body.APIKey)-4:]
 			} else {
 				masked = "****"
 			}
+			if enc, err := services.EncryptTOTPSecret(body.APIKey); err == nil {
+				encryptedKey = enc
+			} else {
+				encryptedKey = body.APIKey
+			}
 		}
-		db.Exec(`INSERT INTO stte_ai_config (tenant_id,provider,model,api_key_masked,endpoint,enabled,is_default,updated_by)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		if body.IsDefault != nil && *body.IsDefault {
+			db.Exec(`UPDATE stte_ai_config SET is_default=FALSE WHERE tenant_id=$1 AND provider<>$2`, tidStr, body.Provider)
+		}
+		maxTokens := body.MaxTokens
+		if maxTokens <= 0 {
+			maxTokens = 4096
+		}
+		temp := body.Temp
+		if temp <= 0 {
+			temp = 0.3
+		}
+		rpmLimit := body.RPMLimit
+		if rpmLimit <= 0 {
+			rpmLimit = 100
+		}
+		db.Exec(`INSERT INTO stte_ai_config (tenant_id,provider,model,api_key_masked,api_key_secret,endpoint,enabled,is_default,max_tokens,temperature,rate_limit_rpm,monthly_budget_usd,updated_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 			ON CONFLICT (tenant_id,provider) DO UPDATE SET
-				model=EXCLUDED.model, api_key_masked=EXCLUDED.api_key_masked,
-				endpoint=EXCLUDED.endpoint, enabled=EXCLUDED.enabled, is_default=EXCLUDED.is_default,
+				model=CASE WHEN EXCLUDED.model <> '' THEN EXCLUDED.model ELSE stte_ai_config.model END,
+				api_key_masked=COALESCE(EXCLUDED.api_key_masked, stte_ai_config.api_key_masked),
+				api_key_secret=COALESCE(EXCLUDED.api_key_secret, stte_ai_config.api_key_secret),
+				endpoint=COALESCE(EXCLUDED.endpoint, stte_ai_config.endpoint),
+				enabled=EXCLUDED.enabled,
+				is_default=EXCLUDED.is_default,
+				max_tokens=CASE WHEN $14 > 0 THEN $14 ELSE stte_ai_config.max_tokens END,
+				temperature=CASE WHEN $15 > 0 THEN $15 ELSE stte_ai_config.temperature END,
+				rate_limit_rpm=CASE WHEN $16 > 0 THEN $16 ELSE stte_ai_config.rate_limit_rpm END,
+				monthly_budget_usd=CASE WHEN $17 > 0 THEN $17 ELSE stte_ai_config.monthly_budget_usd END,
 				updated_by=EXCLUDED.updated_by, updated_at=NOW()`,
-			tidStr, body.Provider, body.Model, stteNullStr(masked), stteNullStr(body.Endpoint),
+			tidStr, body.Provider, body.Model, stteNullStr(masked), stteNullStr(encryptedKey), stteNullStr(body.Endpoint),
 			body.Enabled != nil && *body.Enabled,
-			body.IsDefault != nil && *body.IsDefault, actor)
+			body.IsDefault != nil && *body.IsDefault,
+			maxTokens, temp, rpmLimit, body.Budget, actor,
+			body.MaxTokens, body.Temp, body.RPMLimit, body.Budget)
 	}
 
 	// guardrails update
-	if body.RequireApproval != nil || body.RBACEnabled != nil || body.DataMasking != nil {
+	if body.RequireApproval != nil || body.RBACEnabled != nil || body.DataMasking != nil ||
+		body.HallucinationWarn != nil || body.AuditAllQueries != nil {
 		db.Exec(`INSERT INTO stte_ai_guardrails (tenant_id,updated_by) VALUES ($1,$2)
 			ON CONFLICT (tenant_id) DO NOTHING`, tidStr, actor)
 		if body.RequireApproval != nil {

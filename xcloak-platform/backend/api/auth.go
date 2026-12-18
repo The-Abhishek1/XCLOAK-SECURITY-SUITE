@@ -312,6 +312,7 @@ func GetProfile(c *gin.Context) {
 			"role":                      role,
 			"is_active":                 true,
 			"is_platform_admin":         false,
+			"saas_mode":                 services.SaasModeEnabled(),
 			"tenant_id":                 tenantID,
 			"totp_enabled":              false,
 			"can_manage_integrations":   canManageIntegrations,
@@ -334,6 +335,7 @@ func GetProfile(c *gin.Context) {
 	profile["can_run_ai_analysis"] = canRunAIAnalysis
 	profile["can_review_fim"] = canReviewFIM
 	profile["can_request_live_response"] = canRequestLiveResponse
+	profile["saas_mode"] = services.SaasModeEnabled()
 	c.JSON(200, profile)
 }
 

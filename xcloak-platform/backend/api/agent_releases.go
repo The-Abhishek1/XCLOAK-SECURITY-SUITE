@@ -90,7 +90,7 @@ func GetAgentReleases(c *gin.Context) {
 func GetLatestAgentRelease(c *gin.Context) {
 	release, err := repositories.GetAgentReleaseByPlatform(c.Param("platform"))
 	if err != nil {
-		c.JSON(404, gin.H{"error": "no release published for this platform"})
+		c.JSON(200, gin.H{"available": false, "version": ""})
 		return
 	}
 	c.JSON(200, release)

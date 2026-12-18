@@ -12,6 +12,17 @@ import (
 	"time"
 )
 
+// LLMConfig allows callers (such as per-tenant Settings -> AI -> Models) to
+// override the default environment-driven LLM configuration.
+type LLMConfig struct {
+	Provider    string
+	Model       string
+	APIKey      string
+	Endpoint    string
+	MaxTokens   int
+	Temperature float64
+}
+
 func llmProvider() string {
 	p := os.Getenv("LLM_PROVIDER")
 	if p == "" {
@@ -20,14 +31,38 @@ func llmProvider() string {
 	return strings.ToLower(p)
 }
 
+// DefaultLLMConfigResolver is an optional hook (registered by package api)
+// that looks up an enabled default AI provider from stte_ai_config when no
+// explicit per-call LLMConfig is passed to CallLLM.
+var DefaultLLMConfigResolver func() *LLMConfig
+
 // CallLLM sends a prompt to the configured LLM and returns the text response.
 // Never panics — all errors are returned as error values.
 func CallLLM(prompt string) (string, error) {
-	switch llmProvider() {
-	case "ollama":
-		return callOllama(context.Background(), prompt, nil)
+	var cfg *LLMConfig
+	if DefaultLLMConfigResolver != nil {
+		cfg = DefaultLLMConfigResolver()
+	}
+	return CallLLMWithConfig(prompt, cfg)
+}
+
+// CallLLMWithConfig sends a prompt using an explicit tenant LLMConfig when
+// provided, falling back to environment configuration when cfg is nil.
+func CallLLMWithConfig(prompt string, cfg *LLMConfig) (string, error) {
+	provider := llmProvider()
+	if cfg != nil && strings.TrimSpace(cfg.Provider) != "" {
+		provider = strings.ToLower(strings.TrimSpace(cfg.Provider))
+	}
+	ctx := context.Background()
+	switch provider {
+	case "ollama", "local":
+		return callOllamaWithConfig(ctx, prompt, nil, cfg)
+	case "openai", "azure", "groq", "openrouter":
+		return callOpenAICompatible(ctx, prompt, cfg)
+	case "gemini", "google":
+		return callGemini(ctx, prompt, cfg)
 	default:
-		return callAnthropic(context.Background(), prompt, false)
+		return callAnthropicWithConfig(ctx, prompt, false, cfg)
 	}
 }
 
@@ -78,25 +113,55 @@ type anthropicResponse struct {
 }
 
 func callAnthropic(ctx context.Context, prompt string, structured bool) (string, error) {
-	apiKey := os.Getenv("ANTHROPIC_API_KEY")
+	return callAnthropicWithConfig(ctx, prompt, structured, nil)
+}
+
+func callAnthropicWithConfig(ctx context.Context, prompt string, structured bool, cfg *LLMConfig) (string, error) {
+	apiKey := ""
+	if cfg != nil && strings.TrimSpace(cfg.APIKey) != "" {
+		apiKey = strings.TrimSpace(cfg.APIKey)
+	}
 	if apiKey == "" {
-		return "", fmt.Errorf("ANTHROPIC_API_KEY not set — set it in .env or switch LLM_PROVIDER=ollama")
+		apiKey = os.Getenv("ANTHROPIC_API_KEY")
+	}
+	if apiKey == "" {
+		return "", fmt.Errorf("ANTHROPIC_API_KEY not set — configure an AI provider in Settings → AI → Models or set LLM_PROVIDER=ollama")
 	}
 
-	model := os.Getenv("ANTHROPIC_MODEL")
+	model := ""
+	if cfg != nil && strings.TrimSpace(cfg.Model) != "" {
+		model = strings.TrimSpace(cfg.Model)
+	}
+	if model == "" {
+		model = os.Getenv("ANTHROPIC_MODEL")
+	}
 	if model == "" {
 		model = "claude-haiku-4-5-20251001"
 	}
 
+	maxTokens := 1536
+	if cfg != nil && cfg.MaxTokens > 0 {
+		maxTokens = cfg.MaxTokens
+	}
+
+	endpoint := "https://api.anthropic.com/v1/messages"
+	if cfg != nil && strings.TrimSpace(cfg.Endpoint) != "" {
+		endpoint = strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
+		if !strings.HasSuffix(endpoint, "/messages") {
+			endpoint += "/v1/messages"
+		}
+	}
+
 	payload := anthropicRequest{
 		Model:     model,
-		MaxTokens: 1024,
+		MaxTokens: maxTokens,
 		Messages:  []anthropicMessage{{Role: "user", Content: prompt}},
 	}
 
 	body, _ := json.Marshal(payload)
 
-	req, err := http.NewRequestWithContext(ctx, "POST", "https://api.anthropic.com/v1/messages", bytes.NewBuffer(body))
+	//nolint:gosec // G704: endpoint is admin-configured in Settings -> AI -> Models or defaults to Anthropic API
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(body))
 	if err != nil {
 		return "", fmt.Errorf("failed to build Anthropic request: %w", err)
 	}
@@ -161,14 +226,35 @@ type ollamaResponse struct {
 const maxOllamaPromptChars = 3000
 
 func callOllama(ctx context.Context, prompt string, schema json.RawMessage) (string, error) {
-	baseURL := os.Getenv("OLLAMA_URL")
+	return callOllamaWithConfig(ctx, prompt, schema, nil)
+}
+
+func callOllamaWithConfig(ctx context.Context, prompt string, schema json.RawMessage, cfg *LLMConfig) (string, error) {
+	baseURL := ""
+	if cfg != nil && strings.TrimSpace(cfg.Endpoint) != "" {
+		baseURL = strings.TrimSpace(cfg.Endpoint)
+	}
+	if baseURL == "" {
+		baseURL = os.Getenv("OLLAMA_URL")
+	}
 	if baseURL == "" {
 		baseURL = "http://localhost:11434"
 	}
 
-	model := os.Getenv("OLLAMA_MODEL")
+	model := ""
+	if cfg != nil && strings.TrimSpace(cfg.Model) != "" {
+		model = strings.TrimSpace(cfg.Model)
+	}
+	if model == "" {
+		model = os.Getenv("OLLAMA_MODEL")
+	}
 	if model == "" {
 		model = "qwen2.5:3b"
+	}
+
+	temp := 0.7
+	if cfg != nil && cfg.Temperature > 0 {
+		temp = cfg.Temperature
 	}
 
 	if len(schema) == 0 && len(prompt) > maxOllamaPromptChars {
@@ -181,7 +267,7 @@ func callOllama(ctx context.Context, prompt string, schema json.RawMessage) (str
 		Stream: false,
 		Options: &ollamaOptions{
 			NumCtx:      4096,
-			Temperature: 0.7,
+			Temperature: temp,
 		},
 	}
 
@@ -225,4 +311,135 @@ func callOllama(ctx context.Context, prompt string, schema json.RawMessage) (str
 	}
 
 	return strings.TrimSpace(result.Response), nil
+}
+
+// ── OpenAI-compatible (OpenAI, Azure, Groq, OpenRouter) ───────
+
+func callOpenAICompatible(ctx context.Context, prompt string, cfg *LLMConfig) (string, error) {
+	apiKey := ""
+	if cfg != nil {
+		apiKey = strings.TrimSpace(cfg.APIKey)
+	}
+	if apiKey == "" {
+		apiKey = os.Getenv("OPENAI_API_KEY")
+	}
+	if apiKey == "" {
+		return "", fmt.Errorf("OpenAI API key not configured — add it in Settings → AI → Models")
+	}
+	model := "gpt-4o-mini"
+	if cfg != nil && strings.TrimSpace(cfg.Model) != "" {
+		model = strings.TrimSpace(cfg.Model)
+	}
+	endpoint := "https://api.openai.com/v1/chat/completions"
+	if cfg != nil && strings.TrimSpace(cfg.Endpoint) != "" {
+		ep := strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
+		if strings.HasSuffix(ep, "/chat/completions") {
+			endpoint = ep
+		} else {
+			endpoint = ep + "/chat/completions"
+		}
+	}
+	maxTokens := 1536
+	if cfg != nil && cfg.MaxTokens > 0 {
+		maxTokens = cfg.MaxTokens
+	}
+	payload := map[string]interface{}{
+		"model":      model,
+		"max_tokens": maxTokens,
+		"messages":   []map[string]string{{"role": "user", "content": prompt}},
+	}
+	body, _ := json.Marshal(payload)
+	//nolint:gosec // G704: endpoint is admin-configured in Settings -> AI -> Models
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(body))
+	if err != nil {
+		return "", fmt.Errorf("failed to build OpenAI request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	client := &http.Client{Timeout: 45 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("OpenAI-compatible API unreachable: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := readLLMResponse(resp, "OpenAI")
+	if err != nil {
+		return "", err
+	}
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return "", err
+	}
+	if len(parsed.Choices) == 0 || strings.TrimSpace(parsed.Choices[0].Message.Content) == "" {
+		return "", fmt.Errorf("empty response from OpenAI-compatible provider")
+	}
+	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
+}
+
+// ── Google Gemini ─────────────────────────────────────────────
+
+func callGemini(ctx context.Context, prompt string, cfg *LLMConfig) (string, error) {
+	apiKey := ""
+	if cfg != nil {
+		apiKey = strings.TrimSpace(cfg.APIKey)
+	}
+	if apiKey == "" {
+		apiKey = os.Getenv("GEMINI_API_KEY")
+	}
+	if apiKey == "" {
+		return "", fmt.Errorf("Gemini API key not configured — add it in Settings → AI → Models")
+	}
+	model := "gemini-2.0-flash"
+	if cfg != nil && strings.TrimSpace(cfg.Model) != "" {
+		model = strings.TrimSpace(cfg.Model)
+	}
+	endpoint := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
+	payload := map[string]interface{}{
+		"contents": []map[string]interface{}{
+			{"parts": []map[string]string{{"text": prompt}}},
+		},
+	}
+	body, _ := json.Marshal(payload)
+	//nolint:gosec // G704: Google Gemini official endpoint with admin-configured model and API key
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(body))
+	if err != nil {
+		return "", fmt.Errorf("failed to build Gemini request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{Timeout: 45 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("Gemini API unreachable: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := readLLMResponse(resp, "Gemini")
+	if err != nil {
+		return "", err
+	}
+	var parsed struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return "", err
+	}
+	if len(parsed.Candidates) == 0 || len(parsed.Candidates[0].Content.Parts) == 0 {
+		return "", fmt.Errorf("empty response from Gemini")
+	}
+	return strings.TrimSpace(parsed.Candidates[0].Content.Parts[0].Text), nil
 }

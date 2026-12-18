@@ -9,7 +9,7 @@ import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, M
 import {
   LayoutDashboard, ShieldAlert, Gauge, DollarSign, Flame, ShieldCheck, Bug,
   AlertTriangle, Boxes, TrendingUp, BarChart3, FileBarChart2, Bell, Plug, ScrollText,
-  X, FileText, Share2, Settings, ClipboardList, Sparkles,
+  X, FileText, Share2, Settings, ClipboardList, Sparkles, Download,
 } from 'lucide-react';
 
 // ── types ─────────────────────────────────────────────────────────────────────
@@ -117,32 +117,35 @@ function AIPanel({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div style={{ position: 'fixed', inset: '0 0 0 auto', width: 420, background: 'var(--bg-1)', borderLeft: '1px solid var(--border)', zIndex: 50, display: 'flex', flexDirection: 'column', boxShadow: '-4px 0 20px #0006' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 18px', borderBottom: '1px solid var(--border)' }}>
-        <span className="flex items-center gap-2" style={{ fontWeight: 700, fontSize: 13 }}>
-          <Sparkles className="h-4 w-4" style={{ color: 'var(--accent)' }} /> AI Executive Assistant
-        </span>
-        <ActionButton variant="ghost" icon={X} onClick={onClose} style={{ padding: '2px 8px' }} />
-      </div>
-      <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12, flex: 1, overflowY: 'auto' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-          {AI_ACTIONS.map(a => (
-            <ActionButton key={a.id} variant={action === a.id ? 'primary' : 'ghost'} onClick={() => setAction(a.id)}
-              style={{ fontSize: 11, textAlign: 'left' }}>
-              {a.label}
-            </ActionButton>
-          ))}
+    <>
+      <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 49 }} />
+      <div style={{ position: 'fixed', inset: '0 0 0 auto', width: 'min(420px, 100vw)', background: 'var(--bg-1)', borderLeft: '1px solid var(--border)', zIndex: 50, display: 'flex', flexDirection: 'column', boxShadow: '-4px 0 20px #0006' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 18px', borderBottom: '1px solid var(--border)' }}>
+          <span className="flex items-center gap-2" style={{ fontWeight: 700, fontSize: 13 }}>
+            <Sparkles className="h-4 w-4" style={{ color: 'var(--accent)' }} /> AI Executive Assistant
+          </span>
+          <ActionButton variant="ghost" icon={X} onClick={onClose} style={{ padding: '2px 8px' }} />
         </div>
-        <ActionButton variant="primary" onClick={run} disabled={loading} style={{ fontSize: 12 }}>
-          {loading ? 'Generating…' : 'Generate'}
-        </ActionButton>
-        {resp && (
-          <div className="g-card" style={{ padding: 14, fontSize: 12, whiteSpace: 'pre-wrap', lineHeight: 1.6, color: 'var(--text-1)' }}>
-            {resp}
+        <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12, flex: 1, overflowY: 'auto' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            {AI_ACTIONS.map(a => (
+              <ActionButton key={a.id} variant={action === a.id ? 'primary' : 'ghost'} onClick={() => setAction(a.id)}
+                style={{ fontSize: 11, textAlign: 'left' }}>
+                {a.label}
+              </ActionButton>
+            ))}
           </div>
-        )}
+          <ActionButton variant="primary" onClick={run} disabled={loading} style={{ fontSize: 12 }}>
+            {loading ? 'Generating…' : 'Generate'}
+          </ActionButton>
+          {resp && (
+            <div className="g-card" style={{ padding: 14, fontSize: 12, whiteSpace: 'pre-wrap', lineHeight: 1.6, color: 'var(--text-1)' }}>
+              {resp}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 
@@ -188,7 +191,7 @@ function DashboardTab({ dash }: { dash: any }) {
         <MetricCard label="Financial Risk"   value={fmtNum(latest.financial_risk_usd || 0)} color="#ef4444" />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {[
           { label: '30-Day Security Score Trend', data: trendSec,  color: '#22c55e' },
           { label: '30-Day Risk Score Trend',     data: trendRisk, color: '#ef4444' },
@@ -219,7 +222,7 @@ function RiskTab({ risk }: { risk: any }) {
         <MetricCard label="Risk Trend"         value={risk.risk_trend > 0 ? `▲ +${risk.risk_trend}` : `▼ ${risk.risk_trend}`}
           color={risk.risk_trend > 0 ? '#ef4444' : '#22c55e'} />
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard title="Top Business Risks">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {topRisks.map((r: any, i: number) => (
@@ -329,7 +332,7 @@ function ThreatsTab({ threats }: { threats: any }) {
         <MetricCard label="Threat Actors"        value={threats.threat_actor_count || 0} color="#a855f7" />
         <MetricCard label="Industries Targeted"  value={threats.industry_targeting  || '—'} />
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard title="Active Threat Campaigns">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {campaigns.map((c: any, i: number) => (
@@ -412,7 +415,7 @@ function VulnsTab({ vulns }: { vulns: any }) {
         <MetricCard label="Patch Coverage" value={`${vulns.patch_coverage || 0}%`} color="#22c55e" />
         <MetricCard label="Avg CVSS"       value={(vulns.avg_cvss || 0).toFixed(1)} color="#eab308" />
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard title="Top Critical Vulnerabilities">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {top.map((v: any, i: number) => (
@@ -456,7 +459,7 @@ function IncidentsTab({ incidents }: { incidents: any }) {
         <MetricCard label="MTTR"             value={`${(incidents.mttr_hours||0).toFixed(1)}h`} color="#f97316" sub="Mean time to respond" />
         <MetricCard label="SLA Compliance"   value={`${incidents.sla_compliance || 0}%`} color="#22c55e" />
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <SectionCard title="By Severity">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {sev.map((s: any, i: number) => (
@@ -576,7 +579,7 @@ function AnalyticsTab({ analytics }: { analytics: any }) {
   const incVolume   = ts.map((t: any) => t.incidents      || 0);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {[
           { label: 'Security Score (90d)', data: secScores,  color: '#22c55e' },
           { label: 'Risk Score (90d)',     data: riskScores, color: '#ef4444' },
@@ -588,7 +591,7 @@ function AnalyticsTab({ analytics }: { analytics: any }) {
           </SectionCard>
         ))}
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard title="SOC Performance Metrics">
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             {Object.entries(soc).map(([k, v]: [string, any]) => (
@@ -676,7 +679,19 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
             { key: 'format', header: 'Format', render: (r: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase' }}>{r.format}</span> },
             { key: 'size_bytes', header: 'Size', render: (r: any) => <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{r.size_bytes ? (r.size_bytes >= 1024 ? `${(r.size_bytes / 1024).toFixed(1)} KB` : `${r.size_bytes} B`) : '—'}</span> },
             { key: 'view', header: '', render: (r: any) => (
-              <ActionButton variant="ghost" style={{ fontSize: 10 }} onClick={() => setViewing(r)}>View</ActionButton>
+              <div className="flex items-center gap-1">
+                <ActionButton variant="ghost" style={{ fontSize: 10 }} onClick={() => setViewing(r)}>View</ActionButton>
+                <ActionButton variant="ghost" icon={Download} style={{ fontSize: 10 }} onClick={() => {
+                  const text = `${r.title || 'Executive Report'}\nType: ${r.report_type || ''}\nGenerated By: ${r.generated_by || ''}\nDate: ${fmt(r.created_at)}\n\n${r.summary || ''}\n`;
+                  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${(r.title || 'executive-report').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.txt`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}>Export</ActionButton>
+              </div>
             ) },
           ]}
         />
@@ -797,6 +812,8 @@ function IntegrationsTab({ integrations }: { integrations: any[] }) {
 // ── Audit tab ─────────────────────────────────────────────────────────────────
 
 function AuditTab({ audit }: { audit: any[] }) {
+  const [search, setSearch] = useState('');
+  const [actionFilter, setActionFilter] = useState('all');
   const actionColor: Record<string, string> = {
     dashboard_accessed: '#3b82f6', report_generated: '#22c55e', report_shared: '#a855f7',
     notification_viewed: '#06b6d4', config_changed: '#eab308',
@@ -805,28 +822,46 @@ function AuditTab({ audit }: { audit: any[] }) {
     report_generated: FileText, dashboard_accessed: LayoutDashboard, report_shared: Share2,
     config_changed: Settings, notification_viewed: Bell,
   };
-  if (!audit.length) return <EmptyState title="No audit entries" />;
+  const actions = Array.from(new Set((audit ?? []).map(a => a.action).filter(Boolean))) as string[];
+  const filtered = (audit ?? []).filter(a => {
+    if (actionFilter !== 'all' && a.action !== actionFilter) return false;
+    if (!search.trim()) return true;
+    const q = search.toLowerCase();
+    return `${a.action ?? ''} ${a.actor ?? ''} ${a.object_name ?? ''} ${a.details ?? ''}`.toLowerCase().includes(q);
+  });
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {audit.map((a: any, i: number) => {
-        const Icon = actionIcon[a.action] || ClipboardList;
-        const color = actionColor[a.action] || '#6b7280';
-        return (
-          <div key={i} style={{ display: 'flex', gap: 12, alignItems: 'flex-start', padding: '12px 14px', borderRadius: 8, background: 'var(--bg-2)', border: '1px solid var(--border)' }}>
-            <div style={{ width: 32, height: 32, borderRadius: 8, background: color + '22', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-              <Icon className="h-4 w-4" style={{ color }} />
-            </div>
-            <div style={{ flex: 1 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2 }}>
-                {pill(a.action?.replace(/_/g, ' '), color)}
-                <span style={{ fontSize: 12, color: 'var(--text-1)', fontWeight: 500 }}>{a.object_name || a.object_type}</span>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="flex flex-wrap gap-2">
+        <input className="g-input" style={{ fontSize: 12, width: 220 }} placeholder="Filter actor, action, details…"
+          value={search} onChange={e => setSearch(e.target.value)} />
+        <select className="g-input" style={{ fontSize: 12 }} value={actionFilter} onChange={e => setActionFilter(e.target.value)}>
+          <option value="all">All Actions</option>
+          {actions.map(act => <option key={act} value={act}>{act.replace(/_/g, ' ')}</option>)}
+        </select>
+      </div>
+      {!filtered.length ? <EmptyState title="No audit entries" /> : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {filtered.map((a: any, i: number) => {
+            const Icon = actionIcon[a.action] || ClipboardList;
+            const color = actionColor[a.action] || '#6b7280';
+            return (
+              <div key={i} style={{ display: 'flex', gap: 12, alignItems: 'flex-start', padding: '12px 14px', borderRadius: 8, background: 'var(--bg-2)', border: '1px solid var(--border)' }}>
+                <div style={{ width: 32, height: 32, borderRadius: 8, background: color + '22', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                  <Icon className="h-4 w-4" style={{ color }} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2 }}>
+                    {pill(a.action?.replace(/_/g, ' '), color)}
+                    <span style={{ fontSize: 12, color: 'var(--text-1)', fontWeight: 500 }}>{a.object_name || a.object_type}</span>
+                  </div>
+                  <div style={{ fontSize: 10, color: 'var(--text-3)' }}>{a.actor} · {a.ip_address} · {fmt(a.created_at)}</div>
+                  {a.details && <div style={{ fontSize: 10, color: 'var(--text-3)', marginTop: 2 }}>{a.details}</div>}
+                </div>
               </div>
-              <div style={{ fontSize: 10, color: 'var(--text-3)' }}>{a.actor} · {a.ip_address} · {fmt(a.created_at)}</div>
-              {a.details && <div style={{ fontSize: 10, color: 'var(--text-3)', marginTop: 2 }}>{a.details}</div>}
-            </div>
-          </div>
-        );
-      })}
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

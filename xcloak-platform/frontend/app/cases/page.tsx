@@ -236,7 +236,7 @@ function CasesTab({ selectedCase, onSelect, onUpdated, onRefresh, canWrite, refr
       {showCreate && (
         <div className="g-card" style={{ padding: '1.25rem', border: '1px solid rgba(99,102,241,0.3)' }}>
           <div style={{ fontWeight: 600, marginBottom: '1rem', color: 'var(--accent)' }}>New Case</div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.75rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '0.75rem', marginBottom: '0.75rem' }}>
             <div style={{ gridColumn: '1/-1' }}>
               <input className="g-input" style={{ width: '100%' }} placeholder="Case title *" value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
             </div>
@@ -496,7 +496,7 @@ function EvidenceTab({ caseId, caseTitle, canWrite }: { caseId: number | null; c
 
       {showAdd && (
         <div className="g-card" style={{ padding: '1rem', border: '1px solid rgba(99,102,241,0.3)' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '0.5rem' }}>
             <div style={{ gridColumn: '1/-1' }}>
               <input className="g-input" style={{ width: '100%' }} placeholder="Title *" value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
             </div>
@@ -744,7 +744,7 @@ function AnalyticsTab() {
         </div>
       </SectionCard>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '1rem' }}>
         <SectionCard title="Cases by Severity">
           {data.by_severity?.map((s: any) => (
             <div key={s.severity} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
@@ -769,7 +769,7 @@ function AnalyticsTab() {
         </SectionCard>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '1rem' }}>
         <SectionCard title="Avg Resolution by Severity">
           {data.avg_resolution_hours?.map((r: any) => (
             <div key={r.severity} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>

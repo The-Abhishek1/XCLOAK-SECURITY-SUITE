@@ -7,11 +7,13 @@ import 'screens/mode_select.dart';
 import 'screens/setup_screen.dart';
 import 'services/background_worker.dart';
 import 'services/secure_storage.dart';
+import 'services/tls_trust.dart';
 import 'theme/theme_controller.dart';
 import 'theme/xcloak_theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await loadAndroidUserCaCertificates();
   await ThemeController.instance.load();
   await initializeBackgroundService();
   await Permission.notification.request();

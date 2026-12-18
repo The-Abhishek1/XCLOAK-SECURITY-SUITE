@@ -214,7 +214,7 @@ for ((attempt = 1; attempt <= 20; attempt++)); do
     if curl "${curl_options[@]}" --header "@$temp/authorization" "$server/api/agents/me" >/dev/null; then
       install_token=''
       write_env
-      printf 'Agent is enrolled and running in monitor-only mode. Select Check Now in Agent Onboarding.\n'
+      printf 'Agent is enrolled and running in %s mode. Select Check Now in Agent Onboarding.\n' "$agent_mode"
       exit
     fi
   fi

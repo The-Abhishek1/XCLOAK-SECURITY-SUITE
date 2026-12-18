@@ -174,17 +174,17 @@ func RefreshMetrics() {
 	var v float64
 
 	// Agents
-	db.QueryRow(`SELECT COUNT(*) FROM agents`).Scan(&v)
+	db.QueryRow(`SELECT COUNT(*) FROM agents WHERE COALESCE(status, '') NOT IN ('revoked', 'unenrolled')`).Scan(&v)
 	AgentsTotal.Set(v)
-	db.QueryRow(`SELECT COUNT(*) FROM agents WHERE status='online'`).Scan(&v)
+	db.QueryRow(`SELECT COUNT(*) FROM agents WHERE (status='online' OR last_seen > now() - INTERVAL '5 minutes') AND COALESCE(status, '') NOT IN ('revoked', 'unenrolled', 'blocked')`).Scan(&v)
 	AgentsOnline.Set(v)
 
 	// Alerts
 	db.QueryRow(`SELECT COUNT(*) FROM alerts`).Scan(&v)
 	AlertsTotal.Set(v)
-	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE severity='critical'`).Scan(&v)
+	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE severity='critical' AND COALESCE(status, 'open') != 'resolved'`).Scan(&v)
 	AlertsCritical.Set(v)
-	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE severity='high'`).Scan(&v)
+	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE severity='high' AND COALESCE(status, 'open') != 'resolved'`).Scan(&v)
 	AlertsHigh.Set(v)
 
 	// Incidents
@@ -221,10 +221,10 @@ func RefreshMetrics() {
 	db.QueryRow(`SELECT COUNT(*) FROM playbook_executions WHERE created_at > now() - INTERVAL '24h'`).Scan(&v)
 	SOARExecutions24h.Set(v)
 
-	// Compute threat score (reuse existing logic)
+	// Compute threat score (open/active findings only)
 	var critAlerts, highAlerts, openInc, critVulns int
-	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE severity='critical'`).Scan(&critAlerts)
-	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE severity='high'`).Scan(&highAlerts)
+	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE severity='critical' AND COALESCE(status, 'open') != 'resolved'`).Scan(&critAlerts)
+	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE severity='high' AND COALESCE(status, 'open') != 'resolved'`).Scan(&highAlerts)
 	db.QueryRow(`SELECT COUNT(*) FROM incidents WHERE status IN ('open','investigating')`).Scan(&openInc)
 	db.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE severity='critical'`).Scan(&critVulns)
 

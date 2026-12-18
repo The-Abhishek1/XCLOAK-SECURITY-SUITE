@@ -973,17 +973,42 @@ func PostMDMEAI(c *gin.Context) {
 	var total, enrolled, compliant, nonCompliant, rooted, lost, quarantined int
 	var encEnabled, screenLock, bio int
 	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&total)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND enrollment_status='enrolled'`, tidStr).Scan(&enrolled)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='compliant'`, tidStr).Scan(&compliant)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='non_compliant'`, tidStr).Scan(&nonCompliant)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND (rooted=TRUE OR jailbroken=TRUE)`, tidStr).Scan(&rooted)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_lost=TRUE`, tidStr).Scan(&lost)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_quarantined=TRUE`, tidStr).Scan(&quarantined)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND encryption_enabled=TRUE`, tidStr).Scan(&encEnabled)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND screen_lock_enabled=TRUE`, tidStr).Scan(&screenLock)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND biometric_enabled=TRUE`, tidStr).Scan(&bio)
+	if total > 0 {
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND enrollment_status='enrolled'`, tidStr).Scan(&enrolled)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='compliant'`, tidStr).Scan(&compliant)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='non_compliant'`, tidStr).Scan(&nonCompliant)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND (rooted=TRUE OR jailbroken=TRUE)`, tidStr).Scan(&rooted)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_lost=TRUE`, tidStr).Scan(&lost)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_quarantined=TRUE`, tidStr).Scan(&quarantined)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND encryption_enabled=TRUE`, tidStr).Scan(&encEnabled)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND screen_lock_enabled=TRUE`, tidStr).Scan(&screenLock)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND biometric_enabled=TRUE`, tidStr).Scan(&bio)
+	}
 	var avgRisk float64
 	db.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&avgRisk)
+
+	// Also incorporate live enrolled mobile devices from mdm_devices so fresh self-hosted installs get real AI analysis
+	var liveTotal, liveEnrolled, liveRooted, liveEnc, livePasscode, liveBio int
+	db.QueryRow(`SELECT COUNT(*),
+		COUNT(*) FILTER (WHERE status='enrolled'),
+		COUNT(*) FILTER (WHERE is_jailbroken=TRUE),
+		COUNT(*) FILTER (WHERE is_encrypted=TRUE),
+		COUNT(*) FILTER (WHERE has_passcode=TRUE),
+		COUNT(*) FILTER (WHERE biometric_enrolled=TRUE)
+		FROM mdm_devices WHERE tenant_id=$1`, tid).Scan(&liveTotal, &liveEnrolled, &liveRooted, &liveEnc, &livePasscode, &liveBio)
+
+	if total == 0 && liveTotal > 0 {
+		total = liveTotal
+		enrolled = liveEnrolled
+		rooted = liveRooted
+		encEnabled = liveEnc
+		screenLock = livePasscode
+		bio = liveBio
+		if summary, serr := services.GetComplianceSummary(c.Request.Context(), tid); serr == nil {
+			compliant = summary.Compliant
+			nonCompliant = summary.NonCompliant
+		}
+	}
 
 	fmt.Fprintf(&ctx, "Fleet: %d devices total, %d enrolled, avg risk score %.0f/100\n", total, enrolled, avgRisk)
 	fmt.Fprintf(&ctx, "Compliance: %d compliant, %d non-compliant\n", compliant, nonCompliant)
@@ -991,16 +1016,33 @@ func PostMDMEAI(c *gin.Context) {
 	fmt.Fprintf(&ctx, "Policy coverage: %d encrypted, %d with screen lock, %d with biometric enabled\n", encEnabled, screenLock, bio)
 
 	pr, _ := db.Query(`SELECT platform, COUNT(*), COALESCE(AVG(risk_score),0) FROM mdme_devices WHERE tenant_id=$1 GROUP BY platform ORDER BY COUNT(*) DESC`, tidStr)
+	hasPlatformRows := false
 	if pr != nil {
-		ctx.WriteString("By platform:\n")
 		for pr.Next() {
 			var p string
 			var cnt int
 			var risk float64
 			pr.Scan(&p, &cnt, &risk)
+			if !hasPlatformRows {
+				ctx.WriteString("By platform:\n")
+				hasPlatformRows = true
+			}
 			fmt.Fprintf(&ctx, "- %s: %d devices, avg risk %.0f\n", p, cnt, risk)
 		}
 		pr.Close()
+	}
+	if !hasPlatformRows && liveTotal > 0 {
+		lpr, _ := db.Query(`SELECT platform, COUNT(*) FROM mdm_devices WHERE tenant_id=$1 GROUP BY platform ORDER BY COUNT(*) DESC`, tid)
+		if lpr != nil {
+			ctx.WriteString("By platform (enrolled agents):\n")
+			for lpr.Next() {
+				var p string
+				var cnt int
+				lpr.Scan(&p, &cnt)
+				fmt.Fprintf(&ctx, "- %s: %d enrolled device(s)\n", p, cnt)
+			}
+			lpr.Close()
+		}
 	}
 
 	ar, _ := db.Query(`SELECT app_name, status, COUNT(DISTINCT device_id) FROM mdme_apps
@@ -1058,12 +1100,21 @@ Task: %s
 
 Base your answer strictly on the data above — do not invent specific device counts, app names, or figures not present in the data. Respond in plain text (no markdown headers), suitable for direct display to the user.`, mdmctx, task)
 
-	resp, err := services.CallLLM(prompt)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
+	llmCfg, llmConfigured := resolveTenantLLMConfig(tid)
+	if llmConfigured {
+		if resp, err := services.CallLLMWithConfig(prompt, llmCfg); err == nil && strings.TrimSpace(resp) != "" {
+			c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": body.Action})
+			return
+		}
 	}
-	c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": body.Action})
+
+	// Deterministic telemetry summary fallback when no LLM provider is configured or reachable
+	fallback := fmt.Sprintf(
+		"MDM Fleet Telemetry Summary (%s)\n\n%s\nRecommended Next Steps:\n- Verify all enrolled devices enforce storage encryption and screen lock policies under MDM → Policies.\n- Investigate any rooted/jailbroken or non-compliant devices under MDM → Compliance and Threats.\n- Configure an LLM provider in Settings → AI → Models for narrative AI recommendations.",
+		strings.ReplaceAll(body.Action, "_", " "),
+		strings.TrimSpace(mdmctx),
+	)
+	c.JSON(http.StatusOK, gin.H{"response": fallback, "action": body.Action})
 }
 
 // ── Reports ───────────────────────────────────────────────────────────────────
@@ -1101,24 +1152,34 @@ func GetMDMEReports(c *gin.Context) {
 // generateMDMEReportSummary grounds a real, LLM-written executive summary
 // in this tenant's real fleet metrics, falling back to a plain numeric
 // sentence if the LLM is unreachable.
-func generateMDMEReportSummary(tid int, title, reportType string, deviceCount int) string {
+func generateMDMEReportSummary(ctx context.Context, tid int, title, reportType string, deviceCount int, useLiveFallback bool) string {
 	db := database.DB
 	tidStr := fmt.Sprintf("%d", tid)
 	var compliant, nonCompliant, rooted, lost int
 	var avgRisk float64
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='compliant'`, tidStr).Scan(&compliant)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='non_compliant'`, tidStr).Scan(&nonCompliant)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND (rooted=TRUE OR jailbroken=TRUE)`, tidStr).Scan(&rooted)
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_lost=TRUE`, tidStr).Scan(&lost)
-	db.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&avgRisk)
+	if useLiveFallback {
+		db.QueryRow(`SELECT COUNT(*) FROM mdm_devices WHERE tenant_id=$1 AND is_jailbroken=TRUE`, tid).Scan(&rooted)
+		if summary, err := services.GetComplianceSummary(ctx, tid); err == nil {
+			compliant = summary.Compliant
+			nonCompliant = summary.NonCompliant
+		}
+	} else {
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='compliant'`, tidStr).Scan(&compliant)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='non_compliant'`, tidStr).Scan(&nonCompliant)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND (rooted=TRUE OR jailbroken=TRUE)`, tidStr).Scan(&rooted)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_lost=TRUE`, tidStr).Scan(&lost)
+		db.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&avgRisk)
+	}
 
 	prompt := fmt.Sprintf(`You are an MDM analyst writing a %s report titled %q. Real current fleet metrics: %d devices total, %d compliant, %d non-compliant, %d rooted/jailbroken, %d lost, average risk score %.0f/100.
 
 Write a 2-4 sentence executive summary grounded strictly in these numbers. Do not invent specific device names or figures not present above. Respond in plain text, no markdown.`,
 		reportType, title, deviceCount, compliant, nonCompliant, rooted, lost, avgRisk)
 
-	if resp, err := services.CallLLM(prompt); err == nil && strings.TrimSpace(resp) != "" {
-		return strings.TrimSpace(resp)
+	if llmCfg, ok := resolveTenantLLMConfig(tid); ok {
+		if resp, err := services.CallLLMWithConfig(prompt, llmCfg); err == nil && strings.TrimSpace(resp) != "" {
+			return strings.TrimSpace(resp)
+		}
 	}
 	return fmt.Sprintf("%d devices in fleet (%d compliant, %d non-compliant, %d rooted/jailbroken, %d lost). Average risk score %.0f/100.",
 		deviceCount, compliant, nonCompliant, rooted, lost, avgRisk)
@@ -1145,8 +1206,17 @@ func PostMDMEReport(c *gin.Context) {
 	id := mdmeID("MDME-RPT")
 	var cnt int
 	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&cnt)
+	useLiveFallback := false
+	if cnt == 0 {
+		var liveCnt int
+		db.QueryRow(`SELECT COUNT(*) FROM mdm_devices WHERE tenant_id=$1`, tid).Scan(&liveCnt)
+		if liveCnt > 0 {
+			cnt = liveCnt
+			useLiveFallback = true
+		}
+	}
 
-	summary := generateMDMEReportSummary(tid, body.Title, body.ReportType, cnt)
+	summary := generateMDMEReportSummary(c.Request.Context(), tid, body.Title, body.ReportType, cnt, useLiveFallback)
 	sizeB := int64(len(summary))
 
 	_, err := db.Exec(`INSERT INTO mdme_reports (tenant_id,report_id,title,report_type,generated_by,format,size_bytes,device_count,summary)
@@ -1159,6 +1229,18 @@ func PostMDMEReport(c *gin.Context) {
 	mdmeAudit(c.Request.Context(), tid, "report_generated", "report", id, body.Title, actor, fmt.Sprintf("type:%s devices:%d", body.ReportType, cnt))
 	mdmeNotify(tid, "report_ready", "MDM Report Ready: "+body.Title, "Your MDM report has been generated and is ready for review.", "info", "")
 	c.JSON(http.StatusOK, gin.H{"report_id": id, "device_count": cnt, "summary": summary})
+}
+
+func DeleteMDMEReport(c *gin.Context) {
+	db := database.DB
+	tid := tenantIDFromContext(c)
+	tidStr := fmt.Sprintf("%d", tid)
+	reportID := c.Param("id")
+	actor := usernameFromContext(c)
+
+	db.Exec(`DELETE FROM mdme_reports WHERE tenant_id=$1 AND report_id=$2`, tidStr, reportID)
+	mdmeAudit(c.Request.Context(), tid, "report_deleted", "report", reportID, reportID, actor, "")
+	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
 }
 
 // ── Notifications ─────────────────────────────────────────────────────────────

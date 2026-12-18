@@ -168,6 +168,19 @@ function SettingsEnterpriseInner() {
 
   // custom role form
   const [roleName, setRoleName] = useState('');
+  const [rolePerms, setRolePerms] = useState<string[]>([]);
+
+  // email rule & SMTP form
+  const [ruleName, setRuleName] = useState('');
+  const [ruleSeverity, setRuleSeverity] = useState('high');
+  const [ruleRecipient, setRuleRecipient] = useState('');
+  const [smtpCfg, setSmtpCfg] = useState<{ host: string; port: string; username: string; password: string; from_addr: string; tls: boolean }>({
+    host: '', port: '587', username: '', password: '', from_addr: '', tls: true,
+  });
+
+  // integration & AI provider draft inputs
+  const [intgDrafts, setIntgDrafts] = useState<Record<string, { url: string; enabled: boolean }>>({});
+  const [aiDrafts, setAiDrafts] = useState<Record<string, { apiKey: string; model: string }>>({});
 
   // license key
   const [licKey, setLicKey] = useState('');
@@ -202,54 +215,87 @@ function SettingsEnterpriseInner() {
 
   const loadAll = useCallback(async () => {
     setLoading(true);
-    const [orgRes, spRes, agCfgRes, liRes, intgRes, usersRes, rolesRes,
-      sessRes, auditRes, backupRes, updRes, aiRes, notifRes, stteAuditRes, mfaStatusRes, billingSubRes, billingPlansRes] = await Promise.all([
-      stteAPI.getOrg(),
-      securityPolicyAPI.get().catch(() => ({ data: null })),
-      stteAPI.getAgentsConfig(),
-      stteAPI.getLicense(),
-      integrationsAPI.getAll().catch(() => ({ data: null })),
-      usersAPI.getAll().catch(() => ({ data: [] })),
-      customRolesAPI.getAll().catch(() => ({ data: [] })),
-      sessionsAPI.getAll().catch(() => ({ data: null })),
-      auditAPI.getPaginated(1, 50).catch(() => ({ data: { logs: [] } })),
-      stteAPI.getBackups(),
-      stteAPI.getUpdates(),
-      stteAPI.getAIConfig(),
-      notificationsAPI.getEmailRules().catch(() => ({ data: [] })),
-      stteAPI.getAudit(),
-      authAPI.get2FAStatus().catch(() => ({ data: null })),
-      billingAPI.getSubscription().catch(() => ({ data: null })),
-      billingAPI.getPlans().catch(() => ({ data: [] })),
-    ]);
-    setMyMfaEnabled(mfaStatusRes?.data?.enabled ?? null);
-    setMyMfaRequired(mfaStatusRes?.data?.mfa_required === true);
-    setRecoveryRemaining(mfaStatusRes?.data?.recovery_codes_remaining ?? null);
-    const orgData = orgRes?.data ?? {};
-    const spData  = spRes?.data ?? {};
-    const agData  = agCfgRes?.data ?? {};
-    const aiData  = aiRes?.data ?? {};
-    setOrg(orgData);
-    setSecPolicy(spData);
-    setAgentCfg(agData);
-    setAiGuard(aiData?.guardrails ?? {});
-    setBackupCfg(backupRes?.data?.config ?? {});
-    setData({
-      license:    liRes?.data ?? null,
-      integrations: Array.isArray(intgRes?.data) ? intgRes.data : null,
-      users:      Array.isArray(usersRes?.data) ? usersRes.data : [],
-      roles:      Array.isArray(rolesRes?.data) ? rolesRes.data : [],
-      sessions:   Array.isArray(sessRes.data?.sessions) ? sessRes.data.sessions : null,
-      auditLogs:  Array.isArray(auditRes?.data?.logs) ? auditRes.data.logs : (Array.isArray(auditRes?.data) ? auditRes.data : []),
-      backups:    backupRes?.data?.jobs ?? [],
-      updates:    updRes?.data ?? null,
-      aiProviders:aiData?.providers ?? [],
-      notifRules: Array.isArray(notifRes?.data) ? notifRes.data : [],
-      stteAudit:  Array.isArray(stteAuditRes?.data) ? stteAuditRes.data : [],
-      billing:    billingSubRes?.data ?? null,
-      plans:      Array.isArray(billingPlansRes?.data) ? billingPlansRes.data : [],
-    });
-    setLoading(false);
+    try {
+      const [orgRes, spRes, agCfgRes, liRes, intgRes, usersRes, rolesRes, permsRes,
+        sessRes, auditRes, backupRes, updRes, aiRes, notifRes, smtpRes, stteAuditRes, mfaStatusRes, billingSubRes, billingPlansRes] = await Promise.all([
+        stteAPI.getOrg().catch(() => ({ data: {} })),
+        securityPolicyAPI.get().catch(() => ({ data: null })),
+        stteAPI.getAgentsConfig().catch(() => ({ data: {} })),
+        stteAPI.getLicense().catch(() => ({ data: null })),
+        integrationsAPI.getAll().catch(() => ({ data: null })),
+        usersAPI.getAll().catch(() => ({ data: [] })),
+        customRolesAPI.getAll().catch(() => ({ data: [] })),
+        customRolesAPI.getPermissions().catch(() => ({ data: [] })),
+        sessionsAPI.getAll().catch(() => ({ data: null })),
+        auditAPI.getPaginated(1, 50).catch(() => ({ data: { logs: [] } })),
+        stteAPI.getBackups().catch(() => ({ data: {} })),
+        stteAPI.getUpdates().catch(() => ({ data: null })),
+        stteAPI.getAIConfig().catch(() => ({ data: {} })),
+        notificationsAPI.getEmailRules().catch(() => ({ data: [] })),
+        notificationsAPI.getSMTPConfig().catch(() => ({ data: null })),
+        stteAPI.getAudit().catch(() => ({ data: [] })),
+        authAPI.get2FAStatus().catch(() => ({ data: null })),
+        billingAPI.getSubscription().catch(() => ({ data: null })),
+        billingAPI.getPlans().catch(() => ({ data: [] })),
+      ]);
+      setMyMfaEnabled(mfaStatusRes?.data?.enabled ?? null);
+      setMyMfaRequired(mfaStatusRes?.data?.mfa_required === true);
+      setRecoveryRemaining(mfaStatusRes?.data?.recovery_codes_remaining ?? null);
+      const orgData = orgRes?.data ?? {};
+      const spData  = spRes?.data ?? {};
+      const agData  = agCfgRes?.data ?? {};
+      const aiData  = aiRes?.data ?? {};
+      setOrg(orgData);
+      setSecPolicy(spData);
+      setAgentCfg(agData);
+      setAiGuard(aiData?.guardrails ?? {});
+      setBackupCfg(backupRes?.data?.config ?? {});
+      if (smtpRes?.data) {
+        setSmtpCfg({
+          host: smtpRes.data.host ?? '',
+          port: smtpRes.data.port || '587',
+          username: smtpRes.data.username ?? '',
+          password: '',
+          from_addr: smtpRes.data.from_addr ?? '',
+          tls: smtpRes.data.tls ?? true,
+        });
+      }
+      const rawPerms = permsRes?.data?.permissions ?? permsRes?.data ?? [];
+      const permList: string[] = Array.isArray(rawPerms)
+        ? rawPerms.map((p: any) => typeof p === 'string' ? p : (p?.name ?? p?.key ?? '')).filter(Boolean)
+        : [];
+      const intgList = Array.isArray(intgRes?.data) ? intgRes.data : null;
+      if (intgList) {
+        const nextDrafts: Record<string, { url: string; enabled: boolean }> = {};
+        for (const item of intgList) {
+          if (item?.name) {
+            nextDrafts[item.name] = {
+              url: item.url ?? item.config?.webhook_url ?? item.config?.url ?? '',
+              enabled: Boolean(item.enabled),
+            };
+          }
+        }
+        setIntgDrafts(nextDrafts);
+      }
+      setData({
+        license:    liRes?.data ?? null,
+        integrations: intgList,
+        users:      Array.isArray(usersRes?.data) ? usersRes.data : [],
+        roles:      Array.isArray(rolesRes?.data) ? rolesRes.data : [],
+        permissions: permList,
+        sessions:   Array.isArray(sessRes?.data?.sessions) ? sessRes.data.sessions : null,
+        auditLogs:  Array.isArray(auditRes?.data?.logs) ? auditRes.data.logs : (Array.isArray(auditRes?.data) ? auditRes.data : []),
+        backups:    backupRes?.data?.jobs ?? [],
+        updates:    updRes?.data ?? null,
+        aiProviders:aiData?.providers ?? [],
+        notifRules: Array.isArray(notifRes?.data) ? notifRes.data : [],
+        stteAudit:  Array.isArray(stteAuditRes?.data) ? stteAuditRes.data : [],
+        billing:    billingSubRes?.data ?? null,
+        plans:      Array.isArray(billingPlansRes?.data) ? billingPlansRes.data : [],
+      });
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => { loadAll(); }, [loadAll]);
@@ -330,6 +376,17 @@ function SettingsEnterpriseInner() {
   }
 
   async function startCheckout(planName: string) {
+    // On self-hosted installations without an embedded payment gateway, direct
+    // customers cleanly to xcloak.tech pricing or sales rather than throwing a 501.
+    if (d.billing?.mode !== 'saas' && !d.billing?.checkout_enabled) {
+      if (planName === 'enterprise') {
+        window.open('mailto:sales@xcloak.tech?subject=XCloak%20Enterprise%20Self-Hosted%20License', '_blank', 'noopener');
+      } else {
+        window.open('https://xcloak.tech/security-suite/#pricing', '_blank', 'noopener');
+      }
+      flash(`Opened XCloak licensing for ${planName}. Once you receive your xlk_v1.* key, paste it under the Licensing tab.`);
+      return;
+    }
     setBillingBusy(planName);
     try {
       const mode = d.billing?.mode === 'saas' ? 'saas' : 'self_hosted';
@@ -504,8 +561,9 @@ function SettingsEnterpriseInner() {
                       </Field>
                       <Field label="Timezone" hint="Default timezone for reports and alerts">
                         <select className="g-input" value={org.timezone ?? 'UTC'} onChange={e => setOrg({ ...org, timezone: e.target.value })} style={{ width: 200 }}>
-                          {['UTC','America/New_York','America/Chicago','America/Denver','America/Los_Angeles',
-                            'Europe/London','Europe/Paris','Europe/Berlin','Asia/Tokyo','Asia/Singapore','Australia/Sydney'].map(tz => (
+                          {['UTC','Asia/Kolkata','Asia/Dubai','Asia/Singapore','Asia/Tokyo','Australia/Sydney',
+                            'Europe/London','Europe/Paris','Europe/Berlin',
+                            'America/New_York','America/Chicago','America/Denver','America/Los_Angeles'].map(tz => (
                             <option key={tz} value={tz}>{tz}</option>
                           ))}
                         </select>
@@ -641,13 +699,46 @@ function SettingsEnterpriseInner() {
                   </SectionCard>
 
                   <SectionCard title="Custom Roles">
-                    <div className="flex gap-2.5 mb-4">
-                      <input className="g-input" placeholder="Role name" value={roleName} onChange={e => setRoleName(e.target.value)} style={{ flex: 1 }} />
-                      <ActionButton variant="primary" icon={Plus} disabled={!roleName}
-                        onClick={() => customRolesAPI.create(roleName, []).then(() => { setRoleName(''); loadAll(); })}>
+                    <div className="flex gap-2.5 mb-3 flex-wrap">
+                      <input className="g-input" placeholder="Role name (e.g. soc_l2)" value={roleName} onChange={e => setRoleName(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
+                      <ActionButton variant="primary" icon={Plus} disabled={!roleName.trim()}
+                        onClick={() => customRolesAPI.create(roleName.trim(), rolePerms)
+                          .then(() => { setRoleName(''); setRolePerms([]); flash('Custom role created.'); loadAll(); })
+                          .catch((err: any) => fail(err, 'Failed to create custom role.'))}>
                         Create Role
                       </ActionButton>
                     </div>
+                    {((d.permissions ?? []).length > 0) && (
+                      <div className="mb-4">
+                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-3)', marginBottom: 6 }}>
+                          Select permissions ({rolePerms.length} selected):
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(d.permissions as string[]).map((perm: string) => {
+                            const active = rolePerms.includes(perm);
+                            return (
+                              <button
+                                key={perm}
+                                type="button"
+                                onClick={() => setRolePerms(prev => active ? prev.filter(p => p !== perm) : [...prev, perm])}
+                                style={{
+                                  fontSize: 11,
+                                  padding: '3px 9px',
+                                  borderRadius: 6,
+                                  cursor: 'pointer',
+                                  border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
+                                  background: active ? 'var(--accent-glow)' : 'transparent',
+                                  color: active ? 'var(--accent)' : 'var(--text-2)',
+                                  fontFamily: 'monospace',
+                                }}
+                              >
+                                {active ? '✓ ' : '+ '}{perm}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     <DataTable<any>
                       rows={d.roles ?? []}
                       rowKey={(r: any, i: number) => r.id ?? i}
@@ -785,7 +876,6 @@ function SettingsEnterpriseInner() {
                   </SectionCard>
 
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 'var(--space-5)' }}>
-                    <ActionButton variant="ghost" icon={Save} onClick={saveOrg} disabled={saving}>Save MFA Setting</ActionButton>
                     <ActionButton variant="primary" icon={Save} onClick={saveSecPolicy} disabled={saving}>{saving ? 'Saving…' : 'Save Security Policy'}</ActionButton>
                   </div>
                 </div>
@@ -862,27 +952,58 @@ function SettingsEnterpriseInner() {
                     </div>
                   )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {(d.integrations ?? []).filter((intg: any) => intg.name !== 'splunk').map((intg: any, i: number) => (
-                      <SectionCard key={i} title={intg.name ?? intg.integration_name} subtitle={intg.description ?? intg.integration_type}
-                        actions={pill(intg.enabled ? 'enabled' : 'disabled')}>
-                        {intg.url && <div style={{ fontSize: 11, color: 'var(--text-3)', marginBottom: 8, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{intg.url}</div>}
-                        {intg.last_tested_at && (
-                          <div style={{ fontSize: 11, color: 'var(--text-3)', marginBottom: 10 }}>
-                            Last tested: {new Date(intg.last_tested_at).toLocaleString()}
-                            {intg.last_test_success !== undefined && (
-                              <span style={{ marginLeft: 8 }}>{intg.last_test_success ? '✓ Passed' : '✗ Failed'}</span>
-                            )}
-                          </div>
-                        )}
-                        {user?.can_manage_integrations && intg.enabled &&
-                          ['slack', 'webhook', 'pagerduty', 'teams', 'jira', 'servicenow', 'opsgenie', 'datadog'].includes(intg.name) && (
-                            <ActionButton variant="ghost" icon={Zap} style={{ fontSize: 12 }}
-                              disabled={testingIntg === intg.name} onClick={() => testIntegration(intg.name)}>
-                              {testingIntg === intg.name ? 'Queuing…' : 'Queue Test Event'}
-                            </ActionButton>
+                    {(d.integrations ?? []).filter((intg: any) => intg.name !== 'splunk').map((intg: any, i: number) => {
+                      const draft = intgDrafts[intg.name] ?? { url: intg.url ?? '', enabled: Boolean(intg.enabled) };
+                      const isWebhookChannel = ['slack', 'webhook', 'pagerduty', 'teams', 'jira', 'servicenow', 'opsgenie', 'datadog'].includes(intg.name);
+                      return (
+                        <SectionCard key={intg.name ?? i} title={intg.name ?? intg.integration_name} subtitle={intg.description ?? intg.integration_type}
+                          actions={pill(intg.enabled ? 'enabled' : 'disabled')}>
+                          {intg.last_tested_at && (
+                            <div style={{ fontSize: 11, color: 'var(--text-3)', marginBottom: 10 }}>
+                              Last tested: {new Date(intg.last_tested_at).toLocaleString()}
+                              {intg.last_test_success !== undefined && (
+                                <span style={{ marginLeft: 8 }}>{intg.last_test_success ? '✓ Passed' : '✗ Failed'}</span>
+                              )}
+                            </div>
                           )}
-                      </SectionCard>
-                    ))}
+                          {user?.can_manage_integrations && isWebhookChannel && (
+                            <div className="space-y-2.5 mt-2">
+                              <input
+                                className="g-input w-full"
+                                placeholder="Webhook / Endpoint URL (https://...)"
+                                value={draft.url}
+                                onChange={e => setIntgDrafts(prev => ({ ...prev, [intg.name]: { ...draft, url: e.target.value } }))}
+                                style={{ fontSize: 12 }}
+                              />
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-2)' }}>
+                                  <Toggle
+                                    label={`Enable ${intg.name}`}
+                                    value={draft.enabled}
+                                    onChange={v => setIntgDrafts(prev => ({ ...prev, [intg.name]: { ...draft, enabled: v } }))}
+                                  />
+                                  <span>{draft.enabled ? 'Enabled' : 'Disabled'}</span>
+                                </label>
+                                <div className="flex gap-2">
+                                  <ActionButton variant="primary" icon={Save} style={{ fontSize: 11, padding: '4px 10px' }}
+                                    onClick={() => integrationsAPI.save(intg.name, { enabled: draft.enabled, config: { url: draft.url.trim(), webhook_url: draft.url.trim() } })
+                                      .then(() => { flash(`${intg.name} integration saved.`); loadAll(); })
+                                      .catch((err: any) => fail(err, `Failed to save ${intg.name}.`))}>
+                                    Save
+                                  </ActionButton>
+                                  {intg.enabled && (
+                                    <ActionButton variant="ghost" icon={Zap} style={{ fontSize: 11, padding: '4px 10px' }}
+                                      disabled={testingIntg === intg.name} onClick={() => testIntegration(intg.name)}>
+                                      {testingIntg === intg.name ? 'Queuing…' : 'Test'}
+                                    </ActionButton>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </SectionCard>
+                      );
+                    })}
                     {Array.isArray(d.integrations) && d.integrations.length === 0 && (
                       <div className="sm:col-span-2">
                         <EmptyState title="No integrations configured yet" />
@@ -894,19 +1015,74 @@ function SettingsEnterpriseInner() {
 
               {/* ════════════════════════ NOTIFICATIONS ═════════════════ */}
               {section === 'notifications' && (
-                <div>
-                  <h2 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-1)', marginBottom: 4 }}>Notifications</h2>
-                  <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>Configure email alert rules and notification channels.</p>
+                <div className="space-y-5">
+                  <div>
+                    <h2 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-1)', marginBottom: 4 }}>Notifications</h2>
+                    <p style={{ color: 'var(--text-3)', fontSize: 13 }}>Configure your SMTP relay and automated email alert rules.</p>
+                  </div>
+
+                  <SectionCard title="SMTP Email Relay" subtitle="Used for alert notifications, scheduled compliance reports, and password resets." padded={false}>
+                    <div className="px-4">
+                      <Field label="SMTP Host" hint="e.g. smtp.resend.com, smtp.gmail.com, or mail.company.com">
+                        <input className="g-input" placeholder="smtp.company.com" value={smtpCfg.host} onChange={e => setSmtpCfg({ ...smtpCfg, host: e.target.value })} style={{ width: 240 }} />
+                      </Field>
+                      <Field label="SMTP Port">
+                        <input className="g-input" placeholder="587" value={smtpCfg.port} onChange={e => setSmtpCfg({ ...smtpCfg, port: e.target.value })} style={{ width: 100 }} />
+                      </Field>
+                      <Field label="Username">
+                        <input className="g-input" placeholder="alerts@company.com" value={smtpCfg.username} onChange={e => setSmtpCfg({ ...smtpCfg, username: e.target.value })} style={{ width: 240 }} />
+                      </Field>
+                      <Field label="Password" hint="Leave blank to keep existing saved password">
+                        <input className="g-input" type="password" placeholder="••••••••" value={smtpCfg.password} onChange={e => setSmtpCfg({ ...smtpCfg, password: e.target.value })} style={{ width: 240 }} />
+                      </Field>
+                      <Field label="From Address">
+                        <input className="g-input" type="email" placeholder="security@company.com" value={smtpCfg.from_addr} onChange={e => setSmtpCfg({ ...smtpCfg, from_addr: e.target.value })} style={{ width: 240 }} />
+                      </Field>
+                      <div style={{ borderBottom: 'none' }}>
+                        <Field label="Use TLS / STARTTLS">
+                          <Toggle label="Use TLS" value={smtpCfg.tls} onChange={v => setSmtpCfg({ ...smtpCfg, tls: v })} />
+                        </Field>
+                      </div>
+                      <div className="flex justify-end py-3">
+                        <ActionButton variant="primary" icon={Save} disabled={saving}
+                          onClick={() => {
+                            setSaving(true);
+                            notificationsAPI.saveSMTPConfig(smtpCfg)
+                              .then(() => { flash('SMTP relay configuration saved.'); setSmtpCfg(prev => ({ ...prev, password: '' })); })
+                              .catch((err: any) => fail(err, 'Failed to save SMTP configuration.'))
+                              .finally(() => setSaving(false));
+                          }}>
+                          Save SMTP Settings
+                        </ActionButton>
+                      </div>
+                    </div>
+                  </SectionCard>
+
+                  <SectionCard title="Create Email Alert Rule">
+                    <div className="flex gap-2.5 flex-wrap">
+                      <input className="g-input" placeholder="Rule name (e.g. Critical SOC Alerts)" value={ruleName} onChange={e => setRuleName(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
+                      <select className="g-input" aria-label="Minimum severity" value={ruleSeverity} onChange={e => setRuleSeverity(e.target.value)} style={{ minWidth: 120 }}>
+                        {['critical', 'high', 'medium', 'low', 'info', 'any'].map(s => <option key={s} value={s}>{s}</option>)}
+                      </select>
+                      <input className="g-input" type="email" placeholder="Recipient email (soc@company.com)" value={ruleRecipient} onChange={e => setRuleRecipient(e.target.value)} style={{ flex: 1, minWidth: 200 }} />
+                      <ActionButton variant="primary" icon={Plus} disabled={!ruleName.trim() || !ruleRecipient.trim()}
+                        onClick={() => notificationsAPI.createEmailRule({ name: ruleName.trim(), severity: ruleSeverity, recipient: ruleRecipient.trim() })
+                          .then(() => { setRuleName(''); setRuleRecipient(''); flash('Email alert rule created.'); loadAll(); })
+                          .catch((err: any) => fail(err, 'Failed to create email rule.'))}>
+                        Add Rule
+                      </ActionButton>
+                    </div>
+                  </SectionCard>
+
                   <SectionCard title={`Email Alert Rules (${(d.notifRules ?? []).length})`} padded={false}>
                     <DataTable<any>
                       rows={d.notifRules ?? []}
                       rowKey={(r: any, i: number) => r.id ?? i}
-                      emptyState={<EmptyState title="No email rules configured" />}
+                      emptyState={<EmptyState title="No email rules configured" message="Add a rule above to email alerts matching a severity threshold." />}
                       columns={[
                         { key: 'name', header: 'Rule Name', render: (r: any) => <span style={{ fontWeight: 600, color: 'var(--text-1)' }}>{r.name}</span> },
-                        { key: 'event_type', header: 'Event', render: (r: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{r.event_type}</span> },
-                        { key: 'recipients', header: 'Recipients', render: (r: any) => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{Array.isArray(r.recipients) ? r.recipients.join(', ') : r.recipients}</span> },
-                        { key: 'min_severity', header: 'Severity', render: (r: any) => r.min_severity ? pill(r.min_severity) : null },
+                        { key: 'recipient', header: 'Recipient', render: (r: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{r.recipient ?? (Array.isArray(r.recipients) ? r.recipients.join(', ') : '—')}</span> },
+                        { key: 'severity', header: 'Severity', render: (r: any) => (r.severity ?? r.min_severity) ? pill(r.severity ?? r.min_severity) : null },
                         { key: 'enabled', header: 'Status', render: (r: any) => (
                           <Toggle value={r.enabled ?? false}
                             onChange={(v) => notificationsAPI.toggleEmailRule(r.id, v).then(loadAll).catch((err: any) => fail(err, 'Failed to update rule.'))} />
@@ -938,26 +1114,49 @@ function SettingsEnterpriseInner() {
                       { provider: 'mcp',         label: 'MCP Server',          model: 'custom',               badge: 'Ext.' },
                     ].map((p) => {
                       const existing = (d.aiProviders ?? []).find((a: any) => a.provider === p.provider);
+                      const draft = aiDrafts[p.provider] ?? { apiKey: '', model: existing?.model ?? p.model };
+                      const isLocal = p.provider === 'ollama' || p.provider === 'mcp';
                       return (
                         <SectionCard key={p.provider} title={p.label} subtitle={existing?.model ?? p.model}
                           actions={<div className="flex items-center gap-1.5">{p.badge && pill(p.badge, '#7c3aed')}{pill(existing?.enabled ? 'enabled' : 'disabled')}</div>}>
                           {existing?.api_key_masked && (
                             <div style={{ fontSize: 12, color: 'var(--text-3)', marginBottom: 8, fontFamily: 'monospace' }}>
-                              Key: {existing.api_key_masked}
+                              Saved: {existing.api_key_masked}
                             </div>
                           )}
-                          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                            <input className="g-input" placeholder="API Key" type="password" style={{ flex: 1, fontSize: 12 }}
-                              onBlur={e => {
-                                if (!e.target.value) return;
-                                stteAPI.updateAIConfig({ provider: p.provider, model: p.model, api_key: e.target.value, enabled: true })
-                                  .then(() => { flash(`${p.label} API key saved.`); loadAll(); })
-                                  .catch((err: any) => fail(err, `Failed to save ${p.label} API key.`));
-                              }} />
-                            <ActionButton variant="ghost" icon={Power} style={{ fontSize: 11 }}
-                              onClick={() => stteAPI.updateAIConfig({ provider: p.provider, model: p.model, enabled: !(existing?.enabled) }).then(loadAll).catch((err: any) => fail(err, 'Failed to update provider.'))}>
-                              {existing?.enabled ? 'Disable' : 'Enable'}
-                            </ActionButton>
+                          <div className="space-y-2 mt-2">
+                            <input
+                              className="g-input w-full"
+                              placeholder="Model name"
+                              value={draft.model}
+                              onChange={e => setAiDrafts(prev => ({ ...prev, [p.provider]: { ...draft, model: e.target.value } }))}
+                              style={{ fontSize: 12, fontFamily: 'monospace' }}
+                            />
+                            <div className="flex gap-2">
+                              <input
+                                className="g-input"
+                                placeholder={isLocal ? 'Endpoint URL (e.g. http://host.docker.internal:11434)' : 'API Key'}
+                                type={isLocal ? 'text' : 'password'}
+                                value={draft.apiKey}
+                                onChange={e => setAiDrafts(prev => ({ ...prev, [p.provider]: { ...draft, apiKey: e.target.value } }))}
+                                style={{ flex: 1, fontSize: 12 }}
+                              />
+                              <ActionButton variant="primary" icon={Save} style={{ fontSize: 11 }}
+                                onClick={() => stteAPI.updateAIConfig({
+                                  provider: p.provider,
+                                  model: draft.model.trim() || p.model,
+                                  ...(draft.apiKey.trim() ? { api_key: draft.apiKey.trim() } : {}),
+                                  enabled: true,
+                                })
+                                  .then(() => { flash(`${p.label} configuration saved.`); setAiDrafts(prev => ({ ...prev, [p.provider]: { ...draft, apiKey: '' } })); loadAll(); })
+                                  .catch((err: any) => fail(err, `Failed to save ${p.label}.`))}>
+                                Save
+                              </ActionButton>
+                              <ActionButton variant="ghost" icon={Power} style={{ fontSize: 11 }}
+                                onClick={() => stteAPI.updateAIConfig({ provider: p.provider, model: draft.model.trim() || p.model, enabled: !(existing?.enabled) }).then(loadAll).catch((err: any) => fail(err, 'Failed to update provider.'))}>
+                                {existing?.enabled ? 'Disable' : 'Enable'}
+                              </ActionButton>
+                            </div>
                           </div>
                           {existing?.rate_limit_rpm && (
                             <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 8 }}>
@@ -1001,6 +1200,12 @@ function SettingsEnterpriseInner() {
                     <div className="px-4">
                       <Field label="Max Context Length (tokens)" hint="Maximum tokens of security data passed to AI per query">
                         <input className="g-input" type="number" min={1024} max={128000} value={aiGuard.max_context_length ?? 8192} onChange={e => setAiGuard({ ...aiGuard, max_context_length: parseInt(e.target.value) })} style={{ width: 120 }} />
+                      </Field>
+                      <Field label="Monthly AI Budget (USD)" hint="Soft spending limit tracked in Usage Limits (0 = unlimited)">
+                        <input className="g-input" type="number" min={0} max={100000} value={aiGuard.monthly_budget_usd ?? 0} onChange={e => setAiGuard({ ...aiGuard, monthly_budget_usd: parseInt(e.target.value) })} style={{ width: 120 }} />
+                      </Field>
+                      <Field label="Max Tokens / Request" hint="Maximum response tokens per single AI query">
+                        <input className="g-input" type="number" min={256} max={32000} value={aiGuard.max_tokens_per_request ?? 2048} onChange={e => setAiGuard({ ...aiGuard, max_tokens_per_request: parseInt(e.target.value) })} style={{ width: 120 }} />
                       </Field>
                       <div style={{ borderBottom: 'none' }}>
                         <Field label="Allowed Roles" hint="Comma-separated roles with AI access">
@@ -1205,7 +1410,7 @@ function SettingsEnterpriseInner() {
                           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                             {pill(b.status)}
                             <ActionButton variant="ghost" icon={RotateCcw} style={{ fontSize: 11, padding: '4px 10px' }}
-                              onClick={() => flash('Run `sudo ./xcloak-setup restore <backup-file>` on the host server to restore safely into a clean database.')}>
+                              onClick={() => flash('Run `sudo xcloak-setup restore <backup-dir>` on the host server to restore safely into a clean database.')}>
                               CLI Restore Info
                             </ActionButton>
                           </div>

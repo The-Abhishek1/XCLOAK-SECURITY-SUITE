@@ -10,7 +10,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"xcloak-platform/database"
-	"xcloak-platform/services"
 )
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -1074,12 +1073,16 @@ Task: %s
 
 Base your answer strictly on the data above — do not invent specific CVE numbers, threat actor names, or figures not present in the data. Respond in plain text (no markdown headers), suitable for direct display to the user.`, smectx, task)
 
-	resp, err := services.CallLLM(prompt)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	if resp, err := callTenantLLM(tid, prompt); err == nil && strings.TrimSpace(resp) != "" {
+		c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": body.Action})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": body.Action})
+	fallback := fmt.Sprintf(
+		"SOC Operations Telemetry Summary (%s)\n\n%s\nRecommended Next Steps:\n- Review high-priority open incidents and alert noise trends.\n- Configure an LLM provider in Settings → AI → Models for narrative AI insights.",
+		strings.ReplaceAll(body.Action, "_", " "),
+		strings.TrimSpace(smectx),
+	)
+	c.JSON(http.StatusOK, gin.H{"response": fallback, "action": body.Action})
 }
 
 // ── Reports ───────────────────────────────────────────────────────────────────
@@ -1108,6 +1111,9 @@ func GetSMEReports(c *gin.Context) {
 			}
 		}
 	}
+	if reports == nil {
+		reports = []map[string]interface{}{}
+	}
 	c.JSON(http.StatusOK, reports)
 }
 
@@ -1132,7 +1138,7 @@ Write a 2-4 sentence executive summary grounded strictly in these numbers. Do no
 		reportType, title, periodDays, healthScore, activeAnalysts, autoCoverage,
 		totalAlerts, critAlerts, totalInc, openInc, slaComp, pbExec, mttd, mttr)
 
-	if resp, err := services.CallLLM(prompt); err == nil && strings.TrimSpace(resp) != "" {
+	if resp, err := callTenantLLM(tid, prompt); err == nil && strings.TrimSpace(resp) != "" {
 		return strings.TrimSpace(resp)
 	}
 	return fmt.Sprintf("SOC health score %d/100 with %d active analysts (automation coverage %d%%). %d total alerts (%d critical) and %d total incidents (%d open) as of the latest snapshot. SLA compliance %d%%, MTTD %.1f min, MTTR %.1f min.",
@@ -1178,6 +1184,17 @@ func PostSMEReport(c *gin.Context) {
 	smeAudit(tid, "report_generated", "report", id, body.Title, actor, fmt.Sprintf("type:%s format:%s period:%dd", body.ReportType, body.Format, body.PeriodDays))
 	smeNotify(tid, "report_ready", "SOC Report Ready: "+body.Title, "Your SOC report has been generated and is ready for review.", "info", "Reports")
 	c.JSON(http.StatusOK, gin.H{"report_id": id, "title": body.Title, "status": "generated", "summary": summary})
+}
+
+func DeleteSMEReport(c *gin.Context) {
+	db := database.DB
+	tid := tenantIDFromContext(c)
+	reportID := c.Param("id")
+	actor := usernameFromContext(c)
+
+	db.Exec(`DELETE FROM sme_reports WHERE tenant_id=$1 AND report_id=$2`, tid, reportID)
+	smeAudit(tid, "report_deleted", "report", reportID, reportID, actor, "")
+	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
 }
 
 // ── Notifications ─────────────────────────────────────────────────────────────

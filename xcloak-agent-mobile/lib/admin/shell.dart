@@ -27,6 +27,7 @@ import 'screens/supply_chain.dart';
 // ── 10-group nav matching the web sidebar ─────────────────────────────────────
 
 const _enablePreviewModules = bool.fromEnvironment('ENABLE_PREVIEW_MODULES');
+const _enableCloudSaas = bool.fromEnvironment('ENABLE_CLOUD_SAAS');
 
 class _NavGroup {
   final String label;
@@ -458,7 +459,7 @@ class _AdminDrawerState extends State<_AdminDrawer> {
 
   List<_NavGroup> get _filtered {
     final visible = _nav.where((g) {
-      if (g.platformOnly && !widget.isPlatformAdmin) return false;
+      if (g.platformOnly && (!_enableCloudSaas || !widget.isPlatformAdmin)) return false;
       if (g.previewOnly && !_enablePreviewModules) return false;
       return true;
     }).toList();

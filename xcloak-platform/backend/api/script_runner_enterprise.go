@@ -647,7 +647,10 @@ func PostSRAI(c *gin.Context) {
 
 	resp, err := services.CallLLM(prompt)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusOK, gin.H{
+			"action": b.Action,
+			"result": "No LLM provider is configured. Configure an AI provider in Settings → AI → Models to enable automated script generation, explanation, and safety review.",
+		})
 		return
 	}
 	// The frontend does its own JSON.parse(result) with a raw-text

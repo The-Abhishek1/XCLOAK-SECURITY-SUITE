@@ -103,7 +103,7 @@ function OverviewTab({ dash }: { dash: any }) {
         <MetricCard label="Total Requests" value={dash.total_requests} />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="Approval Flow" subtitle="Approved requests, by policy">
           {(dash.by_policy || []).length === 0 ? (
             <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No approved requests yet.</div>
@@ -297,7 +297,7 @@ function QueueTab({
                   <div style={{ fontWeight: 600, marginBottom: 8 }}>Description</div>
                   <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>{requestDetail.description || 'No description provided.'}</div>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12 }}>
                   <div className="g-card" style={{ padding: 12 }}>
                     <div style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>Request Details</div>
                     {[['Type', requestDetail.request_type], ['Category', requestDetail.action_category], ['Risk Level', requestDetail.risk_level], ['Policy', POLICY_LABEL[requestDetail.policy] || requestDetail.policy]].map(([k, v]) => (
@@ -361,7 +361,7 @@ function QueueTab({
                 {evidence?.threat_intel && (
                   <div className="g-card" style={{ padding: 12, borderLeft: '3px solid #ef4444' }}>
                     <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 8 }}>Threat Intelligence (matched IOC)</div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 8 }}>
                       {[['Indicator', evidence.threat_intel.indicator], ['Type', evidence.threat_intel.type], ['Severity', evidence.threat_intel.severity], ['Description', evidence.threat_intel.description], ['Hit Count', evidence.threat_intel.hit_count], ['Last Seen', evidence.threat_intel.last_seen ? timeAgo(evidence.threat_intel.last_seen) : '—']].map(([k, v]) => (
                         <div key={k}>
                           <div style={{ fontSize: 10, color: 'var(--text-3)' }}>{k}</div>
@@ -621,7 +621,7 @@ function AnalyticsTab({ analytics }: { analytics: any }) {
         <MetricCard label="Auto-Approved" value={analytics.auto_approved} color="#22c55e" sub="no human action" />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         <SectionCard title="By Category">
           {analytics.by_category?.map((cat: any) => (
             <div key={cat.category} style={{ marginBottom: 12 }}>

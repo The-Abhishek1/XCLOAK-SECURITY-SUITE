@@ -223,6 +223,8 @@ export const agentsAPI = {
   getLoginHistory:   (id: number) => api.get<AgentLoginRecord[]>(`/agents/${id}/login-history`),
   getScheduledTasks: (id: number, params: { q?: string; page: number; limit: number; snapshot?: string }, signal?: AbortSignal) =>
     api.get<SoftwareInventorySnapshot<EndpointScheduledTaskRecord> | EndpointScheduledTaskRecord[]>(`/agents/${id}/scheduled-tasks`, { params: { ...params, view: 'snapshot' }, signal }),
+  getDiskUsage:      (id: number) => api.get<{ agent_id: number; mount_point: string; device: string; fs_type: string; total_gb: number; used_gb: number; free_gb: number; used_pct: number }[]>(`/agents/${id}/disk_usage`),
+  getSuidBinaries:   (id: number) => api.get<{ agent_id: number; file_path: string; mode: string; uid: number; gid: number }[]>(`/agents/${id}/suid_binaries`),
   getDrivers: (id: number, params: { q?: string; page: number; limit: number; snapshot?: string }, signal?: AbortSignal) =>
     api.get<SoftwareInventorySnapshot<EndpointDriverRecord> | EndpointDriverRecord[]>(`/agents/${id}/drivers`, { params: { ...params, view: 'snapshot' }, signal }),
   getPolicies:         (id: number) => api.get<DesktopAgentPolicy>(`/agents/${id}/policies`),
@@ -701,23 +703,28 @@ export const stteAPI = {
 };
 
 export const aiaAPI = {
-  getDashboard:          ()                       => api.get('/aia/dashboard').catch(() => ({ data: null })),
-  getSessions:           (params?: any)           => api.get('/aia/sessions', { params }).catch(() => ({ data: [] })),
-  createSession:         (data: any)              => api.post('/aia/sessions', data),
-  getMessages:           (id: string)             => api.get(`/aia/sessions/${id}/messages`).catch(() => ({ data: [] })),
-  updateSession:         (id: string, data: any)  => api.patch(`/aia/sessions/${id}`, data),
-  chat:                  (data: any)              => api.post('/aia/chat', data),
-  getRecommendations:    ()                       => api.get('/aia/recommendations').catch(() => ({ data: [] })),
-  updateRecommendation:  (id: string, data: any)  => api.patch(`/aia/recommendations/${id}`, data),
-  getActions:            ()                       => api.get('/aia/actions').catch(() => ({ data: [] })),
-  createAction:          (data: any)              => api.post('/aia/actions', data),
-  approveAction:         (id: string, data: any)  => api.patch(`/aia/actions/${id}/approve`, data),
-  getPrompts:            (params?: any)           => api.get('/aia/prompts', { params }).catch(() => ({ data: [] })),
-  createPrompt:          (data: any)              => api.post('/aia/prompts', data),
-  getAnalytics:          ()                       => api.get('/aia/analytics').catch(() => ({ data: null })),
-  getReports:            ()                       => api.get('/aia/reports').catch(() => ({ data: [] })),
-  generateReport:        (data: any)              => api.post('/aia/reports', data),
-  getAudit:              ()                       => api.get('/aia/audit').catch(() => ({ data: [] })),
+  getDashboard:            ()                       => api.get('/aia/dashboard').catch(() => ({ data: null })),
+  getSessions:             (params?: any)           => api.get('/aia/sessions', { params }).catch(() => ({ data: [] })),
+  createSession:           (data: any)              => api.post('/aia/sessions', data),
+  getMessages:             (id: string)             => api.get(`/aia/sessions/${id}/messages`).catch(() => ({ data: [] })),
+  updateSession:           (id: string, data: any)  => api.patch(`/aia/sessions/${id}`, data),
+  deleteSession:           (id: string)             => api.delete(`/aia/sessions/${id}`),
+  chat:                    (data: any)              => api.post('/aia/chat', data),
+  getRecommendations:      ()                       => api.get('/aia/recommendations').catch(() => ({ data: [] })),
+  generateRecommendations: ()                       => api.post('/aia/recommendations/generate'),
+  updateRecommendation:    (id: string, data: any)  => api.patch(`/aia/recommendations/${id}`, data),
+  getActions:              ()                       => api.get('/aia/actions').catch(() => ({ data: [] })),
+  createAction:            (data: any)              => api.post('/aia/actions', data),
+  approveAction:           (id: string, data: any)  => api.patch(`/aia/actions/${id}/approve`, data),
+  getPrompts:              (params?: any)           => api.get('/aia/prompts', { params }).catch(() => ({ data: [] })),
+  createPrompt:            (data: any)              => api.post('/aia/prompts', data),
+  deletePrompt:            (id: string)             => api.delete(`/aia/prompts/${id}`),
+  usePrompt:               (id: string)             => api.post(`/aia/prompts/${id}/use`).catch(() => ({})),
+  getAnalytics:            ()                       => api.get('/aia/analytics').catch(() => ({ data: null })),
+  getReports:              ()                       => api.get('/aia/reports').catch(() => ({ data: [] })),
+  generateReport:          (data: any)              => api.post('/aia/reports', data),
+  deleteReport:            (id: string)             => api.delete(`/aia/reports/${id}`),
+  getAudit:                ()                       => api.get('/aia/audit').catch(() => ({ data: [] })),
 };
 
 export const aiAPI = {
@@ -860,10 +867,13 @@ export const ssoAPI = {
 export const cmdbAPI = {
   getDashboard:          ()                    => api.get('/ace/dashboard').catch(() => ({ data: null })),
   getAssets:             (params?: any)        => api.get('/ace/assets', { params }).catch(() => ({ data: [] })),
+  createAsset:           (d: any)              => api.post('/ace/assets', d),
   getAssetDetail:        (id: string)          => api.get(`/ace/assets/${id}`).catch(() => ({ data: null })),
   updateAsset:           (id: string, d: any)  => api.patch(`/ace/assets/${id}`, d),
+  deleteAsset:           (id: string)          => api.delete(`/ace/assets/${id}`),
   getTimeline:           (id: string)          => api.get(`/ace/assets/${id}/timeline`).catch(() => ({ data: [] })),
   getRelationships:      (assetId?: string)    => api.get('/ace/relationships', { params: assetId ? { asset_id: assetId } : {} }).catch(() => ({ data: { nodes: [], edges: [] } })),
+  createRelationship:    (d: any)              => api.post('/ace/relationships', d),
   getDiscovery:          ()                    => api.get('/ace/discovery').catch(() => ({ data: null })),
   getHealth:             ()                    => api.get('/ace/health').catch(() => ({ data: null })),
   getRisk:               ()                    => api.get('/ace/risk').catch(() => ({ data: null })),
@@ -873,6 +883,7 @@ export const cmdbAPI = {
   bulkOperation:         (data: any)           => api.post('/ace/bulk', data),
   getReports:            ()                    => api.get('/ace/reports').catch(() => ({ data: [] })),
   generateReport:        (data: any)           => api.post('/ace/reports', data),
+  deleteReport:          (id: string)          => api.delete(`/ace/reports/${encodeURIComponent(id)}`),
   getNotifications:      ()                    => api.get('/ace/notifications').catch(() => ({ data: [] })),
   markNotificationsRead: ()                    => api.patch('/ace/notifications/read', {}),
   getAudit:              ()                    => api.get('/ace/audit').catch(() => ({ data: [] })),
@@ -1191,6 +1202,7 @@ export const mdmeAPI = {
   ai:                    (data: any)            => api.post('/mdme/ai', data),
   getReports:            ()                     => api.get('/mdme/reports').catch(() => ({ data: [] })),
   generateReport:        (data: any)            => api.post('/mdme/reports', data),
+  deleteReport:          (id: string)           => api.delete(`/mdme/reports/${encodeURIComponent(id)}`),
   getNotifications:      ()                     => api.get('/mdme/notifications').catch(() => ({ data: [] })),
   markNotificationsRead: ()                     => api.patch('/mdme/notifications/read', {}),
   getAudit:              ()                     => api.get('/mdme/audit').catch(() => ({ data: [] })),
@@ -1203,9 +1215,30 @@ export type EnrolledDevice = {
   agent_id?: number;
   device_name: string;
   model: string;
+  manufacturer?: string;
+  hardware?: string;
   platform: string;
   os_version: string;
+  security_patch_level?: string;
+  owner_email?: string;
+  enrollment_type?: string;
+  compliance_status?: string;
   status: MDMEnrollmentStatus;
+  is_encrypted?: boolean;
+  has_passcode?: boolean;
+  is_jailbroken?: boolean;
+  developer_mode_on?: boolean;
+  usb_debugging_enabled?: boolean;
+  unknown_sources_enabled?: boolean;
+  vpn_active?: boolean;
+  biometric_enrolled?: boolean;
+  battery_level?: number;
+  battery_charging?: boolean;
+  network_type?: string;
+  wifi_ssid?: string;
+  storage_total_gb?: number;
+  storage_free_gb?: number;
+  ram_total_mb?: number;
   last_check_in?: string;
   last_app_scan_at?: string;
   app_snapshot_received_at?: string;
@@ -1283,6 +1316,7 @@ export const mdmAPI = {
   unblockDevice:  (id: number) => api.post<{ status: MDMEnrollmentStatus }>(`/mdm/devices/${id}/unblock`),
   getCompliance: (id: number) => api.get<MDMDeviceCompliance>(`/mdm/devices/${id}/compliance`),
   getComplianceSummary: () => api.get<MDMComplianceSummary>('/mdm/compliance/summary'),
+  runCompliance: () => api.post<MDMComplianceSummary>('/mdm/compliance/run'),
   getPolicies: () => api.get<{ policies: MDMPolicy[] }>('/mdm/policies'),
   savePolicy: (policy: MDMPolicyInput, id?: number) => id !== undefined
     ? api.put<{ id: number }>(`/mdm/policies/${id}`, policy)
@@ -2152,6 +2186,7 @@ export const socMetricsAPI = {
   getInfrastructure:     ()         => api.get('/sme/infrastructure').catch(() => ({ data: null })),
   getReports:            ()         => api.get('/sme/reports').catch(() => ({ data: [] })),
   generateReport:        (data:any) => api.post('/sme/reports', data),
+  deleteReport:          (id: string) => api.delete(`/sme/reports/${encodeURIComponent(id)}`),
   getNotifications:      ()         => api.get('/sme/notifications').catch(() => ({ data: [] })),
   markNotificationsRead: ()         => api.patch('/sme/notifications/read', {}),
   getAudit:              ()         => api.get('/sme/audit').catch(() => ({ data: [] })),

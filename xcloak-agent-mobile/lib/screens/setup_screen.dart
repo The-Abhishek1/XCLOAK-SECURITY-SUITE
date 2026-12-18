@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/api_client.dart';
 import '../services/background_worker.dart';
@@ -23,8 +24,72 @@ class _SetupScreenState extends State<SetupScreen> {
   final _tokenCtrl  = TextEditingController();
   final _emailCtrl  = TextEditingController();
 
+  static const _deepLinkChannel = MethodChannel('com.xcloak.agent/deep_link');
+
   bool _loading = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _initDeepLink();
+  }
+
+  Future<void> _initDeepLink() async {
+    _deepLinkChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onEnrollUri' && call.arguments is String) {
+        _applyQuickEnrollUri(call.arguments as String, showFeedback: true);
+      }
+    });
+    try {
+      final initial = await _deepLinkChannel.invokeMethod<String>('getInitialEnrollUri');
+      if (initial != null && initial.isNotEmpty) {
+        _applyQuickEnrollUri(initial, showFeedback: true);
+      }
+    } catch (_) {
+      // Non-Android / unit tests without platform channel.
+    }
+  }
+
+  bool _applyQuickEnrollUri(String raw, {bool showFeedback = false}) {
+    final trimmed = raw.trim();
+    if (!trimmed.toLowerCase().startsWith('xcloak://enroll')) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    final server = uri.queryParameters['server']?.trim() ?? '';
+    final token = uri.queryParameters['token']?.trim() ?? '';
+    if (server.isEmpty && token.isEmpty) return false;
+    if (!mounted) return false;
+    setState(() {
+      if (server.isNotEmpty) _serverCtrl.text = server;
+      if (token.isNotEmpty) _tokenCtrl.text = token;
+      _error = null;
+    });
+    if (showFeedback) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Server URL and enrollment token filled from quick-enroll link.'),
+      ));
+    }
+    return true;
+  }
+
+  Future<void> _pasteQuickEnroll() async {
+    final data = await Clipboard.getData('text/plain');
+    final text = data?.text?.trim() ?? '';
+    if (text.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Clipboard is empty. Copy the quick-enroll link from Web Console → Agents → Enroll Agent.'),
+      ));
+      return;
+    }
+    if (!_applyQuickEnrollUri(text, showFeedback: true)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Clipboard does not contain an xcloak://enroll link.'),
+      ));
+    }
+  }
 
   @override
   void dispose() {
@@ -105,11 +170,22 @@ class _SetupScreenState extends State<SetupScreen> {
                     const SizedBox(height: 4),
                     Text('Connect to your XCloak server to start monitoring.',
                         style: TextStyle(fontSize: 13, color: cs.onSurface.withValues(alpha: .55))),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 16),
+                    OutlinedButton.icon(
+                      onPressed: _loading ? null : _pasteQuickEnroll,
+                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                      label: const Text('Paste Quick-Enroll Link (or Scan QR with Camera)'),
+                    ),
+                    const SizedBox(height: 18),
 
                     // Server URL
                     TextFormField(
                       controller: _serverCtrl,
+                      onChanged: (v) {
+                        if (v.trim().toLowerCase().startsWith('xcloak://enroll')) {
+                          _applyQuickEnrollUri(v, showFeedback: true);
+                        }
+                      },
                       decoration: InputDecoration(
                         labelText: 'Server URL',
                         hintText: 'https://xcloak.example.com',
@@ -135,6 +211,11 @@ class _SetupScreenState extends State<SetupScreen> {
                     // Enrollment token
                     TextFormField(
                       controller: _tokenCtrl,
+                      onChanged: (v) {
+                        if (v.trim().toLowerCase().startsWith('xcloak://enroll')) {
+                          _applyQuickEnrollUri(v, showFeedback: true);
+                        }
+                      },
                       decoration: InputDecoration(
                         labelText: 'Enrollment Token',
                         hintText: 'xck-enroll-…',

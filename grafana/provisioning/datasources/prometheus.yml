@@ -13,11 +13,11 @@ datasources:
     uid: xcloak-postgres
     type: postgres
     access: proxy
-    url: postgres:5432
-    database: xcloak_demo
-    user: xcloak
+    url: ${DB_HOST:-postgres}:${DB_PORT:-5432}
+    database: ${DB_NAME:-ngfw}
+    user: ${DB_USER:-xcloak}
     secureJsonData:
-      password: xcloak_demo_local
+      password: ${DB_PASSWORD}
     jsonData:
       sslmode: disable
       postgresVersion: 1600

@@ -532,7 +532,7 @@ Respond with a single JSON object, no other text, no markdown code fences: {"thr
 		b.AssetType, b.AssetName, b.QuarantineType, b.Severity, b.SourceDetection, b.MitreTechniques)
 	resp, err := services.CallLLM(prompt)
 	if err != nil {
-		resp = fmt.Sprintf(`{"threat_summary":"Threat analysis for %s","root_cause":"Malicious activity detected via %s","recommended_actions":["Collect memory dump","Review lateral movement","Check parent processes","Verify threat removal before release"],"estimated_business_impact":"Medium — asset isolated from production network. Service degradation possible.","similar_historical_cases":["INC-2024-0341 — similar endpoint isolation","INC-2024-0289 — same detection rule triggered"],"release_recommendation":"Do not release until endpoint health check passes and EDR confirms clean."}`, b.AssetName, b.SourceDetection)
+		resp = fmt.Sprintf(`{"threat_summary":"Quarantine telemetry review for %s (%s)","root_cause":"Triggered by %s (severity: %s). Configure an LLM provider in Settings → AI → Models for deeper narrative analysis.","recommended_actions":["Collect volatile forensics and process list before release","Verify parent process lineage and lateral movement indicators","Confirm remediation and EDR health check before releasing host"],"estimated_business_impact":"Asset is currently under %s containment; confirm service dependencies in CMDB.","similar_historical_cases":[],"release_recommendation":"Keep contained until threat eradication and host verification complete."}`, b.AssetName, b.AssetType, b.SourceDetection, b.Severity, b.QuarantineType)
 	} else {
 		// The frontend does its own JSON.parse(ai_analysis) — strip any
 		// markdown code fences the LLM adds despite being asked not to,

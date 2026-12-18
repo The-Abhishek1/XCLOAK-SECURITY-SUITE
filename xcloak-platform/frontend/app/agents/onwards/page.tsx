@@ -1,9 +1,10 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import QRCode from 'qrcode';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { integrationsAPI, mdmAPI } from '@/lib/api';
-import { ArrowLeft, Check, CheckCircle, ChevronRight, Copy, Cpu, FileText, Key, Play, RefreshCw, Shield, Smartphone, Terminal } from 'lucide-react';
+import { ArrowLeft, Check, CheckCircle, ChevronRight, Copy, Cpu, FileText, Key, Play, QrCode, RefreshCw, Shield, Smartphone, Terminal } from 'lucide-react';
 
 const STEPS = [
   { id: 1, label: 'Generate Token', icon: Key      },
@@ -21,6 +22,23 @@ export default function OnboardPage() {
   const [label, setLabel]           = useState('');
   const [serverURL, setServerURL]   = useState('http://localhost:8080');
   const [releaseURL, setReleaseURL] = useState('');
+  const [qrDataUrl, setQrDataUrl]   = useState('');
+
+  const mobileEnrollURI = platform === 'mobile' && token
+    ? `xcloak://enroll?server=${encodeURIComponent(serverURL)}&token=${encodeURIComponent(token)}`
+    : '';
+
+  useEffect(() => {
+    if (!mobileEnrollURI) {
+      setQrDataUrl('');
+      return;
+    }
+    let active = true;
+    QRCode.toDataURL(mobileEnrollURI, { width: 184, margin: 2, color: { dark: '#0f172a', light: '#ffffff' } })
+      .then(url => { if (active) setQrDataUrl(url); })
+      .catch(() => { if (active) setQrDataUrl(''); });
+    return () => { active = false; };
+  }, [mobileEnrollURI]);
 
   useEffect(() => {
     setServerURL(window.location.origin);
@@ -286,14 +304,32 @@ export default function OnboardPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <p className="text-xs font-medium mb-2" style={{ color: 'var(--text-2)' }}>Server URL field</p>
-                    <CodeBlock code={serverURL} copyKey="mobile-url" />
+                <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-4 items-center rounded-xl p-4"
+                  style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)' }}>
+                  <div className="flex flex-col items-center gap-2">
+                    {qrDataUrl ? (
+                      <img src={qrDataUrl} alt="Mobile enrollment QR code"
+                        className="rounded-lg border p-1 bg-white" style={{ width: 184, height: 184, borderColor: 'var(--border)' }} />
+                    ) : (
+                      <div className="flex items-center justify-center rounded-lg border" style={{ width: 184, height: 184, borderColor: 'var(--border)' }}>
+                        <QrCode className="h-10 w-10" style={{ color: 'var(--text-3)' }} />
+                      </div>
+                    )}
+                    <span className="text-[10px] font-medium" style={{ color: 'var(--text-3)' }}>Scan from Android setup</span>
                   </div>
-                  <div>
-                    <p className="text-xs font-medium mb-2" style={{ color: 'var(--text-2)' }}>Enrollment Token field</p>
-                    <CodeBlock code={token} copyKey="mobile-token" />
+                  <div className="space-y-3 min-w-0">
+                    <div>
+                      <p className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-2)' }}>Server URL field</p>
+                      <CodeBlock code={serverURL} copyKey="mobile-url" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-2)' }}>Enrollment Token field</p>
+                      <CodeBlock code={token} copyKey="mobile-token" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-2)' }}>Quick-enroll URI (QR payload)</p>
+                      <CodeBlock code={mobileEnrollURI} copyKey="mobile-uri" />
+                    </div>
                   </div>
                 </div>
 
@@ -413,15 +449,29 @@ export default function OnboardPage() {
             ) : (
               <>
                 <p className="text-sm font-semibold">Install the desktop agent</p>
-                <div className="space-y-2 text-xs" style={{ color: 'var(--text-2)' }}>
-                  <p>On Linux, download the signed installer and run it with <code>sudo</code>. Pass <code>--mode active</code> to enable on-demand inventory collection and remote response tasks (or omit it for monitor-only mode).</p>
-                  <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-install`}>Download the Linux installer</a>
-                  <CodeBlock code={`sudo bash xcloak-agent-install --server ${serverURL} --mode active`} copyKey="linux-install" />
-                  <p>On Windows, download the signed executable, save a file named <code>.env</code> in the same folder, and run it in PowerShell:</p>
+                <div className="space-y-3 text-xs" style={{ color: 'var(--text-2)' }}>
+                  <p>
+                    <strong>Linux (one-line systemd install):</strong> Run this on the target host. It downloads the
+                    signed release binary, verifies its Ed25519 signature, enrolls using your one-time token, and starts{' '}
+                    <code className="mono">xcloak-agent.service</code>.
+                  </p>
+                  <CodeBlock
+                    code={`curl -fsSL ${downloadBase}/xcloak-agent-install -o /tmp/xcloak-agent-install && printf '%s\\n' '${token}' | sudo bash /tmp/xcloak-agent-install --server ${serverURL}${serverURL.includes('localhost') ? ' --ca /opt/xcloak/ca.crt' : ''} --mode active --auth-log-source journal`}
+                    copyKey="linux-install"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-install`}>Download Linux installer script</a>
+                    <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>
+                      For an internal CA on a remote host, pass <code className="mono">--ca /path/to/ca.crt</code>.
+                    </span>
+                  </div>
+                  <p className="pt-1">
+                    <strong>Windows (PowerShell as Administrator):</strong> Download the signed executable, write{' '}
+                    <code className="mono">.env</code>, and run it:
+                  </p>
                   <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-windows-amd64.exe`}>Download the Windows agent</a>
                   <CodeBlock code={`SERVER_URL=${serverURL}\nXCLOAK_INSTALL_TOKEN=${token}\nXCLOAK_MONITOR_ONLY=false`} copyKey="windows-env" />
                   <CodeBlock code={'.\\xcloak-agent-windows-amd64.exe'} copyKey="windows-run" />
-                  <p>For an internal HTTPS certificate, trust your organization&apos;s CA on the endpoint before installing.</p>
                 </div>
               </>
             )}

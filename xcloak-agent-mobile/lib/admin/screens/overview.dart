@@ -1520,7 +1520,7 @@ class _DeployAgentState extends State<DeployAgentScreen> {
         const Text('Configure the agent', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
         Text(
-          'Create a .env file in the agent directory with these values. The agent reads this file automatically on startup.',
+          'Copy your one-time install token and server URL. For Windows, place these values in a .env file next to the executable.',
           style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
         const SizedBox(height: 14),
         Container(
@@ -1539,10 +1539,10 @@ class _DeployAgentState extends State<DeployAgentScreen> {
           ]),
         ),
         const SizedBox(height: 12),
-        Text('1. Create xcloak-agent-desktop/.env',
+        Text('Windows .env configuration',
           style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
         const SizedBox(height: 6),
-        _codeBlock('XCLOAK_INSTALL_TOKEN=$_token\nXCLOAK_SERVER_URL=${_urlCtrl.text}'),
+        _codeBlock('SERVER_URL=${_urlCtrl.text}\nXCLOAK_INSTALL_TOKEN=$_token\nXCLOAK_MONITOR_ONLY=false'),
         const SizedBox(height: 14),
         Row(children: [
           Expanded(child: OutlinedButton(onPressed: () => setState(() => _step = 1), child: const Text('Back'))),
@@ -1557,19 +1557,19 @@ class _DeployAgentState extends State<DeployAgentScreen> {
     child: Padding(
       padding: const EdgeInsets.all(16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('Build and run the agent', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+        const Text('Install and run the agent', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
         const SizedBox(height: 14),
-        Text('1. Build from source',
+        Text('1. Linux (signed installer)',
           style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
         const SizedBox(height: 6),
-        _codeBlock('cd xcloak-agent-desktop\ngo build -o xcloak-agent-desktop ./main.go'),
+        _codeBlock('sudo bash xcloak-agent-install --server ${_urlCtrl.text} --mode active'),
         const SizedBox(height: 12),
-        Text('2. Run (first time — reads token from .env and registers)',
+        Text('2. Windows (PowerShell in folder with .env)',
           style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
         const SizedBox(height: 6),
-        _codeBlock('./xcloak-agent-desktop'),
+        _codeBlock('.\\xcloak-agent-windows-amd64.exe'),
         const SizedBox(height: 12),
-        Text('On every restart after this, it loads the saved token automatically.',
+        Text('On first run the agent registers and persists its session token automatically.',
           style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
         const SizedBox(height: 14),
         Row(children: [

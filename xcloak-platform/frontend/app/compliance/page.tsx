@@ -365,6 +365,7 @@ function ScheduledTab({ schedules, reports, canManage, workerEnabled, smtpStatus
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<ReportSchedule | null>(null);
   const [removing, setRemoving] = useState<ReportSchedule | null>(null);
+  const [skipping, setSkipping] = useState<ReportSchedule | null>(null);
   const [form, setForm] = useState(EMPTY_SCHEDULE);
   const [enableOverride, setEnableOverride] = useState<boolean | null>(null);
   const [pending, setPending] = useState(false);
@@ -445,13 +446,9 @@ function ScheduledTab({ schedules, reports, canManage, workerEnabled, smtpStatus
   };
 
   const skipOverdue = (schedule: ReportSchedule) => {
-    const due = schedule.next_run_at;
-    if (!due || pending) return;
-    const outcome = schedule.frequency === 'one_time'
-      ? 'This one-time schedule will close as skipped.'
-      : 'The schedule will advance to its next future occurrence.';
-    if (!window.confirm(`Skip "${schedule.report_name}" scheduled for ${scheduleDate(due)}? ${outcome}`)) return;
-    void runAction(() => rpeAPI.skipOverdueSchedule(schedule.id, due), 'Overdue run skipped.');
+    if (!schedule.next_run_at || pending) return;
+    setError('');
+    setSkipping(schedule);
   };
 
   const deliveryLabel = (value: string) => DELIVERY_METHODS[value as keyof typeof DELIVERY_METHODS] ?? value.replace(/_/g, ' ');
@@ -576,6 +573,24 @@ function ScheduledTab({ schedules, reports, canManage, workerEnabled, smtpStatus
           <ActionButton variant="danger" disabled={pending} onClick={() => removing && runAction(
             () => rpeAPI.deleteSchedule(removing.id), 'Schedule deleted.', () => setRemoving(null),
           )}>Delete Schedule</ActionButton>
+        </div>
+      </Modal>
+
+      <Modal open={!!skipping} onClose={() => { if (!pending) setSkipping(null); }} title="Skip Overdue Run" maxWidth={440}>
+        {error && <p role="alert" className="mb-2 text-sm text-[var(--red)]">{error}</p>}
+        {skipping && (
+          <p className="text-sm">
+            Skip <strong>{skipping.report_name}</strong> scheduled for {skipping.next_run_at ? scheduleDate(skipping.next_run_at) : '—'}?{' '}
+            {skipping.frequency === 'one_time'
+              ? 'This one-time schedule will close as skipped.'
+              : 'The schedule will advance to its next future occurrence.'}
+          </p>
+        )}
+        <div className="mt-4 flex justify-end gap-2">
+          <ActionButton variant="ghost" disabled={pending} onClick={() => setSkipping(null)}>Cancel</ActionButton>
+          <ActionButton variant="primary" disabled={pending} onClick={() => skipping?.next_run_at && runAction(
+            () => rpeAPI.skipOverdueSchedule(skipping.id, skipping.next_run_at!), 'Overdue run skipped.', () => setSkipping(null),
+          )}>Skip Overdue Run</ActionButton>
         </div>
       </Modal>
     </div>
@@ -758,7 +773,7 @@ function AnalyticsTab({ refresh }: { refresh: number }) {
         <MetricCard label="Export Payload Size" value={bytes(data.storage_bytes)} color="#a855f7" />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard title="Most Generated Reports">
           {data.most_generated.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No completed report runs</div>}
           {data.most_generated.map(r => (
@@ -933,24 +948,27 @@ function AIPanel({ onClose }: { onClose: () => void }) {
     catch { setResponse('AI unavailable.'); } finally { setLoading(false); }
   };
   return (
-    <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, width: 460, background: 'var(--glass-bg)', borderLeft: '1px solid var(--border)', zIndex: 100, display: 'flex', flexDirection: 'column', boxShadow: '-4px 0 24px rgba(0,0,0,0.3)' }}>
-      <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span className="flex items-center gap-2" style={{ fontWeight: 700, fontSize: 14 }}>
-          <Sparkles className="h-4 w-4" style={{ color: 'var(--accent)' }} /> Reports AI Assistant
-        </span>
-        <ActionButton variant="ghost" icon={X} onClick={onClose} />
-      </div>
-      <div style={{ padding: 16, flex: 1, display: 'flex', flexDirection: 'column', gap: 12, overflow: 'auto' }}>
-        <textarea className="g-input" placeholder="Describe what you want to report on, paste alert data, or specify the audience…" value={input} onChange={e => setInput(e.target.value)} style={{ fontSize: 12, minHeight: 80, resize: 'vertical' }} />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {actions.map(a => (
-            <ActionButton key={a.id} variant="ghost" icon={a.icon} style={{ fontSize: 11, justifyContent: 'flex-start' }} onClick={() => ask(a.id)} disabled={loading}>{a.label}</ActionButton>
-          ))}
+    <>
+      <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 99 }} />
+      <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, width: 'min(460px, 100vw)', background: 'var(--glass-bg)', borderLeft: '1px solid var(--border)', zIndex: 100, display: 'flex', flexDirection: 'column', boxShadow: '-4px 0 24px rgba(0,0,0,0.3)' }}>
+        <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span className="flex items-center gap-2" style={{ fontWeight: 700, fontSize: 14 }}>
+            <Sparkles className="h-4 w-4" style={{ color: 'var(--accent)' }} /> Reports AI Assistant
+          </span>
+          <ActionButton variant="ghost" icon={X} onClick={onClose} />
         </div>
-        {loading && <div style={{ fontSize: 12, color: 'var(--text-3)', textAlign: 'center', padding: 12 }}>Analyzing…</div>}
-        {response && <div className="g-card" style={{ padding: 14, fontSize: 13, color: 'var(--text-1)', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>{response}</div>}
+        <div style={{ padding: 16, flex: 1, display: 'flex', flexDirection: 'column', gap: 12, overflow: 'auto' }}>
+          <textarea className="g-input" placeholder="Describe what you want to report on, paste alert data, or specify the audience…" value={input} onChange={e => setInput(e.target.value)} style={{ fontSize: 12, minHeight: 80, resize: 'vertical' }} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {actions.map(a => (
+              <ActionButton key={a.id} variant="ghost" icon={a.icon} style={{ fontSize: 11, justifyContent: 'flex-start' }} onClick={() => ask(a.id)} disabled={loading}>{a.label}</ActionButton>
+            ))}
+          </div>
+          {loading && <div style={{ fontSize: 12, color: 'var(--text-3)', textAlign: 'center', padding: 12 }}>Analyzing…</div>}
+          {response && <div className="g-card" style={{ padding: 14, fontSize: 13, color: 'var(--text-1)', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>{response}</div>}
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 

@@ -235,7 +235,7 @@ function NodeDetail({ node, edges, graph, onClose, onToast }: {
             <div className="flex items-center gap-2 mt-0.5 flex-wrap">
               <span className={sevClass(node.risk_level)} style={{ fontSize: 10 }}>{node.risk_level}</span>
               {node.exposed && <span className="text-[10px]" style={{ color: 'var(--orange)' }}>internet-facing</span>}
-              {node.is_chokepoint && <span className="text-[10px] font-bold" style={{ color: '#a78bfa' }}>⚡ Choke Point</span>}
+              {node.is_chokepoint && <span className="text-[10px] font-bold inline-flex items-center gap-0.5" style={{ color: '#a78bfa' }}><Zap className="h-3 w-3" /> Choke Point</span>}
               {node.has_kev && <span className="text-[10px] font-bold" style={{ color: 'var(--red)' }}>KEV</span>}
             </div>
           </div>
@@ -848,7 +848,7 @@ export default function AttackPathPage() {
           </div>
 
           {/* Side panel */}
-          <div className="g-panel shrink-0 flex flex-col" style={{ width: 340, minHeight: 440 }}>
+          <div className="g-panel shrink-0 flex flex-col w-full lg:w-[340px]" style={{ minHeight: 440 }}>
             <div className="flex border-b shrink-0 overflow-x-auto" style={{ borderColor: 'var(--border)' }}>
               {SIDE_TABS.map(t => (
                 <button key={t} onClick={() => setSideTab(t)}
@@ -1036,8 +1036,8 @@ export default function AttackPathPage() {
                             <span className="text-[9px] w-4 text-right shrink-0" style={{ color: 'var(--text-3)' }}>{i + 1}</span>
                             <span className="text-[11px] font-medium truncate" style={{ color: 'var(--text-1)' }}>{n.hostname || n.id}</span>
                           </div>
-                          <span className="text-[10px] shrink-0" style={{ color: n.is_chokepoint ? '#a78bfa' : 'var(--text-3)' }}>
-                            {n.blast_radius ?? 0}{n.is_chokepoint ? ' ⚡' : ''}
+                          <span className="text-[10px] shrink-0 inline-flex items-center gap-0.5" style={{ color: n.is_chokepoint ? '#a78bfa' : 'var(--text-3)' }}>
+                            {n.blast_radius ?? 0}{n.is_chokepoint ? <Zap className="h-3 w-3" /> : null}
                           </span>
                         </div>
                         <div className="h-1 rounded-full mb-1.5" style={{ background: 'var(--bg-1)' }}>
@@ -1199,7 +1199,7 @@ export default function AttackPathPage() {
             {hovered.open_alert_count > 0 && <span style={{ color: 'var(--orange)' }}>{hovered.open_alert_count} alert{hovered.open_alert_count !== 1 ? 's' : ''}</span>}
             {hovered.priv_level && <span>priv: <strong>{hovered.priv_level}</strong></span>}
             {hovered.blast_radius !== undefined && <span>blast: <strong>{hovered.blast_radius}</strong></span>}
-            {hovered.is_chokepoint && <span className="font-bold" style={{ color: '#a78bfa' }}>⚡ CHOKE POINT</span>}
+            {hovered.is_chokepoint && <span className="font-bold inline-flex items-center gap-0.5" style={{ color: '#a78bfa' }}><Zap className="h-3 w-3" /> CHOKE POINT</span>}
             {simMode && <span style={{ color: '#f85149' }} className="font-bold">← Click to start simulation here</span>}
             {!simMode && <span style={{ color: 'var(--text-3)' }}>← Click for details</span>}
           </div>

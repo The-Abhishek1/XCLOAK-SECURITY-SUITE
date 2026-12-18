@@ -155,14 +155,14 @@ function RunCard({ run, onExpand, expanded, onUpdateNotes, onRespond, responding
 // ── TTP catalog ───────────────────────────────────────────────────────────────
 
 const TTP_CATALOG = [
-  { key: 'powershell',  label: 'PowerShell',         mitre: 'T1059.001', tactic: 'Execution',         icon: '⚡', desc: 'Encoded commands, AMSI bypass, download cradles' },
-  { key: 'lsass',       label: 'LSASS Dumping',      mitre: 'T1003.001', tactic: 'Credential Access', icon: '🔑', desc: 'Mimikatz, procdump, comsvcs MiniDump' },
-  { key: 'lolbins',     label: 'LOLBins',            mitre: 'T1218',     tactic: 'Defense Evasion',   icon: '🦎', desc: 'certutil, mshta, regsvr32, rundll32, BITS' },
-  { key: 'injection',   label: 'Process Injection',  mitre: 'T1055',     tactic: 'Defense Evasion',   icon: '💉', desc: 'CreateRemoteThread, VirtualAllocEx, SetThreadContext' },
-  { key: 'beaconing',   label: 'C2 Beaconing',       mitre: 'T1071.001', tactic: 'Command & Control', icon: '📡', desc: 'Cobalt Strike, Sliver, Empire — periodic check-ins' },
-  { key: 'lateral',     label: 'Lateral Movement',   mitre: 'T1021',     tactic: 'Lateral Movement',  icon: '↔️', desc: 'PsExec, WMIExec, Pass-the-Hash, SMB admin shares' },
-  { key: 'ransomware',  label: 'Ransomware',         mitre: 'T1486',     tactic: 'Impact',            icon: '🔒', desc: 'VSS deletion, shadow copy inhibit, .locked extensions' },
-  { key: 'persistence', label: 'Persistence',        mitre: 'T1547',     tactic: 'Persistence',       icon: '🪝', desc: 'Run keys, crontab, systemd services, startup folders' },
+  { key: 'powershell',  label: 'PowerShell',         mitre: 'T1059.001', tactic: 'Execution',         icon: 'EX', desc: 'Encoded commands, AMSI bypass, download cradles' },
+  { key: 'lsass',       label: 'LSASS Dumping',      mitre: 'T1003.001', tactic: 'Credential Access', icon: 'CA', desc: 'Mimikatz, procdump, comsvcs MiniDump' },
+  { key: 'lolbins',     label: 'LOLBins',            mitre: 'T1218',     tactic: 'Defense Evasion',   icon: 'DE', desc: 'certutil, mshta, regsvr32, rundll32, BITS' },
+  { key: 'injection',   label: 'Process Injection',  mitre: 'T1055',     tactic: 'Defense Evasion',   icon: 'PI', desc: 'CreateRemoteThread, VirtualAllocEx, SetThreadContext' },
+  { key: 'beaconing',   label: 'C2 Beaconing',       mitre: 'T1071.001', tactic: 'Command & Control', icon: 'C2', desc: 'Cobalt Strike, Sliver, Empire — periodic check-ins' },
+  { key: 'lateral',     label: 'Lateral Movement',   mitre: 'T1021',     tactic: 'Lateral Movement',  icon: 'LM', desc: 'PsExec, WMIExec, Pass-the-Hash, SMB admin shares' },
+  { key: 'ransomware',  label: 'Ransomware',         mitre: 'T1486',     tactic: 'Impact',            icon: 'RW', desc: 'VSS deletion, shadow copy inhibit, .locked extensions' },
+  { key: 'persistence', label: 'Persistence',        mitre: 'T1547',     tactic: 'Persistence',       icon: 'PR', desc: 'Run keys, crontab, systemd services, startup folders' },
 ] as const;
 
 type TTPKEY = typeof TTP_CATALOG[number]['key'];

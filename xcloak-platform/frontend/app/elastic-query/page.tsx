@@ -8,6 +8,7 @@ import {
   BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer,
 } from 'recharts';
 import { Activity, AlertCircle, ArrowUpDown, BookOpen, Bot, Braces, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Code2, Copy, Database, DatabaseZap, Download, FileJson, Filter, Hash, Layers, Lightbulb, Play, RefreshCw, Save, Server, Table2, Terminal, Wand2 } from '@/lib/icon-stubs';
+import { Trash2 } from 'lucide-react';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -880,7 +881,7 @@ export default function ElasticQueryPage() {
                           {q.name}
                         </button>
                         <button onClick={() => deleteSaved(q.id)} className="g-btn g-btn-ghost text-[10px] py-0.5 px-1 opacity-0 group-hover:opacity-100 shrink-0"
-                          style={{ color:'var(--red)' }} title="Delete">🗑️</button>
+                          style={{ color:'var(--red)' }} title="Delete"><Trash2 className="h-3 w-3" /></button>
                       </div>
                     ))}
                   </div>

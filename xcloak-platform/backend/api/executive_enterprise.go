@@ -9,7 +9,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"xcloak-platform/database"
-	"xcloak-platform/services"
 )
 
 // ── tables ────────────────────────────────────────────────────────────────────
@@ -906,7 +905,7 @@ func generateEXEReportContent(tid int, title string, secScore, riskScore, critIn
 	prompt := fmt.Sprintf(`You are a CISO's analyst writing an executive report titled %q. Real metrics for this tenant: security score %d/100, risk score %d/100, %d critical incidents open, %d critical vulnerabilities open. Respond as a JSON object with fields: summary (2-4 sentences grounded only in these numbers, no invented incidents or CVEs), key_findings (a JSON array of up to 5 short findings based only on this real data), recommendations (a JSON array of up to 5 short actionable strings — if there isn't enough data, say so instead of inventing findings).`,
 		title, secScore, riskScore, critInc, critVulns)
 
-	if raw, err := services.CallLLM(prompt); err == nil {
+	if raw, err := callTenantLLM(tid, prompt); err == nil {
 		clean := raw
 		if idx := strings.Index(clean, "```json"); idx != -1 {
 			clean = clean[idx+7:]
@@ -1132,10 +1131,14 @@ Task: %s
 
 Base your answer strictly on the data above — do not invent specific CVE numbers, campaign names, or figures not present in the data. If a metric is zero or missing, say the posture is stable/no data rather than fabricating an issue. Respond in plain text (no markdown headers), suitable for direct display to the user.`, execctx, task)
 
-	resp, err := services.CallLLM(prompt)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	if resp, err := callTenantLLM(tid, prompt); err == nil && strings.TrimSpace(resp) != "" {
+		c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": body.Action})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": body.Action})
+	fallback := fmt.Sprintf(
+		"Executive Security Telemetry Briefing (%s)\n\n%s\nRecommended Next Steps:\n- Prioritize open critical incidents and lowest-scoring compliance frameworks.\n- Configure an LLM provider in Settings → AI → Models for executive narrative generation.",
+		strings.ReplaceAll(body.Action, "_", " "),
+		strings.TrimSpace(execctx),
+	)
+	c.JSON(http.StatusOK, gin.H{"response": fallback, "action": body.Action})
 }

@@ -122,32 +122,35 @@ function AIPanel({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div style={{ position: 'fixed', inset: '0 0 0 auto', width: 420, background: 'var(--bg-1)', borderLeft: '1px solid var(--border)', zIndex: 50, display: 'flex', flexDirection: 'column', boxShadow: '-4px 0 20px #0006' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 18px', borderBottom: '1px solid var(--border)' }}>
-        <span className="flex items-center gap-2" style={{ fontWeight: 700, fontSize: 13 }}>
-          <Sparkles className="h-4 w-4" style={{ color: 'var(--accent)' }} /> AI Compliance Assistant
-        </span>
-        <ActionButton variant="ghost" icon={X} onClick={onClose} style={{ padding: '2px 8px' }} />
-      </div>
-      <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12, flex: 1, overflowY: 'auto' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-          {AI_ACTIONS.map(a => (
-            <ActionButton key={a.id} variant={action === a.id ? 'primary' : 'ghost'} onClick={() => setAction(a.id)}
-              style={{ fontSize: 11, textAlign: 'left' }}>
-              {a.label}
-            </ActionButton>
-          ))}
+    <>
+      <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 49 }} />
+      <div style={{ position: 'fixed', inset: '0 0 0 auto', width: 'min(420px, 100vw)', background: 'var(--bg-1)', borderLeft: '1px solid var(--border)', zIndex: 50, display: 'flex', flexDirection: 'column', boxShadow: '-4px 0 20px #0006' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 18px', borderBottom: '1px solid var(--border)' }}>
+          <span className="flex items-center gap-2" style={{ fontWeight: 700, fontSize: 13 }}>
+            <Sparkles className="h-4 w-4" style={{ color: 'var(--accent)' }} /> AI Compliance Assistant
+          </span>
+          <ActionButton variant="ghost" icon={X} onClick={onClose} style={{ padding: '2px 8px' }} />
         </div>
-        <ActionButton variant="primary" onClick={run} disabled={loading} style={{ fontSize: 12 }}>
-          {loading ? 'Analyzing…' : 'Run Analysis'}
-        </ActionButton>
-        {resp && (
-          <div className="g-card" style={{ padding: 14, fontSize: 12, whiteSpace: 'pre-wrap', lineHeight: 1.6, color: 'var(--text-1)' }}>
-            {resp}
+        <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12, flex: 1, overflowY: 'auto' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            {AI_ACTIONS.map(a => (
+              <ActionButton key={a.id} variant={action === a.id ? 'primary' : 'ghost'} onClick={() => setAction(a.id)}
+                style={{ fontSize: 11, textAlign: 'left' }}>
+                {a.label}
+              </ActionButton>
+            ))}
           </div>
-        )}
+          <ActionButton variant="primary" onClick={run} disabled={loading} style={{ fontSize: 12 }}>
+            {loading ? 'Analyzing…' : 'Run Analysis'}
+          </ActionButton>
+          {resp && (
+            <div className="g-card" style={{ padding: 14, fontSize: 12, whiteSpace: 'pre-wrap', lineHeight: 1.6, color: 'var(--text-1)' }}>
+              {resp}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 
@@ -198,7 +201,7 @@ function DashboardTab({ dash, error, onRetry }: { dash: any; error: string; onRe
         <MetricCard label="Critical Findings" value={dash.critical_findings}  color="#ef4444" />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Status breakdown */}
         <SectionCard title="Compliance Status Breakdown">
           {(!dash.status_breakdown?.length) && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No framework data yet.</div>}
@@ -1155,7 +1158,7 @@ function AnalyticsTab({ data, error, onRetry }: { data: any; error: string; onRe
         <MetricCard label="Evidence Verified"   value={data.verified_evidence ?? 0}    color="#22c55e" />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard title="Compliance Scores by Framework">
           {(data.by_framework || []).map((f: any) => (
             <div key={f.name} style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>

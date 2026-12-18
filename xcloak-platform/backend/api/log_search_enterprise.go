@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -136,7 +137,7 @@ Question: %q`, fields, body.Question)
 
 	query, err := services.CallLLM(prompt)
 	if err != nil {
-		c.JSON(503, gin.H{"error": "AI service unavailable"})
+		c.JSON(http.StatusOK, gin.H{"query": "", "note": "No LLM provider configured — configure an AI provider in Settings → AI → Models to translate natural language to KQL."})
 		return
 	}
 	// Strip any accidental markdown fences
@@ -191,7 +192,7 @@ Be concise and direct.`, body.Query, body.HitCount, sampleStr)
 
 	explanation, err := services.CallLLM(prompt)
 	if err != nil {
-		c.JSON(503, gin.H{"error": "AI service unavailable"})
+		c.JSON(http.StatusOK, gin.H{"explanation": "No LLM provider configured — configure an AI provider in Settings → AI → Models to explain log events with AI."})
 		return
 	}
 	c.JSON(200, gin.H{"explanation": explanation})
@@ -427,7 +428,7 @@ Return ONLY valid Sigma YAML. No explanation. No markdown fences.`, body.Query, 
 
 	result, err := services.CallLLM(prompt)
 	if err != nil {
-		c.JSON(503, gin.H{"error": "AI service unavailable"})
+		c.JSON(http.StatusOK, gin.H{"rule": "", "explanation": "No LLM provider configured — configure an AI provider in Settings → AI → Models to synthesize Sigma rules from logs."})
 		return
 	}
 	result = strings.TrimSpace(result)

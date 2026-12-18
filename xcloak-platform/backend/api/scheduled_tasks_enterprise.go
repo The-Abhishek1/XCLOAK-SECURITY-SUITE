@@ -973,12 +973,16 @@ Task: %s
 
 Base your answer strictly on the data above — do not invent task names or schedules not present in the data. If there isn't enough data to detect a conflict or issue, say so. Respond in plain text (no markdown headers), suitable for direct display to the user.`, stectx, task)
 
-	resp, err := services.CallLLM(prompt)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	if resp, err := services.CallLLM(prompt); err == nil && strings.TrimSpace(resp) != "" {
+		c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": b.Action})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": b.Action})
+	fallback := fmt.Sprintf(
+		"Scheduled Tasks Summary (%s)\n\n%s\nRecommended Next Steps:\n- Review upcoming maintenance windows and pending approvals under Upcoming and Approvals.\n- Configure an LLM provider in Settings → AI → Models for AI-assisted schedule optimization.",
+		strings.ReplaceAll(b.Action, "_", " "),
+		strings.TrimSpace(stectx),
+	)
+	c.JSON(http.StatusOK, gin.H{"response": fallback, "action": b.Action})
 }
 
 func parseIntParam(s string, def int) int {

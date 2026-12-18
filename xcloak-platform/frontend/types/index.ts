@@ -1043,6 +1043,7 @@ export interface UserProfile {
   role: string;
   is_active: boolean;
   is_platform_admin: boolean;
+  saas_mode?: boolean;
   totp_enabled: boolean;
   tenant_id: number;
   tenant_name: string;

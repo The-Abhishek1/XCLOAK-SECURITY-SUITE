@@ -134,6 +134,7 @@ function DecoysTab() {
   const [filterType, setFilterType] = useState('');
   const [showDeploy, setShowDeploy] = useState(false);
   const [deploying, setDeploying] = useState(false);
+  const [actionError, setActionError] = useState('');
   const [form, setForm] = useState({ template: '', protocol: '', locations: '', count: 1, platform: 'linux' });
 
   const reload = () => {
@@ -248,9 +249,10 @@ function DecoysTab() {
           ) },
           { key: 'triggers', header: 'Triggers', render: (d: any) => <span className="text-sm font-bold" style={{ color: d.trigger_count > 0 ? 'var(--orange)' : 'var(--text-3)' }}>{d.trigger_count}</span> },
           { key: 'last_hit', header: 'Last Hit', render: (d: any) => <span className="text-xs text-[var(--text-3)]">{d.last_triggered ? timeAgo(d.last_triggered) : 'Never'}</span> },
-          { key: 'actions', header: '', render: (d: any) => <DeleteButton onClick={() => deceptionAPI.deleteDecoy(d.id).then(reload)} /> },
+          { key: 'actions', header: '', render: (d: any) => <DeleteButton onClick={() => { setActionError(''); deceptionAPI.deleteDecoy(d.id).then(reload).catch((err: any) => setActionError(err?.response?.data?.error || 'Failed to delete decoy')); }} /> },
         ]}
       />
+      {actionError && <p role="alert" className="text-xs" style={{ color: 'var(--red)' }}>{actionError}</p>}
 
       <SectionCard title="Available Templates">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -277,6 +279,7 @@ function HoneytokensTab() {
   const [tokens, setTokens] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
+  const [tokenError, setTokenError] = useState('');
   const [form, setForm] = useState({ name: '', type: 'credential', subtype: '', value: '', location: '', owner: '', watchlist_category: '' });
 
   const reload = () => {
@@ -359,9 +362,10 @@ function HoneytokensTab() {
             </div>
           ) : <span className="text-xs" style={{ color: 'var(--green)' }}>Clean</span> },
           { key: 'last_hit', header: 'Last Hit', render: (t: any) => <span className="text-xs text-[var(--text-3)]">{t.last_triggered ? timeAgo(t.last_triggered) : 'Never'}</span> },
-          { key: 'actions', header: '', render: (t: any) => <DeleteButton onClick={() => deceptionAPI.deleteHoneytoken(t.id).then(reload)} /> },
+          { key: 'actions', header: '', render: (t: any) => <DeleteButton onClick={() => { setTokenError(''); deceptionAPI.deleteHoneytoken(t.id).then(reload).catch((err: any) => setTokenError(err?.response?.data?.error || 'Failed to delete honeytoken')); }} /> },
         ]}
       />
+      {tokenError && <p role="alert" className="text-xs" style={{ color: 'var(--red)' }}>{tokenError}</p>}
     </div>
   );
 }

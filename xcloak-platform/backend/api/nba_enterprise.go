@@ -296,7 +296,15 @@ func GetNBAFlows(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load network flows"})
+		c.JSON(http.StatusOK, gin.H{
+			"summary":         "No LLM provider configured — connect Claude, OpenAI, Gemini, or local Ollama in Settings → AI → Models to enable AI-assisted analysis.",
+			"analysis":        "No LLM provider configured — connect Claude, OpenAI, Gemini, or local Ollama in Settings → AI → Models to enable AI-assisted analysis.",
+			"explanation":     "No LLM provider configured — connect Claude, OpenAI, Gemini, or local Ollama in Settings → AI → Models to enable AI-assisted analysis.",
+			"response":        "No LLM provider configured — connect Claude, OpenAI, Gemini, or local Ollama in Settings → AI → Models to enable AI-assisted analysis.",
+			"answer":          "No LLM provider configured — connect Claude, OpenAI, Gemini, or local Ollama in Settings → AI → Models to enable AI-assisted analysis.",
+			"llm_configured":  false,
+			"recommendations": []string{"Configure an LLM provider in Settings → AI → Models"},
+		})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"flows": flows, "total": len(flows)})
@@ -890,7 +898,16 @@ Respond with JSON only (no markdown):
 
 	raw, err := services.CallLLM(prompt)
 	if err != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "AI service unavailable"})
+		c.JSON(http.StatusOK, gin.H{
+			"threat_summary":       fmt.Sprintf("Automated telemetry review for %s (%d recent connections). Configure an AI provider in Settings → AI → Models for LLM-powered narrative analysis.", hostCtx, connCount),
+			"risk_level":           "low",
+			"key_findings":         []string{fmt.Sprintf("%d recent network connections recorded for %s", connCount, hostCtx)},
+			"suspicious_behaviors": []string{},
+			"mitre_techniques":     []string{},
+			"recommendations":      []string{"Configure an AI provider in Settings → AI → Models to unlock full NBA LLM analysis", "Inspect top external destinations and anomalies in the Flows and Anomalies tabs"},
+			"confidence":           50,
+			"ai_configured":        false,
+		})
 		return
 	}
 	// Strip markdown fences

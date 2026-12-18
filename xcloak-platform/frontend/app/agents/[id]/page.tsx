@@ -432,6 +432,8 @@ function AgentDetail({ agentId }: { agentId: number }) {
   const [controlAssessment, setControlAssessment] = useState<AgentControlAssessment | null>(null);
   const [evaluatingControls, setEvaluatingControls] = useState(false);
   const [auditHistory,   setAuditHistory]   = useState<AgentAuditEntry[] | null>(null);
+  const [diskUsage,      setDiskUsage]      = useState<{ mount_point: string; device: string; fs_type: string; total_gb: number; used_gb: number; free_gb: number; used_pct: number }[] | null>(null);
+  const [suidBinaries,   setSuidBinaries]   = useState<{ file_path: string; mode: string; uid: number; gid: number }[] | null>(null);
 
   // Live Response state
   const [lrHistory, setLrHistory] = useState<{ cmd: string; output: string; ts: string }[]>([]);
@@ -539,8 +541,14 @@ function AgentDetail({ agentId }: { agentId: number }) {
       case 'tasks':
         await read('Task history', agentsAPI.getTasks(agentId), data => setTaskHistory(data ?? []));
         break;
+      case 'performance':
+        await read('Disk usage', agentsAPI.getDiskUsage(agentId), data => setDiskUsage(Array.isArray(data) ? data : []));
+        break;
       case 'security':
-        await read('Security status', agentsAPI.getSecurityStatus(agentId), view => setSecurity({ agentId, view }));
+        await Promise.all([
+          read('Security status', agentsAPI.getSecurityStatus(agentId), view => setSecurity({ agentId, view })),
+          read('SUID binaries', agentsAPI.getSuidBinaries(agentId), data => setSuidBinaries(Array.isArray(data) ? data : [])),
+        ]);
         break;
       case 'compliance':
         await read('Endpoint control assessment', agentsAPI.getCISFindings(agentId), setControlAssessment);
@@ -848,7 +856,7 @@ function AgentDetail({ agentId }: { agentId: number }) {
                 { l: 'Storage Free',   v: agent.storage_free_gb != null ? `${agent.storage_free_gb.toFixed(1)} GB` : '—' },
                 { l: 'Storage Total',  v: agent.storage_total_gb != null ? `${agent.storage_total_gb.toFixed(1)} GB` : '—' },
                 ...(isMobile ? [
-                  { l: 'Battery',      v: agent.battery_level != null ? `${agent.battery_level}% ${agent.battery_charging ? '⚡' : ''}` : '—' },
+                  { l: 'Battery',      v: agent.battery_level != null ? `${agent.battery_level}%${agent.battery_charging ? ' (Charging)' : ''}` : '—' },
                   { l: 'Network Type', v: agent.network_type || '—' },
                 ] : []),
               ].map(({ l, v }) => (
@@ -1058,7 +1066,7 @@ function AgentDetail({ agentId }: { agentId: number }) {
                           {v.remediation && <p className="text-[10px]" style={{ color: 'var(--green)' }}>Fix: {v.remediation}</p>}
                           <div className="flex gap-3 text-[10px]" style={{ color: 'var(--text-3)' }}>
                             {v.epss_score > 0 && <span>EPSS {(v.epss_score * 100).toFixed(2)}%</span>}
-                            {v.is_kev && <span className="font-bold" style={{ color: 'var(--red)' }}>⚠ KEV</span>}
+                            {v.is_kev && <span className="font-bold inline-flex items-center gap-0.5" style={{ color: 'var(--red)' }}><AlertCircle className="h-3 w-3" /> KEV</span>}
                             {v.cvss_score > 0 ? <span>CVSS {v.cvss_score}</span> : <span>CVSS unavailable</span>}
                             {v.source === 'osv-debian' && v.name && (
                               <a className="underline" href={`https://osv.dev/vulnerability/${encodeURIComponent(v.name)}`} target="_blank" rel="noreferrer">
@@ -1361,6 +1369,43 @@ function AgentDetail({ agentId }: { agentId: number }) {
                     ) : <p className="text-xs" style={{ color: 'var(--text-3)' }}>No storage data available.</p>}
                   </div>
                 )}
+                {!isMobile && (
+                  <div className="g-card p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-semibold" style={{ color: 'var(--text-2)' }}>Disk Usage ({diskUsage?.length ?? 0} mounts)</p>
+                      <button type="button" onClick={() => void loadTabData('performance')} className="g-btn g-btn-ghost text-[10px] py-0.5 px-2">
+                        <RefreshCw className="h-3 w-3" /> Refresh
+                      </button>
+                    </div>
+                    {diskUsage && diskUsage.length > 0 ? (
+                      <div className="space-y-2">
+                        {diskUsage.map((m, idx) => {
+                          const pct = Math.max(0, Math.min(100, Number(m.used_pct) || 0));
+                          const barColor = pct >= 90 ? 'var(--red)' : pct >= 75 ? 'var(--orange)' : 'var(--accent)';
+                          return (
+                            <div key={`${m.mount_point}-${idx}`} className="rounded-lg p-2.5 space-y-1.5" style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="mono font-medium truncate" style={{ color: 'var(--text-1)' }}>{m.mount_point}</span>
+                                <span className="text-[10px] mono shrink-0" style={{ color: 'var(--text-3)' }}>
+                                  {m.device || '—'}{m.fs_type ? ` (${m.fs_type})` : ''}
+                                </span>
+                              </div>
+                              <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--border)' }}>
+                                <div className="h-full rounded-full transition-all" style={{ width: `${pct.toFixed(1)}%`, background: barColor }} />
+                              </div>
+                              <div className="flex items-center justify-between text-[10px] tabular-nums" style={{ color: 'var(--text-3)' }}>
+                                <span>Used {m.used_gb.toFixed(1)} GB · Free {m.free_gb.toFixed(1)} GB · Total {m.total_gb.toFixed(1)} GB</span>
+                                <span className="font-semibold" style={{ color: barColor }}>{pct.toFixed(1)}%</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-xs" style={{ color: 'var(--text-3)' }}>No disk usage telemetry reported yet.</p>
+                    )}
+                  </div>
+                )}
                 <p className="text-xs" style={{ color: 'var(--text-3)' }}>Values reflect the latest recorded agent metrics. Refresh to load a newer snapshot.</p>
               </div>
             )}
@@ -1502,7 +1547,49 @@ function AgentDetail({ agentId }: { agentId: number }) {
 
             {/* ── Security Status ──────────────────────────────────── */}
             {activeTab === 'security' && (
-              <SecurityStatusPanel status={secStatus} loading={tabLoading} readFailed={Boolean(issues.security)} />
+              <div className="space-y-4">
+                <SecurityStatusPanel status={secStatus} loading={tabLoading} readFailed={Boolean(issues.security)} />
+                {isLinux && (
+                  <section className="g-card p-4 space-y-2.5" aria-label="SUID and SGID binaries">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-semibold" style={{ color: 'var(--text-1)' }}>
+                          Privileged SUID / SGID Binaries ({suidBinaries?.length ?? 0})
+                        </h3>
+                        <p className="text-[11px]" style={{ color: 'var(--text-3)' }}>
+                          Binaries with setuid/setgid bits reported by the endpoint collector.
+                        </p>
+                      </div>
+                    </div>
+                    {suidBinaries && suidBinaries.length > 0 ? (
+                      <div className="rounded-xl overflow-x-auto" style={{ border: '1px solid var(--border)' }}>
+                        <table className="w-full text-left text-xs">
+                          <thead className="g-thead">
+                            <tr>
+                              <th className="px-3 py-2">Binary Path</th>
+                              <th className="px-3 py-2">Mode</th>
+                              <th className="px-3 py-2">UID</th>
+                              <th className="px-3 py-2">GID</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {suidBinaries.slice(0, 100).map((b, idx) => (
+                              <tr key={`${b.file_path}-${idx}`} className="g-tr">
+                                <td className="px-3 py-1.5 mono text-[11px]" style={{ color: 'var(--text-1)' }}>{b.file_path}</td>
+                                <td className="px-3 py-1.5 mono text-[11px]" style={{ color: 'var(--orange)' }}>{b.mode || '—'}</td>
+                                <td className="px-3 py-1.5 mono text-[11px]" style={{ color: 'var(--text-2)' }}>{b.uid}</td>
+                                <td className="px-3 py-1.5 mono text-[11px]" style={{ color: 'var(--text-2)' }}>{b.gid}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <p className="text-xs" style={{ color: 'var(--text-3)' }}>No SUID/SGID binaries reported yet.</p>
+                    )}
+                  </section>
+                )}
+              </div>
             )}
 
             {/* ── Compliance ───────────────────────────────────────── */}

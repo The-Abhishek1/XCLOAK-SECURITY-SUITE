@@ -444,30 +444,32 @@ class _OverviewTabState extends State<_OverviewTab>
               ),
               const SizedBox(height: 16),
               // Server status pill
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                decoration: BoxDecoration(
-                  color: (_serverOnline ? _kGreen : _kRed).withValues(alpha: .1),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: (_serverOnline ? _kGreen : _kRed).withValues(alpha: .3)),
-                ),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Container(
-                    width: 7, height: 7,
-                    decoration: BoxDecoration(
-                      color: _serverOnline ? _kGreen : _kRed,
-                      shape: BoxShape.circle),
+              Builder(builder: (_) {
+                final connecting = _loading && !_serverOnline;
+                final pillColor = _serverOnline ? _kGreen : (connecting ? _kBlue : _kRed);
+                final pillText = _serverOnline
+                    ? 'Server online${_pingMs != null ? " · ${_pingMs}ms" : ""}'
+                    : (connecting ? 'Connecting…' : 'Server unreachable');
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: pillColor.withValues(alpha: .1),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: pillColor.withValues(alpha: .3)),
                   ),
-                  const SizedBox(width: 7),
-                  Text(
-                    _serverOnline
-                      ? 'Server online${_pingMs != null ? " · ${_pingMs}ms" : ""}'
-                      : 'Server unreachable',
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700,
-                      color: _serverOnline ? _kGreen : _kRed)),
-                ]),
-              ),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Container(
+                      width: 7, height: 7,
+                      decoration: BoxDecoration(color: pillColor, shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 7),
+                    Text(
+                      pillText,
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: pillColor),
+                    ),
+                  ]),
+                );
+              }),
             ]),
           ),
 
@@ -549,7 +551,7 @@ class _OverviewTabState extends State<_OverviewTab>
                   : _posture!.batteryLevel < 15 ? _kRed
                   : _posture!.batteryLevel < 30 ? _kAmber : _kGreen,
                 label: _posture!.batteryLevel >= 0
-                  ? 'Battery ${_posture!.batteryLevel}%${_posture!.batteryCharging ? " ⚡" : ""}'
+                  ? 'Battery ${_posture!.batteryLevel}%${_posture!.batteryCharging ? " (Charging)" : ""}'
                   : 'Battery unavailable',
                 value: _posture!.batteryLevel >= 0
                   ? _posture!.batteryLevel.clamp(0, 100) / 100

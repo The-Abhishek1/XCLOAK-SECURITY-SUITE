@@ -3,10 +3,11 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { Modal } from '@/components/design-system';
 import { agentsAPI, tasksAPI, agentGroupsAPI, authAPI } from '@/lib/api';
 import { Agent, AgentGroup, FleetHealthSnapshot } from '@/types';
 import { timeAgo } from '@/lib/utils';
-import { Activity, AlertTriangle, CheckSquare, ChevronRight, Cpu, Heart, Layers, Play, Plus, Search, ShieldOff, X } from 'lucide-react';
+import { Activity, AlertTriangle, CheckSquare, ChevronRight, Cpu, Heart, Layers, Play, Plus, Search, ShieldOff, X, Zap } from 'lucide-react';
 import { FleetHealthPanel } from './FleetHealthPanel';
 import { AgentGroupEditor } from './AgentGroupEditor';
 
@@ -69,6 +70,7 @@ export default function AgentsPage() {
   const [osFilter, setOsFilter]   = useState<OSFilter>('all');
   const [riskFilter, setRiskFilter] = useState<RiskFilter>('all');
   const [isolating, setIsolating] = useState<number | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ title: string; body: string; cta: string; run: () => void } | null>(null);
 
   // Bulk selection
   const [selected, setSelected]   = useState<Set<number>>(new Set());
@@ -155,8 +157,7 @@ export default function AgentsPage() {
     setTasks([{ id: '1', task_type: 'collect_processes', payload_value: '' }]);
   };
 
-  const isolateAgent = async (agent: Agent) => {
-    if (!confirm(`Isolate ${agent.hostname}? This will block all network traffic except to the XCloak server.`)) return;
+  const executeIsolateAgent = async (agent: Agent) => {
     setIsolating(agent.id);
     try {
       const { data } = await tasksAPI.create({ agent_id: agent.id, task_type: 'isolate_host', payload: {} });
@@ -164,6 +165,15 @@ export default function AgentsPage() {
       void load();
     } catch { notify('Isolation dispatch failed'); }
     finally { setIsolating(null); }
+  };
+
+  const isolateAgent = (agent: Agent) => {
+    setConfirmAction({
+      title: `Isolate ${agent.hostname}?`,
+      body: 'This will block all network traffic on the endpoint except communication with the XCloak server.',
+      cta: 'Isolate Endpoint',
+      run: () => { void executeIsolateAgent(agent); },
+    });
   };
 
   const notify = (m: string) => { setToast(m); setTimeout(() => setToast(null), 4000); };
@@ -179,9 +189,7 @@ export default function AgentsPage() {
   const selectAll = () => setSelected(new Set(eligible.slice(0, 200).map(a => a.id)));
   const clearSelection = () => { setSelected(new Set()); setBulkMode(false); };
 
-  const bulkDispatch = async (action: string, danger: boolean) => {
-    if (selected.size === 0) return;
-    if (danger && !confirm(`${action.replace(/_/g, ' ')} on ${selected.size} agents? This may disrupt endpoints.`)) return;
+  const executeBulkDispatch = async (action: string) => {
     setBulkDispatching(true);
     setShowBulkMenu(false);
     try {
@@ -191,6 +199,20 @@ export default function AgentsPage() {
       clearSelection();
     } catch { notify('Bulk action failed'); }
     finally { setBulkDispatching(false); }
+  };
+
+  const bulkDispatch = (action: string, danger: boolean) => {
+    if (selected.size === 0) return;
+    if (danger) {
+      setConfirmAction({
+        title: `Run ${action.replace(/_/g, ' ')} on ${selected.size} endpoints?`,
+        body: 'This action may disrupt network connectivity or active sessions on the selected endpoints.',
+        cta: 'Confirm Action',
+        run: () => { void executeBulkDispatch(action); },
+      });
+      return;
+    }
+    void executeBulkDispatch(action);
   };
 
   useEffect(() => {
@@ -518,10 +540,10 @@ export default function AgentsPage() {
                       {agent.battery_level != null && agent.battery_level >= 0 && agent.battery_level <= 100 && (
                         <div className="flex justify-between items-center">
                           <span style={{ color: 'var(--text-3)' }}>Battery</span>
-                          <span className="tabular-nums" style={{
+                          <span className="tabular-nums inline-flex items-center gap-1" style={{
                             color: agent.battery_level < 20 ? 'var(--red)' : agent.battery_level < 40 ? 'var(--orange)' : 'var(--green)'
                           }}>
-                            {agent.battery_level}%{agent.battery_charging ? ' ⚡' : ''}
+                            {agent.battery_level}%{agent.battery_charging ? <Zap className="h-3 w-3" aria-label="Charging" /> : null}
                           </span>
                         </div>
                       )}
@@ -682,6 +704,30 @@ export default function AgentsPage() {
                 </div>
           </div>
         </div>
+      )}
+      {confirmAction && (
+        <Modal
+          open={Boolean(confirmAction)}
+          title={confirmAction.title}
+          onClose={() => setConfirmAction(null)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>{confirmAction.body}</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmAction(null)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={() => {
+                  const fn = confirmAction.run;
+                  setConfirmAction(null);
+                  fn();
+                }}>
+                {confirmAction.cta}
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </RootLayout>
   );

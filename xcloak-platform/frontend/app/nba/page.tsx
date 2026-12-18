@@ -142,15 +142,15 @@ function Tag({ text, color = 'var(--accent)' }: { text: string; color?: string }
 
 function NetworkGraph({ overview, onClick }: { overview: Overview | null; onClick: (node: string) => void }) {
   const nodes = useMemo(() => [
-    { id: 'internet',   label: 'Internet',      x: 300, y: 40,  icon: '🌐️', color: 'var(--text-3)' },
-    { id: 'firewall',   label: 'Firewall',       x: 300, y: 130, icon: '🛡️', color: 'var(--green)' },
-    { id: 'dmz',        label: 'DMZ',            x: 160, y: 220, icon: '⚡️', color: 'var(--yellow)' },
-    { id: 'corp',       label: 'Corp Network',   x: 300, y: 220, icon: '🏢️', color: 'var(--accent)' },
-    { id: 'ot',         label: 'OT/ICS',         x: 440, y: 220, icon: '⚙️', color: 'var(--orange)' },
-    { id: 'workstation',label: 'Workstations',   x: 180, y: 320, icon: '💻️', color: 'var(--accent)' },
-    { id: 'server',     label: 'File Server',    x: 300, y: 320, icon: '🖥️', color: 'var(--blue)' },
-    { id: 'dc',         label: 'Domain Ctrl',    x: 420, y: 320, icon: '🔑️', color: 'var(--orange)' },
-    { id: 'db',         label: 'Database',       x: 300, y: 410, icon: '🗄️', color: 'var(--red)' },
+    { id: 'internet',   label: 'Internet',      x: 300, y: 40,  icon: 'WAN', color: 'var(--text-3)' },
+    { id: 'firewall',   label: 'Firewall',       x: 300, y: 130, icon: 'FW',  color: 'var(--green)' },
+    { id: 'dmz',        label: 'DMZ',            x: 160, y: 220, icon: 'DMZ', color: 'var(--yellow)' },
+    { id: 'corp',       label: 'Corp Network',   x: 300, y: 220, icon: 'LAN', color: 'var(--accent)' },
+    { id: 'ot',         label: 'OT/ICS',         x: 440, y: 220, icon: 'OT',  color: 'var(--orange)' },
+    { id: 'workstation',label: 'Workstations',   x: 180, y: 320, icon: 'WS',  color: 'var(--accent)' },
+    { id: 'server',     label: 'File Server',    x: 300, y: 320, icon: 'FS',  color: 'var(--blue)' },
+    { id: 'dc',         label: 'Domain Ctrl',    x: 420, y: 320, icon: 'DC',  color: 'var(--orange)' },
+    { id: 'db',         label: 'Database',       x: 300, y: 410, icon: 'DB',  color: 'var(--red)' },
   ], []);
 
   const edges = [

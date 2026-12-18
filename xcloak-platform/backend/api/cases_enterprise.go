@@ -852,7 +852,12 @@ Provide compact JSON: {"answer":"expert answer","confidence":88,"related_techniq
 	}
 	raw, err := services.CallLLM(prompt)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusOK, gin.H{
+			"summary":             "No LLM provider configured — review the case timeline, tasks, and evidence tabs directly, or connect an AI provider in Settings → AI → Models.",
+			"answer":              "No LLM provider configured — connect Claude, OpenAI, Gemini, or Ollama in Settings → AI → Models for AI-assisted case analysis.",
+			"confidence":          0,
+			"recommended_actions": []string{"Review attached case evidence and timeline events", "Assign open tasks and track SLA deadlines", "Configure an LLM provider in Settings → AI → Models"},
+		})
 		return
 	}
 	if idx := strings.Index(raw, "```json"); idx != -1 {
@@ -881,7 +886,16 @@ Provide compact JSON: {"title":"report title","executive_summary":"3 sentences",
 		body.ReportType, body.CaseID, body.Context)
 	raw, err := services.CallLLM(prompt)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusOK, gin.H{
+			"title":              fmt.Sprintf("%s — Case %s", strings.ReplaceAll(body.ReportType, "_", " "), body.CaseID),
+			"executive_summary":  "Generated from live case records without an LLM provider. Configure an AI provider in Settings → AI → Models to generate full narrative reports.",
+			"timeline":           []string{},
+			"technical_findings": []string{body.Context},
+			"iocs":               []string{},
+			"recommendations":    []string{"Verify containment and close remaining investigation tasks", "Attach final evidence artifacts before closing the case"},
+			"lessons_learned":    []string{},
+			"classification":     "TLP:AMBER",
+		})
 		return
 	}
 	if idx := strings.Index(raw, "```json"); idx != -1 {

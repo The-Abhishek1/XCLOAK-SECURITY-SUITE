@@ -124,7 +124,7 @@ Be direct and concise. No intro, no header, just the three bullet points.`,
 
 	explanation, err := services.CallLLM(prompt)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "AI service unavailable"})
+		c.JSON(http.StatusOK, gin.H{"explanation": "No LLM provider configured — connect an AI provider in Settings → AI → Models to explain live log lines."})
 		return
 	}
 	c.JSON(200, gin.H{"explanation": explanation})
@@ -166,7 +166,7 @@ Reply with concise bullet points only.`, len(body.Messages), sample)
 
 	summary, err := services.CallLLM(prompt)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "AI service unavailable"})
+		c.JSON(http.StatusOK, gin.H{"summary": "No LLM provider configured — connect an AI provider in Settings → AI → Models to summarize live log streams."})
 		return
 	}
 	c.JSON(200, gin.H{"summary": summary})

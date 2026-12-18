@@ -124,7 +124,7 @@ start() {
   check_https
   local url
   url=$(value XCLOAK_URL "$state/settings.env")
-  printf 'XCloak is ready at %s\nFor first-time setup, open %s/setup and run ./xcloak-setup setup-code.\n' "$url" "$url"
+  printf 'XCloak is ready at %s\nFor first-time setup, open %s/setup (run "sudo xcloak-setup setup-code" to retrieve the code anytime).\n' "$url" "$url"
   if [[ -f "$state/ca.crt" ]]; then
     printf 'Import %s/ca.crt into the trust stores of browsers and endpoints before connecting.\n' "$state"
   fi

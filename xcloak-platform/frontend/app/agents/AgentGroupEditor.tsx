@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { isAxiosError } from 'axios';
+import { Modal } from '@/components/design-system';
 import { agentGroupsAPI } from '@/lib/api';
 import type { Agent, AgentGroup } from '@/types';
 
@@ -14,6 +15,7 @@ export function AgentGroupEditor({ group, agents, onClose, onSaved }: {
   const [members, setMembers] = useState(new Set(group?.agent_ids ?? []));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   function toggle(id: number) {
     setMembers(current => {
@@ -40,8 +42,8 @@ export function AgentGroupEditor({ group, agents, onClose, onSaved }: {
     }
   }
 
-  async function remove() {
-    if (!group || !window.confirm(`Delete group "${group.name}"? Its endpoints will remain enrolled.`)) return;
+  async function executeRemove() {
+    if (!group) return;
     setSaving(true);
     setError('');
     try {
@@ -52,6 +54,11 @@ export function AgentGroupEditor({ group, agents, onClose, onSaved }: {
     } finally {
       setSaving(false);
     }
+  }
+
+  function remove() {
+    if (!group) return;
+    setConfirmDelete(true);
   }
 
   return (
@@ -88,6 +95,31 @@ export function AgentGroupEditor({ group, agents, onClose, onSaved }: {
           </button>
         )}
       </div>
+      {confirmDelete && group && (
+        <Modal
+          open={confirmDelete}
+          title={`Delete group "${group.name}"?`}
+          onClose={() => setConfirmDelete(false)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              This deletes the group only. Its member endpoints will remain enrolled.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmDelete(false)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={() => {
+                  setConfirmDelete(false);
+                  void executeRemove();
+                }}>
+                Delete Group
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </form>
   );
 }

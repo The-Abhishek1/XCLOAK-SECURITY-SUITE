@@ -197,6 +197,7 @@ func syncEnrolledAgentsToCMDB(tid int) {
 			CASE
 				WHEN LOWER(COALESCE(a.os, '')) LIKE '%win%' THEN 'windows'
 				WHEN LOWER(COALESCE(a.os, '')) LIKE '%mac%' OR LOWER(COALESCE(a.os, '')) LIKE '%darwin%' THEN 'macos'
+				WHEN LOWER(COALESCE(a.os, '')) LIKE '%android%' THEN 'android'
 				ELSE 'linux'
 			END,
 			CASE WHEN a.last_seen > NOW() - INTERVAL '10 minutes' THEN 'online' ELSE 'offline' END,
@@ -563,6 +564,117 @@ func PatchACEAsset(c *gin.Context) {
 	}
 	aceAudit(tid, "asset_updated", "asset", assetID, "", actor, fmt.Sprintf("%v", body))
 	c.JSON(http.StatusOK, gin.H{"status": "updated"})
+}
+
+func PostACEAsset(c *gin.Context) {
+	db := database.DB
+	tid := tenantIDFromContext(c)
+	tidStr := fmt.Sprintf("%d", tid)
+	actor := usernameFromContext(c)
+
+	var body struct {
+		Name           string `json:"name"`
+		Hostname       string `json:"hostname"`
+		AssetType      string `json:"asset_type"`
+		Category       string `json:"category"`
+		Status         string `json:"status"`
+		Criticality    string `json:"criticality"`
+		Owner          string `json:"owner"`
+		BusinessUnit   string `json:"business_unit"`
+		Department     string `json:"department"`
+		Location       string `json:"location"`
+		OSName         string `json:"os_name"`
+		IPAddress      string `json:"ip_address"`
+		InternetFacing bool   `json:"internet_facing"`
+		Managed        *bool  `json:"managed"`
+	}
+	if err := c.BindJSON(&body); err != nil || strings.TrimSpace(body.Name) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
+		return
+	}
+	if body.AssetType == "" {
+		body.AssetType = "server"
+	}
+	if body.Category == "" {
+		body.Category = "linux"
+	}
+	if body.Status == "" {
+		body.Status = "online"
+	}
+	if body.Criticality == "" {
+		body.Criticality = "medium"
+	}
+	if body.Hostname == "" {
+		body.Hostname = body.Name
+	}
+	managed := true
+	if body.Managed != nil {
+		managed = *body.Managed
+	}
+	ipsJSON := "[]"
+	if ip := strings.TrimSpace(body.IPAddress); ip != "" {
+		ipsJSON = fmt.Sprintf("[%q]", ip)
+	}
+	id := aceID("ACE-AST")
+	_, err := db.Exec(`INSERT INTO ace_assets (
+		tenant_id, asset_id, name, hostname, asset_type, category, status, criticality,
+		owner, business_unit, department, location, os_name, ip_addresses,
+		internet_facing, managed, agent_status, patch_status, discovery_source,
+		first_seen_at, last_seen_at, updated_at
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'none','unknown','manual',NOW(),NOW(),NOW())`,
+		tidStr, id, strings.TrimSpace(body.Name), strings.TrimSpace(body.Hostname),
+		body.AssetType, body.Category, body.Status, body.Criticality,
+		aceNullStr(body.Owner), aceNullStr(body.BusinessUnit), aceNullStr(body.Department),
+		aceNullStr(body.Location), aceNullStr(body.OSName), ipsJSON, body.InternetFacing, managed)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create asset"})
+		return
+	}
+	aceAudit(tid, "asset_created", "asset", id, body.Name, actor, fmt.Sprintf("type:%s crit:%s", body.AssetType, body.Criticality))
+	c.JSON(http.StatusOK, gin.H{"asset_id": id, "status": "created"})
+}
+
+func DeleteACEAsset(c *gin.Context) {
+	db := database.DB
+	tid := tenantIDFromContext(c)
+	tidStr := fmt.Sprintf("%d", tid)
+	assetID := c.Param("id")
+	actor := usernameFromContext(c)
+
+	db.Exec(`DELETE FROM ace_relationships WHERE tenant_id=$1 AND (source_id=$2 OR target_id=$2)`, tidStr, assetID)
+	db.Exec(`DELETE FROM ace_timeline WHERE tenant_id=$1 AND asset_id=$2`, tidStr, assetID)
+	db.Exec(`DELETE FROM ace_assets WHERE tenant_id=$1 AND asset_id=$2`, tidStr, assetID)
+	aceAudit(tid, "asset_deleted", "asset", assetID, assetID, actor, "")
+	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
+}
+
+func PostACERelationship(c *gin.Context) {
+	db := database.DB
+	tid := tenantIDFromContext(c)
+	tidStr := fmt.Sprintf("%d", tid)
+	actor := usernameFromContext(c)
+
+	var body struct {
+		SourceID         string `json:"source_id"`
+		TargetID         string `json:"target_id"`
+		RelationshipType string `json:"relationship_type"`
+		Description      string `json:"description"`
+	}
+	if err := c.BindJSON(&body); err != nil || body.SourceID == "" || body.TargetID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "source_id and target_id required"})
+		return
+	}
+	if body.RelationshipType == "" {
+		body.RelationshipType = "depends_on"
+	}
+	_, err := db.Exec(`INSERT INTO ace_relationships (tenant_id, source_id, target_id, relationship_type, description)
+		VALUES ($1,$2,$3,$4,$5)`, tidStr, body.SourceID, body.TargetID, body.RelationshipType, aceNullStr(body.Description))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create relationship"})
+		return
+	}
+	aceAudit(tid, "relationship_created", "relationship", body.SourceID+"->"+body.TargetID, body.RelationshipType, actor, body.Description)
+	c.JSON(http.StatusOK, gin.H{"status": "created"})
 }
 
 // ── Relationships ─────────────────────────────────────────────────────────────
@@ -1208,21 +1320,23 @@ func PostACEAI(c *gin.Context) {
 	var ctx strings.Builder
 	if body.AssetID != "" {
 		var name, host, at, cat, st, crit, agentSt, patchSt, avSt, fwSt, bkSt string
-		var owner2, bu2, osn, osv, ips string
-		var riskScore, intFacing, managed, certDays, swCount int
-		var openPorts string
-		err := db.QueryRow(`SELECT name,hostname,asset_type,category,status,owner,business_unit,
-			criticality,risk_score,ip_addresses,internet_facing,managed,os_name,os_version,
-			agent_status,patch_status,antivirus_status,firewall_status,backup_status,
-			cert_expiry_days,open_ports,installed_software_count
+		var owner2, bu2, osn, osv, ips, openPorts string
+		var riskScore, certDays, swCount int
+		var intFacing, managed bool
+		err := db.QueryRow(`SELECT COALESCE(name,''),COALESCE(hostname,''),COALESCE(asset_type,''),COALESCE(category,''),
+			COALESCE(status,''),COALESCE(owner,''),COALESCE(business_unit,''),COALESCE(criticality,''),
+			COALESCE(risk_score,0),COALESCE(ip_addresses,'[]'),COALESCE(internet_facing,FALSE),COALESCE(managed,TRUE),
+			COALESCE(os_name,''),COALESCE(os_version,''),COALESCE(agent_status,'none'),COALESCE(patch_status,'unknown'),
+			COALESCE(antivirus_status,'unknown'),COALESCE(firewall_status,'unknown'),COALESCE(backup_status,'unknown'),
+			COALESCE(cert_expiry_days,-1),COALESCE(open_ports,'[]'),COALESCE(installed_software_count,0)
 			FROM ace_assets WHERE tenant_id=$1 AND asset_id=$2`, tidStr, body.AssetID).Scan(
 			&name, &host, &at, &cat, &st, &owner2, &bu2, &crit, &riskScore, &ips, &intFacing, &managed,
 			&osn, &osv, &agentSt, &patchSt, &avSt, &fwSt, &bkSt, &certDays, &openPorts, &swCount)
 		if err == nil {
 			fmt.Fprintf(&ctx, "Asset: %s (%s), hostname=%s, type=%s/%s\n", name, body.AssetID, host, at, cat)
 			fmt.Fprintf(&ctx, "Status: %s, criticality=%s, risk_score=%d/100, owner=%s, business_unit=%s\n", st, crit, riskScore, owner2, bu2)
-			fmt.Fprintf(&ctx, "Network: IPs=%s, internet_facing=%v, open_ports=%s\n", ips, intFacing == 1, openPorts)
-			fmt.Fprintf(&ctx, "OS: %s %s, managed=%v\n", osn, osv, managed == 1)
+			fmt.Fprintf(&ctx, "Network: IPs=%s, internet_facing=%v, open_ports=%s\n", ips, intFacing, openPorts)
+			fmt.Fprintf(&ctx, "OS: %s %s, managed=%v\n", osn, osv, managed)
 			fmt.Fprintf(&ctx, "Controls: agent=%s, patch=%s, antivirus=%s, firewall=%s, backup=%s, cert_expiry_days=%d\n", agentSt, patchSt, avSt, fwSt, bkSt, certDays)
 			fmt.Fprintf(&ctx, "Installed software packages: %d\n", swCount)
 
@@ -1292,12 +1406,18 @@ Task: %s
 
 Base your answer strictly on the data above — do not invent specific CVE numbers, software versions, or details not present in the data. If a field is unknown, say so rather than fabricating it. Respond in plain text (no markdown headers), suitable for direct display to the user.`, assetctx, task)
 
-	resp, err := services.CallLLM(prompt)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
+	if llmCfg, ok := resolveTenantLLMConfig(tid); ok {
+		if resp, err := services.CallLLMWithConfig(prompt, llmCfg); err == nil && strings.TrimSpace(resp) != "" {
+			c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": body.Action, "asset_id": body.AssetID})
+			return
+		}
 	}
-	c.JSON(http.StatusOK, gin.H{"response": strings.TrimSpace(resp), "action": body.Action, "asset_id": body.AssetID})
+	fallback := fmt.Sprintf(
+		"CMDB Security Telemetry Summary (%s)\n\n%s\nRecommended Next Steps:\n- Verify ownership, criticality, and patch status for unmanaged or internet-facing assets.\n- Ensure XCloak endpoint agents are active across critical servers and workstations.\n- Configure an LLM provider in Settings → AI → Models for narrative AI analysis.",
+		strings.ReplaceAll(body.Action, "_", " "),
+		strings.TrimSpace(assetctx),
+	)
+	c.JSON(http.StatusOK, gin.H{"response": fallback, "action": body.Action, "asset_id": body.AssetID})
 }
 
 // ── Reports ───────────────────────────────────────────────────────────────────
@@ -1351,8 +1471,10 @@ func generateACEReportSummary(tid int, title, reportType string, assetCount int)
 Write a 2-4 sentence executive summary grounded strictly in these numbers. Do not invent specific CVE numbers, asset names, or figures not present above. Respond in plain text, no markdown.`,
 		reportType, title, assetCount, critical, internetFacing, unmanaged, noAgent, avgRisk)
 
-	if resp, err := services.CallLLM(prompt); err == nil && strings.TrimSpace(resp) != "" {
-		return strings.TrimSpace(resp)
+	if llmCfg, ok := resolveTenantLLMConfig(tid); ok {
+		if resp, err := services.CallLLMWithConfig(prompt, llmCfg); err == nil && strings.TrimSpace(resp) != "" {
+			return strings.TrimSpace(resp)
+		}
 	}
 	return fmt.Sprintf("%d assets in inventory (%d critical-criticality, %d internet-facing, %d unmanaged, %d with no EDR agent). Average risk score %.0f/100.",
 		assetCount, critical, internetFacing, unmanaged, noAgent, avgRisk)
@@ -1392,6 +1514,18 @@ func PostACEReport(c *gin.Context) {
 	}
 	aceAudit(tid, "report_generated", "report", id, body.Title, actor, fmt.Sprintf("type:%s assets:%d", body.ReportType, assetCount))
 	c.JSON(http.StatusOK, gin.H{"report_id": id, "title": body.Title, "asset_count": assetCount, "summary": summary})
+}
+
+func DeleteACEReport(c *gin.Context) {
+	db := database.DB
+	tid := tenantIDFromContext(c)
+	tidStr := fmt.Sprintf("%d", tid)
+	reportID := c.Param("id")
+	actor := usernameFromContext(c)
+
+	db.Exec(`DELETE FROM ace_reports WHERE tenant_id=$1 AND report_id=$2`, tidStr, reportID)
+	aceAudit(tid, "report_deleted", "report", reportID, reportID, actor, "")
+	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
 }
 
 // ── Notifications ─────────────────────────────────────────────────────────────

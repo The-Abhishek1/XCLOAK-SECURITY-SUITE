@@ -11,7 +11,7 @@ import {
 import { IOC, SigmaRule, ThreatFeed } from '@/types';
 import { sevClass, timeAgo } from '@/lib/utils';
 import { MetricCard } from '@/components/design-system';
-import { Activity, AlertTriangle, BarChart3, Brain, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy, Database, Edit2, Eye, FileCode, Layers, Network, Plus, RefreshCw, Rss, Search, Shield, Target, ToggleLeft, ToggleRight, Trash2, Upload, Users, X, Lock } from 'lucide-react';
+import { Activity, AlertTriangle, BarChart3, Brain, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy, Database, Edit2, Eye, FileCode, Globe, Layers, Network, Plus, RefreshCw, Rss, Search, Shield, Target, ToggleLeft, ToggleRight, Trash2, Upload, Users, X, Lock } from 'lucide-react';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -625,7 +625,7 @@ function ActorsPanel() {
                       </span>
                     )}
                     {a.origin_country && (
-                      <span className="text-[10px]" style={{ color: 'var(--text-3)' }}>🌍 {a.origin_country}</span>
+                      <span className="text-[10px] inline-flex items-center gap-1" style={{ color: 'var(--text-3)' }}><Globe className="h-3 w-3" /> {a.origin_country}</span>
                     )}
                     <span className="text-[10px] px-1.5 py-0.5 rounded capitalize"
                       style={{ background: 'rgba(248,81,73,0.12)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.3)' }}>
