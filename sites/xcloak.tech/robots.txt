@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://xcloak.tech/sitemap.xml
