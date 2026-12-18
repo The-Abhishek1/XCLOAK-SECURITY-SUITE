@@ -448,7 +448,11 @@ function SettingsEnterpriseInner() {
 
   async function saveBackupCfg() {
     setSaving(true);
-    try { await stteAPI.updateBackupConfig(backupCfg); flash('Backup configuration saved.'); }
+    try {
+      await stteAPI.updateBackupConfig(backupCfg);
+      flash('Backup configuration saved.');
+      loadAll();
+    }
     catch (err: any) { fail(err, 'Failed to save backup configuration.'); }
     finally { setSaving(false); }
   }
@@ -483,9 +487,17 @@ function SettingsEnterpriseInner() {
 
   async function triggerBackup() {
     try {
-      await stteAPI.triggerBackup();
-      flash('Backup completed.'); loadAll();
+      const res = await stteAPI.triggerBackup();
+      const loc = res?.data?.storage_path ? ` → ${res.data.storage_path}` : '';
+      flash(`Backup completed${loc}`); loadAll();
     } catch (err: any) { fail(err, 'Backup failed.'); }
+  }
+
+  async function testBackupStorage() {
+    try {
+      const res = await stteAPI.testBackupStorage(backupCfg);
+      flash(res?.data?.message ?? 'Cloud storage connection verified.');
+    } catch (err: any) { fail(err, 'Cloud storage connection test failed.'); }
   }
 
   async function checkUpdates() {
@@ -1382,18 +1394,93 @@ function SettingsEnterpriseInner() {
                         <Field label="Encryption">
                           <Toggle value={backupCfg.encrypt ?? true} onChange={v => setBackupCfg({ ...backupCfg, encrypt: v })} />
                         </Field>
-                        <div style={{ borderBottom: 'none' }}>
+                        <div style={{ borderBottom: backupCfg.storage && backupCfg.storage !== 'local' ? '1px solid var(--border)' : 'none' }}>
                           <Field label="Storage">
-                            <select className="g-input" value={backupCfg.storage ?? 'local'} onChange={e => setBackupCfg({ ...backupCfg, storage: e.target.value })} style={{ width: 120 }}>
-                              <option value="local">Local</option>
-                              <option value="s3">AWS S3</option>
-                              <option value="gcs">Google Cloud</option>
-                              <option value="azure">Azure Blob</option>
+                            <select className="g-input" value={backupCfg.storage ?? 'local'} onChange={e => setBackupCfg({ ...backupCfg, storage: e.target.value })} style={{ width: 170 }}>
+                              <option value="local">Local Server</option>
+                              <option value="s3">AWS S3 / R2 / MinIO</option>
+                              <option value="gcs">Google Cloud Storage</option>
+                              <option value="azure">Azure Blob Storage</option>
                             </select>
                           </Field>
                         </div>
-                        <div className="flex gap-2.5 mt-4 pb-4">
+                        {(backupCfg.storage === 's3' || backupCfg.storage === 'gcs') && (
+                          <div className="py-3 space-y-2.5" style={{ borderBottom: '1px solid var(--border)' }}>
+                            <p style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                              {backupCfg.storage === 's3'
+                                ? 'Supports AWS S3 and any S3-compatible object store (Cloudflare R2, MinIO, Wasabi, Spaces). Secrets are encrypted at rest with AES-256-GCM.'
+                                : 'Uses Google Cloud Storage S3-compatible Interoperability HMAC keys (Cloud Storage → Settings → Interoperability).'}
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <div>
+                                <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-3)' }}>Bucket Name *</label>
+                                <input className="g-input w-full text-xs" placeholder="my-xcloak-backups"
+                                  value={backupCfg.s3_bucket ?? ''} onChange={e => setBackupCfg({ ...backupCfg, s3_bucket: e.target.value })} />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-3)' }}>
+                                  {backupCfg.storage === 's3' ? 'Region' : 'Region (auto)'}
+                                </label>
+                                <input className="g-input w-full text-xs" placeholder={backupCfg.storage === 's3' ? 'us-east-1' : 'auto'}
+                                  value={backupCfg.storage_region ?? (backupCfg.storage === 'gcs' ? 'auto' : 'us-east-1')}
+                                  onChange={e => setBackupCfg({ ...backupCfg, storage_region: e.target.value })} />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-3)' }}>Key Prefix</label>
+                                <input className="g-input w-full text-xs" placeholder="xcloak-backups"
+                                  value={backupCfg.storage_prefix ?? 'xcloak-backups'} onChange={e => setBackupCfg({ ...backupCfg, storage_prefix: e.target.value })} />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-3)' }}>
+                                  {backupCfg.storage === 's3' ? 'Custom Endpoint (optional, R2/MinIO)' : 'GCS Endpoint (default)'}
+                                </label>
+                                <input className="g-input w-full text-xs" placeholder={backupCfg.storage === 's3' ? 'https://<account>.r2.cloudflarestorage.com' : 'https://storage.googleapis.com'}
+                                  value={backupCfg.storage_endpoint ?? ''} onChange={e => setBackupCfg({ ...backupCfg, storage_endpoint: e.target.value })} />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-3)' }}>
+                                  {backupCfg.storage === 's3' ? 'Access Key ID *' : 'GCS HMAC Access Key *'}
+                                </label>
+                                <input className="g-input w-full text-xs font-mono" placeholder={backupCfg.storage === 's3' ? 'AKIA...' : 'GOOG1E...'}
+                                  value={backupCfg.storage_access_key ?? ''} onChange={e => setBackupCfg({ ...backupCfg, storage_access_key: e.target.value })} />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-3)' }}>
+                                  {backupCfg.storage === 's3' ? 'Secret Access Key' : 'GCS HMAC Secret'}
+                                  {backupCfg.storage_secret_masked ? ` (saved: ${backupCfg.storage_secret_masked})` : ' *'}
+                                </label>
+                                <input className="g-input w-full text-xs font-mono" type="password"
+                                  placeholder={backupCfg.storage_secret_masked ? 'Leave blank to keep saved secret' : 'Enter secret key'}
+                                  value={backupCfg.storage_secret ?? ''} onChange={e => setBackupCfg({ ...backupCfg, storage_secret: e.target.value })} />
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                        {backupCfg.storage === 'azure' && (
+                          <div className="py-3 space-y-2.5" style={{ borderBottom: '1px solid var(--border)' }}>
+                            <p style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                              Paste an Azure Storage Container SAS URL with Read &amp; Write permissions. Stored encrypted at rest with AES-256-GCM.
+                            </p>
+                            <div>
+                              <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-3)' }}>
+                                Container SAS URL {backupCfg.storage_sas_masked ? `(saved: ${backupCfg.storage_sas_masked})` : '*'}
+                              </label>
+                              <input className="g-input w-full text-xs font-mono" type="password"
+                                placeholder={backupCfg.storage_sas_masked ? 'Leave blank to keep saved SAS URL' : 'https://<account>.blob.core.windows.net/<container>?sv=...'}
+                                value={backupCfg.storage_sas_url ?? ''} onChange={e => setBackupCfg({ ...backupCfg, storage_sas_url: e.target.value })} />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-3)' }}>Blob Prefix</label>
+                              <input className="g-input w-full text-xs" placeholder="xcloak-backups"
+                                value={backupCfg.storage_prefix ?? 'xcloak-backups'} onChange={e => setBackupCfg({ ...backupCfg, storage_prefix: e.target.value })} />
+                            </div>
+                          </div>
+                        )}
+                        <div className="flex flex-wrap gap-2.5 mt-4 pb-4">
                           <ActionButton variant="primary" icon={Save} onClick={saveBackupCfg} disabled={saving}>Save Config</ActionButton>
+                          {backupCfg.storage && backupCfg.storage !== 'local' && (
+                            <ActionButton variant="ghost" icon={Send} onClick={testBackupStorage}>Test Connection</ActionButton>
+                          )}
                           <ActionButton variant="ghost" icon={RefreshCw} onClick={triggerBackup}>Backup Now</ActionButton>
                         </div>
                       </div>
@@ -1412,6 +1499,12 @@ function SettingsEnterpriseInner() {
                           </div>
                           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                             {pill(b.status)}
+                            {b.local_downloadable && (
+                              <ActionButton variant="ghost" icon={Download} style={{ fontSize: 11, padding: '4px 10px' }}
+                                onClick={() => window.open(stteAPI.downloadBackupUrl(b.backup_id), '_blank', 'noopener,noreferrer')}>
+                                Download
+                              </ActionButton>
+                            )}
                             <ActionButton variant="ghost" icon={RotateCcw} style={{ fontSize: 11, padding: '4px 10px' }}
                               onClick={() => flash('Run `sudo xcloak-setup restore <backup-dir>` on the host server to restore safely into a clean database.')}>
                               CLI Restore Info
@@ -1431,6 +1524,7 @@ function SettingsEnterpriseInner() {
                       columns={[
                         { key: 'backup_id', header: 'Backup ID', render: (b: any) => <span style={{ fontFamily: 'monospace', fontSize: 12 }}>{b.backup_id}</span> },
                         { key: 'backup_type', header: 'Type', render: (b: any) => pill(b.backup_type) },
+                        { key: 'storage_path', header: 'Destination', render: (b: any) => <span className="font-mono text-[11px]" style={{ color: 'var(--text-2)' }}>{b.storage_path || 'local'}</span> },
                         { key: 'size', header: 'Size', render: (b: any) => <span style={{ fontSize: 12 }}>{b.size_human ?? b.size_bytes}</span> },
                         { key: 'duration_secs', header: 'Duration', render: (b: any) => <span style={{ fontSize: 12 }}>{b.duration_secs}s</span> },
                         { key: 'status', header: 'Status', render: (b: any) => pill(b.status) },

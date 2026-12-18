@@ -1518,6 +1518,8 @@ func SetupRoutes(router *gin.Engine) {
 	router.PATCH("/api/stte/ai", middleware.RequireAuth(), middleware.RequireRole("admin"), api.PatchSTTEAIConfig)
 	router.GET("/api/stte/backups", middleware.RequireAuth(), middleware.RequirePlatformAdmin(), api.GetSTTEBackups)
 	router.POST("/api/stte/backups/trigger", middleware.RequireAuth(), middleware.RequirePlatformAdmin(), api.PostSTTEBackupTrigger)
+	router.POST("/api/stte/backups/test", middleware.RequireAuth(), middleware.RequirePlatformAdmin(), api.PostSTTEBackupTest)
+	router.GET("/api/stte/backups/:id/download", middleware.RequireAuth(), middleware.RequirePlatformAdmin(), api.GetSTTEBackupDownload)
 	router.PATCH("/api/stte/backups/config", middleware.RequireAuth(), middleware.RequirePlatformAdmin(), api.PatchSTTEBackupConfig)
 	router.GET("/api/stte/updates", middleware.RequireAuth(), api.GetSTTEUpdates)
 	router.POST("/api/stte/updates/check", middleware.RequireAuth(), api.PostSTTECheckUpdates)

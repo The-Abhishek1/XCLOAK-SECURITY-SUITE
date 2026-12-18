@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -264,10 +265,27 @@ func InitSTTETables() {
 			encrypt BOOLEAN DEFAULT TRUE,
 			storage TEXT DEFAULT 'local',
 			s3_bucket TEXT,
+			storage_region TEXT DEFAULT 'us-east-1',
+			storage_endpoint TEXT,
+			storage_prefix TEXT DEFAULT 'xcloak-backups',
+			storage_access_key TEXT,
+			storage_secret_enc TEXT,
+			storage_secret_masked TEXT,
+			storage_sas_enc TEXT,
+			storage_sas_masked TEXT,
 			last_run_at TIMESTAMP,
 			next_run_at TIMESTAMP,
 			updated_by TEXT,
 			updated_at TIMESTAMP DEFAULT NOW())`,
+
+		`ALTER TABLE stte_backup_config ADD COLUMN IF NOT EXISTS storage_region TEXT DEFAULT 'us-east-1'`,
+		`ALTER TABLE stte_backup_config ADD COLUMN IF NOT EXISTS storage_endpoint TEXT`,
+		`ALTER TABLE stte_backup_config ADD COLUMN IF NOT EXISTS storage_prefix TEXT DEFAULT 'xcloak-backups'`,
+		`ALTER TABLE stte_backup_config ADD COLUMN IF NOT EXISTS storage_access_key TEXT`,
+		`ALTER TABLE stte_backup_config ADD COLUMN IF NOT EXISTS storage_secret_enc TEXT`,
+		`ALTER TABLE stte_backup_config ADD COLUMN IF NOT EXISTS storage_secret_masked TEXT`,
+		`ALTER TABLE stte_backup_config ADD COLUMN IF NOT EXISTS storage_sas_enc TEXT`,
+		`ALTER TABLE stte_backup_config ADD COLUMN IF NOT EXISTS storage_sas_masked TEXT`,
 
 		`CREATE TABLE IF NOT EXISTS stte_updates (
 			id SERIAL PRIMARY KEY,
@@ -610,35 +628,105 @@ func PatchSTTEAIConfig(c *gin.Context) {
 
 // ── Backups ───────────────────────────────────────────────────────────────────
 
+func maskBackupSecret(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if len(raw) <= 8 {
+		return "****"
+	}
+	return raw[:4] + "****" + raw[len(raw)-4:]
+}
+
+func loadBackupCloudConfig(tidStr string) (services.BackupCloudConfig, bool) {
+	db := database.DB
+	cfg := services.BackupCloudConfig{Provider: "local", Region: "us-east-1", Prefix: "xcloak-backups"}
+	encrypt := true
+	if db == nil {
+		return cfg, encrypt
+	}
+	var storage, bucket, region, endpoint, prefix, accessKey, secretEnc, sasEnc *string
+	row := db.QueryRow(`SELECT COALESCE(encrypt, TRUE), COALESCE(storage, 'local'),
+		s3_bucket, storage_region, storage_endpoint, storage_prefix,
+		storage_access_key, storage_secret_enc, storage_sas_enc
+		FROM stte_backup_config WHERE tenant_id=$1`, tidStr)
+	if err := row.Scan(&encrypt, &storage, &bucket, &region, &endpoint, &prefix, &accessKey, &secretEnc, &sasEnc); err != nil {
+		return cfg, encrypt
+	}
+	if storage != nil && *storage != "" {
+		cfg.Provider = *storage
+	}
+	if bucket != nil {
+		cfg.Bucket = *bucket
+	}
+	if region != nil && *region != "" {
+		cfg.Region = *region
+	}
+	if endpoint != nil {
+		cfg.Endpoint = *endpoint
+	}
+	if prefix != nil {
+		cfg.Prefix = *prefix
+	}
+	if accessKey != nil {
+		cfg.AccessKey = *accessKey
+	}
+	if secretEnc != nil && *secretEnc != "" {
+		if dec, err := services.DecryptTOTPSecret(*secretEnc); err == nil {
+			cfg.SecretKey = dec
+		} else {
+			cfg.SecretKey = *secretEnc
+		}
+	}
+	if sasEnc != nil && *sasEnc != "" {
+		if dec, err := services.DecryptTOTPSecret(*sasEnc); err == nil {
+			cfg.SASURL = dec
+		} else {
+			cfg.SASURL = *sasEnc
+		}
+	}
+	return cfg, encrypt
+}
+
 func GetSTTEBackups(c *gin.Context) {
 	db := database.DB
 	tid := tenantIDFromContext(c)
 	tidStr := fmt.Sprintf("%d", tid)
 
-	// config
 	var cfg map[string]interface{}
 	cr := db.QueryRow(`SELECT enabled,schedule_type,schedule_time,retention_days,backup_type,
-		encrypt,storage,last_run_at,next_run_at FROM stte_backup_config WHERE tenant_id=$1`, tidStr)
+		encrypt,storage,s3_bucket,storage_region,storage_endpoint,storage_prefix,
+		storage_access_key,storage_secret_masked,storage_sas_masked,last_run_at,next_run_at
+		FROM stte_backup_config WHERE tenant_id=$1`, tidStr)
 	var en, enc bool
 	var stype, stime, btype, storage string
 	var retDays int
-	var lastRun, nextRun *string
-	if err := cr.Scan(&en, &stype, &stime, &retDays, &btype, &enc, &storage, &lastRun, &nextRun); err == nil {
+	var bucket, region, endpoint, prefix, accessKey, secretMasked, sasMasked, lastRun, nextRun *string
+	if err := cr.Scan(&en, &stype, &stime, &retDays, &btype, &enc, &storage,
+		&bucket, &region, &endpoint, &prefix, &accessKey, &secretMasked, &sasMasked,
+		&lastRun, &nextRun); err == nil {
 		cfg = map[string]interface{}{
 			"enabled": en, "schedule_type": stype, "schedule_time": stime,
 			"retention_days": retDays, "backup_type": btype, "encrypt": enc,
-			"storage": storage, "last_run_at": lastRun, "next_run_at": nextRun,
+			"storage": storage, "s3_bucket": bucket, "storage_region": region,
+			"storage_endpoint": endpoint, "storage_prefix": prefix,
+			"storage_access_key":    accessKey,
+			"storage_secret_masked": secretMasked,
+			"storage_sas_masked":    sasMasked,
+			"last_run_at": lastRun, "next_run_at": nextRun,
 		}
 	} else {
 		cfg = map[string]interface{}{
 			"enabled": true, "schedule_type": "daily", "schedule_time": "02:00",
 			"retention_days": 30, "backup_type": "full", "encrypt": true, "storage": "local",
+			"storage_region": "us-east-1", "storage_prefix": "xcloak-backups",
 		}
 	}
 
 	jobs := []map[string]interface{}{}
 	rows, _ := db.Query(`SELECT backup_id,backup_type,status,size_bytes,duration_secs,
-		triggered_by,error_message,created_at FROM stte_backups WHERE tenant_id=$1
+		storage_path,triggered_by,error_message,created_at FROM stte_backups WHERE tenant_id=$1
 		ORDER BY created_at DESC LIMIT 20`, tidStr)
 	if rows != nil {
 		defer rows.Close()
@@ -646,12 +734,20 @@ func GetSTTEBackups(c *gin.Context) {
 			var id, btype2, status, by string
 			var size int64
 			var dur int
-			var errMsg, ca *string
-			if err := rows.Scan(&id, &btype2, &status, &size, &dur, &by, &errMsg, &ca); err == nil {
+			var storagePath, errMsg, ca *string
+			if err := rows.Scan(&id, &btype2, &status, &size, &dur, &storagePath, &by, &errMsg, &ca); err == nil {
+				localAvailable := false
+				if storagePath != nil && *storagePath != "" && !strings.Contains(*storagePath, "://") {
+					if _, err := os.Stat(*storagePath); err == nil {
+						localAvailable = true
+					}
+				}
 				jobs = append(jobs, map[string]interface{}{
 					"backup_id": id, "backup_type": btype2, "status": status,
 					"size_bytes": size, "size_human": formatBytes(size),
-					"duration_secs": dur, "triggered_by": by, "error_message": errMsg, "created_at": ca,
+					"duration_secs": dur, "storage_path": storagePath,
+					"local_downloadable": localAvailable,
+					"triggered_by": by, "error_message": errMsg, "created_at": ca,
 				})
 			}
 		}
@@ -672,15 +768,56 @@ func formatBytes(b int64) string {
 	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
 }
 
-// PostSTTEBackupTrigger runs a real pg_dump of the database. The Go backend
-// process runs on the host (not inside a container) and no pg_dump binary
-// is installed there, so it shells out to the postgres container itself via
-// `docker exec` — no shell interpolation of user input is involved (every
-// arg is a fixed slice element, docker/pg_dump/DB name/user only), so
-// there's no injection surface. This is a real, unscoped pg_dump of the
-// whole shared database (this deployment's tables aren't partitioned per
-// tenant at the database level), matching what an actual ops backup would
-// capture — not something that could reasonably be scoped to one tenant.
+func runPostgresDump(ctx context.Context, outPath string) error {
+	dbHost := strings.TrimSpace(os.Getenv("DB_HOST"))
+	if dbHost == "" {
+		dbHost = "127.0.0.1"
+	}
+	dbPort := strings.TrimSpace(os.Getenv("DB_PORT"))
+	if dbPort == "" {
+		dbPort = "5432"
+	}
+	dbUser := strings.TrimSpace(os.Getenv("DB_USER"))
+	dbName := strings.TrimSpace(os.Getenv("DB_NAME"))
+	dbPass := os.Getenv("DB_PASSWORD")
+	if dbUser == "" || dbName == "" {
+		return fmt.Errorf("DB_USER/DB_NAME not configured in backend environment")
+	}
+
+	f, err := os.Create(outPath)
+	if err != nil {
+		return fmt.Errorf("could not create dump file: %w", err)
+	}
+	defer f.Close()
+
+	var stderr bytes.Buffer
+	if pgDumpBin, lookErr := exec.LookPath("pg_dump"); lookErr == nil {
+		cmd := exec.CommandContext(ctx, pgDumpBin, "--format=custom", "--compress=6", "-h", dbHost, "-p", dbPort, "-U", dbUser, "-d", dbName)
+		cmd.Env = append(os.Environ(), "PGPASSWORD="+dbPass)
+		cmd.Stdout = f
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("pg_dump failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		}
+		return nil
+	}
+
+	// Dev fallback when running backend directly on host without pg_dump installed
+	container := os.Getenv("POSTGRES_CONTAINER")
+	if container == "" {
+		container = "xcloak-postgres"
+	}
+	cmd := exec.CommandContext(ctx, "docker", "exec", container, "pg_dump", "--format=custom", "-U", dbUser, "-d", dbName)
+	cmd.Stdout = f
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("pg_dump failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+// PostSTTEBackupTrigger runs pg_dump (over TCP using postgresql-client), optionally encrypts
+// with AES-256-GCM, saves locally, and uploads to AWS S3 / GCS / Azure Blob when configured.
 func PostSTTEBackupTrigger(c *gin.Context) {
 	db := database.DB
 	tid := tenantIDFromContext(c)
@@ -689,51 +826,28 @@ func PostSTTEBackupTrigger(c *gin.Context) {
 
 	id := stteID("STTE-BKP")
 	start := time.Now()
+	cloudCfg, encrypt := loadBackupCloudConfig(tidStr)
 
-	container := os.Getenv("POSTGRES_CONTAINER")
-	if container == "" {
-		container = "xcloak-postgres"
+	backupDir := strings.TrimSpace(os.Getenv("BACKUP_DIR"))
+	if backupDir == "" {
+		backupDir = "backups"
 	}
-	dbUser := os.Getenv("DB_USER")
-	dbName := os.Getenv("DB_NAME")
-	if dbUser == "" || dbName == "" {
-		msg := "backup failed: DB_USER/DB_NAME not configured in the backend environment"
-		db.Exec(`INSERT INTO stte_backups (tenant_id,backup_id,backup_type,status,triggered_by,error_message)
-			VALUES ($1,$2,'full','failed',$3,$4)`, tidStr, id, actor, msg)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
-		return
-	}
-
-	if err := os.MkdirAll("backups", 0750); err != nil {
+	if err := os.MkdirAll(backupDir, 0750); err != nil {
 		msg := "backup failed: could not create backups directory: " + err.Error()
 		db.Exec(`INSERT INTO stte_backups (tenant_id,backup_id,backup_type,status,triggered_by,error_message)
 			VALUES ($1,$2,'full','failed',$3,$4)`, tidStr, id, actor, msg)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
 		return
 	}
-	path := fmt.Sprintf("backups/%s.sql", id)
-	f, err := os.Create(path)
-	if err != nil {
-		msg := "backup failed: could not create dump file: " + err.Error()
-		db.Exec(`INSERT INTO stte_backups (tenant_id,backup_id,backup_type,status,triggered_by,error_message)
-			VALUES ($1,$2,'full','failed',$3,$4)`, tidStr, id, actor, msg)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
-		return
-	}
-	defer f.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	rawPath := filepath.Join(backupDir, id+".dump")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", "exec", container, "pg_dump", "-U", dbUser, "-d", dbName)
-	cmd.Stdout = f
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	runErr := cmd.Run()
-	dur := int(time.Since(start).Seconds())
 
-	if runErr != nil {
-		os.Remove(path)
-		msg := fmt.Sprintf("pg_dump failed: %v: %s", runErr, strings.TrimSpace(stderr.String()))
+	if err := runPostgresDump(ctx, rawPath); err != nil {
+		os.Remove(rawPath)
+		dur := int(time.Since(start).Seconds())
+		msg := err.Error()
 		db.Exec(`INSERT INTO stte_backups (tenant_id,backup_id,backup_type,status,duration_secs,triggered_by,error_message)
 			VALUES ($1,$2,'full','failed',$3,$4,$5)`, tidStr, id, dur, actor, msg)
 		stteAudit(tid, "backup_failed", "system", actor, msg)
@@ -741,16 +855,160 @@ func PostSTTEBackupTrigger(c *gin.Context) {
 		return
 	}
 
-	var size int64
-	if info, statErr := os.Stat(path); statErr == nil {
-		size = info.Size()
+	finalPath := rawPath
+	finalName := id + ".dump"
+	encryptionLabel := "none"
+
+	if encrypt {
+		plain, readErr := os.ReadFile(rawPath)
+		if readErr != nil {
+			os.Remove(rawPath)
+			msg := "backup encryption read failed: " + readErr.Error()
+			db.Exec(`INSERT INTO stte_backups (tenant_id,backup_id,backup_type,status,triggered_by,error_message)
+				VALUES ($1,$2,'full','failed',$3,$4)`, tidStr, id, actor, msg)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			return
+		}
+		encBytes, encErr := services.EncryptBackupBytes(plain)
+		if encErr != nil {
+			os.Remove(rawPath)
+			msg := "backup encryption failed: " + encErr.Error()
+			db.Exec(`INSERT INTO stte_backups (tenant_id,backup_id,backup_type,status,triggered_by,error_message)
+				VALUES ($1,$2,'full','failed',$3,$4)`, tidStr, id, actor, msg)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			return
+		}
+		finalName = id + ".dump.enc"
+		finalPath = filepath.Join(backupDir, finalName)
+		if writeErr := os.WriteFile(finalPath, encBytes, 0600); writeErr != nil {
+			os.Remove(rawPath)
+			msg := "backup write failed: " + writeErr.Error()
+			db.Exec(`INSERT INTO stte_backups (tenant_id,backup_id,backup_type,status,triggered_by,error_message)
+				VALUES ($1,$2,'full','failed',$3,$4)`, tidStr, id, actor, msg)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			return
+		}
+		os.Remove(rawPath)
+		encryptionLabel = "AES-256-GCM"
 	}
 
-	db.Exec(`INSERT INTO stte_backups (tenant_id,backup_id,backup_type,status,size_bytes,duration_secs,storage_path,triggered_by)
-		VALUES ($1,$2,'full','completed',$3,$4,$5,$6)`, tidStr, id, size, dur, path, actor)
+	storageRecorded := finalPath
+	if cloudCfg.Provider != "" && cloudCfg.Provider != "local" {
+		payload, readErr := os.ReadFile(finalPath)
+		if readErr != nil {
+			msg := "could not read backup archive for upload: " + readErr.Error()
+			db.Exec(`INSERT INTO stte_backups (tenant_id,backup_id,backup_type,status,triggered_by,error_message)
+				VALUES ($1,$2,'full','failed',$3,$4)`, tidStr, id, actor, msg)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+			return
+		}
+		remoteURI, upErr := services.UploadBackupToCloud(ctx, cloudCfg, finalName, payload)
+		if upErr != nil {
+			dur := int(time.Since(start).Seconds())
+			msg := upErr.Error()
+			db.Exec(`INSERT INTO stte_backups (tenant_id,backup_id,backup_type,status,duration_secs,storage_path,triggered_by,error_message)
+				VALUES ($1,$2,'full','failed',$3,$4,$5,$6)`, tidStr, id, dur, finalPath, actor, msg)
+			stteAudit(tid, "backup_upload_failed", "system", actor, msg)
+			c.JSON(http.StatusBadGateway, gin.H{"error": msg})
+			return
+		}
+		storageRecorded = remoteURI
+	}
+
+	var size int64
+	if info, statErr := os.Stat(finalPath); statErr == nil {
+		size = info.Size()
+	}
+	dur := int(time.Since(start).Seconds())
+
+	db.Exec(`INSERT INTO stte_backups (tenant_id,backup_id,backup_type,status,size_bytes,duration_secs,storage_path,encryption,triggered_by)
+		VALUES ($1,$2,'full','completed',$3,$4,$5,$6,$7)`, tidStr, id, size, dur, storageRecorded, encryptionLabel, actor)
 	db.Exec(`UPDATE stte_backup_config SET last_run_at=NOW() WHERE tenant_id=$1`, tidStr)
-	stteAudit(tid, "backup_triggered", "system", actor, fmt.Sprintf("backup_id:%s size:%d", id, size))
-	c.JSON(http.StatusOK, gin.H{"backup_id": id, "status": "completed", "size_bytes": size, "duration_secs": dur})
+	stteAudit(tid, "backup_triggered", "system", actor, fmt.Sprintf("backup_id:%s storage:%s size:%d", id, storageRecorded, size))
+	c.JSON(http.StatusOK, gin.H{
+		"backup_id": id, "status": "completed", "size_bytes": size,
+		"duration_secs": dur, "storage_path": storageRecorded, "encryption": encryptionLabel,
+	})
+}
+
+// PostSTTEBackupTest verifies cloud backup credentials (using submitted fields, falling back to saved encrypted secrets).
+func PostSTTEBackupTest(c *gin.Context) {
+	tid := tenantIDFromContext(c)
+	tidStr := fmt.Sprintf("%d", tid)
+
+	var body struct {
+		Storage   string `json:"storage"`
+		Bucket    string `json:"s3_bucket"`
+		Region    string `json:"storage_region"`
+		Endpoint  string `json:"storage_endpoint"`
+		Prefix    string `json:"storage_prefix"`
+		AccessKey string `json:"storage_access_key"`
+		SecretKey string `json:"storage_secret"`
+		SASURL    string `json:"storage_sas_url"`
+	}
+	_ = c.ShouldBindJSON(&body)
+
+	saved, _ := loadBackupCloudConfig(tidStr)
+	cfg := saved
+	if body.Storage != "" {
+		cfg.Provider = body.Storage
+	}
+	if body.Bucket != "" {
+		cfg.Bucket = body.Bucket
+	}
+	if body.Region != "" {
+		cfg.Region = body.Region
+	}
+	if body.Endpoint != "" {
+		cfg.Endpoint = body.Endpoint
+	}
+	if body.Prefix != "" {
+		cfg.Prefix = body.Prefix
+	}
+	if body.AccessKey != "" {
+		cfg.AccessKey = body.AccessKey
+	}
+	if strings.TrimSpace(body.SecretKey) != "" {
+		cfg.SecretKey = strings.TrimSpace(body.SecretKey)
+	}
+	if strings.TrimSpace(body.SASURL) != "" {
+		cfg.SASURL = strings.TrimSpace(body.SASURL)
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	if err := services.TestBackupCloudConnection(ctx, cfg); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "message": fmt.Sprintf("Connected successfully to %s storage target.", strings.ToUpper(cfg.Provider))})
+}
+
+// GetSTTEBackupDownload streams a local backup archive to platform admins.
+func GetSTTEBackupDownload(c *gin.Context) {
+	db := database.DB
+	tid := tenantIDFromContext(c)
+	tidStr := fmt.Sprintf("%d", tid)
+	backupID := strings.TrimSpace(c.Param("id"))
+	if backupID == "" || strings.ContainsAny(backupID, `/\..`) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid backup id"})
+		return
+	}
+
+	var storagePath string
+	if err := db.QueryRow(`SELECT COALESCE(storage_path, '') FROM stte_backups WHERE tenant_id=$1 AND backup_id=$2`, tidStr, backupID).Scan(&storagePath); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "backup not found"})
+		return
+	}
+	if storagePath == "" || strings.Contains(storagePath, "://") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "this backup is stored remotely (" + storagePath + ") — download directly from your cloud bucket"})
+		return
+	}
+	if _, err := os.Stat(storagePath); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "local backup file is no longer on disk"})
+		return
+	}
+	c.FileAttachment(storagePath, filepath.Base(storagePath))
 }
 
 func PatchSTTEBackupConfig(c *gin.Context) {
@@ -775,7 +1033,46 @@ func PatchSTTEBackupConfig(c *gin.Context) {
 	if v, ok := body["retention_days"]; ok {
 		db.Exec(`UPDATE stte_backup_config SET retention_days=$1,updated_by=$2,updated_at=NOW() WHERE tenant_id=$3`, v, actor, tidStr)
 	}
-	stteAudit(tid, "backup_config_updated", "system", actor, "Backup schedule updated")
+	if v, ok := body["encrypt"]; ok {
+		db.Exec(`UPDATE stte_backup_config SET encrypt=$1,updated_by=$2,updated_at=NOW() WHERE tenant_id=$3`, v, actor, tidStr)
+	}
+	if v, ok := body["storage"].(string); ok && v != "" {
+		db.Exec(`UPDATE stte_backup_config SET storage=$1,updated_by=$2,updated_at=NOW() WHERE tenant_id=$3`, v, actor, tidStr)
+	}
+	if v, ok := body["s3_bucket"].(string); ok {
+		db.Exec(`UPDATE stte_backup_config SET s3_bucket=$1,updated_by=$2,updated_at=NOW() WHERE tenant_id=$3`, stteNullStr(strings.TrimSpace(v)), actor, tidStr)
+	}
+	if v, ok := body["storage_region"].(string); ok {
+		db.Exec(`UPDATE stte_backup_config SET storage_region=$1,updated_by=$2,updated_at=NOW() WHERE tenant_id=$3`, stteNullStr(strings.TrimSpace(v)), actor, tidStr)
+	}
+	if v, ok := body["storage_endpoint"].(string); ok {
+		db.Exec(`UPDATE stte_backup_config SET storage_endpoint=$1,updated_by=$2,updated_at=NOW() WHERE tenant_id=$3`, stteNullStr(strings.TrimSpace(v)), actor, tidStr)
+	}
+	if v, ok := body["storage_prefix"].(string); ok {
+		db.Exec(`UPDATE stte_backup_config SET storage_prefix=$1,updated_by=$2,updated_at=NOW() WHERE tenant_id=$3`, stteNullStr(strings.TrimSpace(v)), actor, tidStr)
+	}
+	if v, ok := body["storage_access_key"].(string); ok {
+		db.Exec(`UPDATE stte_backup_config SET storage_access_key=$1,updated_by=$2,updated_at=NOW() WHERE tenant_id=$3`, stteNullStr(strings.TrimSpace(v)), actor, tidStr)
+	}
+	if v, ok := body["storage_secret"].(string); ok && strings.TrimSpace(v) != "" {
+		raw := strings.TrimSpace(v)
+		enc, err := services.EncryptTOTPSecret(raw)
+		if err != nil {
+			enc = raw
+		}
+		db.Exec(`UPDATE stte_backup_config SET storage_secret_enc=$1,storage_secret_masked=$2,updated_by=$3,updated_at=NOW() WHERE tenant_id=$4`,
+			enc, maskBackupSecret(raw), actor, tidStr)
+	}
+	if v, ok := body["storage_sas_url"].(string); ok && strings.TrimSpace(v) != "" {
+		raw := strings.TrimSpace(v)
+		enc, err := services.EncryptTOTPSecret(raw)
+		if err != nil {
+			enc = raw
+		}
+		db.Exec(`UPDATE stte_backup_config SET storage_sas_enc=$1,storage_sas_masked=$2,updated_by=$3,updated_at=NOW() WHERE tenant_id=$4`,
+			enc, maskBackupSecret(raw), actor, tidStr)
+	}
+	stteAudit(tid, "backup_config_updated", "system", actor, "Backup configuration updated")
 	c.JSON(http.StatusOK, gin.H{"status": "updated"})
 }
 

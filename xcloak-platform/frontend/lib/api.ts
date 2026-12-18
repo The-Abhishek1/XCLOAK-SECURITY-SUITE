@@ -692,6 +692,8 @@ export const stteAPI = {
   updateAIConfig:      (d: any)    => api.patch('/stte/ai', d),
   getBackups:          ()          => api.get('/stte/backups').catch(() => ({ data: null })),
   triggerBackup:       ()          => api.post('/stte/backups/trigger', {}),
+  testBackupStorage:   (d: any)    => api.post('/stte/backups/test', d),
+  downloadBackupUrl:   (id: string) => `/api/stte/backups/${encodeURIComponent(id)}/download`,
   updateBackupConfig:  (d: any)    => api.patch('/stte/backups/config', d),
   getUpdates:          ()          => api.get('/stte/updates').catch(() => ({ data: null })),
   checkUpdates:        ()          => api.post('/stte/updates/check', {}),

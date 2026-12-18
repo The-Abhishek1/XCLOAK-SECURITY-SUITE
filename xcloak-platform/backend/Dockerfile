@@ -13,8 +13,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X xcloak-platfo
 
 FROM alpine:3.19
 WORKDIR /app
-RUN apk add --no-cache ca-certificates tzdata \
- && addgroup -g 1001 -S appgroup && adduser -S -u 1001 -G appgroup appuser
+RUN apk add --no-cache ca-certificates tzdata postgresql16-client \
+ && addgroup -g 1001 -S appgroup && adduser -S -u 1001 -G appgroup appuser \
+ && mkdir -p /app/backups && chown appuser:appgroup /app/backups
 COPY --from=builder /out/xcloak-backend /app/xcloak-backend
 
 EXPOSE 8080 8443
