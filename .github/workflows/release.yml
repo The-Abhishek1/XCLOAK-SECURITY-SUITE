@@ -294,6 +294,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-artifacts, check-release-secrets]
     if: needs.check-release-secrets.outputs.configured == 'true'
+    permissions:
+      contents: write
 
     steps:
       - uses: actions/checkout@v4
@@ -318,8 +320,9 @@ jobs:
             --pattern "xcloak-agent-windows-amd64.exe" \
             --dir /tmp/release-binaries
 
-      - name: Sign binaries and publish to backend
+      - name: Sign binaries and publish to GitHub & backend
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
           RELEASE_API_URL: ${{ secrets.RELEASE_API_URL }}
           CI_TOKEN: ${{ secrets.AGENT_RELEASE_CI_TOKEN }}
@@ -328,6 +331,13 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           REPO="The-Abhishek1/XCLOAK-SECURITY-SUITE"
           BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+
+          BACKEND_REACHABLE=0
+          if [ -n "${RELEASE_API_URL}" ] && curl -fsS --max-time 8 "${RELEASE_API_URL}/api/health" >/dev/null 2>&1; then
+            BACKEND_REACHABLE=1
+          else
+            echo "::notice::Optional Cloud SaaS backend (${RELEASE_API_URL:-unset}) is not reachable; uploading signed .sig files to GitHub Release only."
+          fi
 
           publish() {
             local platform="$1"
@@ -340,23 +350,29 @@ jobs:
             SIG=$(AGENT_SIGNING_KEY="$AGENT_SIGNING_KEY" sign-release "$path")
             DL_URL="${BASE_URL}/${filename}"
 
-            HTTP=$(curl -s -o /tmp/publish-resp.json -w "%{http_code}" \
-              -H "X-Release-Token: ${CI_TOKEN}" \
-              -H "Content-Type: application/json" \
-              -d "{
-                \"platform\":     \"${platform}\",
-                \"version\":      \"${VERSION}\",
-                \"sha256\":       \"${SHA256}\",
-                \"signature\":    \"${SIG}\",
-                \"download_url\": \"${DL_URL}\"
-              }" \
-              "${RELEASE_API_URL}/api/platform/agent-releases")
+            printf '%s\n' "${SIG}" > "${path}.sig"
+            gh release upload "${TAG}" "${path}.sig" --clobber
+            echo "Uploaded ${filename}.sig to GitHub Release ${TAG}"
 
-            if [ "$HTTP" = "200" ]; then
-              echo "Published ${platform} (${VERSION}) ✓"
-            else
-              echo "::error::Failed to publish ${platform}: HTTP ${HTTP}"
-              cat /tmp/publish-resp.json || true
+            if [ "$BACKEND_REACHABLE" = "1" ]; then
+              HTTP=$(curl -s --max-time 15 -o /tmp/publish-resp.json -w "%{http_code}" \
+                -H "X-Release-Token: ${CI_TOKEN}" \
+                -H "Content-Type: application/json" \
+                -d "{
+                  \"platform\":     \"${platform}\",
+                  \"version\":      \"${VERSION}\",
+                  \"sha256\":       \"${SHA256}\",
+                  \"signature\":    \"${SIG}\",
+                  \"download_url\": \"${DL_URL}\"
+                }" \
+                "${RELEASE_API_URL}/api/platform/agent-releases" || echo "000")
+
+              if [ "$HTTP" = "200" ]; then
+                echo "Published ${platform} (${VERSION}) to backend"
+              else
+                echo "::warning::Backend publish for ${platform} returned HTTP ${HTTP}"
+                cat /tmp/publish-resp.json || true
+              fi
             fi
           }
 
