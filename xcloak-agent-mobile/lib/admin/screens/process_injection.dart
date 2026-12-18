@@ -202,20 +202,20 @@ class _ProcessInjectionState extends State<ProcessInjectionScreen> with SingleTi
                   const SizedBox(height: 4),
                   Text('${str(p['hostname'])} · ${str(p['username'])} · ppid ${str(p['ppid'],'0')}',
                     style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                  if (str(p['cmdline']).isNotEmpty) ...[
+                  if (str(p['cmdline'], '').isNotEmpty) ...[
                     const SizedBox(height: 4),
-                    Text(str(p['cmdline']), style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+                    Text(str(p['cmdline'], ''), style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
                       maxLines: 2, overflow: TextOverflow.ellipsis),
                   ],
                   const SizedBox(height: 6),
                   Row(children: [
-                    if (str(p['signature']).isNotEmpty) _Pill(label: 'SIGNED', color: _kGreen),
-                    if (str(p['integrity_level']).isNotEmpty) ...[
+                    if (str(p['signature'], '').isNotEmpty) _Pill(label: 'SIGNED', color: _kGreen),
+                    if (str(p['integrity_level'], '').isNotEmpty) ...[
                       const SizedBox(width: 4),
-                      _Pill(label: str(p['integrity_level']).toUpperCase(), color: _kBlue),
+                      _Pill(label: str(p['integrity_level'], '').toUpperCase(), color: _kBlue),
                     ],
                     const Spacer(),
-                    Text(str(p['sha256']).isEmpty ? '' : '${str(p['sha256']).substring(0, str(p['sha256']).length > 12 ? 12 : str(p['sha256']).length)}…',
+                    Text(str(p['sha256'], '').isEmpty ? '' : '${str(p['sha256'], '').substring(0, str(p['sha256'], '').length > 12 ? 12 : str(p['sha256'], '').length)}…',
                       style: const TextStyle(fontSize: 10, color: Colors.grey, fontFamily: 'monospace')),
                   ]),
                 ]),

@@ -616,60 +616,8 @@ func PostDEResponse(c *gin.Context) {
 	}
 
 	switch body.Action {
-	case "restart_security_services":
-		if body.Hostname == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "hostname required"})
-			return
-		}
-		var n int64
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`UPDATE de_controls SET status='active', tampered=false WHERE tenant_id=$1 AND hostname=$2`, tid, body.Hostname)
-			if err == nil {
-				n, _ = res.RowsAffected()
-			}
-			return err
-		})
-		if n == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no security controls found for this hostname"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "hostname": body.Hostname, "message": "Security controls restarted and marked active"})
-	case "reenable_defender":
-		if body.Hostname == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "hostname required"})
-			return
-		}
-		var n int64
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`UPDATE de_controls SET status='active', tampered=false WHERE tenant_id=$1 AND hostname=$2 AND control_name ILIKE '%defender%'`, tid, body.Hostname)
-			if err == nil {
-				n, _ = res.RowsAffected()
-			}
-			return err
-		})
-		if n == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no Defender control found for this hostname"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "hostname": body.Hostname, "message": "Windows Defender re-enabled"})
-	case "restore_firewall":
-		if body.Hostname == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "hostname required"})
-			return
-		}
-		var n int64
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`UPDATE de_controls SET status='active', tampered=false WHERE tenant_id=$1 AND hostname=$2 AND control_name ILIKE '%firewall%'`, tid, body.Hostname)
-			if err == nil {
-				n, _ = res.RowsAffected()
-			}
-			return err
-		})
-		if n == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no firewall control found for this hostname"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "hostname": body.Hostname, "message": "Firewall policy restored"})
+	case "restart_security_services", "reenable_defender", "restore_firewall":
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "remote security control recovery is not supported by the agent yet"})
 	case "isolate_endpoint":
 		agentID, err := resolveAgent(body.Hostname)
 		if err != nil {

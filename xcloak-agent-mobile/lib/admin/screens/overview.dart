@@ -1282,7 +1282,7 @@ class _TimelineState extends State<TimelineScreen> {
     if (_filter.isEmpty) return _events;
     final keys = _filter.split('|');
     return _events.where((e) {
-      final t = str(e['threat_tag']).toLowerCase();
+      final t = '${str(e['event_type'], '')} ${str(e['threat_tag'], '')} ${str(e['source'], '')} ${str(e['message'], '')}'.toLowerCase();
       return keys.any((k) => t.contains(k));
     }).toList();
   }
@@ -1316,13 +1316,13 @@ class _TimelineState extends State<TimelineScreen> {
         onSelect: (v) => setState(() => _filter = v == _filter ? '' : v),
         chips: const [
           ('All', '', null),
-          ('Execution', 'exec|shell|dropper', null),
-          ('Persistence', 'persistence|ssh_key', null),
-          ('Credential', 'credential', null),
-          ('Recon/Lateral', 'scan|enum|discovery|lateral|tunnel|exfil', null),
+          ('Alerts', 'alert|incident', null),
+          ('Process', 'process|exec|shell|dropper', null),
+          ('Auth', 'login|credential|auth', null),
+          ('Network', 'network|dns|firewall|scan|lateral', null),
         ],
       ),
-      Expanded(child: _events.isEmpty
+      Expanded(child: _filtered.isEmpty
         ? const XEmptyState('No events', icon: Icons.timeline)
         : RefreshIndicator(
             onRefresh: _load,
@@ -1337,10 +1337,11 @@ class _TimelineState extends State<TimelineScreen> {
                       fontSize: 11, fontWeight: FontWeight.w800, color: Colors.grey, letterSpacing: .8)),
                   ),
                   ...entry.value.asMap().entries.map((ev) {
-                    final e    = ev.value as Map<String,dynamic>;
-                    final type = str(e['threat_tag'], 'event');
-                    final cmd  = str(e['cmdline'], str(e['exe'], str(e['comm'], '')));
-                    final desc = '${str(e['username'], '')} · $cmd';
+                    final e      = ev.value as Map<String,dynamic>;
+                    final type   = str(e['event_type'] ?? e['threat_tag'], 'event');
+                    final detail = str(e['message'], str(e['cmdline'], str(e['exe'], str(e['comm'], ''))));
+                    final actor  = str(e['hostname'] ?? e['username'] ?? e['source'], '');
+                    final desc   = actor.isNotEmpty && detail.isNotEmpty ? '$actor · $detail' : (detail.isNotEmpty ? detail : actor);
                     final isLast = ev.key == entry.value.length - 1;
                     return TimelineEntry(
                       icon: _evIcon(type), color: _evColor(type),

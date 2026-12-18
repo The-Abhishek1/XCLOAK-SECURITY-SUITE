@@ -828,7 +828,7 @@ function UserDetailPanel({
                     { label:'Search Logs',      href:`/log-search?q=${profile.username}`,       icon:Search },
                     { label:'Timeline',         href:`/timeline?username=${profile.username}`,  icon:Clock },
                     { label:'Attack Path',      href:`/attack-path`,                            icon:GitBranch },
-                    { label:'Threat Hunt',      href:`/hunt?query=${profile.username}`,         icon:Crosshair },
+                    { label:'Threat Hunt',      href:`/hunt-workbench?q=${encodeURIComponent(profile.username)}`, icon:Crosshair },
                   ].map(a => (
                     <Link key={a.label} href={a.href}
                       className="flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs hover:bg-[var(--glass-hover)] transition-colors"

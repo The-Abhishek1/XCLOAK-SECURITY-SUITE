@@ -247,7 +247,7 @@ export default function AgentsPage() {
       title="Agents"
       subtitle={loading || agentsUnavailable ? undefined : `${agents.length} enrolled endpoints`}
       actions={canManageAgents && (
-        <Link href="/agents/onwards"
+        <Link href="/agents/onboard"
           className="g-btn g-btn-primary text-xs flex items-center gap-1.5">
           <Plus className="h-3.5 w-3.5" /> Enroll Agent
         </Link>

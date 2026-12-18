@@ -212,7 +212,8 @@ class _EmailSecurityState extends State<EmailSecurityScreen> with SingleTickerPr
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12), itemCount: _messages.length,
             itemBuilder: (_, i) {
               final m = _messages[i] as Map<String,dynamic>;
-              final flagged = str(m['threat_type']).isNotEmpty && str(m['threat_type']) != 'clean';
+              final threatType = str(m['threat_type'], '');
+        final flagged = threatType.isNotEmpty && threatType != 'clean';
               return Container(
                 margin: const EdgeInsets.only(bottom: 8), padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(borderRadius: BorderRadius.circular(10),

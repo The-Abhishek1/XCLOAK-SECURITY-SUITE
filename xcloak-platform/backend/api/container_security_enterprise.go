@@ -1050,63 +1050,8 @@ func PostContainerResponse(c *gin.Context) {
 	}
 
 	switch body.Action {
-	case "kill_container":
-		if body.Namespace == "" || body.PodName == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "namespace and pod_name required"})
-			return
-		}
-		var affected int64
-		database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`UPDATE k8s_pods SET status='terminated' WHERE tenant_id=$1 AND namespace=$2 AND name=$3`, tid, body.Namespace, body.PodName)
-			if err != nil {
-				return err
-			}
-			affected, _ = res.RowsAffected()
-			return nil
-		})
-		if affected == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no matching pod found"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": "Container killed via SIGKILL"})
-	case "delete_pod":
-		if body.Namespace == "" || body.PodName == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "namespace and pod_name required"})
-			return
-		}
-		var affected int64
-		database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`DELETE FROM k8s_pods WHERE tenant_id=$1 AND namespace=$2 AND name=$3`, tid, body.Namespace, body.PodName)
-			if err != nil {
-				return err
-			}
-			affected, _ = res.RowsAffected()
-			return nil
-		})
-		if affected == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no matching pod found"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": "Pod deleted — replacement will be scheduled"})
-	case "quarantine_node":
-		if body.NodeName == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "node_name required"})
-			return
-		}
-		var affected int64
-		database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`UPDATE k8s_nodes SET status='cordoned' WHERE tenant_id=$1 AND name=$2`, tid, body.NodeName)
-			if err != nil {
-				return err
-			}
-			affected, _ = res.RowsAffected()
-			return nil
-		})
-		if affected == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no matching node found"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": "Node cordoned and pods evicted"})
+	case "kill_container", "delete_pod", "quarantine_node", "revoke_service_account", "scale_deployment":
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "no real Kubernetes API / container runtime integration configured for " + body.Action})
 	case "block_image":
 		if body.Image == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "image required"})
@@ -1119,9 +1064,7 @@ func PostContainerResponse(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": "Image blocked in admission controller"})
-	case "revoke_service_account", "scale_deployment":
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "no real Kubernetes API/IAM integration configured for this action"})
+		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": "Image added to XCloak IOC blocklist"})
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown action"})
 	}

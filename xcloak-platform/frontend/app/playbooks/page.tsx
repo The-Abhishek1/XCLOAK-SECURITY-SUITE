@@ -626,18 +626,25 @@ function ExecutionsTab() {
 // ── Approvals Tab (HITL) ───────────────────────────────────────────────────────
 function ApprovalsTab() {
   const [approvals, setApprovals] = useState<any[]>([]);
-  const [deciding, setDeciding] = useState<number | null>(null);
+  const [noteRowId, setNoteRowId] = useState<number | null>(null);
+  const [submittingId, setSubmittingId] = useState<number | null>(null);
   const [notes, setNotes] = useState('');
 
   const load = () => pbAPI.getApprovals().then(r => setApprovals(r.data || []));
   useEffect(() => { load(); }, []);
 
   const decide = async (id: number, decision: string) => {
-    setDeciding(id);
-    await pbAPI.approvalDecision(id, { decision, notes });
-    setNotes('');
-    setDeciding(null);
-    load();
+    setSubmittingId(id);
+    try {
+      await pbAPI.approvalDecision(id, { decision, notes: noteRowId === id ? notes : '' });
+      setNotes('');
+      setNoteRowId(null);
+      load();
+    } catch (err: any) {
+      showToast(err?.response?.data?.error || 'Failed to record approval decision', 'error');
+    } finally {
+      setSubmittingId(null);
+    }
   };
 
   const POLICY_BADGE: Record<string, string> = {
@@ -670,10 +677,10 @@ function ApprovalsTab() {
           <div style={{ fontSize: '0.73rem', color: 'var(--text-3)', marginBottom: '0.5rem' }}>Requested {timeAgo(a.created_at)}</div>
           {a.status === 'pending' && (
             <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-              <input className="g-input" placeholder="Optional notes…" value={deciding === a.id ? notes : ''} style={{ flex: 1, fontSize: '0.78rem', minWidth: '200px' }} onChange={e => { setDeciding(a.id); setNotes(e.target.value); }} />
-              <ActionButton variant="primary" icon={Check} disabled={deciding === a.id && !notes} onClick={() => decide(a.id, 'approved')} style={{ background: 'rgba(34,197,94,0.15)', color: '#22c55e', border: '1px solid rgba(34,197,94,0.3)' }}>Approve</ActionButton>
-              <ActionButton variant="ghost" icon={X} onClick={() => decide(a.id, 'rejected')} style={{ color: '#ef4444', border: '1px solid rgba(239,68,68,0.3)' }}>Reject</ActionButton>
-              <ActionButton variant="ghost" icon={Megaphone} onClick={() => decide(a.id, 'escalated')} style={{ fontSize: '0.75rem' }}>Escalate</ActionButton>
+              <input className="g-input" placeholder="Optional notes…" value={noteRowId === a.id ? notes : ''} style={{ flex: 1, fontSize: '0.78rem', minWidth: '200px' }} onChange={e => { setNoteRowId(a.id); setNotes(e.target.value); }} />
+              <ActionButton variant="primary" icon={Check} disabled={submittingId === a.id} onClick={() => decide(a.id, 'approved')} style={{ background: 'rgba(34,197,94,0.15)', color: '#22c55e', border: '1px solid rgba(34,197,94,0.3)' }}>Approve</ActionButton>
+              <ActionButton variant="ghost" icon={X} disabled={submittingId === a.id} onClick={() => decide(a.id, 'rejected')} style={{ color: '#ef4444', border: '1px solid rgba(239,68,68,0.3)' }}>Reject</ActionButton>
+              <ActionButton variant="ghost" icon={Megaphone} disabled={submittingId === a.id} onClick={() => decide(a.id, 'escalated')} style={{ fontSize: '0.75rem' }}>Escalate</ActionButton>
             </div>
           )}
           {a.status !== 'pending' && a.approver && (

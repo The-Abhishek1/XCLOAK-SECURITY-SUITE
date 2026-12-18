@@ -1758,7 +1758,7 @@ class _LiveLogsState extends State<LiveLogsScreen> {
   @override void dispose() { _live = false; super.dispose(); }
 
   void _addToIoc(Map<String,dynamic> log) {
-    final valCtrl = TextEditingController(text: str(log['log_message']));
+    final valCtrl = TextEditingController(text: str(log['log_message'], ''));
     String type = 'ip';
     showModalBottomSheet(
       context: context, isScrollControlled: true,
@@ -2100,12 +2100,9 @@ class _FirewallState extends State<FirewallScreen> with SingleTickerProviderStat
 
   void _createRule() {
     final nameCtrl = TextEditingController();
-    final srcCtrl  = TextEditingController(text: '*');
-    final dstCtrl  = TextEditingController(text: '*');
+    final srcCtrl  = TextEditingController(text: 'any');
+    final dstCtrl  = TextEditingController(text: 'any');
     final portCtrl = TextEditingController();
-    // Backend validValidActions (validators/firewall_validators.go) only
-    // accepts allow/deny/drop/reject/log — 'block' isn't one of them, so
-    // every rule create with the (previously) default action always 400'd.
     String action = 'deny', protocol = 'tcp';
     showModalBottomSheet(
       context: context, isScrollControlled: true,
@@ -2115,9 +2112,9 @@ class _FirewallState extends State<FirewallScreen> with SingleTickerProviderStat
           sheetHeader('New Firewall Rule'),
           xField(nameCtrl, 'Name'),
           const SizedBox(height: 10),
-          xField(srcCtrl, 'Source IP (or *)'),
+          xField(srcCtrl, 'Source IP / CIDR (or any)'),
           const SizedBox(height: 10),
-          xField(dstCtrl, 'Destination IP (or *)'),
+          xField(dstCtrl, 'Destination IP / CIDR (or any)'),
           const SizedBox(height: 10),
           xField(portCtrl, 'Port / Range (e.g. 443 or 8000-9000)'),
           const SizedBox(height: 10),
@@ -2128,17 +2125,20 @@ class _FirewallState extends State<FirewallScreen> with SingleTickerProviderStat
           SizedBox(width: double.infinity, child: FilledButton(
             onPressed: () async {
               if (nameCtrl.text.trim().isEmpty) { xSnack(ctx, 'Name is required', error: true); return; }
+              final srcIp = srcCtrl.text.trim() == '*' ? 'any' : srcCtrl.text.trim();
+              final dstIp = dstCtrl.text.trim() == '*' ? 'any' : dstCtrl.text.trim();
               Navigator.pop(ctx);
-              await widget.api.createFirewallRule({
+              final ok = await widget.api.createFirewallRule({
                 'name': nameCtrl.text.trim(),
-                'source_ip': srcCtrl.text.trim(),
-                'destination_ip': dstCtrl.text.trim(),
+                'source_ip': srcIp.isEmpty ? 'any' : srcIp,
+                'destination_ip': dstIp.isEmpty ? 'any' : dstIp,
                 'port_range': portCtrl.text.trim(),
                 'protocol': protocol,
                 'action': action,
                 'direction': 'in',
                 'enabled': true,
               });
+              if (mounted) xSnack(context, ok ? 'Firewall rule created' : 'Failed to create rule — check IP/CIDR & port', error: !ok);
               _load();
             },
             child: const Text('Create'),
@@ -2180,9 +2180,9 @@ class _FirewallState extends State<FirewallScreen> with SingleTickerProviderStat
                   title: Text(str(rule['name'] ?? rule['description'] ?? 'Rule ${rule['id']}'),
                     style: const TextStyle(fontWeight: FontWeight.w700)),
                   subtitle: Text(
-                    '${str(rule['source_ip'] ?? '*')} → '
-                    '${str(rule['destination_ip'] ?? '*')}  '
-                    'Port: ${str(rule['port_range'] ?? '').isNotEmpty ? rule['port_range'] : (rule['port'] ?? '*')}',
+                    '${str(rule['source_ip'], 'any')} → '
+                    '${str(rule['destination_ip'], 'any')}  '
+                    'Port: ${str(rule['port_range'], '').isNotEmpty ? rule['port_range'] : ((rule['port'] != null && rule['port'] != 0) ? rule['port'] : 'any')}',
                     style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace')),
                   trailing: Switch(
                     value: enabled,
@@ -2418,11 +2418,12 @@ class _ScriptRunnerState extends State<ScriptRunnerScreen> {
     xSnack(context, 'Running ${str(script['label'])}…');
     final result = await widget.api.runScript(
       [target['id'] as int],
-      str(script['script']),
+      str(script['script'], ''),
       label: str(script['label']),
-      shell: str(script['shell']).isEmpty ? 'bash' : str(script['shell']),
+      shell: str(script['shell'], 'bash'),
     );
-    if (mounted) xSnack(context, result == null || result['error'] != null ? 'Execution failed' : 'Script dispatched', error: result == null || result['error'] != null);
+    final failed = result == null || result['error'] != null;
+    if (mounted) xSnack(context, failed ? (result?['error']?.toString() ?? 'Execution failed') : 'Script dispatched', error: failed);
     _load();
   }
 

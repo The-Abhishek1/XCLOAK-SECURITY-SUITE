@@ -187,7 +187,7 @@ Widget xLoading() => Builder(
 
 // ── Confirm dialog ────────────────────────────────────────────────────────────
 
-Future<bool> xConfirm(BuildContext context, String title, String body) async =>
+Future<bool> xConfirm(BuildContext context, String title, String body, {String confirmLabel = 'Confirm', bool destructive = true}) async =>
     await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -197,7 +197,7 @@ Future<bool> xConfirm(BuildContext context, String title, String body) async =>
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete', style: TextStyle(color: Colors.red)),
+            child: Text(confirmLabel, style: destructive ? TextStyle(color: ctx.xc.critical) : null),
           ),
         ],
       ),

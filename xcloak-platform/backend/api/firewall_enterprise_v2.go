@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"xcloak-platform/database"
+	"xcloak-platform/models"
+	"xcloak-platform/repositories"
 	"xcloak-platform/services"
 )
 
@@ -684,9 +687,38 @@ func PostFWEBlock(c *gin.Context) {
 		return tx.QueryRow(`INSERT INTO fwe_blocked (tenant_id,block_type,value,reason,blocked_by,expires_at)
 			VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, tid, b.BlockType, b.Value, b.Reason, actor, expiresAt).Scan(&id)
 	})
+
+	enforced := false
+	bt := strings.ToLower(strings.TrimSpace(b.BlockType))
+	switch bt {
+	case "ip", "cidr", "source_ip", "subnet":
+		rule := models.FirewallRule{
+			Name:          "Quick Block: " + b.Value,
+			Direction:     "in",
+			Action:        "block",
+			Protocol:      "any",
+			SourceIP:      b.Value,
+			DestinationIP: "any",
+			Port:          0,
+			Enabled:       true,
+			ExpiresAt:     expiresAt,
+		}
+		if err := services.CreateFirewallRule(rule, tid); err == nil {
+			enforced = true
+			go services.SyncFirewallToAgents(nil, "replace", os.Getenv("SERVER_IP"), actor, tid, "")
+		}
+	case "domain", "url":
+		if err := repositories.CreateIOC(models.IOC{
+			Indicator: b.Value, Type: bt, Severity: "high", Enabled: true,
+			Description: "Blocked via Firewall: " + b.Reason,
+		}, tid); err == nil {
+			enforced = true
+		}
+	}
+
 	fweAudit(tid, "block_added", b.BlockType, "", b.Value, actor, b.Reason)
 	fweNotify(tid, "block_added", fmt.Sprintf("%s blocked", b.BlockType), fmt.Sprintf("%s '%s' blocked by %s", b.BlockType, b.Value, actor), "warning", "", b.Value)
-	c.JSON(http.StatusCreated, gin.H{"id": id, "ok": true})
+	c.JSON(http.StatusCreated, gin.H{"id": id, "ok": true, "enforced": enforced})
 }
 
 // GET /api/fwe/blocked

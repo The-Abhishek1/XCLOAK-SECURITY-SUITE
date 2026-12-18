@@ -994,42 +994,8 @@ func PostSCResponse(c *gin.Context) {
 	}
 
 	switch body.Action {
-	case "block_build":
-		if body.Target == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
-			return
-		}
-		var affected int64
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`UPDATE sc_build_pipelines SET status='blocked' WHERE tenant_id=$1 AND name=$2`, tid, body.Target)
-			if err == nil {
-				affected, _ = res.RowsAffected()
-			}
-			return err
-		})
-		if affected == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no matching pipeline found"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": "Build blocked — pipeline will not proceed until issue is resolved"})
-	case "disable_pipeline":
-		if body.Target == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
-			return
-		}
-		var affected int64
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`UPDATE sc_build_pipelines SET status='disabled' WHERE tenant_id=$1 AND name=$2`, tid, body.Target)
-			if err == nil {
-				affected, _ = res.RowsAffected()
-			}
-			return err
-		})
-		if affected == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no matching pipeline found"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": "Pipeline disabled — no further runs until re-enabled"})
+	case "block_build", "disable_pipeline", "create_issue":
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "no real CI/CD or GitHub/GitLab API integration configured for " + body.Action})
 	case "quarantine_artifact":
 		if body.Target == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
@@ -1065,8 +1031,6 @@ func PostSCResponse(c *gin.Context) {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": fmt.Sprintf("Security incident #%d created", incidentID)})
-	case "create_issue":
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "no real GitHub/GitLab API integration configured for this action"})
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown action"})
 	}

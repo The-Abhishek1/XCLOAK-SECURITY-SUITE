@@ -215,6 +215,13 @@ export default function HuntWorkbenchPage() {
   const [sessions, setSessions] = useState<HuntSession[]>([
     { id: 's1', name: 'Hunt 1', queryLang: 'kql', query: '', nlQuery: '', run: null, running: false },
   ]);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get('q') || params.get('query');
+    if (q) {
+      setSessions(prev => prev.map((s, idx) => idx === 0 ? { ...s, query: q } : s));
+    }
+  }, []);
   const [activeSession, setActiveSession] = useState('s1');
   const curSession = useMemo(() => sessions.find(s => s.id === activeSession) || sessions[0], [sessions, activeSession]);
   const [aiGenerating, setAiGenerating] = useState(false);

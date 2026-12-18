@@ -913,7 +913,6 @@ func GetADAssessment(c *gin.Context) {
 // PostADResponse — POST /api/ad/response
 func PostADResponse(c *gin.Context) {
 	createADSecurityTables()
-	tid := tenantIDFromContext(c)
 	var body struct {
 		Action string `json:"action"`
 		Target string `json:"target"`
@@ -926,80 +925,8 @@ func PostADResponse(c *gin.Context) {
 	}
 
 	switch body.Action {
-	case "disable_user":
-		if body.Target == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
-			return
-		}
-		var n int64
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`UPDATE ad_users SET is_enabled=false WHERE tenant_id=$1 AND sam_account=$2`, tid, body.Target)
-			if err == nil {
-				n, _ = res.RowsAffected()
-			}
-			return err
-		})
-		if n == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no matching AD user found"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": "User account disabled in Active Directory"})
-	case "reset_password":
-		if body.Target == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
-			return
-		}
-		var n int64
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`UPDATE ad_users SET last_password_change=NOW() WHERE tenant_id=$1 AND sam_account=$2`, tid, body.Target)
-			if err == nil {
-				n, _ = res.RowsAffected()
-			}
-			return err
-		})
-		if n == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no matching AD user found"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": "Password reset — user must change on next login"})
-	case "remove_group_membership":
-		if body.Target == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
-			return
-		}
-		var n int64
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`UPDATE ad_users SET is_admin=false WHERE tenant_id=$1 AND sam_account=$2 AND is_admin=true`, tid, body.Target)
-			if err == nil {
-				n, _ = res.RowsAffected()
-			}
-			return err
-		})
-		if n == 0 {
-			c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": "No privileged group membership found for this account"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": "Removed from privileged group"})
-	case "disable_service_account":
-		if body.Target == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
-			return
-		}
-		var n int64
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`UPDATE ad_users SET is_enabled=false WHERE tenant_id=$1 AND sam_account=$2 AND is_service_account=true`, tid, body.Target)
-			if err == nil {
-				n, _ = res.RowsAffected()
-			}
-			return err
-		})
-		if n == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no matching service account found"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": "Service account disabled"})
-	case "force_ticket_renewal", "isolate_endpoint":
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "no real Kerberos KDC / EDR integration configured for this action"})
+	case "disable_user", "reset_password", "remove_group_membership", "disable_service_account", "force_ticket_renewal", "isolate_endpoint":
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "no real Active Directory write / Kerberos KDC integration configured for " + body.Action})
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown action"})
 	}

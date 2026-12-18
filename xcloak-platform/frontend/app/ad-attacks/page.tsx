@@ -97,10 +97,10 @@ function OverviewTab() {
         <SectionCard title="Active Threats" className="flex-1">
           <div style={{ minWidth: 260 }}>
             {[
-              { label: 'Kerberos Attacks', color: '#a855f7', count: 3 },
-              { label: 'Credential Attacks', color: '#ef4444', count: 3 },
-              { label: 'Lateral Movement', color: '#3b82f6', count: 1 },
-              { label: 'Privilege Escalation', color: '#f97316', count: 1 },
+              { label: 'Kerberos Attacks', color: '#a855f7', count: d.kerberos_attacks ?? 0 },
+              { label: 'Credential Attacks', color: '#ef4444', count: d.credential_attacks ?? 0 },
+              { label: 'Lateral Movement', color: '#3b82f6', count: d.lateral_movement ?? 0 },
+              { label: 'Privilege Escalation', color: '#f97316', count: d.privilege_escalation ?? 0 },
             ].map(t => (
               <div key={t.label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -114,14 +114,7 @@ function OverviewTab() {
         </SectionCard>
         <SectionCard title="Authentication Health" className="flex-1">
           <div style={{ minWidth: 260 }}>
-            {[
-              { label: 'Kerberos', status: 'active', note: 'RC4 downgrade detected' },
-              { label: 'NTLM', status: 'warn', note: 'NTLMv1 still enabled' },
-              { label: 'LDAP', status: 'warn', note: 'Signing not required' },
-              { label: 'LDAPS', status: 'ok', note: 'Encrypted' },
-              { label: 'SMB Signing', status: 'fail', note: 'Not enforced' },
-              { label: 'WDigest', status: 'fail', note: 'Plaintext caching enabled' },
-            ].map(r => (
+            {Array.isArray(d.auth_health) && d.auth_health.length > 0 ? d.auth_health.map((r: any) => (
               <div key={r.label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                 <div>
                   <span style={{ fontSize: 12, fontWeight: 600 }}>{r.label}</span>
@@ -129,7 +122,11 @@ function OverviewTab() {
                 </div>
                 <SevBadge v={r.status === 'ok' || r.status === 'active' ? 'clean' : r.status === 'warn' ? 'medium' : 'critical'} />
               </div>
-            ))}
+            )) : (
+              <p style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                No Active Directory authentication telemetry ingested yet. Forward Windows Security Event Logs (4768/4769/4771/4624) to populate live status.
+              </p>
+            )}
           </div>
         </SectionCard>
       </div>
@@ -422,7 +419,7 @@ function AttacksTab() {
             <div style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.5, borderTop: '1px solid var(--border)', paddingTop: 10, marginTop: 6 }}>{selected.description}</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
               <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign(`/timeline?q=${encodeURIComponent(selected.source_user || selected.target_host || '')}`)}>View Timeline</ActionButton>
-              <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign('/hunt')}>Open Hunt</ActionButton>
+              <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign('/hunt-workbench')}>Open Hunt</ActionButton>
               <ActionButton variant="danger" style={{ fontSize: 11 }} onClick={async () => { await adSecurityAPI.respond({ action: 'disable_account', target: selected.source_user || selected.target_host }); }}>Disable User</ActionButton>
             </div>
           </div>

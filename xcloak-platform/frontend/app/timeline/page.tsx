@@ -473,6 +473,10 @@ export default function TimelinePage() {
   const [metadataError, setMetadataError] = useState(false);
   const [refreshing, setRefreshing]       = useState(false);
   const [search, setSearch]               = useState('');
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get('q');
+    if (q) setSearch(q);
+  }, []);
   const [hostname, setHostname] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [catFilter, setCatFilter]         = useState<string[]>([]);

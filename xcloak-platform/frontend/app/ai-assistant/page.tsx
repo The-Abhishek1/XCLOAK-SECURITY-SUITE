@@ -2,7 +2,7 @@
 import { showToast } from '@/lib/toast';
 import { useState, useEffect, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { aiaAPI, dashboardAPI, logSourcesAPI } from '@/lib/api';
+import { aiaAPI, dashboardAPI, incidentsAPI, logSourcesAPI } from '@/lib/api';
 import { MetricCard, SectionCard, TabBar, ActionButton, DataTable, EmptyState, Modal } from '@/components/design-system';
 import {
   LayoutDashboard, MessageSquare, MessageSquarePlus, Search, Bot, Lightbulb,
@@ -136,31 +136,39 @@ export default function AIAssistantEnterprise() {
 
   async function loadAll() {
     setLoading(true);
-    const [dash, recs, actions, prompts, analytics, reports, audit, sess, snapRes, logSrcRes] = await Promise.all([
-      aiaAPI.getDashboard(),
-      aiaAPI.getRecommendations(),
-      aiaAPI.getActions(),
-      aiaAPI.getPrompts(),
-      aiaAPI.getAnalytics(),
-      aiaAPI.getReports(),
-      aiaAPI.getAudit(),
-      aiaAPI.getSessions(),
-      dashboardAPI.getSnapshot('7d', { severity: '', status: '', q: '' }, new AbortController().signal).catch(() => ({ data: null })),
-      logSourcesAPI.getAll().catch(() => ({ data: [] })),
-    ]);
-    setData({
-      dashboard:       dash?.data ?? null,
-      recommendations: Array.isArray(recs?.data)     ? recs.data     : [],
-      actions:         Array.isArray(actions?.data)   ? actions.data  : [],
-      prompts:         Array.isArray(prompts?.data)   ? prompts.data  : [],
-      analytics:       analytics?.data ?? null,
-      reports:         Array.isArray(reports?.data)   ? reports.data  : [],
-      audit:           Array.isArray(audit?.data)     ? audit.data    : [],
-      snapshot:        snapRes?.data ?? null,
-      logSources:      Array.isArray(logSrcRes?.data) ? logSrcRes.data : (Array.isArray(logSrcRes?.data?.sources) ? logSrcRes.data.sources : []),
-    });
-    setSessions(Array.isArray(sess?.data) ? sess.data : []);
-    setLoading(false);
+    try {
+      const [dash, recs, actions, prompts, analytics, reports, audit, sess, snapRes, logSrcRes, incRes] = await Promise.all([
+        aiaAPI.getDashboard().catch(() => ({ data: null })),
+        aiaAPI.getRecommendations().catch(() => ({ data: [] })),
+        aiaAPI.getActions().catch(() => ({ data: [] })),
+        aiaAPI.getPrompts().catch(() => ({ data: [] })),
+        aiaAPI.getAnalytics().catch(() => ({ data: null })),
+        aiaAPI.getReports().catch(() => ({ data: [] })),
+        aiaAPI.getAudit().catch(() => ({ data: [] })),
+        aiaAPI.getSessions().catch(() => ({ data: [] })),
+        dashboardAPI.getSnapshot('7d', { severity: '', status: '', q: '' }, new AbortController().signal).catch(() => ({ data: null })),
+        logSourcesAPI.getAll().catch(() => ({ data: [] })),
+        incidentsAPI.getAll().catch(() => ({ data: [] })),
+      ]);
+      const incList = Array.isArray(incRes?.data)
+        ? incRes.data
+        : (Array.isArray(incRes?.data?.incidents) ? incRes.data.incidents : []);
+      setData({
+        dashboard:       dash?.data ?? null,
+        recommendations: Array.isArray(recs?.data)     ? recs.data     : [],
+        actions:         Array.isArray(actions?.data)   ? actions.data  : [],
+        prompts:         Array.isArray(prompts?.data)   ? prompts.data  : [],
+        analytics:       analytics?.data ?? null,
+        reports:         Array.isArray(reports?.data)   ? reports.data  : [],
+        audit:           Array.isArray(audit?.data)     ? audit.data    : [],
+        snapshot:        snapRes?.data ?? null,
+        logSources:      Array.isArray(logSrcRes?.data) ? logSrcRes.data : (Array.isArray(logSrcRes?.data?.sources) ? logSrcRes.data.sources : []),
+        incidents:       incList,
+      });
+      setSessions(Array.isArray(sess?.data) ? sess.data : []);
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => { loadAll(); }, []);
@@ -362,7 +370,7 @@ export default function AIAssistantEnterprise() {
                         {MODE_OPTIONS.find(m => m.id === chatMode)?.label ?? 'AI Chat'}
                       </span>
                       <span style={{ fontSize: 12, color: 'var(--text-3)', marginLeft: 12 }}>
-                        claude-sonnet-4-6 · {messages.length} messages
+                        {data.dashboard?.model || 'Configured LLM'} · {messages.length} messages
                       </span>
                     </div>
                     {chatSession && (
@@ -458,11 +466,11 @@ export default function AIAssistantEnterprise() {
                     </p>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                       {[
-                        'Why did WKSTN-FIN-047 trigger a ransomware alert?',
-                        'Trace the full attack chain for the June 28 incident',
-                        'Show all failed logins from Finance laptops, last 24h',
-                        'What endpoints communicated with 185.220.101.44?',
-                        'Investigate INC-2025-0892 root cause',
+                        'Summarize the highest-severity open alerts from the last 24 hours',
+                        'Correlate recent failed authentication spikes across enrolled hosts',
+                        'Review open incidents and suggest immediate containment actions',
+                        'Identify endpoints with overdue critical vulnerabilities',
+                        'Explain recent MITRE ATT&CK techniques triggered in this workspace',
                       ].map((q, i) => (
                         <ActionButton key={i} variant="ghost"
                           onClick={() => { setChatMode('investigate'); setChatInput(q); setTab('chat'); }}
@@ -471,25 +479,19 @@ export default function AIAssistantEnterprise() {
                     </div>
                   </SectionCard>
 
-                  <SectionCard title="Active Investigations">
-                    {[
-                      { id: 'INC-2025-0892', title: 'Ransomware Attempt — Finance Workstation', status: 'active', severity: 'critical', progress: 78 },
-                      { id: 'INC-2025-0891', title: 'Lateral Movement Detected — VLAN-CORP',    status: 'active', severity: 'high',     progress: 45 },
-                      { id: 'INC-2025-0884', title: 'Data Exfiltration Attempt — Salesforce',   status: 'completed', severity: 'medium', progress: 100 },
-                    ].map((inv, i) => (
-                      <div key={i} className="g-card" style={{ marginBottom: 10, background: 'var(--bg-2)' }}>
+                  <SectionCard title="Active Incidents">
+                    {(data.incidents ?? []).length === 0 ? (
+                      <EmptyState title="No active incidents" message="Open incidents in your workspace will appear here for AI-assisted investigation." />
+                    ) : (data.incidents ?? []).slice(0, 5).map((inv: any, i: number) => (
+                      <div key={inv.id ?? i} className="g-card" style={{ marginBottom: 10, padding: 12, background: 'var(--bg-2)' }}>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-1)' }}>{inv.id}</span>
-                          <div style={{ display: 'flex', gap: 6 }}>{pill(inv.severity)} {pill(inv.status)}</div>
+                          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-1)' }}>INC-{inv.id}</span>
+                          <div style={{ display: 'flex', gap: 6 }}>{pill(inv.severity || 'medium')} {pill(inv.status || 'open')}</div>
                         </div>
-                        <div style={{ fontSize: 13, color: 'var(--text-2)', marginBottom: 8 }}>{inv.title}</div>
-                        <div style={{ height: 4, background: 'var(--border)', borderRadius: 2 }}>
-                          <div style={{ height: '100%', width: `${inv.progress}%`, background: 'var(--accent)', borderRadius: 2 }} />
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6, fontSize: 11, color: 'var(--text-3)' }}>
-                          <span>{inv.progress}% complete</span>
+                        <div style={{ fontSize: 13, color: 'var(--text-2)', marginBottom: 8 }}>{inv.title || 'Untitled Incident'}</div>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
                           <ActionButton variant="ghost" icon={ArrowRight} style={{ fontSize: 11, padding: '2px 8px' }}
-                            onClick={() => { setChatMode('investigate'); setChatInput(`Investigate ${inv.id}: ${inv.title}`); setTab('chat'); }}>Continue</ActionButton>
+                            onClick={() => { setChatMode('investigate'); setChatInput(`Investigate INC-${inv.id}: ${inv.title}`); setTab('chat'); }}>Investigate</ActionButton>
                         </div>
                       </div>
                     ))}
@@ -672,10 +674,10 @@ export default function AIAssistantEnterprise() {
                 <SectionCard title="Workspace Telemetry & AI Activity">
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
                     {[
-                      { label: 'Sigma Rules',    value: data.snapshot?.rules?.sigma_total ?? 0,      color: '#dc2626' },
-                      { label: 'Enrolled Agents',value: data.snapshot?.agents?.total ?? 0,           color: '#7c3aed' },
-                      { label: 'Open Alerts',    value: data.snapshot?.alerts?.open ?? 0,            color: '#ea580c' },
-                      { label: 'Open Incidents', value: data.snapshot?.incidents?.open ?? 0,         color: '#be185d' },
+                      { label: 'Sigma Rules',    value: data.snapshot?.rule_inventory?.sigma_total ?? data.snapshot?.rules?.sigma_total ?? 0, color: '#dc2626' },
+                      { label: 'Enrolled Agents',value: data.snapshot?.fleet?.total ?? data.snapshot?.agents?.total ?? 0,                     color: '#7c3aed' },
+                      { label: 'Open Alerts',    value: data.snapshot?.queue?.open_alerts ?? data.snapshot?.alerts?.open ?? 0,                color: '#ea580c' },
+                      { label: 'Open Incidents', value: data.snapshot?.queue?.active_incidents ?? data.snapshot?.incidents?.open ?? (data.incidents ?? []).length, color: '#be185d' },
                       { label: 'Log Sources',    value: (data.logSources ?? []).length,              color: '#0891b2' },
                       { label: 'AI Sessions',    value: sessions.length,                             color: '#16a34a' },
                       { label: 'AI Actions',     value: (data.actions ?? []).length,                 color: '#d97706' },
@@ -696,9 +698,9 @@ export default function AIAssistantEnterprise() {
               <div>
                 <div style={{ display: 'flex', gap: 12, marginBottom: 20, flexWrap: 'wrap' }}>
                   <MetricCard label="Open Recommendations" value={(data.recommendations ?? []).filter((r: any) => r.status === 'open').length} color="#dc2626" />
-                  <MetricCard label="Open Alerts"          value={data.snapshot?.alerts?.open ?? 0}    color="#ea580c" />
-                  <MetricCard label="Active Incidents"     value={data.snapshot?.incidents?.open ?? 0} color="#7c3aed" />
-                  <MetricCard label="Enrolled Agents"      value={data.snapshot?.agents?.total ?? 0}   color="#16a34a" />
+                  <MetricCard label="Open Alerts"          value={data.snapshot?.queue?.open_alerts ?? data.snapshot?.alerts?.open ?? 0} color="#ea580c" />
+                  <MetricCard label="Active Incidents"     value={data.snapshot?.queue?.active_incidents ?? data.snapshot?.incidents?.open ?? (data.incidents ?? []).length} color="#7c3aed" />
+                  <MetricCard label="Enrolled Agents"      value={data.snapshot?.fleet?.total ?? data.snapshot?.agents?.total ?? 0} color="#16a34a" />
                   <MetricCard label="Configured Sources"   value={(data.logSources ?? []).length}      color="#0891b2" />
                 </div>
 

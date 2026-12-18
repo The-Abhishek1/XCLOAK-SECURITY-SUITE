@@ -381,13 +381,8 @@ func DispatchIncidentResponseAction(c *gin.Context) {
 		c.JSON(501, gin.H{"error": "no identity provider integration configured — " + body.Action + " cannot be executed"})
 		return
 	case "collect_memory":
-		r, err := dispatchAgentTask("memory_dump", map[string]any{"incident_id": incident.ID, "pid": 0})
-		if err != nil {
-			c.JSON(500, gin.H{"error": "failed to dispatch: " + err.Error()})
-			return
-		}
-		result = r
-		services.LogEvent("INCIDENT_RESPONSE", fmt.Sprintf("incident %d: collect_memory", incident.ID), user)
+		c.JSON(501, gin.H{"error": "memory dump collection is not supported by the agent yet"})
+		return
 	case "collect_disk":
 		c.JSON(501, gin.H{"error": "disk collection is not supported by the agent yet"})
 		return

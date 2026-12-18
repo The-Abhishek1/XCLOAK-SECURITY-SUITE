@@ -639,7 +639,7 @@ function UserDetailPanel({ score, onClose }: { score: InsiderScore; onClose: () 
                       {[
                         { label: 'View Alerts',    href: `/alerts?username=${score.username}`,    icon: ShieldAlert },
                         { label: 'Search Logs',    href: `/log-search?q=${score.username}`,       icon: Search },
-                        { label: 'Threat Hunt',    href: `/hunt?query=${score.username}`,          icon: Crosshair },
+                        { label: 'Threat Hunt',    href: `/hunt-workbench?q=${encodeURIComponent(score.username)}`, icon: Crosshair },
                         { label: 'Attack Path',    href: `/attack-path`,                           icon: GitBranch },
                         { label: 'View Cases',     href: `/cases`,                                 icon: Scale },
                         { label: 'Full Timeline',  href: `/timeline?username=${score.username}`,   icon: Clock },

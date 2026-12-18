@@ -808,6 +808,7 @@ class _UEBAState extends State<UEBAScreen> {
               onPressed: () async {
                 final ok = await widget.api.triggerUEBA();
                 if (context.mounted) xSnack(context, ok ? 'UEBA analysis triggered' : 'Failed', error: !ok);
+                if (ok) _load();
               },
               icon: const Icon(Icons.refresh, size: 14),
               label: const Text('Analyze', style: TextStyle(fontSize: 12)),
@@ -816,8 +817,8 @@ class _UEBAState extends State<UEBAScreen> {
           ..._users.take(20).map((u) {
             final user     = u as Map<String,dynamic>;
             final username = str(user['username'] ?? user['email']);
-            // GetInsiderThreatScores (api/insider_threat.go:16) — real field is score.
-            final score = (user['score'] ?? 0) is num ? (user['score'] as num).toInt() : 0;
+            final rawScore = user['risk_score'] ?? user['score'] ?? 0;
+            final score = rawScore is num ? rawScore.toInt().clamp(0, 100) : 0;
             return Container(
               margin: const EdgeInsets.only(bottom: 8),
               padding: const EdgeInsets.all(12),
@@ -1005,14 +1006,6 @@ class _NBAState extends State<NBAScreen> {
   @override
   Widget build(BuildContext context) {
     if (_loading) return xLoading();
-    if (_anomalies.isEmpty) {
-      return RefreshIndicator(
-        onRefresh: _load,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          children: const [SizedBox(height: 120), XEmptyState('No network anomalies', icon: Icons.lan_outlined)],
-        ));
-    }
     return Column(children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
@@ -1024,6 +1017,7 @@ class _NBAState extends State<NBAScreen> {
             onPressed: () async {
               final ok = await widget.api.triggerNBA();
               if (context.mounted) xSnack(context, ok ? 'Analysis triggered' : 'Failed', error: !ok);
+              if (ok) _load();
             },
             icon: const Icon(Icons.play_arrow, size: 14),
             label: const Text('Run Analysis', style: TextStyle(fontSize: 12)),
@@ -1032,7 +1026,12 @@ class _NBAState extends State<NBAScreen> {
       ),
       Expanded(child: RefreshIndicator(
         onRefresh: _load,
-        child: ListView.builder(
+        child: _anomalies.isEmpty
+          ? ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              children: const [SizedBox(height: 100), XEmptyState('No network anomalies', icon: Icons.lan_outlined)],
+            )
+          : ListView.builder(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 80),
           itemCount: _anomalies.length,
           itemBuilder: (_, i) {
@@ -1505,14 +1504,6 @@ class _ClustersState extends State<ClustersScreen> {
   @override
   Widget build(BuildContext context) {
     if (_loading) return xLoading();
-    if (_clusters.isEmpty) {
-      return RefreshIndicator(
-        onRefresh: _load,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          children: const [SizedBox(height: 120), XEmptyState('No alert clusters', icon: Icons.hub_outlined)],
-        ));
-    }
     return Column(children: [
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1522,6 +1513,7 @@ class _ClustersState extends State<ClustersScreen> {
             onPressed: () async {
               final ok = await widget.api.triggerClustering();
               if (context.mounted) xSnack(context, ok ? 'Clustering triggered' : 'Failed', error: !ok);
+              if (ok) _load();
             },
             icon: const Icon(Icons.hub, size: 14),
             label: const Text('Re-cluster', style: TextStyle(fontSize: 12)),
@@ -1530,7 +1522,12 @@ class _ClustersState extends State<ClustersScreen> {
       ),
       Expanded(child: RefreshIndicator(
         onRefresh: _load,
-        child: ListView.builder(
+        child: _clusters.isEmpty
+          ? ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              children: const [SizedBox(height: 100), XEmptyState('No alert clusters', icon: Icons.hub_outlined)],
+            )
+          : ListView.builder(
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 80),
           itemCount: _clusters.length,
           itemBuilder: (_, i) {

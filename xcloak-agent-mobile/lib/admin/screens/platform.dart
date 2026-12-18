@@ -92,8 +92,8 @@ class _ChatTabState extends State<_ChatTab> {
     _history = [];
     for (final m in history) {
       final map  = m as Map<String,dynamic>;
-      final role = str(map['role'] ?? map['sender']);
-      final text = str(map['content'] ?? map['message']);
+      final role = str(map['role'] ?? map['sender'], '');
+      final text = str(map['content'] ?? map['message'], '');
       if (text.isNotEmpty) {
         _messages.add(_Msg(text: text, isUser: role == 'user'));
         _history.add({'role': role, 'content': text});
@@ -116,17 +116,15 @@ class _ChatTabState extends State<_ChatTab> {
     final res = await widget.api.aiChat(trimmed, _history);
     if (!mounted) return;
 
-    final reply = str(res?['response'] ?? '');
+    final reply = str(res?['response'], '');
     final updatedHistory = res?['history'] as List?;
     if (updatedHistory != null) {
       _history = updatedHistory.cast<Map<String,dynamic>>();
-    } else {
-      // Fall back to appending locally if the request failed — still keeps
-      // the conversation going instead of resetting memory to empty.
+    } else if (reply.isNotEmpty) {
       _history = [
         ..._history,
         {'role': 'user', 'content': trimmed},
-        if (reply.isNotEmpty) {'role': 'assistant', 'content': reply},
+        {'role': 'assistant', 'content': reply},
       ];
     }
 
@@ -134,6 +132,9 @@ class _ChatTabState extends State<_ChatTab> {
       _sending = false;
       if (reply.isNotEmpty) _messages.add(_Msg(text: reply, isUser: false));
     });
+    if (reply.isEmpty) {
+      xSnack(context, res?['error']?.toString() ?? 'AI request failed — check LLM configuration', error: true);
+    }
     _scrollBottom();
   }
 
@@ -147,10 +148,14 @@ class _ChatTabState extends State<_ChatTab> {
   }
 
   Future<void> _clearHistory() async {
-    if (!await xConfirm(context, 'Clear History', 'Delete all chat history?')) return;
-    await widget.api.clearChatHistory();
+    if (!await xConfirm(context, 'Clear History', 'Delete all chat history?', confirmLabel: 'Clear')) return;
+    final ok = await widget.api.clearChatHistory();
     if (!mounted) return;
-    setState(() { _messages.clear(); _history = []; });
+    if (ok) {
+      setState(() { _messages.clear(); _history = []; });
+    } else {
+      xSnack(context, 'Failed to clear chat history', error: true);
+    }
   }
 
   @override
@@ -806,9 +811,9 @@ class _ApiKeysTabState extends State<_ApiKeysTab> with AutomaticKeepAliveClientM
                 // key always 400'd, so no key was ever actually created.
                 final res = await widget.api.createApiKey({'label': nameCtrl.text, 'role': role});
                 if (!mounted) return;
-                final key = str(res?['key'] ?? res?['api_key'] ?? '');
+                final key = str(res?['key'] ?? res?['api_key'], '');
                 if (key.isNotEmpty) setState(() => _newKeyValue = key);
-                xSnack(context, key.isNotEmpty ? 'Key created — copy it now!' : 'Failed', error: key.isEmpty);
+                xSnack(context, key.isNotEmpty ? 'Key created — copy it now!' : 'Failed to create API key', error: key.isEmpty);
                 _load();
               },
             )),

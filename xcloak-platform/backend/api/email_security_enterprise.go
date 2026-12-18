@@ -1135,33 +1135,8 @@ func PostEmailResponse(c *gin.Context) {
 	var message string
 	switch body.Action {
 	case "quarantine_email", "delete_email":
-		if body.MessageID == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "message_id required"})
-			return
-		}
-		status := "quarantined"
-		if body.Action == "delete_email" {
-			status = "deleted"
-		}
-		var n int64
-		err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			tag, err := tx.Exec(`UPDATE email_messages SET status=$1, delivery_status=$1 WHERE tenant_id=$2 AND message_id=$3`,
-				status, tid, body.MessageID)
-			if err != nil {
-				return err
-			}
-			n, err = tag.RowsAffected()
-			return err
-		})
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		if n == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no message found with id '" + body.MessageID + "'"})
-			return
-		}
-		message = fmt.Sprintf("Message %s: %s", body.MessageID, status)
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "no mailbox / email gateway integration (M365, Google Workspace, Proofpoint) configured for " + body.Action})
+		return
 
 	case "block_sender":
 		if err := createEmailIOC(tid, "email", body.Sender, username); err != nil {

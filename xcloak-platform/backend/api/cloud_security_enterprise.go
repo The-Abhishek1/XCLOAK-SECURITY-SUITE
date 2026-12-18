@@ -1091,31 +1091,8 @@ func PostCloudResponse(c *gin.Context) {
 
 	switch body.Action {
 	case "disable_iam_user":
-		// DetectionTab's threat-response call site never has a numeric
-		// cloud_identities.id (a threat's cloud_threats row only has
-		// source_user, a name string) — this branch previously only
-		// checked IdentityID, so it silently did nothing for every
-		// real invocation from the UI. Resolve by name too, and report
-		// honestly when there's no matching identity on file (a threat's
-		// source_user is often an external/unmanaged account, not
-		// something we track in cloud_identities).
-		if body.IdentityID > 0 {
-			database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-				_, err := tx.Exec(`UPDATE cloud_identities SET is_dormant=true WHERE tenant_id=$1 AND id=$2`, tid, body.IdentityID)
-				return err
-			})
-		} else if body.SourceUser != "" {
-			database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-				tag, err := tx.Exec(`UPDATE cloud_identities SET is_dormant=true WHERE tenant_id=$1 AND name=$2`, tid, body.SourceUser)
-				if err != nil {
-					return err
-				}
-				if n, _ := tag.RowsAffected(); n == 0 {
-					message = fmt.Sprintf("no cloud identity named '%s' on file — likely an external/unmanaged account", body.SourceUser)
-				}
-				return nil
-			})
-		}
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "no cloud IAM API integration configured to disable IAM users"})
+		return
 	case "block_ip":
 		// Was entirely unhandled — fell through the switch doing nothing
 		// while still reporting success. This domain has no real cloud
@@ -1141,15 +1118,8 @@ func PostCloudResponse(c *gin.Context) {
 			})
 		}
 	case "make_bucket_private", "close_security_group", "rotate_access_key", "stop_instance", "isolate_workload":
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			// Record drift/remediation event
-			tx.Exec(`INSERT INTO cloud_drift_events (tenant_id,resource_id,resource_type,change_type,changed_by,provider,severity,acknowledged) VALUES ($1,$2,'cloud_resource',$3,$4,$5,'low',true)`,
-				tid, body.ResourceID, body.Action, username, body.Provider)
-			if body.FindingID > 0 {
-				tx.Exec(`UPDATE cloud_findings SET status='resolved',resolved_at=$1 WHERE tenant_id=$2 AND id=$3`, time.Now(), tid, body.FindingID)
-			}
-			return nil
-		})
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "no cloud provider write API integration configured for " + body.Action})
+		return
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown action"})
 		return

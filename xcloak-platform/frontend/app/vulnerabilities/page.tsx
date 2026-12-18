@@ -2,7 +2,9 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { useUser } from '@/context/UserContext';
 import { vmAPI } from '@/lib/api';
+import { showToast } from '@/lib/toast';
 import { timeAgo } from '@/lib/utils';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton } from '@/components/design-system';
 import {
@@ -57,8 +59,8 @@ function OverviewTab({ dash }: { dash: any }) {
     { label: 'CISA KEV Listed', value: dash.kev_findings, color: '#ef4444', icon: ShieldAlert },
     { label: 'Actively Exploited', value: dash.actively_exploited, color: '#ef4444', icon: Zap },
     { label: 'Exploit Available', value: dash.exploitable, color: '#f97316', icon: Bomb },
-    { label: 'Internet-Facing Asset', value: 4, color: '#f97316', icon: Globe },
-    { label: 'Critical Asset', value: 2, color: '#eab308', icon: Star },
+    { label: 'Internet-Facing Asset', value: dash.internet_facing ?? 0, color: '#f97316', icon: Globe },
+    { label: 'Critical Asset', value: dash.critical_assets ?? dash.critical ?? 0, color: '#eab308', icon: Star },
   ];
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -306,11 +308,14 @@ function InventoryTab({
                 <div className="g-card" style={{ padding: 14 }}>
                   <div style={{ fontWeight: 600, marginBottom: 8, fontSize: 12 }}>Asset Context</div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-                    <div><span style={{ color: 'var(--text-3)' }}>Business Application: </span><span>Corporate VPN gateway — primary remote access for 2,400 employees</span></div>
-                    <div><span style={{ color: 'var(--text-3)' }}>Network Zone: </span><span>DMZ</span></div>
-                    <div><span style={{ color: 'var(--text-3)' }}>Owner: </span><span>network-ops@corp.com</span></div>
-                    <div><span style={{ color: 'var(--text-3)' }}>Related Incidents: </span><span style={{ color: 'var(--accent)' }}>None open</span></div>
-                    <div><span style={{ color: 'var(--text-3)' }}>Running Services: </span><span style={{ fontFamily: 'monospace', fontSize: 11 }}>GlobalProtect (4443), HTTPS (443), SSH (22)</span></div>
+                    <div><span style={{ color: 'var(--text-3)' }}>Asset: </span><span>{findingDetail.asset_name || '—'}</span></div>
+                    <div><span style={{ color: 'var(--text-3)' }}>IP Address: </span><span style={{ fontFamily: 'monospace', fontSize: 11 }}>{findingDetail.asset_ip || '—'}</span></div>
+                    <div><span style={{ color: 'var(--text-3)' }}>Exposure: </span><span>{findingDetail.internet_facing ? 'Internet-facing' : 'Internal'}</span></div>
+                    <div><span style={{ color: 'var(--text-3)' }}>Criticality: </span><span style={{ textTransform: 'capitalize' }}>{findingDetail.asset_criticality || 'medium'}</span></div>
+                    <div><span style={{ color: 'var(--text-3)' }}>Affected Component: </span><span style={{ fontFamily: 'monospace', fontSize: 11 }}>{[findingDetail.vendor, findingDetail.product, findingDetail.installed_version].filter(Boolean).join(' ') || '—'}</span></div>
+                    {findingDetail.fixed_version && (
+                      <div><span style={{ color: 'var(--text-3)' }}>Fixed Version: </span><span style={{ fontFamily: 'monospace', fontSize: 11, color: 'var(--green)' }}>{findingDetail.fixed_version}</span></div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -885,10 +890,43 @@ function ScansTab({ scans, onLaunchScan }: { scans: any[]; onLaunchScan: (data: 
 }
 
 // ─── Exceptions Tab ───────────────────────────────────────────────────────────
-function ExceptionsTab({ exceptions, onApprove, onDelete }: { exceptions: any[]; onApprove: (id: number) => void; onDelete: (id: number) => void }) {
+function ExceptionsTab({ exceptions, onCreate, onApprove, onDelete }: {
+  exceptions: any[];
+  onCreate: (data: { cve_id: string; exception_type: string; reason: string; compensating_control: string }) => Promise<void>;
+  onApprove: (id: number) => void;
+  onDelete: (id: number) => void;
+}) {
   const [showForm, setShowForm] = useState(false);
+  const [cveId, setCveId] = useState('');
+  const [exType, setExType] = useState('risk_acceptance');
+  const [reason, setReason] = useState('');
+  const [control, setControl] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const EX_TYPES = ['risk_acceptance', 'temporary', 'permanent', 'compensating_control'];
   const STATUS_COLOR: Record<string, string> = { approved: '#22c55e', pending: '#f97316', expired: '#6b7280', rejected: '#ef4444' };
+
+  const submit = async () => {
+    if (!cveId.trim() || !reason.trim()) {
+      showToast('CVE ID and business justification are required.', 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await onCreate({
+        cve_id: cveId.trim().toUpperCase(),
+        exception_type: exType,
+        reason: reason.trim(),
+        compensating_control: control.trim(),
+      });
+      setCveId('');
+      setReason('');
+      setControl('');
+      setShowForm(false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -905,26 +943,26 @@ function ExceptionsTab({ exceptions, onApprove, onDelete }: { exceptions: any[];
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 }}>
             <div>
               <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>CVE ID</label>
-              <input className="g-input" placeholder="CVE-2024-XXXXX" style={{ fontSize: 12 }} />
+              <input className="g-input" value={cveId} onChange={e => setCveId(e.target.value)} placeholder="CVE-2024-XXXXX" style={{ fontSize: 12 }} />
             </div>
             <div>
               <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Exception Type</label>
-              <select className="g-select" style={{ fontSize: 12 }}>
+              <select className="g-select" value={exType} onChange={e => setExType(e.target.value)} style={{ fontSize: 12 }}>
                 {EX_TYPES.map(t => <option key={t} value={t}>{t.replace(/_/g,' ')}</option>)}
               </select>
             </div>
           </div>
           <div style={{ marginBottom: 10 }}>
             <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Business Justification</label>
-            <textarea className="g-input" rows={2} placeholder="Reason for exception…" style={{ fontSize: 12, resize: 'none', width: '100%' }} />
+            <textarea className="g-input" rows={2} value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason for exception…" style={{ fontSize: 12, resize: 'none', width: '100%' }} />
           </div>
           <div style={{ marginBottom: 10 }}>
             <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Compensating Control</label>
-            <input className="g-input" placeholder="What controls reduce the risk…" style={{ fontSize: 12 }} />
+            <input className="g-input" value={control} onChange={e => setControl(e.target.value)} placeholder="What controls reduce the risk…" style={{ fontSize: 12 }} />
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <ActionButton variant="primary" onClick={() => setShowForm(false)} style={{ fontSize: 12 }}>Submit</ActionButton>
-            <ActionButton variant="ghost" onClick={() => setShowForm(false)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="primary" disabled={submitting} onClick={submit} style={{ fontSize: 12 }}>{submitting ? 'Submitting…' : 'Submit'}</ActionButton>
+            <ActionButton variant="ghost" disabled={submitting} onClick={() => setShowForm(false)} style={{ fontSize: 12 }}>Cancel</ActionButton>
           </div>
         </SectionCard>
       )}
@@ -1025,6 +1063,7 @@ function ReportsTab() {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 export default function VulnerabilitiesPage() {
+  const { profile } = useUser();
   const [tab, setTab] = useState<Tab>('overview');
   const loaded = useRef<Record<string, boolean>>({});
 
@@ -1124,7 +1163,15 @@ export default function VulnerabilitiesPage() {
           {loaded.current['surface'] && <SurfaceTab surface={surface} />}
         </div>
         <div style={{ display: tab === 'patches' ? 'block' : 'none' }}>
-          {loaded.current['patches'] && <PatchesTab patches={patches} onPatchAction={async (id, action) => { await vmAPI.patchAction(id, { action }); vmAPI.getPatches().then(r => setPatches(r.data||[])); }} />}
+          {loaded.current['patches'] && <PatchesTab patches={patches} onPatchAction={async (id, action) => {
+            try {
+              await vmAPI.patchAction(id, { action });
+              showToast('Patch action updated', 'success');
+              vmAPI.getPatches().then(r => setPatches(r.data||[]));
+            } catch (err: any) {
+              showToast(err?.response?.data?.error || 'Failed to update patch action', 'error');
+            }
+          }} />}
         </div>
         <div style={{ display: tab === 'threat-intel' ? 'block' : 'none' }}>
           {loaded.current['threat-intel'] && <ThreatIntelTab ti={threatIntel} />}
@@ -1136,10 +1183,48 @@ export default function VulnerabilitiesPage() {
           {loaded.current['analytics'] && <AnalyticsTab analytics={analytics} />}
         </div>
         <div style={{ display: tab === 'scans' ? 'block' : 'none' }}>
-          {loaded.current['scans'] && <ScansTab scans={scans} onLaunchScan={async data => { await vmAPI.launchScan(data); vmAPI.getScans().then(r => setScans(r.data||[])); }} />}
+          {loaded.current['scans'] && <ScansTab scans={scans} onLaunchScan={async data => {
+            try {
+              await vmAPI.launchScan(data);
+              showToast('Vulnerability scan queued', 'success');
+              vmAPI.getScans().then(r => setScans(r.data||[]));
+            } catch (err: any) {
+              showToast(err?.response?.data?.error || 'Failed to launch scan', 'error');
+            }
+          }} />}
         </div>
         <div style={{ display: tab === 'exceptions' ? 'block' : 'none' }}>
-          {loaded.current['exceptions'] && <ExceptionsTab exceptions={exceptions} onApprove={async id => { await vmAPI.updateException(id, { status: 'approved', approved_by: 'current_user' }); vmAPI.getExceptions().then(r => setExceptions(r.data||[])); }} onDelete={async id => { await vmAPI.deleteException(id); setExceptions(ex => ex.filter(e => e.id !== id)); }} />}
+          {loaded.current['exceptions'] && <ExceptionsTab
+            exceptions={exceptions}
+            onCreate={async payload => {
+              try {
+                await vmAPI.createException(payload);
+                showToast('Exception request submitted', 'success');
+                vmAPI.getExceptions().then(r => setExceptions(r.data||[]));
+              } catch (err: any) {
+                showToast(err?.response?.data?.error || 'Failed to create exception', 'error');
+                throw err;
+              }
+            }}
+            onApprove={async id => {
+              try {
+                await vmAPI.updateException(id, { status: 'approved', approved_by: profile?.username || '' });
+                showToast('Exception approved', 'success');
+                vmAPI.getExceptions().then(r => setExceptions(r.data||[]));
+              } catch (err: any) {
+                showToast(err?.response?.data?.error || 'Failed to approve exception', 'error');
+              }
+            }}
+            onDelete={async id => {
+              try {
+                await vmAPI.deleteException(id);
+                setExceptions(ex => ex.filter(e => e.id !== id));
+                showToast('Exception deleted', 'success');
+              } catch (err: any) {
+                showToast(err?.response?.data?.error || 'Failed to delete exception', 'error');
+              }
+            }}
+          />}
         </div>
         <div style={{ display: tab === 'reports' ? 'block' : 'none' }}>
           {loaded.current['reports'] && <ReportsTab />}

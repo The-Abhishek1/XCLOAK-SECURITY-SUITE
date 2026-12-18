@@ -415,134 +415,87 @@ func PostDFIRCollect(c *gin.Context) {
 		body.Artifacts = []string{"processes", "connections", "event_logs"}
 	}
 
-	evidenceIDs := []int{}
-	evidenceCount := 0
-	var taskID int
-
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-	// Find agent for target host
-	var agentID int
-	tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`,
-		tid, body.TargetHost).Scan(&agentID)
-
-	// Create collection task
-	artifactList := strings.Join(body.Artifacts, ",")
-	tx.QueryRow(`
-		INSERT INTO dfir_collection_tasks (tenant_id, investigation_id, target_host, collection_type, artifacts, status, requested_by, started_at)
-		VALUES ($1,$2,$3,'targeted',$4,'running',$5,NOW()) RETURNING id`,
-		tid, invID, body.TargetHost, artifactList, collector).Scan(&taskID)
-
-	now := time.Now()
-	eid := fmt.Sprintf("EV-%d-%d", invID, now.UnixMilli()%100000)
-
-	for _, artifact := range body.Artifacts {
-		var label, description, evType string
-		var rowCount int
-
-		switch artifact {
-		case "processes", "memory_dump":
-			evType = map[string]string{"processes": "process_list", "memory_dump": "memory_dump"}[artifact]
-			label = fmt.Sprintf("%s — %s", strings.Title(artifact), body.TargetHost)
-			description = fmt.Sprintf("Running processes collected from %s", body.TargetHost)
-			if agentID > 0 {
-				tx.QueryRow(`SELECT COUNT(*) FROM endpoint_processes WHERE agent_id=$1`, agentID).Scan(&rowCount)
-			}
-
-		case "connections", "network":
-			evType = "network_capture"
-			label = fmt.Sprintf("Network Connections — %s", body.TargetHost)
-			description = fmt.Sprintf("Active and recent network connections from %s", body.TargetHost)
-			if agentID > 0 {
-				tx.QueryRow(`SELECT COUNT(*) FROM endpoint_connections WHERE agent_id=$1`, agentID).Scan(&rowCount)
-			}
-
-		case "event_logs", "logs":
-			evType = "event_logs"
-			label = fmt.Sprintf("Event Logs — %s", body.TargetHost)
-			description = fmt.Sprintf("System and security event logs from %s", body.TargetHost)
-			if agentID > 0 {
-				tx.QueryRow(`SELECT COUNT(*) FROM endpoint_logs WHERE agent_id=$1`, agentID).Scan(&rowCount)
-			}
-
-		case "file_hashes", "mft":
-			evType = "file_hash_list"
-			label = fmt.Sprintf("File Inventory — %s", body.TargetHost)
-			description = fmt.Sprintf("File hash inventory from %s", body.TargetHost)
-			if agentID > 0 {
-				tx.QueryRow(`SELECT COUNT(*) FROM endpoint_file_hashes WHERE agent_id=$1`, agentID).Scan(&rowCount)
-			}
-
-		case "alerts":
-			evType = "alert_export"
-			label = fmt.Sprintf("Security Alerts — %s", body.TargetHost)
-			description = fmt.Sprintf("Security alerts generated for %s", body.TargetHost)
-			if agentID > 0 {
-				tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE agent_id=$1`, agentID).Scan(&rowCount)
-			}
-
-		case "packages":
-			evType = "package_list"
-			label = fmt.Sprintf("Installed Packages — %s", body.TargetHost)
-			description = fmt.Sprintf("Installed software inventory from %s", body.TargetHost)
-			if agentID > 0 {
-				tx.QueryRow(`SELECT COUNT(*) FROM endpoint_packages WHERE agent_id=$1`, agentID).Scan(&rowCount)
-			}
-
-		case "users":
-			evType = "user_list"
-			label = fmt.Sprintf("User Accounts — %s", body.TargetHost)
-			description = fmt.Sprintf("Local user accounts from %s", body.TargetHost)
-			if agentID > 0 {
-				tx.QueryRow(`SELECT COUNT(*) FROM endpoint_users WHERE agent_id=$1`, agentID).Scan(&rowCount)
-			}
-
-		default:
-			evType = "artifact"
-			label = fmt.Sprintf("%s — %s", artifact, body.TargetHost)
-			description = fmt.Sprintf("%s artifact from %s", artifact, body.TargetHost)
+	// Map requested artifacts strictly to real desktop agent collector tasks.
+	artifactToTask := map[string]string{
+		"processes":   "collect_processes",
+		"connections": "collect_connections",
+		"network":     "collect_connections",
+		"event_logs":  "collect_auth_logs",
+		"logs":        "collect_auth_logs",
+		"file_hashes": "collect_file_hashes",
+		"mft":         "collect_file_hashes",
+		"packages":    "collect_packages",
+		"users":       "collect_users",
+		"services":    "collect_services",
+	}
+	taskQueue := []string{}
+	seenTask := map[string]bool{}
+	for _, a := range body.Artifacts {
+		key := strings.ToLower(strings.TrimSpace(a))
+		if key == "memory_dump" || key == "disk" {
+			c.JSON(http.StatusNotImplemented, gin.H{"error": key + " collection is not supported by the agent yet"})
+			return
 		}
-
-		var evID int
-		tx.QueryRow(`
-			INSERT INTO dfir_evidence
-				(tenant_id, investigation_id, evidence_id, type, label, description,
-				 source_host, collector, size_bytes, storage_location, status)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'collected') RETURNING id`,
-			tid, invID, fmt.Sprintf("%s-%s", eid, artifact), evType, label, description,
-			body.TargetHost, collector, int64(rowCount)*512,
-			fmt.Sprintf("xcloak://evidence/%d/%d/%s", tid, invID, artifact)).Scan(&evID)
-
-		if evID > 0 {
-			evidenceIDs = append(evidenceIDs, evID)
-			evidenceCount++
-			// Chain of custody: initial collection
-			tx.Exec(`
-				INSERT INTO dfir_custody (tenant_id, evidence_id, action, actor, location, notes, hash_verified)
-				VALUES ($1,$2,'collected',$3,$4,'Initial collection via remote agent','false')`,
-				tid, evID, collector, body.TargetHost)
+		if t, ok := artifactToTask[key]; ok && !seenTask[t] {
+			seenTask[t] = true
+			taskQueue = append(taskQueue, t)
 		}
 	}
+	if len(taskQueue) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no supported forensic artifacts requested"})
+		return
+	}
 
-	// Update collection task as completed
-	tx.Exec(`UPDATE dfir_collection_tasks SET status='completed', evidence_count=$1,
-		result_summary=$2, completed_at=NOW() WHERE id=$3`,
-		evidenceCount, fmt.Sprintf("Collected %d artifact sets from %s", evidenceCount, body.TargetHost), taskID)
+	var agentID int
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, body.TargetHost).Scan(&agentID)
+	})
+	if agentID == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no enrolled agent found for target_host '" + body.TargetHost + "'"})
+		return
+	}
 
-	// Update investigation with target host
-	tx.Exec(`UPDATE dfir_investigations
-		SET target_hosts = CASE WHEN target_hosts='' THEN $1
-		    ELSE CASE WHEN target_hosts ILIKE '%'||$1||'%' THEN target_hosts
-		    ELSE target_hosts||','||$1 END END,
-		updated_at=NOW()
-		WHERE id=$2 AND tenant_id=$3`, body.TargetHost, invID, tid)
-	return nil
+	dispatchedTasks := []string{}
+	payload, _ := json.Marshal(map[string]any{"investigation_id": invID, "requested_by": collector})
+	for _, taskType := range taskQueue {
+		if err := repositories.CreateTask(models.AgentTask{
+			AgentID:  agentID,
+			TaskType: taskType,
+			Payload:  payload,
+		}, tid); err == nil {
+			dispatchedTasks = append(dispatchedTasks, taskType)
+		}
+	}
+	if len(dispatchedTasks) == 0 {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to queue collection tasks for agent"})
+		return
+	}
+
+	var taskID int
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		artifactList := strings.Join(dispatchedTasks, ",")
+		tx.QueryRow(`
+			INSERT INTO dfir_collection_tasks (tenant_id, investigation_id, target_host, collection_type, artifacts, status, requested_by, started_at, result_summary)
+			VALUES ($1,$2,$3,'targeted',$4,'queued',$5,NOW(),$6) RETURNING id`,
+			tid, invID, body.TargetHost, artifactList, collector,
+			fmt.Sprintf("Queued %d real agent collection tasks for %s (agent #%d)", len(dispatchedTasks), body.TargetHost, agentID)).Scan(&taskID)
+
+		tx.Exec(`UPDATE dfir_investigations
+			SET target_hosts = CASE WHEN target_hosts='' THEN $1
+			    ELSE CASE WHEN target_hosts ILIKE '%'||$1||'%' THEN target_hosts
+			    ELSE target_hosts||','||$1 END END,
+			updated_at=NOW()
+			WHERE id=$2 AND tenant_id=$3`, body.TargetHost, invID, tid)
+		return nil
 	})
 
 	c.JSON(200, gin.H{
-		"task_id":        taskID,
-		"evidence_count": evidenceCount,
-		"evidence_ids":   evidenceIDs,
-		"host":           body.TargetHost,
+		"task_id":          taskID,
+		"agent_id":         agentID,
+		"status":           "queued",
+		"dispatched_tasks": dispatchedTasks,
+		"evidence_count":   len(dispatchedTasks),
+		"host":             body.TargetHost,
 		"artifacts":      body.Artifacts,
 	})
 }

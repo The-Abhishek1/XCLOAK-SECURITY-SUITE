@@ -117,9 +117,9 @@ class _AssetsState extends State<AssetsScreen> {
   }
 
   void _editAsset(Map<String,dynamic> a) {
-    final assetId = str(a['asset_id']);
-    final ownerCtrl = TextEditingController(text: str(a['owner']));
-    final locationCtrl = TextEditingController(text: str(a['location']));
+    final assetId = str(a['asset_id'], '');
+    final ownerCtrl = TextEditingController(text: str(a['owner'], ''));
+    final locationCtrl = TextEditingController(text: str(a['location'], ''));
     String criticality = str(a['criticality'], 'medium');
     String status = str(a['status'], 'active');
     showModalBottomSheet(
@@ -212,33 +212,36 @@ class _MDMState extends State<MDMScreen> with SingleTickerProviderStateMixin {
               isThreeLine: true,
               trailing: PopupMenuButton<String>(
                 onSelected: (cmd) async {
-                  if (cmd == 'lock')     { await widget.api.mdmCommand(id, 'lock', {}); xSnack(context, 'Lock command sent'); }
-                  if (cmd == 'apps')     { await widget.api.mdmCommand(id, 'collect_apps', {}); xSnack(context, 'App inventory requested'); }
-                  if (cmd == 'logs')     { await widget.api.mdmCommand(id, 'collect_logs', {}); xSnack(context, 'Log collection started'); }
-                  if (cmd == 'wipe') {
-                    if (context.mounted && await xConfirm(context, 'Remote Wipe', 'Wipe this device? This is irreversible.')) {
-                      await widget.api.mdmCommand(id, 'wipe', {});
-                      xSnack(context, 'Wipe command sent');
-                    }
+                  if (cmd == 'sync') {
+                    final ok = await widget.api.mdmCommand(id, 'sync', {});
+                    if (context.mounted) xSnack(context, ok ? 'Sync command queued' : 'Failed to send sync command', error: !ok);
+                  }
+                  if (cmd == 'apps') {
+                    final ok = await widget.api.mdmCommand(id, 'collect_apps', {});
+                    if (context.mounted) xSnack(context, ok ? 'App inventory requested' : 'Failed to request app inventory', error: !ok);
+                  }
+                  if (cmd == 'logs') {
+                    final ok = await widget.api.mdmCommand(id, 'collect_logs', {});
+                    if (context.mounted) xSnack(context, ok ? 'Log collection requested' : 'Failed to request logs', error: !ok);
                   }
                   if (cmd == 'recovery') {
                     await _generateToken(deviceId: id);
                     return;
                   }
                   if (cmd == 'block' || cmd == 'unblock' || cmd == 'unenroll') {
-                    final (title, prompt) = switch (cmd) {
-                      'block' => ('Block access', 'Pause XCloak access and cancel pending and sent commands?'),
-                      'unblock' => ('Unblock access', 'Restore access with the existing device credential?'),
-                      _ => ('Unenroll device', 'Revoke this device’s credential and cancel pending and sent commands?'),
+                    final (title, prompt, label) = switch (cmd) {
+                      'block' => ('Block access', 'Pause XCloak access and cancel pending and sent commands?', 'Block'),
+                      'unblock' => ('Unblock access', 'Restore access with the existing device credential?', 'Unblock'),
+                      _ => ('Unenroll device', 'Revoke this device’s credential and cancel pending and sent commands?', 'Unenroll'),
                     };
-                    if (!await xConfirm(context, title, prompt) || !context.mounted) return;
+                    if (!await xConfirm(context, title, prompt, confirmLabel: label) || !context.mounted) return;
                     final succeeded = await switch (cmd) {
                       'block' => widget.api.mdmBlock(id),
                       'unblock' => widget.api.mdmUnblock(id),
                       _ => widget.api.mdmUnenroll(id),
                     };
                     if (!context.mounted) return;
-                    xSnack(context, succeeded ? 'Enrollment updated' : 'Unable to change enrollment. Refresh the device list and check your access.');
+                    xSnack(context, succeeded ? 'Enrollment updated' : 'Unable to change enrollment. Refresh the device list and check your access.', error: !succeeded);
                     await _load();
                   }
                   if (cmd == 'detail')  { _showDeviceDetail(d); }
@@ -247,10 +250,9 @@ class _MDMState extends State<MDMScreen> with SingleTickerProviderStateMixin {
                   const PopupMenuItem(value: 'detail', child: Text('View Details')),
                   const PopupMenuDivider(),
                   if (status == 'enrolled') ...const [
+                    PopupMenuItem(value: 'sync', child: Text('Sync Posture Now')),
                     PopupMenuItem(value: 'apps', child: Text('Collect App Inventory')),
                     PopupMenuItem(value: 'logs', child: Text('Collect Logs')),
-                    PopupMenuItem(value: 'lock', child: Text('Lock Device')),
-                    PopupMenuItem(value: 'wipe', child: Text('Remote Wipe', style: TextStyle(color: Colors.red))),
                   ],
                   if (status == 'enrolled' || status == 'pending')
                     const PopupMenuItem(value: 'block', child: Text('Block access')),

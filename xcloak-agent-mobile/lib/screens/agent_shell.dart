@@ -8,6 +8,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../models/device_posture.dart';
 import '../services/api_client.dart';
+import '../services/command_service.dart';
 import '../services/enrollment_service.dart';
 import '../services/posture_collector.dart';
 import '../services/secure_storage.dart';
@@ -637,6 +638,7 @@ class _OverviewTabState extends State<_OverviewTab>
                     final posture = await PostureCollector.collect();
                     await c.put('/api/mdm/devices/$deviceId/checkin', await PostureCollector.checkInBody(posture));
                     await ThreatDetector.runInventoryScan();
+                    await CommandService.pollAndExecute();
                     if (!mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                       content: Text('Synced'), backgroundColor: _kGreen));
@@ -1364,7 +1366,6 @@ class _TasksTab extends StatefulWidget {
 class _TasksTabState extends State<_TasksTab> {
   bool _loading      = true;
   List _tasks        = [];
-  int  _yaraCount    = 0;
   List _taskHistory  = [];
   String? _releasedVersion;
   String? _localVersion;
@@ -1378,7 +1379,7 @@ class _TasksTabState extends State<_TasksTab> {
     _localVersion = (await PackageInfo.fromPlatform()).version;
     final c = await ApiClient.fromStorage();
     await Future.wait([
-      _fetchTasks(c), _fetchYara(c), _fetchHistory(c), _fetchRelease(c),
+      _fetchTasks(c), _fetchHistory(c), _fetchRelease(c),
     ]);
     if (!mounted) return;
     setState(() => _loading = false);
@@ -1386,16 +1387,20 @@ class _TasksTabState extends State<_TasksTab> {
 
   Future<void> _fetchTasks(ApiClient c) async {
     try {
+      final deviceId = await SecureStore.deviceId();
+      if (deviceId != null && deviceId > 0) {
+        final r = await c.get('/api/mdm/devices/$deviceId/commands/pending');
+        if (r is List) {
+          _tasks = r;
+          return;
+        }
+        if (r is Map && r['commands'] is List) {
+          _tasks = r['commands'] as List;
+          return;
+        }
+      }
       final r = await c.get('/api/agents/self/tasks');
       _tasks = (r['tasks'] ?? []) as List;
-    } catch (_) {}
-  }
-
-  Future<void> _fetchYara(ApiClient c) async {
-    try {
-      // GetEnabledYaraRules returns a bare array too — same bug as timeline.
-      final r = await c.get('/api/yara/rules/enabled');
-      _yaraCount = (r as List).length;
     } catch (_) {}
   }
 
@@ -1434,9 +1439,7 @@ class _TasksTabState extends State<_TasksTab> {
             _StatChip(value: '${_tasks.length}', label: 'Pending',
               color: _tasks.isEmpty ? _kGreen : _kAmber),
             const SizedBox(width: 8),
-            _StatChip(value: '$_yaraCount', label: 'YARA Rules', color: _kPurple),
-            const SizedBox(width: 8),
-            _StatChip(value: '${_taskHistory.length}', label: 'Completed', color: _kBlue),
+            _StatChip(value: '${_taskHistory.length}', label: 'Recent Events', color: _kBlue),
           ]),
           const SizedBox(height: 16),
 
@@ -1457,15 +1460,14 @@ class _TasksTabState extends State<_TasksTab> {
                   const Text('Agent Update Available',
                     style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700,
                       color: _kPurple)),
-                  Text('v$_localVersion → v$_releasedVersion',
+                  Text('v$_localVersion → v$_releasedVersion · download latest APK from admin console',
                     style: const TextStyle(fontSize: 12, color: Colors.grey)),
                 ])),
-                const Icon(Icons.arrow_forward_ios, size: 14, color: _kPurple),
               ]),
             ),
 
           // Pending tasks
-          const _SectionLabel('Pending Tasks'),
+          const _SectionLabel('Pending MDM Commands'),
           const SizedBox(height: 8),
           if (_tasks.isEmpty)
             Container(
@@ -1474,9 +1476,9 @@ class _TasksTabState extends State<_TasksTab> {
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Icon(Icons.task_alt, size: 48, color: _kGreen.withValues(alpha: .45)),
                 const SizedBox(height: 10),
-                const Text('All clear — no pending tasks',
+                const Text('All clear — no pending commands',
                   style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                Text('Tasks dispatched from the admin console appear here.',
+                Text('MDM commands dispatched from the admin console appear here.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 12, color: Colors.grey.shade500)),
               ]),
@@ -1485,11 +1487,11 @@ class _TasksTabState extends State<_TasksTab> {
 
           const SizedBox(height: 16),
 
-          // Detection rules status
+          // Agent runtime status
           _Card(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const _SectionLabel('Detection Engine'),
+            const _SectionLabel('Agent Runtime'),
             const SizedBox(height: 10),
-            _InfoRow(label: 'YARA Rules Active', value: '$_yaraCount'),
+            const _InfoRow(label: 'MDM Mode',    value: 'BYOD (Posture & Inventory)'),
             _InfoRow(label: 'Agent Version',     value: _localVersion ?? '–'),
             _InfoRow(label: 'Latest Release',    value: _releasedVersion ?? 'unknown'),
             _InfoRow(label: 'Up to Date',

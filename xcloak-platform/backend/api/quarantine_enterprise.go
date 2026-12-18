@@ -12,6 +12,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"xcloak-platform/database"
+	"xcloak-platform/models"
+	"xcloak-platform/repositories"
 	"xcloak-platform/services"
 )
 
@@ -334,13 +336,40 @@ func PostQEAction(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&b)
 
-	var qid, name string
+	var qid, name, assetType string
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT quarantine_id,asset_name FROM qe_items WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&qid, &name)
+		return tx.QueryRow(`SELECT quarantine_id,asset_name,COALESCE(asset_type,'endpoint') FROM qe_items WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&qid, &name, &assetType)
 	})
 	if qid == "" {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
+	}
+
+	agentDispatched := false
+	var agentID int
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, name).Scan(&agentID)
+		return nil
+	})
+	if b.Action == "release" {
+		if assetType == "file" {
+			var qfAgentID int
+			var origPath, qPath string
+			database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+				return tx.QueryRow(`SELECT agent_id, original_path, quarantine_path FROM quarantined_files WHERE tenant_id=$1 AND (original_path=$2 OR quarantine_path=$2) ORDER BY id DESC LIMIT 1`, tid, name).Scan(&qfAgentID, &origPath, &qPath)
+			})
+			if qfAgentID > 0 {
+				payload, _ := json.Marshal(map[string]string{"quarantine_path": qPath, "restore_path": origPath})
+				if err := repositories.CreateTask(models.AgentTask{AgentID: qfAgentID, TaskType: "restore_file", Payload: payload}, tid); err == nil {
+					agentDispatched = true
+				}
+			}
+		} else if agentID > 0 {
+			payload, _ := json.Marshal(map[string]string{"reason": b.Notes, "released_by": actor})
+			if err := repositories.CreateTask(models.AgentTask{AgentID: agentID, TaskType: "unisolate_host", Payload: payload}, tid); err == nil {
+				agentDispatched = true
+			}
+		}
 	}
 
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
@@ -354,7 +383,14 @@ func PostQEAction(c *gin.Context) {
 			}
 			tx.Exec(`UPDATE qe_items SET expires_at=NOW()+$3*interval'1 hour',updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid, dur)
 		case "collect_evidence":
-			tx.Exec(`UPDATE qe_items SET evidence_collected=TRUE,updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
+			if agentID > 0 {
+				for _, taskType := range []string{"collect_processes", "collect_connections", "collect_auth_logs", "collect_file_hashes"} {
+					if err := repositories.CreateTask(models.AgentTask{AgentID: agentID, TaskType: taskType, Payload: []byte(`{}`)}, tid); err == nil {
+						agentDispatched = true
+					}
+				}
+			}
+			tx.Exec(`UPDATE qe_items SET evidence_collected=$3,updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid, agentDispatched)
 		case "escalate":
 			tx.Exec(`UPDATE qe_items SET status='escalated',updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
 		case "update_notes":
@@ -372,14 +408,14 @@ func PostQEAction(c *gin.Context) {
 		}
 		qeAudit(tid, id, qid, name, "extended", actor, fmt.Sprintf("Quarantine extended by %dh", dur))
 	case "collect_evidence":
-		qeAudit(tid, id, qid, name, "evidence_collected", actor, "Evidence collection triggered")
+		qeAudit(tid, id, qid, name, "evidence_queued", actor, "Forensic collection tasks dispatched to agent")
 	case "escalate":
 		qeAudit(tid, id, qid, name, "escalated", actor, "Escalated to incident. "+b.Notes)
 	case "update_notes":
 		qeAudit(tid, id, qid, name, "notes_updated", actor, "Analyst notes updated")
 	}
 	services.LogEvent("QUARANTINE_ACTION_"+b.Action, name, actor)
-	c.JSON(http.StatusOK, gin.H{"ok": true, "action": b.Action})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "action": b.Action, "agent_dispatched": agentDispatched})
 }
 
 // POST /api/qe/items/:id/approve
@@ -429,17 +465,32 @@ func PostQECollectEvidence(c *gin.Context) {
 		return
 	}
 
-	types := []string{"processes", "network_connections", "event_logs", "file_metadata", "registry_changes"}
+	var agentID int
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
-		for _, t := range types {
-			tx.Exec(`INSERT INTO qe_evidence (tenant_id,item_id,evidence_type,data)
-				VALUES ($1,$2,$3,'{}')`, tid, id, t)
+		return tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND hostname ILIKE $2 LIMIT 1`, tid, name).Scan(&agentID)
+	})
+	if agentID == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no enrolled agent matches '" + name + "' — cannot dispatch live forensic collection"})
+		return
+	}
+
+	taskTypes := []string{"collect_processes", "collect_connections", "collect_auth_logs", "collect_file_hashes"}
+	dispatched := []string{}
+	for _, taskType := range taskTypes {
+		if err := repositories.CreateTask(models.AgentTask{AgentID: agentID, TaskType: taskType, Payload: []byte(`{}`)}, tid); err == nil {
+			dispatched = append(dispatched, taskType)
 		}
+	}
+	if len(dispatched) == 0 {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to queue forensic collection tasks"})
+		return
+	}
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`UPDATE qe_items SET evidence_collected=TRUE,updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, id, tid)
 		return err
 	})
-	qeAudit(tid, id, qid, name, "evidence_collected", actor, "Automated evidence collection completed")
-	c.JSON(http.StatusOK, gin.H{"ok": true, "evidence_types": types})
+	qeAudit(tid, id, qid, name, "evidence_queued", actor, fmt.Sprintf("Dispatched %d forensic collection tasks to agent #%d", len(dispatched), agentID))
+	c.JSON(http.StatusOK, gin.H{"ok": true, "status": "queued", "agent_id": agentID, "evidence_types": dispatched})
 }
 
 // GET /api/qe/items/:id/evidence

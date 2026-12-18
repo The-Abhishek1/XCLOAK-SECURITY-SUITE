@@ -50,9 +50,12 @@ func DispatchAlertResponse(c *gin.Context) {
 		"collect_connections":   true,
 		"collect_file_hashes":   true,
 		"process_snapshot":      true,
-		"memory_dump":           true,
 		"fim_scan":              true,
 		"vulnerability_scan":    true,
+	}
+	if body.ActionType == "memory_dump" {
+		c.JSON(501, gin.H{"error": "memory_dump is not supported by the agent yet"})
+		return
 	}
 	if !allowed[body.ActionType] {
 		c.JSON(400, gin.H{"error": "action_type not permitted: " + body.ActionType})

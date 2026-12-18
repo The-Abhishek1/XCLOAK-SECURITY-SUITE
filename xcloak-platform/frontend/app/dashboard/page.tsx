@@ -348,7 +348,7 @@ export default function DashboardPage() {
           <Panel title="Go to">
             <nav aria-label="Dashboard shortcuts" className="flex flex-wrap gap-2">
               <Link className="g-btn g-btn-ghost text-xs" href="/log-search">Search logs</Link>
-              <Link className="g-btn g-btn-ghost text-xs" href="/agents/onwards"><Cpu className="h-3.5 w-3.5" /> Agent enrollment</Link>
+              <Link className="g-btn g-btn-ghost text-xs" href="/agents/onboard"><Cpu className="h-3.5 w-3.5" /> Agent enrollment</Link>
               <Link className="g-btn g-btn-ghost text-xs" href="/soc-metrics">SOC metrics</Link>
               <Link className="g-btn g-btn-ghost text-xs" href="/compliance">Compliance</Link>
             </nav>
