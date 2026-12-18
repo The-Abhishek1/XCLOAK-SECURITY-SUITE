@@ -554,6 +554,7 @@ function LoginContent() {
                         value={loginForm.password} onChange={e => setLoginForm(f => ({ ...f, password: e.target.value }))}
                         placeholder="Password" required autoComplete="current-password" className="g-input pl-9 pr-10" />
                       <button type="button" onClick={() => setShowPass(p => !p)}
+                        aria-label={showPass ? 'Hide password' : 'Show password'}
                         className="absolute right-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-3)' }}>
                         {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
@@ -687,6 +688,7 @@ function LoginContent() {
                         value={regForm.password} onChange={e => setRegForm(f => ({ ...f, password: e.target.value }))}
                         placeholder="Min 8 characters" required minLength={8} className="g-input pl-9 pr-10" />
                       <button type="button" onClick={() => setShowPass(p => !p)}
+                        aria-label={showPass ? 'Hide password' : 'Show password'}
                         className="absolute right-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-3)' }}>
                         {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>

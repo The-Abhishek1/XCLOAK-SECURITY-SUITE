@@ -61,8 +61,8 @@ test.describe('Login page', () => {
     await page.goto('/login');
 
     const passwordInput = page.getByPlaceholder(/password/i).first();
-    // Click the show/hide toggle (eye icon button near the password field)
-    const toggleBtn = page.locator('button[type="button"]').filter({ has: page.locator('svg') }).first();
+    // Click the show/hide toggle (eye icon button inside the password input wrapper)
+    const toggleBtn = passwordInput.locator('..').locator('button[type="button"]').first();
     await toggleBtn.click();
     await expect(passwordInput).toHaveAttribute('type', 'text');
   });

@@ -17,8 +17,10 @@ package testenv
 import (
 	"database/sql"
 	"os"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	_ "github.com/lib/pq"
 
@@ -93,17 +95,40 @@ func LoadFixtures(t *testing.T, db *sql.DB) {
 			t.Fatalf("testenv: read fixtures: %v", err)
 		}
 	}
-	if _, err := db.Exec(string(data)); err != nil {
-		t.Fatalf("testenv: load fixtures: %v", err)
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if _, err := db.Exec(string(data)); err == nil {
+			return
+		} else {
+			lastErr = err
+			if !strings.Contains(err.Error(), "deadlock detected") && !strings.Contains(err.Error(), "40P01") {
+				break
+			}
+			time.Sleep(time.Duration(attempt+1) * 150 * time.Millisecond)
+		}
 	}
+	t.Fatalf("testenv: load fixtures: %v", lastErr)
 }
 
 // Truncate removes all rows from the named tables (in order) to isolate tests.
 func Truncate(t *testing.T, db *sql.DB, tables ...string) {
 	t.Helper()
 	for _, tbl := range tables {
-		if _, err := db.Exec("TRUNCATE TABLE " + tbl + " CASCADE"); err != nil {
-			t.Fatalf("testenv: truncate %s: %v", tbl, err)
+		var lastErr error
+		for attempt := 0; attempt < 4; attempt++ {
+			if _, err := db.Exec("TRUNCATE TABLE " + tbl + " CASCADE"); err == nil {
+				lastErr = nil
+				break
+			} else {
+				lastErr = err
+				if !strings.Contains(err.Error(), "deadlock detected") && !strings.Contains(err.Error(), "40P01") {
+					break
+				}
+				time.Sleep(time.Duration(attempt+1) * 150 * time.Millisecond)
+			}
+		}
+		if lastErr != nil {
+			t.Fatalf("testenv: truncate %s: %v", tbl, lastErr)
 		}
 	}
 }
