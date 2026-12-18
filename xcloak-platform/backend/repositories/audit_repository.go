@@ -1,6 +1,8 @@
 package repositories
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
@@ -13,12 +15,12 @@ import (
 // events (e.g. "system", "admin"-as-fallback literals) that don't match a
 // real user row.
 func CreateAuditLog(action, details, username string) error {
-	_, err := database.DB.Exec(
-		`INSERT INTO audit_logs (action, details, username, tenant_id)
-		 VALUES ($1,$2,$3::varchar, COALESCE((SELECT tenant_id FROM users WHERE username=$3::varchar), 1))`,
-		action, details, username,
-	)
-	return err
+	tenantID := 1
+	_ = database.DB.QueryRow(`SELECT tenant_id FROM users WHERE username=$1::varchar LIMIT 1`, username).Scan(&tenantID)
+	if tenantID <= 0 {
+		tenantID = 1
+	}
+	return CreateTenantAuditLog(tenantID, action, details, username)
 }
 
 // CreateTenantAuditLog records an event for the tenant supplied by its producer.
@@ -26,29 +28,37 @@ func CreateTenantAuditLog(tenantID int, action, details, actor string) error {
 	if tenantID <= 0 {
 		return errors.New("audit event has no tenant")
 	}
-	_, err := database.DB.Exec(`
-		INSERT INTO audit_logs (tenant_id, action, details, username)
-		VALUES ($1,$2,$3,left($4, 100))
-	`, tenantID, action, details, actor)
-	return err
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO audit_logs (tenant_id, action, details, username)
+			VALUES ($1,$2,$3,left($4, 100))
+		`, tenantID, action, details, actor)
+		return err
+	})
 }
 
 // GetAuditLogs returns audit log entries belonging to tenantID only.
 func GetAuditLogs(tenantID int) ([]models.AuditLog, error) {
-	rows, err := database.DB.Query(`
-		SELECT id, action, details, username, created_at
-		FROM audit_logs WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 200
-	`, tenantID)
+	logs := []models.AuditLog{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, action, details, username, created_at
+			FROM audit_logs WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 200
+		`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var l models.AuditLog
+			if err := rows.Scan(&l.ID, &l.Action, &l.Details, &l.Username, &l.CreatedAt); err == nil {
+				logs = append(logs, l)
+			}
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	logs := []models.AuditLog{}
-	for rows.Next() {
-		var l models.AuditLog
-		if err := rows.Scan(&l.ID, &l.Action, &l.Details, &l.Username, &l.CreatedAt); err == nil {
-			logs = append(logs, l)
-		}
 	}
 	return logs, nil
 }
@@ -100,36 +110,38 @@ func GetAuditLogsFiltered(tenantID int, page, perPage int, q, from, to string) (
 	}
 
 	var total int
-	if err := database.DB.QueryRow(
-		"SELECT COUNT(*) FROM audit_logs "+where, args...,
-	).Scan(&total); err != nil {
-		return nil, err
-	}
+	logs := []models.AuditLog{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(
+			"SELECT COUNT(*) FROM audit_logs "+where, args...,
+		).Scan(&total); err != nil {
+			return err
+		}
 
-	offset := (page - 1) * perPage
-	dataArgs := append(args, perPage, offset)
+		offset := (page - 1) * perPage
+		dataArgs := append(args, perPage, offset)
 
-	rows, err := database.DB.Query(fmt.Sprintf(`
-		SELECT id, action, details, username, created_at
-		FROM audit_logs %s
-		ORDER BY created_at DESC
-		LIMIT $%d OFFSET $%d
-	`, where, idx, idx+1), dataArgs...)
+		rows, err := tx.Query(fmt.Sprintf(`
+			SELECT id, action, details, username, created_at
+			FROM audit_logs %s
+			ORDER BY created_at DESC
+			LIMIT $%d OFFSET $%d
+		`, where, idx, idx+1), dataArgs...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
 
+		for rows.Next() {
+			var l models.AuditLog
+			if err := rows.Scan(&l.ID, &l.Action, &l.Details, &l.Username, &l.CreatedAt); err == nil {
+				logs = append(logs, l)
+			}
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-
-	logs := []models.AuditLog{}
-	for rows.Next() {
-		var l models.AuditLog
-		if err := rows.Scan(&l.ID, &l.Action, &l.Details, &l.Username, &l.CreatedAt); err == nil {
-			logs = append(logs, l)
-		}
-	}
-	if logs == nil {
-		logs = []models.AuditLog{}
 	}
 
 	pages := total / perPage

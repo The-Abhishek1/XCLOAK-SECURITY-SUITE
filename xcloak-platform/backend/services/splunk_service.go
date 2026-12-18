@@ -69,7 +69,9 @@ func prepareSplunkConfig(tenantID int, enabled bool, cfg map[string]any) error {
 	if strings.TrimSpace(token) == "" || token == SplunkTokenMask {
 		delete(cfg, "token")
 		var raw []byte
-		err := database.DB.QueryRow(`SELECT config FROM integrations WHERE tenant_id=$1 AND name='splunk'`, tenantID).Scan(&raw)
+		err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT config FROM integrations WHERE tenant_id=$1 AND name='splunk'`, tenantID).Scan(&raw)
+		})
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -103,11 +105,13 @@ func loadSplunkTarget(ctx context.Context, tenantID int) (splunkTarget, error) {
 		return splunkTarget{}, ErrSplunkDisabled
 	}
 	var raw []byte
-	err := database.DB.QueryRowContext(ctx, `
-		SELECT i.config FROM integrations i
-		JOIN tenants t ON t.id=i.tenant_id AND t.is_active
-		WHERE i.name='splunk' AND i.tenant_id=$1 AND i.enabled
-	`, tenantID).Scan(&raw)
+	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `
+			SELECT i.config FROM integrations i
+			JOIN tenants t ON t.id=i.tenant_id AND t.is_active
+			WHERE i.name='splunk' AND i.tenant_id=$1 AND i.enabled
+		`, tenantID).Scan(&raw)
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return splunkTarget{}, ErrSplunkDisabled
 	}

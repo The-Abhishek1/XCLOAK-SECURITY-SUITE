@@ -2,6 +2,8 @@ package services
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -194,9 +196,11 @@ func deliverWebhook(eventType string, payload WebhookPayload, tenantID int) {
 	configRaw := []byte{}
 	var enabled bool
 
-	err := database.DB.QueryRow(
-		`SELECT enabled, config FROM integrations WHERE name='webhook' AND tenant_id=$1`, tenantID,
-	).Scan(&enabled, &configRaw)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`SELECT enabled, config FROM integrations WHERE name='webhook' AND tenant_id=$1`, tenantID,
+		).Scan(&enabled, &configRaw)
+	})
 
 	if err != nil || !enabled {
 		return
@@ -246,9 +250,11 @@ func deliverSlack(payload WebhookPayload, tenantID int) {
 	configRaw := []byte{}
 	var enabled bool
 
-	err := database.DB.QueryRow(
-		`SELECT enabled, config FROM integrations WHERE name='slack' AND tenant_id=$1`, tenantID,
-	).Scan(&enabled, &configRaw)
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`SELECT enabled, config FROM integrations WHERE name='slack' AND tenant_id=$1`, tenantID,
+		).Scan(&enabled, &configRaw)
+	})
 
 	if err != nil || !enabled {
 		return
@@ -361,10 +367,13 @@ func logDelivery(integration, eventType string, payload []byte, code int, succes
 	}
 	WebhookDeliveriesTotal.WithLabelValues(integration, eventType, outcome).Inc()
 
-	database.DB.Exec(`
-		INSERT INTO webhook_deliveries (integration, event_type, payload, status_code, success, error_msg, tenant_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)
-	`, integration, eventType, payload, code, success, errMsg, tenantID)
+	_ = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO webhook_deliveries (integration, event_type, payload, status_code, success, error_msg, tenant_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)
+		`, integration, eventType, payload, code, success, errMsg, tenantID)
+		return err
+	})
 }
 
 // knownIntegrations is the canonical list of supported integrations in the
@@ -381,34 +390,40 @@ var knownIntegrations = []string{
 // Every integration in knownIntegrations is always present in the result,
 // even if it has never been configured (no DB row yet).
 func GetIntegrations(tenantID int) ([]map[string]any, error) {
-	rows, err := database.DB.Query(`
-		SELECT name, enabled, config, updated_at FROM integrations WHERE tenant_id=$1
-	`, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	// Build a map of what's in the DB.
 	dbRows := map[string]map[string]any{}
-	for rows.Next() {
-		var name, updatedAt string
-		var enabled bool
-		config := []byte{}
-		if err := rows.Scan(&name, &enabled, &config, &updatedAt); err == nil {
-			var cfg map[string]any
-			json.Unmarshal(config, &cfg)
-			if cfg == nil {
-				cfg = map[string]any{}
-			}
-			mergeIntegrationSecrets(tenantID, name, cfg)
-			dbRows[name] = map[string]any{
-				"name":       name,
-				"enabled":    enabled,
-				"config":     cfg,
-				"updated_at": updatedAt,
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT name, enabled, config, updated_at FROM integrations WHERE tenant_id=$1
+		`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var name, updatedAt string
+			var enabled bool
+			config := []byte{}
+			if err := rows.Scan(&name, &enabled, &config, &updatedAt); err == nil {
+				var cfg map[string]any
+				json.Unmarshal(config, &cfg)
+				if cfg == nil {
+					cfg = map[string]any{}
+				}
+				mergeIntegrationSecrets(tenantID, name, cfg)
+				dbRows[name] = map[string]any{
+					"name":       name,
+					"enabled":    enabled,
+					"config":     cfg,
+					"updated_at": updatedAt,
+				}
 			}
 		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	// Return all known integrations in canonical order, filling defaults for
@@ -459,43 +474,51 @@ func SaveIntegration(name string, enabled bool, config map[string]any, updatedBy
 		return err
 	}
 	configJSON, _ := json.Marshal(config)
-	_, err := database.DB.Exec(`
-		INSERT INTO integrations (name, enabled, config, updated_by, updated_at, tenant_id)
-		VALUES ($1,$2,$3,$4,now(),$5)
-		ON CONFLICT (name, tenant_id) DO UPDATE SET
-			enabled    = EXCLUDED.enabled,
-			config     = EXCLUDED.config,
-			updated_by = EXCLUDED.updated_by,
-			updated_at = now()
-	`, name, enabled, configJSON, updatedBy, tenantID)
-	return err
+	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO integrations (name, enabled, config, updated_by, updated_at, tenant_id)
+			VALUES ($1,$2,$3,$4,now(),$5)
+			ON CONFLICT (name, tenant_id) DO UPDATE SET
+				enabled    = EXCLUDED.enabled,
+				config     = EXCLUDED.config,
+				updated_by = EXCLUDED.updated_by,
+				updated_at = now()
+		`, name, enabled, configJSON, updatedBy, tenantID)
+		return err
+	})
 }
 
 // GetWebhookDeliveries returns recent webhook delivery history for tenantID.
 func GetWebhookDeliveries(tenantID int, filter string) ([]map[string]any, error) {
-	rows, err := database.DB.Query(`
-		SELECT id, integration, event_type, COALESCE(status_code,0), success, error_msg, delivered_at
-		FROM webhook_deliveries WHERE tenant_id=$1
-		  AND ($2='' OR integration=$2 OR ($2='splunk' AND integration='splunk_audit'))
-		ORDER BY delivered_at DESC, id DESC LIMIT 50
-	`, tenantID, filter)
+	result := []map[string]any{}
+	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`
+			SELECT id, integration, event_type, COALESCE(status_code,0), success, error_msg, delivered_at
+			FROM webhook_deliveries WHERE tenant_id=$1
+			  AND ($2='' OR integration=$2 OR ($2='splunk' AND integration='splunk_audit'))
+			ORDER BY delivered_at DESC, id DESC LIMIT 50
+		`, tenantID, filter)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var id, code int
+			var integration, eventType, errMsg, deliveredAt string
+			var success bool
+			if err := rows.Scan(&id, &integration, &eventType, &code, &success, &errMsg, &deliveredAt); err == nil {
+				result = append(result, map[string]any{
+					"id": id, "integration": integration, "event_type": eventType,
+					"status_code": code, "success": success, "error_msg": errMsg,
+					"delivered_at": deliveredAt,
+				})
+			}
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	result := []map[string]any{}
-	for rows.Next() {
-		var id, code int
-		var integration, eventType, errMsg, deliveredAt string
-		var success bool
-		if err := rows.Scan(&id, &integration, &eventType, &code, &success, &errMsg, &deliveredAt); err == nil {
-			result = append(result, map[string]any{
-				"id": id, "integration": integration, "event_type": eventType,
-				"status_code": code, "success": success, "error_msg": errMsg,
-				"delivered_at": deliveredAt,
-			})
-		}
-	}
-	return result, rows.Err()
+	return result, nil
 }

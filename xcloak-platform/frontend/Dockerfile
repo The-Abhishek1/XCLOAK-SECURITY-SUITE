@@ -10,7 +10,7 @@ COPY . .
 # NEXT_PUBLIC_ vars are baked at build time — pass "true" for the demo deployment
 ARG NEXT_PUBLIC_DEMO_ONLY=false
 ENV NEXT_PUBLIC_DEMO_ONLY=$NEXT_PUBLIC_DEMO_ONLY
-RUN npm run build
+RUN mkdir -p /app/public && npm run build
 
 # next.config.js sets output: 'standalone' — only .next/standalone +
 # .next/static + public/ are needed at runtime, not the full node_modules.
