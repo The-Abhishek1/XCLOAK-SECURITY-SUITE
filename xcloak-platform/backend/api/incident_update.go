@@ -144,12 +144,7 @@ const incidentAlertLinks = `
 	WHERE c.tenant_id = $1 AND c.auto_incident_id IS NOT NULL
 	UNION
 	SELECT incident_id, trigger_alert_id FROM correlation_matches
-	WHERE tenant_id = $1 AND incident_id IS NOT NULL AND trigger_alert_id IS NOT NULL
-	UNION
-	SELECT i.id AS incident_id, a.id AS alert_id FROM incidents i
-	JOIN alerts a ON a.tenant_id = i.tenant_id AND a.agent_id = i.agent_id
-	 AND i.fingerprint = ('incident-' || a.agent_id::text || '-' || LOWER(REPLACE(a.rule_name, ' ', '-')))
-	WHERE i.tenant_id = $1`
+	WHERE tenant_id = $1 AND incident_id IS NOT NULL AND trigger_alert_id IS NOT NULL`
 
 func readLinkedIncidentAlerts(ctx context.Context, incidentID, tenantID int) ([]linkedIncidentAlert, error) {
 	alerts := []linkedIncidentAlert{}
@@ -164,15 +159,47 @@ func readLinkedIncidentAlerts(ctx context.Context, incidentID, tenantID int) ([]
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
 		for rows.Next() {
 			var alert linkedIncidentAlert
 			if err := rows.Scan(&alert.ID, &alert.AgentID, &alert.Severity, &alert.RuleName, &alert.CreatedAt, &alert.LogMessage, &alert.Technique); err != nil {
+				rows.Close()
 				return err
 			}
 			alerts = append(alerts, alert)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		// For standalone incidents auto-created directly from a high/critical alert
+		// (fingerprint = "incident-<agent_id>-<rule-slug>"), also surface the
+		// triggering alert(s) when no cluster or correlation match row exists.
+		if len(alerts) == 0 {
+			frows, ferr := tx.QueryContext(ctx, `
+				SELECT a.id, COALESCE(a.agent_id,0), COALESCE(a.severity,''), COALESCE(a.rule_name,''),
+				       a.created_at AT TIME ZONE 'UTC', COALESCE(a.log_message,''), COALESCE(a.mitre_technique,'')
+				FROM incidents i
+				JOIN alerts a ON a.tenant_id = i.tenant_id AND a.agent_id = i.agent_id
+				 AND i.fingerprint = ('incident-' || a.agent_id::text || '-' || LOWER(REPLACE(a.rule_name, ' ', '-')))
+				WHERE i.tenant_id = $1 AND i.id = $2
+				ORDER BY a.created_at DESC, a.id DESC LIMIT 50
+			`, tenantID, incidentID)
+			if ferr != nil {
+				return ferr
+			}
+			defer frows.Close()
+			for frows.Next() {
+				var alert linkedIncidentAlert
+				if err := frows.Scan(&alert.ID, &alert.AgentID, &alert.Severity, &alert.RuleName, &alert.CreatedAt, &alert.LogMessage, &alert.Technique); err != nil {
+					return err
+				}
+				alerts = append(alerts, alert)
+			}
+			return frows.Err()
+		}
+		return nil
 	})
 	return alerts, err
 }

@@ -226,11 +226,21 @@ func syncEnrolledMDMDevicesToExtended(ctx context.Context, tenantID int) {
 	if database.DB == nil {
 		return
 	}
+	tidStr := fmt.Sprint(tenantID)
+	// Preserve externally managed / explicitly recorded mdme_devices inventories
+	// when present so read-only /api/mdme/* snapshots never mix synthetic mirrors
+	// into pre-populated extended MDM datasets.
+	var customCount int
+	if err := database.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM mdme_devices
+		WHERE tenant_id=$1 AND device_id NOT LIKE 'android:%' AND device_id NOT LIKE 'ios:%'
+	`, tidStr).Scan(&customCount); err != nil || customCount > 0 {
+		return
+	}
 	devices, err := services.ListDevices(ctx, tenantID, "", "", "")
 	if err != nil || len(devices) == 0 {
 		return
 	}
-	tidStr := fmt.Sprint(tenantID)
 	for _, d := range devices {
 		platform := strings.ToLower(strings.TrimSpace(d.Platform))
 		if platform == "" {
