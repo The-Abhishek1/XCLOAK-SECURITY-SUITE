@@ -14,6 +14,22 @@ Nothing pending — see [roadmap.md](roadmap.md) for planned work.
 
 ---
 
+## [1.0.3] — 2026-12-19
+
+### Added
+- **Ubuntu OSV Vulnerability Scanning:** Full support for Ubuntu LTS and non-LTS ecosystems (`Ubuntu:<ver>:LTS` / `Ubuntu:<ver>`) alongside Debian in the package advisory scanner — with 6-hour advisory caching, single-query CISA KEV preloading, `USN`/`DSA`/`DLA` prioritization, and Ubuntu severity/details extraction.
+- **Zero-Dependency Pure-Go YARA Fallback:** Desktop agents now run built-in pure-Go YARA scanning automatically when the external `yara` CLI is not installed on Linux/Windows hosts, with full quarantine reporting back to `/api/agents/quarantine`.
+- **Android In-App Camera QR Scanner & Android 15/16 Support:** Added live camera QR enrollment (`mobile_scanner` with torch toggle and permission fallback) and switched the Android background monitoring service to `specialUse` to prevent Android 15/16's 6-hour `dataSync` timeout crash.
+- **Day-1 Tenant Seeding & Live MDM Fleet Sync:** Newly provisioned tenants now automatically receive all built-in Sigma rules, baseline YARA signatures, and a default **Mobile Security Baseline** MDM compliance policy; enrolled mobile devices mirror automatically into `/mdm` Fleet Dashboard, Inventory, and Compliance views.
+
+### Fixed
+- **Live Data & Detail Views:** Fixed silent `a.ip` column and nullable scan bugs in `/api/vm/*` (Vulnerabilities) and `/api/ace/*` (CMDB Assets), added live fallback metrics on `/soc-metrics`, `/executive`, and `/script-runner` before the first daily snapshot, and made Prometheus `RefreshMetrics()` RLS-safe across all active tenants.
+- **DFIR, Incidents & Correlation:** Fixed `BuildForensicTimeline` stale `endpoint_connections` columns, alphabetical `MAX(severity)` in alert grouping, missing hostnames on `GET /api/incidents`, and direct auto-incident → alert links in Incident Deep-Dive.
+- **Approvals, RBAC & Licensing:** Enforced license `MaxAgentsLimit` server-side and in Settings, supported solo-admin self-approval while keeping strict four-eyes dual control for multi-admin tenants, restricted `execute_script` Live Response to desktop Linux/Windows agents, mirrored endpoint task approvals into `aq_*` audit/analytics tables, and fixed `403` handling on `Settings → Backup & Recovery` for non-platform admins.
+- **Web Console UI & Stability:** Wrapped `globals.css` primitives in `@layer components` to fix input icon/placeholder overlap across all 70 routes, fixed `/hunt-workbench` async run polling, eliminated `/network-map` `forwardRef` console warnings, deduplicated time-window dropdowns and MDM device labels, and rounded `/attack-path` risk scores.
+
+---
+
 ## [1.0.2] — 2026-12-19
 
 ### Added
