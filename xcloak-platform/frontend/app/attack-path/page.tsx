@@ -650,28 +650,18 @@ export default function AttackPathPage() {
         )}
 
         {/* Path type filter + edge legend */}
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="xc-toolbar">
           <div className="flex gap-1 flex-wrap">
             {PATH_TYPE_TABS.map(tab => (
-              <button key={tab.key} onClick={() => setPathTypeFilter(tab.key)}
-                className="text-xs px-3 py-1.5 rounded-full transition-all"
-                style={{
-                  background: pathTypeFilter === tab.key ? 'var(--accent)' : 'var(--glass-bg)',
-                  color:      pathTypeFilter === tab.key ? '#fff' : 'var(--text-2)',
-                  border:     `1px solid ${pathTypeFilter === tab.key ? 'var(--accent)' : 'var(--border)'}`,
-                }}>
+              <button type="button" key={tab.key} onClick={() => setPathTypeFilter(tab.key)}
+                className={`g-btn text-xs ${pathTypeFilter === tab.key ? 'g-btn-primary' : 'g-btn-ghost'}`}>
                 {tab.label}
               </button>
             ))}
           </div>
-          <div className="ml-auto flex gap-3 items-center flex-wrap">
-            <button onClick={() => { setSimMode(v => !v); setSimReachable(new Set()); setSimStart(null); }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs transition-all"
-              style={{
-                background: simMode ? 'rgba(248,81,73,0.12)' : 'var(--glass-bg)',
-                border: `1px solid ${simMode ? 'rgba(248,81,73,0.4)' : 'var(--border)'}`,
-                color: simMode ? '#f85149' : 'var(--text-2)',
-              }}>
+          <div className="ml-auto flex gap-2 items-center flex-wrap">
+            <button type="button" onClick={() => { setSimMode(v => !v); setSimReachable(new Set()); setSimStart(null); }}
+              className={`g-btn text-xs ${simMode ? 'g-btn-danger' : 'g-btn-ghost'}`}>
               <Play className="h-3.5 w-3.5" />
               {simMode ? 'Simulation ON — click start node' : 'Simulate'}
             </button>
@@ -849,11 +839,10 @@ export default function AttackPathPage() {
 
           {/* Side panel */}
           <div className="g-panel shrink-0 flex flex-col w-full lg:w-[340px]" style={{ minHeight: 440 }}>
-            <div className="flex border-b shrink-0 overflow-x-auto" style={{ borderColor: 'var(--border)' }}>
+            <div className="xc-tabs shrink-0 px-2" style={{ background: 'var(--bg-1)' }}>
               {SIDE_TABS.map(t => (
-                <button key={t} onClick={() => setSideTab(t)}
-                  className="shrink-0 text-[9px] font-semibold uppercase tracking-wide px-2.5 py-3 transition-colors whitespace-nowrap"
-                  style={{ color: sideTab === t ? 'var(--accent)' : 'var(--text-3)', borderBottom: sideTab === t ? '2px solid var(--accent)' : '2px solid transparent' }}>
+                <button type="button" key={t} onClick={() => setSideTab(t)}
+                  className={`xc-tab text-[11px] px-2.5 py-2.5 ${sideTab === t ? 'xc-tab-active' : ''}`}>
                   {t}
                 </button>
               ))}

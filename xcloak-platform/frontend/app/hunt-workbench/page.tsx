@@ -462,16 +462,11 @@ export default function HuntWorkbenchPage() {
       {toast && <div className="fixed bottom-5 right-5 z-50 g-panel px-4 py-3 text-sm" style={{ color: 'var(--text-1)' }}>{toast}</div>}
 
       {/* Tab bar */}
-      <div className="flex gap-1 mb-4 flex-wrap">
+      <div className="xc-tabs mb-4">
         {TABS.map(({ key, label, icon: Icon }) => (
           <button key={key} onClick={() => setTab(key as TabKey)}
-            className="px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5"
-            style={{
-              background: tab === key ? 'var(--accent-glow)' : 'var(--glass-bg)',
-              border: `1px solid ${tab === key ? 'var(--accent-border)' : 'var(--border)'}`,
-              color: tab === key ? 'var(--accent)' : 'var(--text-2)',
-            }}>
-            <Icon className="h-3 w-3" />{label}
+            className={`xc-tab ${tab === key ? 'xc-tab-active' : ''}`}>
+            <Icon className="h-3.5 w-3.5" />{label}
           </button>
         ))}
       </div>

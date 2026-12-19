@@ -819,9 +819,9 @@ function SimulationPanel() {
           </div>
 
           <div className="g-card overflow-hidden">
-            <table className="w-full text-xs">
-              <thead>
-                <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
+            <table className="g-table w-full text-xs">
+              <thead className="g-thead">
+                <tr style={{ borderBottom: '1px solid var(--border)' }}>
                   {['Rule','Severity','Fires','Coverage','Matched','Missing'].map(h => (
                     <th key={h} className="px-3 py-2.5 text-left font-semibold" style={{ color: 'var(--text-3)' }}>{h}</th>
                   ))}
@@ -829,7 +829,7 @@ function SimulationPanel() {
               </thead>
               <tbody>
                 {result.matches.map(m => (
-                  <tr key={m.rule_id} style={{ borderBottom: '1px solid var(--border)' }}>
+                  <tr key={m.rule_id} className="g-tr">
                     <td className="px-3 py-3 max-w-[180px]">
                       <p className="font-medium truncate" style={{ color: 'var(--text-1)' }}>{m.rule_name}</p>
                     </td>
@@ -1370,12 +1370,10 @@ export default function CorrelationPage() {
       {showCreate && <CreateRuleModal onClose={() => setShowCreate(false)} onCreated={reloadRules} />}
 
       {/* Tab bar */}
-      <div className="flex gap-0.5 mb-4 overflow-x-auto pb-1">
+      <div className="xc-tabs mb-4">
         {TABS.map(t => (
           <button key={t.id} onClick={() => setTab(t.id)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-              tab === t.id ? 'g-btn g-btn-primary' : 'g-btn g-btn-ghost'
-            }`}>
+            className={`xc-tab ${tab === t.id ? 'xc-tab-active' : ''}`}>
             <t.icon className="w-3.5 h-3.5" />
             {t.label}
           </button>
@@ -1492,9 +1490,9 @@ export default function CorrelationPage() {
         <div className="space-y-4">
           {analytics.length > 0 ? (
             <div className="g-card overflow-hidden">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
+              <table className="g-table w-full text-xs">
+                <thead className="g-thead">
+                  <tr style={{ borderBottom: '1px solid var(--border)' }}>
                     {['Rule','Type','Severity','MITRE','Total Matches','24h Matches','Incidents 24h','Last Triggered','Status'].map(h => (
                       <th key={h} className="px-3 py-2.5 text-left font-semibold" style={{ color: 'var(--text-3)' }}>{h}</th>
                     ))}
@@ -1502,7 +1500,7 @@ export default function CorrelationPage() {
                 </thead>
                 <tbody>
                   {analytics.map(r => (
-                    <tr key={r.id} style={{ borderBottom: '1px solid var(--border)' }}>
+                    <tr key={r.id} className="g-tr">
                       <td className="px-3 py-3 max-w-[180px]">
                         <p className="font-medium truncate" style={{ color: 'var(--text-1)' }}>{r.name}</p>
                       </td>

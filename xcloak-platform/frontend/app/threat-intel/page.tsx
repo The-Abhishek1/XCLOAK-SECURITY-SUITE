@@ -438,7 +438,7 @@ function SearchPanel() {
               <p className="text-[10px] uppercase tracking-wider font-semibold px-4 pt-3 pb-2" style={{ color: 'var(--text-3)' }}>
                 IOCs ({result.iocs.length})
               </p>
-              <table className="w-full text-xs">
+              <table className="g-table w-full text-xs">
                 <tbody>
                   {result.iocs.map(ioc => (
                     <tr key={ioc.id} style={{ borderBottom: '1px solid var(--border)' }}>
@@ -908,10 +908,10 @@ function ToastEl({ msg, isError }: { msg: string; isError?: boolean }) {
     <div className="fixed bottom-5 right-5 px-4 py-3 text-sm rounded-xl shadow-lg"
       style={{
         zIndex: 99999, minWidth: 260, maxWidth: 400,
-        background: isError ? 'var(--red)' : 'var(--glass-bg)',
+        background: isError ? 'var(--red)' : 'var(--bg-2)',
         color: isError ? '#fff' : 'var(--text-1)',
-        border: '1px solid ' + (isError ? 'rgba(255,255,255,0.2)' : 'var(--border)'),
-        backdropFilter: 'blur(12px)',
+        border: '1px solid ' + (isError ? 'rgba(255,255,255,0.2)' : 'var(--border-md)'),
+        boxShadow: 'var(--shadow-md)',
       }}>
       {msg}
     </div>,
@@ -923,6 +923,7 @@ function ToastEl({ msg, isError }: { msg: string; isError?: boolean }) {
 
 export default function ThreatIntelPage() {
   const [tab, setTab] = useState<ViewTab>('overview');
+  const [confirmDeleteFeed, setConfirmDeleteFeed] = useState<ThreatFeed | null>(null);
   const [hours, setHours] = useState(24);
   const loaded = useRef<Partial<Record<ViewTab, boolean>>>({});
 
@@ -1142,8 +1143,11 @@ export default function ThreatIntelPage() {
       notify(err?.response?.data?.error || `Failed to sync "${feed.name}"`, true);
     } finally { setSyncingId(null); }
   };
-  const deleteFeed = async (feed: ThreatFeed) => {
-    if (!confirm(`Delete feed "${feed.name}"?`)) return;
+  const deleteFeed = (feed: ThreatFeed) => {
+    setConfirmDeleteFeed(feed);
+  };
+  const executeDeleteFeed = async (feed: ThreatFeed) => {
+    setConfirmDeleteFeed(null);
     try { await threatFeedsAPI.delete(feed.id!); loadFeeds(); notify(`Deleted "${feed.name}"`); }
     catch { notify('Failed to delete feed', true); }
   };
@@ -1194,10 +1198,10 @@ export default function ThreatIntelPage() {
       {toast && <ToastEl msg={toast.msg} isError={toast.isError} />}
 
       {/* Tab bar */}
-      <div className="flex gap-0.5 mb-4 overflow-x-auto pb-1">
+      <div className="xc-tabs mb-4">
         {TABS.map(t => (
           <button key={t.id} onClick={() => setTab(t.id)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${tab === t.id ? 'g-btn g-btn-primary' : 'g-btn g-btn-ghost'}`}>
+            className={`xc-tab ${tab === t.id ? 'xc-tab-active' : ''}`}>
             <t.icon className="w-3.5 h-3.5" />
             {t.label}
           </button>
@@ -1467,7 +1471,7 @@ export default function ThreatIntelPage() {
                 <MetricCard layout="icon-chip" label="Coverage Sources"    value="Sigma + Actors"          color="#a78bfa"        icon={Database} />
               </div>
               <div className="g-card overflow-hidden">
-                <table className="w-full text-xs">
+                <table className="g-table w-full text-xs">
                   <thead>
                     <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
                       {['Technique','Source','Total Rules','Enabled','Coverage'].map(h => (
@@ -1513,7 +1517,7 @@ export default function ThreatIntelPage() {
         <div className="space-y-4">
           {timelineEvents.length > 0 ? (
             <div className="g-card overflow-hidden">
-              <table className="w-full text-xs">
+              <table className="g-table w-full text-xs">
                 <thead>
                   <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
                     {['Indicator','Type','Severity','Hits','First Seen','Last Seen','Expires'].map(h => (
@@ -1558,7 +1562,7 @@ export default function ThreatIntelPage() {
           </div>
           {watchlist.length > 0 ? (
             <div className="g-card overflow-hidden">
-              <table className="w-full text-xs">
+              <table className="g-table w-full text-xs">
                 <thead>
                   <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
                     {['Indicator','Type','Severity','Hits','Description','Added'].map(h => (
@@ -1765,6 +1769,18 @@ export default function ThreatIntelPage() {
           <FeedFields form={editForm} setForm={setEditForm} />
           <ModalActions onCancel={() => setEditFeed(null)} onConfirm={updateFeed} saving={saving}
             disabled={!editForm.name.trim()} label="Save Changes" />
+        </Modal>
+      )}
+
+      {confirmDeleteFeed && (
+        <Modal title={`Delete feed "${confirmDeleteFeed.name}"?`} onClose={() => setConfirmDeleteFeed(null)}>
+          <p className="text-xs mb-4" style={{ color: 'var(--text-2)' }}>
+            This will remove the threat feed configuration and stop scheduled syncing.
+          </p>
+          <div className="flex gap-2 justify-end">
+            <button type="button" onClick={() => setConfirmDeleteFeed(null)} className="g-btn g-btn-ghost text-xs">Cancel</button>
+            <button type="button" onClick={() => executeDeleteFeed(confirmDeleteFeed)} className="g-btn g-btn-danger text-xs">Delete Feed</button>
+          </div>
         </Modal>
       )}
     </RootLayout>

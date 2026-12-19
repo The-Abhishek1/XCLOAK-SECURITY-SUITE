@@ -802,10 +802,9 @@ function CtxMenu({ x, y, log, onClose, onBookmark, bookmarked, onAddFilter, onCr
     <div ref={ref}
       style={{
         position: 'fixed', top: y, left: x, zIndex: 9999,
-        background: 'var(--glass-bg)', border: '1px solid var(--border)',
+        background: 'var(--bg-2)', border: '1px solid var(--border-md)',
         borderRadius: 8, minWidth: 210, padding: '4px 0',
-        boxShadow: '0 8px 32px rgba(0,0,0,0.6)',
-        backdropFilter: 'blur(12px)',
+        boxShadow: 'var(--shadow-md)',
       }}>
       {items.map(({ label, icon: Icon, action }, i) => (
         label === '─' ? (
@@ -1428,7 +1427,7 @@ export default function LiveLogsPage() {
               </button>
               {showColumnsPicker && (
                 <div className="absolute right-0 top-full mt-1 rounded-lg overflow-hidden z-50 p-2"
-                  style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', minWidth: 150, backdropFilter: 'blur(12px)' }}>
+                  style={{ background: 'var(--bg-2)', border: '1px solid var(--border-md)', minWidth: 150, boxShadow: 'var(--shadow-md)' }}>
                   {TABLE_COLS.map(c => (
                     <label key={c.key} className="flex items-center gap-2 px-1 py-1 text-xs cursor-pointer" style={{ color: 'var(--text-2)' }}>
                       <input type="checkbox" checked={!hiddenCols.includes(c.key)}
@@ -1454,7 +1453,7 @@ export default function LiveLogsPage() {
             </button>
             {showExport && (
               <div className="absolute right-0 top-full mt-1 rounded-lg overflow-hidden z-50"
-                style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', minWidth: 150, backdropFilter: 'blur(12px)' }}>
+                style={{ background: 'var(--bg-2)', border: '1px solid var(--border-md)', minWidth: 150, boxShadow: 'var(--shadow-md)' }}>
                 {[['ndjson','NDJSON'],['json','JSON'],['csv','CSV'],['evidence','Evidence Package']].map(([fmt, label]) => (
                   <button key={fmt} onClick={() => doExport(fmt)}
                     className="w-full text-left px-3 py-2 text-xs transition-colors"
@@ -1537,7 +1536,7 @@ export default function LiveLogsPage() {
         <div className="flex-1 flex gap-3 min-h-0 overflow-hidden">
 
           {/* Log stream */}
-          <div className="flex-1 overflow-y-auto rounded-2xl min-h-0"
+          <div className="flex-1 overflow-y-auto rounded-lg min-h-0"
             style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
             {filtered.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-40 gap-2">
@@ -1618,7 +1617,7 @@ export default function LiveLogsPage() {
 
           {/* Right panel */}
           {rightPanel && (
-            <div style={{ width: 320, flexShrink: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', background: 'var(--bg-1)', border: '1px solid var(--border)', borderRadius: '1rem' }}>
+            <div style={{ width: 320, flexShrink: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', background: 'var(--bg-1)', border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}>
               <ContextPanel
                 log={selectedLog} logs={logs} tab={rightTab} onTabChange={t => { setRightTab(t); setRightPanel(t); }}
                 bookmarked={bookmarked} onBookmark={toggleBookmark}
@@ -1652,7 +1651,7 @@ export default function LiveLogsPage() {
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 rounded-lg px-4 py-2 text-xs"
-          style={{ background: 'var(--glass-bg)', border: '1px solid var(--accent-border)', color: 'var(--text-1)', backdropFilter: 'blur(12px)' }}>
+          style={{ background: 'var(--bg-2)', border: '1px solid var(--accent-border)', color: 'var(--text-1)', boxShadow: 'var(--shadow-md)' }}>
           {toast}
         </div>
       )}

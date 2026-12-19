@@ -122,8 +122,8 @@ export function SigmaReplayPanel({ rules }: { rules: Array<{ id: number; title: 
           {result.rules.length > 0 && result.events_replayed === 0 && <p className="text-xs">No events were replayed for this window.</p>}
           {result.rules.length > 0 && (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead style={{ color: 'var(--text-3)' }}>
+              <table className="g-table w-full text-left text-xs">
+                <thead className="g-thead" style={{ color: 'var(--text-3)' }}>
                   <tr>{['Rule', 'Status', 'Eligible events', 'Matches', 'Match rate'].map(heading => <th className="p-2" key={heading} scope="col">{heading}</th>)}</tr>
                 </thead>
                 <tbody>

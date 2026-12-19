@@ -698,7 +698,7 @@ function CtxMenu({ x, y, log, onClose, onPivot, onBookmark, bookmarked, onBuildD
     { label: 'Find events from this source', icon: Search, action: () => onPivot('log_source', log.log_source) },
   ];
   return (
-    <div ref={ref} style={{ position: 'fixed', top: y, left: x, zIndex: 9999, background: 'var(--glass-bg)', border: '1px solid var(--border)', borderRadius: 8, minWidth: 210, padding: '4px 0', boxShadow: '0 8px 32px rgba(0,0,0,0.6)', backdropFilter: 'blur(12px)' }}>
+    <div ref={ref} style={{ position: 'fixed', top: y, left: x, zIndex: 9999, background: 'var(--bg-2)', border: '1px solid var(--border-md)', borderRadius: 8, minWidth: 210, padding: '4px 0', boxShadow: 'var(--shadow-md)' }}>
       {items.map(({ label, icon: Icon, action }, i) =>
         label === '─' ? <div key={i} style={{ borderTop: '1px solid var(--border)', margin: '3px 0' }} /> : (
           <button key={i} onClick={e => { e.stopPropagation(); action(); onClose(); }}
@@ -1227,7 +1227,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
 
       {/* ── Mobile sidebar drawer ── */}
       {showLeftPanel && (
-        <div className="lg:hidden mb-3 rounded-2xl overflow-hidden" style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
+        <div className="lg:hidden mb-3 rounded-lg overflow-hidden" style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
           <div className="flex overflow-x-auto" style={{ borderBottom: '1px solid var(--border)' }}>
             {LEFT_TABS.map(t => (
               <button key={t.id} onClick={() => setLeftTab(t.id)}
@@ -1294,7 +1294,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
       <div className="flex min-h-0 flex-col gap-3 lg:h-[calc(100vh-130px)] lg:flex-row">
 
         {/* ── Left sidebar (desktop only) ── */}
-        <div className="hidden lg:flex flex-col shrink-0" style={{ width: 240, background: 'var(--bg-1)', border: '1px solid var(--border)', borderRadius: '1rem', overflow: 'hidden' }}>
+        <div className="hidden lg:flex flex-col shrink-0" style={{ width: 240, background: 'var(--bg-1)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', overflow: 'hidden' }}>
           {/* Tab strip */}
           <div className="flex shrink-0 overflow-x-auto" style={{ borderBottom: '1px solid var(--border)' }}>
             {LEFT_TABS.map(t => (
@@ -1406,7 +1406,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
         <div className="flex-1 flex flex-col gap-2 min-w-0 min-h-0">
 
           {/* Query bar */}
-          <div className="rounded-2xl p-3 space-y-2 shrink-0" style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}
+          <div className="rounded-lg p-3 space-y-2 shrink-0" style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}
             onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setShowSuggest(false); }}>
             {/* Query language + action toolbar */}
             <div className="flex flex-wrap items-center gap-2">
@@ -1522,8 +1522,8 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
             )}
             {/* Autocomplete */}
             {showSuggest && suggestions.length > 0 && (
-              <div className="mt-1 max-h-36 overflow-y-auto rounded-xl"
-                style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', backdropFilter: 'blur(12px)' }}>
+              <div className="mt-1 max-h-36 overflow-y-auto rounded-lg"
+                style={{ background: 'var(--bg-2)', border: '1px solid var(--border-md)', boxShadow: 'var(--shadow-md)' }}>
                 {suggestions.map((s, i) => (
                   <button key={i} onClick={() => { setQuery(s); queryRef.current?.focus(); setShowSuggest(false); }}
                     className="w-full text-left px-3 py-1.5 text-xs font-mono transition-colors"
@@ -1590,12 +1590,12 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
 
           {/* Results area */}
           {allLogs.length > 0 ? (
-            <div className="flex-1 rounded-2xl overflow-hidden flex flex-col min-h-0" style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
+            <div className="flex-1 rounded-lg overflow-hidden flex flex-col min-h-0" style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
               {/* Tab + controls strip */}
               <div className="shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
                 {/* Tabs — scrollable on mobile */}
                 <div className="flex items-center justify-between">
-                  <div className="flex overflow-x-auto" style={{ scrollbarWidth: 'none' }}>
+                  <div className="xc-tabs border-b-0">
                     {([
                       { id: 'events',     label: 'Events',  Icon: Search },
                       { id: 'statistics', label: 'Stats',   Icon: BarChart2 },
@@ -1603,11 +1603,10 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
                       { id: 'ioc',        label: 'IOC',     Icon: ShieldAlert },
                     ] as const).map(tab => (
                       <button key={tab.id} onClick={() => setActiveTab(tab.id)}
-                        className="flex items-center gap-1.5 px-3 sm:px-4 py-2.5 text-xs font-medium transition-colors border-b-2 whitespace-nowrap shrink-0"
-                        style={{ borderColor: activeTab === tab.id ? 'var(--accent)' : 'transparent', color: activeTab === tab.id ? 'var(--accent)' : 'var(--text-3)' }}>
+                        className={`xc-tab ${activeTab === tab.id ? 'xc-tab-active' : ''}`}>
                         <tab.Icon className="h-3.5 w-3.5" />
                         <span className="hidden sm:inline">{tab.label}</span>
-                        {tab.id === 'events' && <span className="text-[9px] px-1 rounded-full" style={{ background: 'var(--bg-0)', color: 'var(--text-3)' }}>{filteredLogs.length}</span>}
+                        {tab.id === 'events' && <span className="text-[10px] px-1.5 rounded-full tabular-nums" style={{ background: 'var(--bg-0)', color: 'var(--text-3)' }}>{filteredLogs.length}</span>}
                       </button>
                     ))}
                   </div>
@@ -1782,7 +1781,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
             </div>
           ) : (
             !loading && (
-              <div className="flex-1 rounded-2xl flex flex-col items-center justify-center"
+              <div className="flex-1 rounded-lg flex flex-col items-center justify-center"
                 style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
                 <Search className="h-10 w-10 mb-3 opacity-20" style={{ color: 'var(--text-3)' }} />
                 <p className="text-sm font-medium" style={{ color: 'var(--text-2)' }}>{snapshot ? 'No logs matched' : 'Run a search to see results'}</p>
@@ -1798,7 +1797,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
         </div>
 
         {rightPanel && (
-          <aside aria-label="Event details" className="flex max-h-[55vh] w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg-1)] lg:max-h-none lg:w-[280px]">
+          <aside aria-label="Event details" className="flex max-h-[55vh] w-full shrink-0 flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-1)] lg:max-h-none lg:w-[280px]">
             <ContextPanel
               log={selectedLog} allLogs={allLogs} tab={rightTab} onTabChange={setRightTab}
               onPivot={addPivot} bookmarks={bookmarks} onBookmark={toggleBookmark}

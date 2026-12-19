@@ -36,7 +36,7 @@ export function DataTable<T>({ columns, rows, rowKey, onRowClick, rowStyle, load
   if (rows.length === 0) {
     return (
       <div className={`g-table ${className}`}>
-        {emptyState ?? <EmptyState title="No data" />}
+        {emptyState ?? <EmptyState title="No records" />}
       </div>
     );
   }
@@ -49,12 +49,12 @@ export function DataTable<T>({ columns, rows, rowKey, onRowClick, rowStyle, load
             {columns.map(col => (
               <th
                 key={col.key}
-                className="text-xs font-semibold uppercase tracking-wide whitespace-nowrap"
+                className="font-semibold uppercase whitespace-nowrap"
                 style={{
-                  padding: '10px 16px',
+                  padding: '9px 14px',
                   color: 'var(--text-3)',
-                  fontSize: 'var(--text-xs)',
-                  letterSpacing: '0.07em',
+                  fontSize: '10.5px',
+                  letterSpacing: '0.05em',
                   textAlign: col.align ?? 'left',
                   width: col.width,
                 }}
@@ -69,16 +69,14 @@ export function DataTable<T>({ columns, rows, rowKey, onRowClick, rowStyle, load
             <tr
               key={rowKey(row, index)}
               onClick={() => onRowClick?.(row)}
-              className="transition-colors border-b last:border-b-0 [border-color:var(--border)]"
+              className="transition-colors border-b last:border-b-0 [border-color:var(--border)] hover:bg-[var(--row-hover)]"
               style={{ cursor: onRowClick ? 'pointer' : undefined, ...rowStyle?.(row) }}
-              onMouseEnter={e => (e.currentTarget.style.background = 'var(--accent-glow)')}
-              onMouseLeave={e => (e.currentTarget.style.background = rowStyle?.(row)?.background as string ?? 'transparent')}
             >
               {columns.map(col => (
                 <td
                   key={col.key}
-                  className="text-sm"
-                  style={{ padding: 'var(--space-3) var(--space-4)', color: 'var(--text-1)', textAlign: col.align ?? 'left' }}
+                  className="text-[12.5px]"
+                  style={{ padding: '10px 14px', color: 'var(--text-1)', textAlign: col.align ?? 'left' }}
                 >
                   {col.render ? col.render(row) : String((row as Record<string, unknown>)[col.key] ?? '—')}
                 </td>
@@ -87,7 +85,11 @@ export function DataTable<T>({ columns, rows, rowKey, onRowClick, rowStyle, load
           ))}
         </tbody>
       </table>
-      {footer && <div className="px-4 py-3" style={{ borderTop: '1px solid var(--border)' }}>{footer}</div>}
+      {footer && (
+        <div className="px-4 py-2.5" style={{ borderTop: '1px solid var(--border)', background: 'var(--bg-1)' }}>
+          {footer}
+        </div>
+      )}
     </div>
   );
 }

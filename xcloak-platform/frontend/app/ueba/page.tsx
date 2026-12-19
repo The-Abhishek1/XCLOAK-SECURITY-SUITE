@@ -932,7 +932,7 @@ export default function UEBAPage() {
   if (selected) {
     return (
       <RootLayout title="UEBA" subtitle="User & Entity Behavior Analytics">
-      <div className="flex overflow-hidden rounded-2xl border" style={{ background:'var(--bg-0)', borderColor:'var(--border)', height: 'calc(100vh - 130px)' }}>
+      <div className="flex overflow-hidden rounded-lg border" style={{ background:'var(--bg-0)', borderColor:'var(--border)', height: 'calc(100vh - 130px)' }}>
         {/* Left: compact list */}
         <div className="w-72 shrink-0 flex flex-col border-r" style={{ borderColor:'var(--border)' }}>
           <div className="px-3 py-3 space-y-2 shrink-0" style={{ borderBottom:'1px solid var(--border)', background:'var(--bg-1)' }}>
@@ -1012,15 +1012,10 @@ export default function UEBAPage() {
         </div>
 
         {/* View tabs */}
-        <div className="flex items-center gap-2">
+        <div className="xc-tabs">
           {([['list','User Profiles'], ['analytics','Analytics'], ['watchlist','Watchlist']] as const).map(([v, l]) => (
             <button key={v} onClick={() => setView(v)}
-              className="g-btn text-xs"
-              style={{
-                background: view===v ? 'var(--accent-glow)' : 'var(--glass-bg)',
-                color:      view===v ? 'var(--accent)' : 'var(--text-2)',
-                border:     `1px solid ${view===v ? 'var(--accent-border)' : 'var(--border)'}`,
-              }}>
+              className={`xc-tab ${view === v ? 'xc-tab-active' : ''}`}>
               {l}
             </button>
           ))}

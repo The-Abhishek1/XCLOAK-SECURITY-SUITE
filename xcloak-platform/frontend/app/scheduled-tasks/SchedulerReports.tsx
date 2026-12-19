@@ -144,7 +144,7 @@ export function SchedulerReports({ canExportAudit }: { canExportAudit: boolean }
           )}
           {visibleReport.rows.length > 0 && (
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs" aria-label={`${visibleReport.title} records`}>
+              <table className="g-table w-full border-collapse text-left text-xs" aria-label={`${visibleReport.title} records`}>
                 <thead className="g-thead">
                   <tr>{visibleReport.columns.map(column => <th key={column} scope="col" className="p-2">{label(column)}</th>)}</tr>
                 </thead>

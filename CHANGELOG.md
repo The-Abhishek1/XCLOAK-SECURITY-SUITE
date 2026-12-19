@@ -14,6 +14,26 @@ Nothing pending — see [roadmap.md](roadmap.md) for planned work.
 
 ---
 
+## [1.0.2] — 2026-12-19
+
+### Added
+- **Enterprise Precision Web Console Redesign:** Flat high-contrast Crisp Dark (default) and Crisp Light dual theme across all 70 routes — collapsible accordion sidebar with hover-star pinned favorites, sticky header with breadcrumbs & UTC/Local clock, `⌘K` Command Palette indexing all pages & live entities, unified underline tabs (`.xc-tabs`), toolbars (`.xc-toolbar`), tables (`.g-table`), and shared `Modal` confirmations (zero glassmorphism blur or native `window.confirm` dialogs).
+- **1-Command Self-Hosted Upgrades & Auto-Updates:** `sudo xcloak-setup upgrade [--version vX.Y.Z] [--if-available]`, opt-in systemd timer (`sudo xcloak-setup auto-update enable|disable|status`), idempotent `install.sh` re-runs, and live GitHub Release checks in `Settings → System → Updates`.
+- **Encrypted Offsite Backups (S3 / R2 / MinIO, GCS, Azure Blob):** Container-native TCP `pg_dump`, optional AES-256-GCM encryption, real SigV4/SAS cloud upload, `Test Connection`, and direct backup downloads in `Settings → System → Backup & Recovery`.
+
+### Fixed
+- **Frontend Audit & Reliability:** Fixed DPI infinite-spinner bug when lazy tab fetches reject, wired header Refresh on Log Sources, fixed full-page reloads on Agent Onboarding links, and stabilized Playwright & Go `testenv` CI deadlocks.
+- **Release Pipeline:** Fixed `publish-agent-releases` to always upload `.sig` files to GitHub Releases and cleanly skip unreachable SaaS endpoints.
+
+---
+
+## [1.0.1] — 2026-12-18
+
+### Fixed
+- **46-Page Web Console & Android Audit:** Added Android `xcloak://enroll` QR deep-linking and user CA trust store support (`AndroidCAStore`), LLM provider auto-resolution, Prometheus/Grafana metrics & dashboard fixes, and billing/licensing sidebar visibility.
+
+---
+
 ## [1.0.0] — 2026-12-18
 
 ### Added

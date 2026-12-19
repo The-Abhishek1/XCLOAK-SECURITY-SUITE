@@ -182,18 +182,18 @@ function KpiCard({ label, value, sub, color, trend, sparkData }: {
   icon?: any; trend?: number | null; sparkData?: number[];
 }) {
   return (
-    <div className="g-card p-5 flex flex-col gap-3">
+    <div className="g-card p-4 flex flex-col gap-2">
       <div className="flex items-center justify-between">
-        <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>{label}</span>
+        <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-3)' }}>{label}</span>
         {sparkData && <Sparkline data={sparkData} color={color} />}
       </div>
       <div>
-        <p className="text-4xl font-black tabular-nums leading-none" style={{ color }}>{value}</p>
+        <p className="text-2xl font-semibold tabular-nums tracking-tight leading-none" style={{ color }}>{value}</p>
         {sub && <p className="text-[11px] mt-1" style={{ color: 'var(--text-3)' }}>{sub}</p>}
       </div>
       {trend !== null && trend !== undefined && (
-        <div className="flex items-center gap-1 text-[11px] font-semibold"
-          style={{ color: trend > 0 ? '#f85149' : '#22c55e' }}>
+        <div className="flex items-center gap-1 text-[11px] font-medium tabular-nums"
+          style={{ color: trend > 0 ? 'var(--red)' : 'var(--green)' }}>
           {trend > 0 ? <TrendingUp className="h-3.5 w-3.5" /> : <TrendingDown className="h-3.5 w-3.5" />}
           {trend > 0 ? '+' : ''}{trend} vs previous snapshot
         </div>
@@ -910,8 +910,8 @@ export default function RiskPosturePage() {
                     <span className="ml-auto text-[10px] font-bold" style={{ color: '#fb923c' }}>{snap.asset_scores.length}</span>
                   </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full" style={{ borderCollapse: 'collapse' }}>
-                      <thead>
+                    <table className="g-table w-full" style={{ borderCollapse: 'collapse' }}>
+                      <thead className="g-thead">
                         <tr style={{ borderBottom: '1px solid var(--border)' }}>
                           {['Asset', 'Criticality', 'Score', 'Top Reason'].map(h => (
                             <th key={h} className="px-3 py-2 text-left text-[9px] font-semibold uppercase tracking-wider"

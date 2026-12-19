@@ -234,8 +234,8 @@ function FlowTable({ flows, loading, searchQ }: { flows: Flow[]; loading: boolea
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-xs">
-        <thead>
+      <table className="g-table w-full text-xs">
+        <thead className="g-thead">
           <tr style={{ borderBottom: '1px solid var(--border)' }}>
             {['Source', 'Destination', 'Protocol', 'Process', 'State', 'Ext', ''].map(h => (
               <th key={h} className="px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>{h}</th>
@@ -1285,16 +1285,11 @@ export default function NBAPage() {
         </div>
 
         {/* Tab bar */}
-        <div className="flex items-center gap-1 flex-wrap">
+        <div className="xc-tabs">
           {TABS.map(t => (
             <button key={t.id} onClick={() => setView(t.id)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[10px] font-medium transition-all"
-              style={{
-                background: view === t.id ? 'var(--accent-glow)' : 'var(--glass-bg)',
-                border: `1px solid ${view === t.id ? 'var(--accent-border)' : 'var(--border)'}`,
-                color: view === t.id ? 'var(--accent)' : 'var(--text-2)',
-              }}>
-              <t.icon className="h-3 w-3" />
+              className={`xc-tab ${view === t.id ? 'xc-tab-active' : ''}`}>
+              <t.icon className="h-3.5 w-3.5" />
               {t.label}
             </button>
           ))}

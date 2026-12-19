@@ -1112,7 +1112,7 @@ export default function ElasticQueryPage() {
 
                 {/* Result tabs */}
                 <div className="flex items-center justify-between px-4" style={{ borderBottom:'1px solid var(--border)' }}>
-                  <div className="flex">
+                  <div className="xc-tabs border-b-0">
                     {([
                       { id:'hits',  label:'Hits',        Icon:Table2,     count:hits.length },
                       { id:'json',  label:'Raw JSON',     Icon:Braces,     count:0 },
@@ -1120,11 +1120,10 @@ export default function ElasticQueryPage() {
                       { id:'chart', label:'Chart',        Icon:DatabaseZap, count:0 },
                     ] as const).map(t => (
                       <button key={t.id} onClick={() => setResultTab(t.id)}
-                        className="flex items-center gap-1.5 px-4 py-2.5 text-[11px] font-medium border-b-2 transition-colors"
-                        style={{ borderColor:resultTab===t.id?'var(--accent)':'transparent', color:resultTab===t.id?'var(--accent)':'var(--text-3)' }}>
+                        className={`xc-tab ${resultTab===t.id ? 'xc-tab-active' : ''}`}>
                         <t.Icon className="h-3.5 w-3.5" />
                         {t.label}
-                        {t.count > 0 && <span className="text-[9px] opacity-60">{t.count}</span>}
+                        {t.count > 0 && <span className="text-[10px] opacity-65 tabular-nums">{t.count}</span>}
                       </button>
                     ))}
                   </div>
@@ -1225,8 +1224,8 @@ export default function ElasticQueryPage() {
             <div className="overflow-x-auto">
               {indexError && <p role="alert" className="px-4 py-2 text-xs">{indexError}</p>}
               {!indexError && !indices.length && <p className="px-4 py-2 text-xs">No tenant indices are available.</p>}
-              <table className="w-full text-xs">
-                <thead>
+              <table className="g-table w-full text-xs">
+                <thead className="g-thead">
                   <tr style={{ borderTop:'1px solid var(--border)', borderBottom:'1px solid var(--border)' }}>
                     {['Health','Index','Status','Docs','Size','Pri','Rep',''].map(h => (
                       <th key={h} className="text-left px-4 py-2 text-[10px] font-semibold uppercase tracking-wider"
@@ -1236,8 +1235,7 @@ export default function ElasticQueryPage() {
                 </thead>
                 <tbody>
                   {indices.map(idx => (
-                    <tr key={idx.index} className="hover:bg-[var(--glass-hover)] transition-colors"
-                      style={{ borderBottom:'1px solid var(--border)' }}>
+                    <tr key={idx.index} className="g-tr">
                       <td className="px-4 py-2.5">
                         <span className="h-2 w-2 rounded-full inline-block" style={{ background:hColor(idx.health) }} />
                       </td>

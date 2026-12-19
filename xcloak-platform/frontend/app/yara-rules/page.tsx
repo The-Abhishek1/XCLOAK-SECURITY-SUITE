@@ -457,22 +457,16 @@ export default function YaraRulesPage() {
       )}
 
       {/* ── Tabs ── */}
-      <div className="flex items-center gap-1 flex-wrap mb-5 pb-3" style={{ borderBottom: '1px solid var(--border)' }}>
+      <div className="xc-tabs mb-5">
         {TABS.map(t => {
           const Icon = t.icon;
           const active = tab === t.id;
           return (
             <button key={t.id} onClick={() => setTab(t.id)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs transition-all"
-              style={{
-                background: active ? 'var(--accent-glow)' : 'transparent',
-                border: `1px solid ${active ? 'var(--accent-border)' : 'transparent'}`,
-                color: active ? 'var(--accent)' : 'var(--text-3)',
-                fontWeight: active ? 600 : 400,
-              }}>
+              className={`xc-tab ${active ? 'xc-tab-active' : ''}`}>
               <Icon className="h-3.5 w-3.5" />{t.label}
               {t.id === 'matches' && matches.length > 0 && (
-                <span className="text-[9px] rounded px-1" style={{ background: 'var(--accent-glow)', color: 'var(--accent)' }}>{matches.length}</span>
+                <span className="text-[10px] rounded-full px-1.5 tabular-nums" style={{ background: 'var(--accent-glow)', color: 'var(--accent)' }}>{matches.length}</span>
               )}
             </button>
           );

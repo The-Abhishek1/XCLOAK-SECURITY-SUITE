@@ -223,7 +223,7 @@ export default function Tour() {
       {!hasSpot && (
         <div
           className="fixed inset-0 z-[9999]"
-          style={{ background: 'rgba(0,0,0,0.75)', backdropFilter: 'blur(2px)' }}
+          style={{ background: 'rgba(0,0,0,0.68)' }}
         />
       )}
 

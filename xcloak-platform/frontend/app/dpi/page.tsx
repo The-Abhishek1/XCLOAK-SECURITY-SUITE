@@ -380,7 +380,7 @@ function FindingsPanel({ agentMap }: { agentMap: Record<number, string> }) {
         <Empty icon={ShieldAlert} text="No DPI findings match the current filters" />
       ) : (
         <>
-          <table className="w-full text-xs">
+          <table className="g-table w-full text-xs">
             <thead>
               <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
                 {['Type','Severity','Score','Indicator','Agent','Detected','Alert',''].map(h => (
@@ -475,7 +475,7 @@ function SessionsPanel({ data, loading, error, onRetry }: {
   if (!data || data.sessions.length === 0) return <Empty icon={Network} text="No active sessions in this window." />;
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-xs">
+      <table className="g-table w-full text-xs">
         <thead>
           <tr style={{ borderBottom: '1px solid var(--border)' }}>
             {['Host','Remote','App Proto','SNI / HTTP Host','TLS','Conns','Entropy','Flags'].map(h => (
@@ -514,7 +514,7 @@ function HTTPPanel({ data, loading, q, onSearch }: { data: HTTPData | null; load
         </div>
         {loading ? <Spinner /> : !data || data.sessions.length === 0 ? <Empty icon={Code2} text="No HTTP traffic in this window." /> : (
           <div className="overflow-x-auto" style={{ maxHeight: 460, overflowY: 'auto' }}>
-            <table className="w-full text-xs">
+            <table className="g-table w-full text-xs">
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--border)' }}>
                   {['Host','Method','Path','User-Agent','Entropy','Detected',''].map(h => (
@@ -611,7 +611,7 @@ function TLSPanel({ data, loading }: { data: TLSData | null; loading: boolean })
           <SectionHeader icon={Lock} title="TLS Sessions" />
           {data.sessions.length === 0 ? <Empty icon={Lock} text="No TLS sessions in this window." /> : (
             <div className="overflow-x-auto" style={{ maxHeight: 320, overflowY: 'auto' }}>
-              <table className="w-full text-xs">
+              <table className="g-table w-full text-xs">
                 <thead>
                   <tr style={{ borderBottom: '1px solid var(--border)' }}>
                     {['Host','SNI','Version','Cipher','Conns',''].map(h => (
@@ -1140,14 +1140,14 @@ export default function DPIPage() {
   // Lazy-load panels when the tab is first opened; reload when the window changes.
   useEffect(() => {
     if (view === 'sessions')  { void loadSessions(); }
-    if (view === 'http')      { setLoadingH(true);   dpiAPI.getHTTPInspection({ hours, q: httpQ || undefined }).then(r => { setHttp(r.data as HTTPData); setLoadingH(false); }); }
-    if (view === 'dns')       { setLoadingD(true);   dpiAPI.getDNSInspection(hours).then(r => { setDns(r.data as DNSData); setLoadingD(false); }); }
-    if (view === 'tls')       { setLoadingT(true);   dpiAPI.getTLSInspection(hours).then(r => { setTls(r.data as TLSData); setLoadingT(false); }); }
-    if (view === 'files')     { setLoadingF(true);   dpiAPI.getFiles(hours).then(r => { setFiles(r.data as FilesData); setLoadingF(false); }); }
-    if (view === 'dlp')       { setLoadingL(true);   dpiAPI.getDLP(hours).then(r => { setDlp(r.data as DLPData); setLoadingL(false); }); }
-    if (view === 'protocols') { setLoadingP(true);   dpiAPI.getProtocolAnomalies(hours).then(r => { setProtocols(r.data as ProtocolAnomalyData); setLoadingP(false); }); }
-    if (view === 'analytics') { setLoadingA(true);   dpiAPI.getAnalytics(hours).then(r => { setAnalytics(r.data as AnalyticsData); setLoadingA(false); }); }
-    if (view === 'performance') { setLoadingPerf(true); dpiAPI.getPerformance().then(r => { setPerformance(r.data as PerformanceData); setLoadingPerf(false); }); }
+    if (view === 'http')      { setLoadingH(true);   dpiAPI.getHTTPInspection({ hours, q: httpQ || undefined }).then(r => setHttp(r.data as HTTPData)).catch(() => {}).finally(() => setLoadingH(false)); }
+    if (view === 'dns')       { setLoadingD(true);   dpiAPI.getDNSInspection(hours).then(r => setDns(r.data as DNSData)).catch(() => {}).finally(() => setLoadingD(false)); }
+    if (view === 'tls')       { setLoadingT(true);   dpiAPI.getTLSInspection(hours).then(r => setTls(r.data as TLSData)).catch(() => {}).finally(() => setLoadingT(false)); }
+    if (view === 'files')     { setLoadingF(true);   dpiAPI.getFiles(hours).then(r => setFiles(r.data as FilesData)).catch(() => {}).finally(() => setLoadingF(false)); }
+    if (view === 'dlp')       { setLoadingL(true);   dpiAPI.getDLP(hours).then(r => setDlp(r.data as DLPData)).catch(() => {}).finally(() => setLoadingL(false)); }
+    if (view === 'protocols') { setLoadingP(true);   dpiAPI.getProtocolAnomalies(hours).then(r => setProtocols(r.data as ProtocolAnomalyData)).catch(() => {}).finally(() => setLoadingP(false)); }
+    if (view === 'analytics') { setLoadingA(true);   dpiAPI.getAnalytics(hours).then(r => setAnalytics(r.data as AnalyticsData)).catch(() => {}).finally(() => setLoadingA(false)); }
+    if (view === 'performance') { setLoadingPerf(true); dpiAPI.getPerformance().then(r => setPerformance(r.data as PerformanceData)).catch(() => {}).finally(() => setLoadingPerf(false)); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, hours, loadSessions]);
 
@@ -1227,20 +1227,17 @@ export default function DPIPage() {
         </div>
 
         {/* Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-1">
-          {TABS.map(t => (
-            <button key={t.id} onClick={() => setView(t.id)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors"
-              style={{
-                background: view === t.id ? 'var(--accent-glow)' : 'transparent',
-                color: view === t.id ? 'var(--accent)' : 'var(--text-3)',
-                border: view === t.id ? '1px solid var(--accent-border)' : '1px solid transparent',
-              }}>
-              <t.icon className="h-3.5 w-3.5" />{t.label}
-            </button>
-          ))}
+        <div className="flex items-center gap-2 border-b" style={{ borderColor: 'var(--border)' }}>
+          <div className="xc-tabs border-b-0 flex-1">
+            {TABS.map(t => (
+              <button key={t.id} onClick={() => setView(t.id)}
+                className={`xc-tab ${view === t.id ? 'xc-tab-active' : ''}`}>
+                <t.icon className="h-3.5 w-3.5" />{t.label}
+              </button>
+            ))}
+          </div>
           {view !== 'search' && view !== 'ai' && view !== 'response' && view !== 'findings' && (
-            <select value={hours} onChange={e => setHours(+e.target.value)} className="g-select text-xs ml-auto shrink-0">
+            <select value={hours} onChange={e => setHours(+e.target.value)} className="g-select text-xs shrink-0 mb-1.5">
               {WINDOW_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           )}

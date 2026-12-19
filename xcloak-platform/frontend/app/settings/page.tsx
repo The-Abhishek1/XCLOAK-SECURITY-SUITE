@@ -13,7 +13,7 @@ import { MFAEnrollment } from '@/components/auth/MFAEnrollment';
 import { useUser } from '@/context/UserContext';
 import type { UserSession } from '@/types';
 import {
-  DataTable, EmptyState, SectionCard, TabBar, ActionButton, MetricCard, LoadingSkeleton,
+  DataTable, EmptyState, SectionCard, TabBar, ActionButton, MetricCard, LoadingSkeleton, Modal,
 } from '@/components/design-system';
 import {
   Building2, ShieldCheck, Plug, Sparkles, Server,
@@ -151,6 +151,7 @@ function SettingsEnterpriseInner() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving]   = useState(false);
   const [notice, setNotice] = useState<{ message: string; error: boolean } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ title: string; body: string; cta: string; run: () => void } | null>(null);
 
   // form state
   const [org, setOrg]                 = useState<any>({});
@@ -537,13 +538,11 @@ function SettingsEnterpriseInner() {
         )}
 
         {/* Top-level tabs */}
-        <div style={{ borderBottom: '1px solid var(--border)', paddingBottom: 2 }}>
-          <TabBar tabs={TOP_TABS} active={topTab} onChange={switchTop} />
-        </div>
+        <TabBar tabs={TOP_TABS} active={topTab} onChange={switchTop} />
 
         {/* Sub-section tabs */}
         {sidebarItems.length > 1 && (
-          <TabBar tabs={sidebarItems} active={section} onChange={setSection} />
+          <TabBar tabs={sidebarItems} active={section} onChange={setSection} variant="pills" />
         )}
 
         {/* ── content ─────────────────────────────────────────────────── */}
@@ -703,7 +702,12 @@ function SettingsEnterpriseInner() {
                             </ActionButton>
                             {u.username !== user?.username && (
                               <ActionButton variant="danger" icon={Trash2} style={{ fontSize: 11, padding: '4px 10px' }}
-                                onClick={() => { if (window.confirm(`Delete ${u.username}?`)) usersAPI.delete(u.id).then(loadAll).catch((err: any) => fail(err, 'Failed to delete user.')); }}>
+                                onClick={() => setConfirmAction({
+                                  title: `Delete user "${u.username}"?`,
+                                  body: 'This permanently removes the account and revokes all active sessions.',
+                                  cta: 'Delete User',
+                                  run: () => { usersAPI.delete(u.id).then(loadAll).catch((err: any) => fail(err, 'Failed to delete user.')); },
+                                })}>
                                 Delete
                               </ActionButton>
                             )}
@@ -765,7 +769,12 @@ function SettingsEnterpriseInner() {
                         ) },
                         { key: 'actions', header: 'Actions', render: (r: any) => (
                           <ActionButton variant="danger" icon={Trash2} style={{ fontSize: 11, padding: '4px 10px' }}
-                            onClick={() => { if (window.confirm(`Delete role ${r.name}? API keys assigned to this role will lose access.`)) customRolesAPI.delete(r.id).then(loadAll).catch((err: any) => fail(err, 'Failed to delete role.')); }}>
+                            onClick={() => setConfirmAction({
+                              title: `Delete role "${r.name}"?`,
+                              body: 'API keys and users assigned to this custom role will lose access to its permissions.',
+                              cta: 'Delete Role',
+                              run: () => { customRolesAPI.delete(r.id).then(loadAll).catch((err: any) => fail(err, 'Failed to delete role.')); },
+                            })}>
                             Delete
                           </ActionButton>
                         ) },
@@ -1104,7 +1113,12 @@ function SettingsEnterpriseInner() {
                         ) },
                         { key: 'actions', header: 'Actions', render: (r: any) => (
                           <ActionButton variant="danger" icon={Trash2} style={{ fontSize: 11, padding: '4px 10px' }}
-                            onClick={() => { if (window.confirm('Delete rule?')) notificationsAPI.deleteEmailRule(r.id).then(loadAll).catch((err: any) => fail(err, 'Failed to delete rule.')); }}>
+                            onClick={() => setConfirmAction({
+                              title: `Delete email rule "${r.name}"?`,
+                              body: 'Alerts matching this rule will no longer trigger email notifications.',
+                              cta: 'Delete Rule',
+                              run: () => { notificationsAPI.deleteEmailRule(r.id).then(loadAll).catch((err: any) => fail(err, 'Failed to delete rule.')); },
+                            })}>
                             Delete
                           </ActionButton>
                         ) },
@@ -1722,6 +1736,23 @@ function SettingsEnterpriseInner() {
           )}
         </div>
       </div>
+      {confirmAction && (
+        <Modal
+          open={Boolean(confirmAction)}
+          title={confirmAction.title}
+          onClose={() => setConfirmAction(null)}
+          maxWidth={440}
+          footer={
+            <>
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmAction(null)}>Cancel</button>
+              <button type="button" className="g-btn g-btn-danger text-xs" onClick={() => { const fn = confirmAction.run; setConfirmAction(null); fn(); }}>
+                {confirmAction.cta}
+              </button>
+            </>
+          }>
+          <p className="text-xs" style={{ color: 'var(--text-2)' }}>{confirmAction.body}</p>
+        </Modal>
+      )}
     </RootLayout>
   );
 }

@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { Modal } from '@/components/design-system';
 import { networkMapAPI, iocsAPI, agentsAPI, alertsAPI, tasksAPI, dpiAPI } from '@/lib/api';
 import { NetworkMapGraph, NetworkMapNode, NetworkMapEdge, IPEnrichment } from '@/types';
 import { sevClass, timeAgo } from '@/lib/utils';
@@ -1802,14 +1803,9 @@ export default function NetworkMapPage() {
         )}
 
         {/* Edge flow detail modal */}
-        {selectedEdge && (
-          <div className="fixed inset-0 z-[9998] flex items-center justify-center" onClick={() => setSelectedEdge(null)}>
-            <div className="w-full max-w-sm rounded-2xl p-5 space-y-3" onClick={e => e.stopPropagation()}
-              style={{ background: 'var(--bg-1)', border: '1px solid var(--border)', boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
-              <div className="flex items-center justify-between">
-                <p className="text-sm font-bold" style={{ color: 'var(--text-1)' }}>Network Flow</p>
-                <button onClick={() => setSelectedEdge(null)} style={{ color: 'var(--text-3)' }}><X className="h-4 w-4" /></button>
-              </div>
+        <Modal open={Boolean(selectedEdge)} onClose={() => setSelectedEdge(null)} title="Network Flow" maxWidth={420}>
+          {selectedEdge && (
+            <div className="xc-list">
               {[
                 { label: 'Source',    val: selectedEdge.source },
                 { label: 'Target',    val: selectedEdge.target },
@@ -1822,15 +1818,14 @@ export default function NetworkMapPage() {
                 { label: 'Risk',      val: selectedEdge.port_sensitivity || 'neutral' },
                 { label: 'Last Seen', val: new Date(selectedEdge.last_seen).toLocaleString() },
               ].map(({ label, val }) => (
-                <div key={label} className="flex items-center justify-between px-3 py-2 rounded-lg"
-                  style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
-                  <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>{label}</span>
-                  <span className="mono text-[11px] font-medium" style={{ color: 'var(--text-1)' }}>{val}</span>
+                <div key={label} className="xc-list-row">
+                  <span className="text-[11.5px]" style={{ color: 'var(--text-3)' }}>{label}</span>
+                  <span className="mono text-[11.5px] font-medium" style={{ color: 'var(--text-1)' }}>{val}</span>
                 </div>
               ))}
             </div>
-          </div>
-        )}
+          )}
+        </Modal>
 
         {/* toolbar */}
         <div className="g-panel p-3 space-y-2">

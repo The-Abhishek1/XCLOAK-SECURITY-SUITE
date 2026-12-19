@@ -45,7 +45,7 @@ export function CollectorHealth({ health, lastSeen, unavailable }: {
             Report received <time dateTime={lastSeen} title={lastSeen}>{formatDate(lastSeen)}</time>
           </p>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left" aria-labelledby="collector-health-heading">
+            <table className="g-table w-full text-xs text-left" aria-labelledby="collector-health-heading">
               <thead className="g-thead">
                 <tr>
                   {['Collector', 'Status', 'Interval', 'Last successful run'].map(label => (

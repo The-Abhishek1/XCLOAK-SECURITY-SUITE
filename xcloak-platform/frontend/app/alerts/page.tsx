@@ -177,22 +177,17 @@ export default function AlertsPage() {
 
       <div className="space-y-4">
         {/* Status tabs */}
-        <div role="group" aria-label="Alert status" className="flex items-center gap-1.5 flex-wrap">
+        <div role="group" aria-label="Alert status" className="xc-tabs">
           {STATUSES.map(s => (
             <button key={s} aria-pressed={statusFilter === s} onClick={() => changeStatus(s)}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition-all"
-              style={{
-                background: statusFilter === s ? 'var(--accent-glow)' : 'var(--glass-bg)',
-                border: `1px solid ${statusFilter === s ? 'var(--accent-border)' : 'var(--border)'}`,
-                color: statusFilter === s ? 'var(--accent)' : 'var(--text-2)',
-              }}>
+              className={`xc-tab capitalize ${statusFilter === s ? 'xc-tab-active' : ''}`}>
               {s}
             </button>
           ))}
         </div>
 
         {/* Filters */}
-        <div className="flex items-center gap-3 flex-wrap">
+        <div className="xc-toolbar">
           <div className="relative flex-1 min-w-[180px] max-w-xs">
             <input value={search} onChange={e => setSearch(e.target.value)}
               aria-label="Search alerts" maxLength={160}
@@ -212,37 +207,34 @@ export default function AlertsPage() {
             </div>
           )}
 
-          <div role="group" aria-label="Alert severity" className="flex flex-wrap items-center gap-1">
-            {SEVERITIES.map(s => (
-              <button key={s} onClick={() => changeSev(s === 'all' ? '' : s)}
-                aria-pressed={severity === s || (s === 'all' && !severity)}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition-all"
-                style={{
-                  background: (severity === s || (s === 'all' && !severity))
-                    ? 'var(--accent-glow)' : 'var(--glass-bg)',
-                  border: `1px solid ${(severity === s || (s === 'all' && !severity))
-                    ? 'var(--accent-border)' : 'var(--border)'}`,
-                  color: (severity === s || (s === 'all' && !severity))
-                    ? 'var(--accent)' : 'var(--text-2)',
-                }}>
-                {s}
-              </button>
-            ))}
+          <div role="group" aria-label="Alert severity" className="flex flex-wrap rounded-md overflow-hidden" style={{ border: '1px solid var(--border)', background: 'var(--bg-0)' }}>
+            {SEVERITIES.map(s => {
+              const active = severity === s || (s === 'all' && !severity);
+              return (
+                <button key={s} onClick={() => changeSev(s === 'all' ? '' : s)}
+                  aria-pressed={active}
+                  className="px-2.5 py-1.5 text-[11px] font-medium capitalize transition-colors"
+                  style={{
+                    background: active ? 'var(--accent)' : 'transparent',
+                    color: active ? '#fff' : 'var(--text-3)',
+                  }}>
+                  {s}
+                </button>
+              );
+            })}
           </div>
 
           {/* Active filter chips */}
           {(agentId || severity || search || dates.from || dates.to) && (
             <button onClick={() => { setAgentId(''); setSeverity(''); setSearch(''); setQuery(''); setDates(EMPTY_DATES); setPage(1); }}
-              className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg"
-              style={{ background: 'var(--red-bg)', color: 'var(--red)', border: '1px solid var(--red-border)' }}>
+              className="g-btn g-btn-danger text-xs">
               × Clear filters
             </button>
           )}
 
           {/* Export */}
           <button onClick={() => exportCSV(filtered)} disabled={listPending || filtered.length === 0 || invalidDates}
-            className="ml-auto flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg transition-all"
-            style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
+            className="g-btn g-btn-ghost text-xs ml-auto">
             Export page
           </button>
         </div>

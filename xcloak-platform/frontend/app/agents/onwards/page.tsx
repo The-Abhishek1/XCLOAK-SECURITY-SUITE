@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import QRCode from 'qrcode';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { integrationsAPI, mdmAPI } from '@/lib/api';
@@ -165,28 +166,20 @@ export default function OnboardPage() {
   return (
     <RootLayout title="Agent Onboarding" subtitle="Deploy a new XCloak agent"
       actions={
-        <a href="/agents" className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
+        <Link href="/agents" className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
           <ArrowLeft className="h-3.5 w-3.5" /> Back to Agents
-        </a>
+        </Link>
       }>
       <div className="max-w-2xl space-y-6">
 
         {/* Platform toggle */}
-        <div className="flex rounded-lg overflow-hidden w-fit" style={{ border: '1px solid var(--border)' }}>
+        <div className="xc-tabs" role="tablist" aria-label="Agent platform">
           <button aria-pressed={platform === 'desktop'} disabled={generating || checking} onClick={() => switchPlatform('desktop')}
-            className="px-4 py-1.5 text-xs font-semibold flex items-center gap-1.5 transition-all"
-            style={{
-              background: platform === 'desktop' ? 'var(--accent-glow)' : 'transparent',
-              color: platform === 'desktop' ? 'var(--accent)' : 'var(--text-3)',
-            }}>
+            className={`xc-tab ${platform === 'desktop' ? 'xc-tab-active' : ''}`}>
             <Cpu className="h-3.5 w-3.5" /> Desktop (Linux / Windows)
           </button>
           <button aria-pressed={platform === 'mobile'} disabled={generating || checking} onClick={() => switchPlatform('mobile')}
-            className="px-4 py-1.5 text-xs font-semibold flex items-center gap-1.5 transition-all"
-            style={{
-              background: platform === 'mobile' ? 'var(--accent-glow)' : 'transparent',
-              color: platform === 'mobile' ? 'var(--accent)' : 'var(--text-3)',
-            }}>
+            className={`xc-tab ${platform === 'mobile' ? 'xc-tab-active' : ''}`}>
             <Smartphone className="h-3.5 w-3.5" /> Mobile (Android)
           </button>
         </div>
@@ -553,9 +546,9 @@ export default function OnboardPage() {
               ))}
             </div>
 
-            <a href={platform === 'mobile' ? '/mdm' : '/agents'} className="g-btn g-btn-primary w-full justify-center">
+            <Link href={platform === 'mobile' ? '/mdm' : '/agents'} className="g-btn g-btn-primary w-full justify-center">
               {platform === 'mobile' ? <><Smartphone className="h-4 w-4" /> Go to MDM Devices →</> : <><Cpu className="h-4 w-4" /> Go to Agents →</>}
-            </a>
+            </Link>
           </div>
         )}
       </div>

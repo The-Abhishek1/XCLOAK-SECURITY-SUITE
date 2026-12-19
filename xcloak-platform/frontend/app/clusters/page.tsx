@@ -318,7 +318,7 @@ function ClusterDetailPanel({ clusterId, initialTab, canManage, canSuppress, onC
     <div role="dialog" aria-modal="true" aria-label="Cluster details"
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       style={{ background: 'rgba(0,0,0,0.7)' }} onClick={e => e.target === e.currentTarget && onClose()}>
-      <div className="w-full sm:max-w-4xl max-h-[90vh] flex flex-col rounded-t-2xl sm:rounded-2xl overflow-hidden"
+      <div className="w-full sm:max-w-4xl max-h-[90vh] flex flex-col rounded-t-xl sm:rounded-lg overflow-hidden"
         style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
 
         {/* Header */}
@@ -342,10 +342,10 @@ function ClusterDetailPanel({ clusterId, initialTab, canManage, canSuppress, onC
         </div>
 
         {/* Inner tabs */}
-        <div className="flex gap-1 px-5 pt-3 shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
+        <div className="xc-tabs px-5 pt-2 shrink-0">
           {(['members', 'timeline', 'graph', 'intel'] as const).map(t => (
             <button key={t} onClick={() => setInnerTab(t)} aria-pressed={innerTab === t}
-              className={`px-3 py-1.5 text-xs font-medium rounded-t-lg capitalize transition-colors ${innerTab === t ? 'g-btn g-btn-primary' : 'g-btn g-btn-ghost'}`}>
+              className={`xc-tab capitalize ${innerTab === t ? 'xc-tab-active' : ''}`}>
               {t}
             </button>
           ))}
@@ -849,9 +849,9 @@ function ClusterTable({ clusters, onSelect, onSuppress, onRunClustering, running
         </div>
       ) : (
         <div className="g-card overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead>
-              <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
+          <table className="g-table w-full text-xs">
+            <thead className="g-thead">
+              <tr style={{ borderBottom: '1px solid var(--border)' }}>
                 {['Cluster','Campaign hypothesis','MITRE','Alerts','Hosts','Risk','Grouping score','Status','Last Seen',''].map(h => (
                   <th key={h} className="px-3 py-2.5 text-left font-semibold" style={{ color: 'var(--text-3)' }}>{h}</th>
                 ))}
@@ -859,9 +859,9 @@ function ClusterTable({ clusters, onSelect, onSuppress, onRunClustering, running
             </thead>
             <tbody>
               {filtered.map(c => (
-                <tr key={c.id} className="cursor-pointer hover:opacity-80 transition-opacity"
+                <tr key={c.id} className="g-tr cursor-pointer"
                   onClick={() => onSelect(c.id)}
-                  style={{ borderBottom: '1px solid var(--border)', opacity: c.status === 'suppressed' ? 0.5 : 1 }}>
+                  style={{ opacity: c.status === 'suppressed' ? 0.5 : 1 }}>
                   <td className="px-3 py-3 max-w-[200px]">
                     <button type="button" className="block max-w-full text-left font-medium truncate" style={{ color: 'var(--text-1)' }}
                       onClick={event => { event.stopPropagation(); onSelect(c.id); }}>{c.rule_name || c.cluster_key}</button>
@@ -1037,10 +1037,10 @@ export default function ClustersPage() {
       )}
 
       {/* Tab bar */}
-      <div className="flex gap-0.5 mb-4 overflow-x-auto pb-1">
+      <div className="xc-tabs mb-4">
         {TABS.map(t => (
           <button key={t.id} onClick={() => setTab(t.id)} aria-pressed={tab === t.id}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${tab === t.id ? 'g-btn g-btn-primary' : 'g-btn g-btn-ghost'}`}>
+            className={`xc-tab ${tab === t.id ? 'xc-tab-active' : ''}`}>
             <t.icon className="w-3.5 h-3.5" />
             {t.label}
           </button>

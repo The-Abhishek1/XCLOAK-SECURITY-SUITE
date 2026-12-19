@@ -2,7 +2,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { tneAPI, platformAPI, authAPI } from '@/lib/api';
-import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton } from '@/components/design-system';
+import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
   LayoutDashboard, Building2, KeyRound, BarChart3, FileBarChart2,
   Plus, X, CheckCircle2, Ban, Pencil, Blocks, Gauge, CreditCard,
@@ -170,6 +170,7 @@ export default function PlatformPage() {
 
   const [saving, setSaving] = useState(false);
   const [msg, setMsg]       = useState('');
+  const [confirmAction, setConfirmAction] = useState<{ title: string; body: string; cta: string; run: () => void } | null>(null);
 
   const [access, setAccess] = useState<'loading' | 'allowed' | 'denied' | 'error'>('loading');
   useEffect(() => {
@@ -248,13 +249,21 @@ export default function PlatformPage() {
     finally { setSaving(false); }
   };
 
-  const handleRevokeLicense = async (keyID: string) => {
-    if (!window.confirm(`Revoke license key ${keyID}?`)) return;
-    try {
-      await platformAPI.revokeLicenseKey(keyID, 'Revoked by platform admin');
-      setRealMsg(`Revoked ${keyID}`);
-      loadLicenseKeys();
-    } catch (err: any) { realFail(err, 'Failed to revoke license key.'); }
+  const handleRevokeLicense = (keyID: string) => {
+    setConfirmAction({
+      title: `Revoke license key ${keyID}?`,
+      body: 'The customer will no longer be able to validate or renew this key against the license server.',
+      cta: 'Revoke Key',
+      run: () => {
+        void (async () => {
+          try {
+            await platformAPI.revokeLicenseKey(keyID, 'Revoked by platform admin');
+            setRealMsg(`Revoked ${keyID}`);
+            loadLicenseKeys();
+          } catch (err: any) { realFail(err, 'Failed to revoke license key.'); }
+        })();
+      },
+    });
   };
 
   const handleRegenerateLicense = async (keyID: string) => {
@@ -304,10 +313,16 @@ export default function PlatformPage() {
   };
 
   const deleteRealTenant = (t: any) => {
-    if (!window.confirm(`Delete tenant "${t.name}"? This permanently removes all of its users, agents, and data.`)) return;
-    platformAPI.deleteTenant(t.id)
-      .then(() => { if (selectedRealTenant?.id === t.id) setSelectedRealTenant(null); loadRealTenants(); })
-      .catch((err: any) => realFail(err, 'Failed to delete tenant.'));
+    setConfirmAction({
+      title: `Delete tenant "${t.name}"?`,
+      body: 'This permanently removes all of its users, agents, and data. This action cannot be undone.',
+      cta: 'Delete Tenant',
+      run: () => {
+        platformAPI.deleteTenant(t.id)
+          .then(() => { if (selectedRealTenant?.id === t.id) setSelectedRealTenant(null); loadRealTenants(); })
+          .catch((err: any) => realFail(err, 'Failed to delete tenant.'));
+      },
+    });
   };
 
   const selectRealTenant = (t: any) => {
@@ -1478,13 +1493,11 @@ export default function PlatformPage() {
     <RootLayout title="Platform" subtitle="Multi-tenant administration" onRefresh={loadAll}>
       <div className="space-y-4">
         {/* Top-level tabs */}
-        <div style={{ borderBottom: '1px solid var(--border)', paddingBottom: 2 }}>
-          <TabBar tabs={TABS} active={tab} onChange={switchTab} />
-        </div>
+        <TabBar tabs={TABS} active={tab} onChange={switchTab} />
 
         {/* Sub-section tabs */}
         {sidebarItems.length > 1 && (
-          <TabBar tabs={sidebarItems} active={section} onChange={setSection} />
+          <TabBar tabs={sidebarItems} active={section} onChange={setSection} variant="pills" />
         )}
 
         {DEMO_SECTIONS.has(section) && (
@@ -1501,6 +1514,23 @@ export default function PlatformPage() {
 
         {renderSection()}
       </div>
+      {confirmAction && (
+        <Modal
+          open={Boolean(confirmAction)}
+          title={confirmAction.title}
+          onClose={() => setConfirmAction(null)}
+          maxWidth={440}
+          footer={
+            <>
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmAction(null)}>Cancel</button>
+              <button type="button" className="g-btn g-btn-danger text-xs" onClick={() => { const fn = confirmAction.run; setConfirmAction(null); fn(); }}>
+                {confirmAction.cta}
+              </button>
+            </>
+          }>
+          <p className="text-xs" style={{ color: 'var(--text-2)' }}>{confirmAction.body}</p>
+        </Modal>
+      )}
     </RootLayout>
   );
 }

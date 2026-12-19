@@ -903,22 +903,18 @@ function AgentDetail({ agentId }: { agentId: number }) {
 
         {/* ── Tab navigation ──────────────────────────────────────── */}
         <div className="g-card overflow-hidden">
-          <nav aria-label="Agent detail tabs" style={{ borderBottom: '1px solid var(--border)' }}>
+          <nav aria-label="Agent detail tabs" style={{ borderBottom: '1px solid var(--border)', background: 'var(--bg-1)' }}>
             {TAB_GROUPS.map(group => (
               <div key={group.label}>
                 <div className="px-4 pt-2 pb-0.5">
                   <p className="text-[9px] font-semibold uppercase tracking-widest" style={{ color: 'var(--text-3)' }}>{group.label}</p>
                 </div>
-                <div className="flex overflow-x-auto">
+                <div className="xc-tabs border-b-0 px-2">
                   {group.tabs.map(tab => {
                     const Icon = tab.icon;
                     return (
                       <button key={tab.id} aria-pressed={activeTab === tab.id} onClick={() => selectTab(tab.id)}
-                        className="flex items-center gap-1.5 whitespace-nowrap px-3 py-2 text-[11px] font-medium transition-colors"
-                        style={{
-                          color: activeTab === tab.id ? 'var(--accent)' : 'var(--text-2)',
-                          borderBottom: activeTab === tab.id ? '2px solid var(--accent)' : '2px solid transparent',
-                        }}>
+                        className={`xc-tab ${activeTab === tab.id ? 'xc-tab-active' : ''}`}>
                         <Icon className="h-3.5 w-3.5 shrink-0" />
                         <span>{tab.label}</span>
                       </button>
@@ -1254,8 +1250,8 @@ function AgentDetail({ agentId }: { agentId: number }) {
                     {loginHistory && loginHistory.length > 0 && (
                       <section aria-labelledby="login-history-heading">
                         <h2 id="login-history-heading" className="text-xs font-semibold mb-2" style={{ color: 'var(--text-2)' }}>Login History</h2>
-                        <div className="rounded-xl overflow-x-auto" style={{ border: '1px solid var(--border)' }}>
-                          <table aria-labelledby="login-history-heading" className="w-full text-left text-xs">
+                        <div className="rounded-lg overflow-x-auto" style={{ border: '1px solid var(--border)' }}>
+                          <table aria-labelledby="login-history-heading" className="g-table w-full text-left text-xs">
                             <thead className="g-thead">
                               <tr>
                                 {['User', 'TTY', 'Source IP', 'Method', 'Status', 'Event time (UTC)', 'Received (UTC)', ...(hasLoginMessages ? ['Event details'] : [])].map(label => (
@@ -1562,8 +1558,8 @@ function AgentDetail({ agentId }: { agentId: number }) {
                       </div>
                     </div>
                     {suidBinaries && suidBinaries.length > 0 ? (
-                      <div className="rounded-xl overflow-x-auto" style={{ border: '1px solid var(--border)' }}>
-                        <table className="w-full text-left text-xs">
+                      <div className="rounded-lg overflow-x-auto" style={{ border: '1px solid var(--border)' }}>
+                        <table className="g-table w-full text-left text-xs">
                           <thead className="g-thead">
                             <tr>
                               <th className="px-3 py-2">Binary Path</th>

@@ -142,8 +142,8 @@ function EvidenceView({ indicators }: { indicators: DeepDive['indicators'] }) {
   if (!indicators.length) return <p className="p-4 text-xs" style={{ color:'var(--text-3)' }}>No indicators collected.</p>;
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-xs">
-        <thead>
+      <table className="g-table w-full text-xs">
+        <thead className="g-thead">
           <tr style={{ borderBottom:'1px solid var(--border)' }}>
             {['Type','Value','Context'].map(h=>(
               <th key={h} className="text-left px-3 py-2 text-[10px] font-semibold uppercase tracking-wider" style={{ color:'var(--text-3)' }}>{h}</th>
@@ -154,7 +154,7 @@ function EvidenceView({ indicators }: { indicators: DeepDive['indicators'] }) {
           {indicators.map((ind, i) => {
             const Icon = ICONS[ind.type] ?? Shield;
             return (
-              <tr key={i} style={{ borderBottom:'1px solid var(--border)' }}>
+              <tr key={i} className="g-tr">
                 <td className="px-3 py-2">
                   <div className="flex items-center gap-1.5">
                     <Icon className="h-3 w-3" style={{ color:'var(--accent)' }} />
@@ -1255,17 +1255,12 @@ export default function IncidentsPage() {
         )}
 
         {/* Status tabs */}
-        <div role="group" aria-label="Incident status" className="flex items-center gap-2 flex-wrap">
+        <div role="group" aria-label="Incident status" className="xc-tabs">
           {['all', ...STATUSES].map(s => {
             const count = s === 'all' ? totalCount : (statusCounts?.[s] ?? null);
             return (
               <button key={s} aria-pressed={filter === s} onClick={() => changeFilter(s)}
-                className="g-btn text-xs capitalize"
-                style={{
-                  background: filter===s ? 'var(--accent-glow)' : 'var(--glass-bg)',
-                  color:      filter===s ? 'var(--accent)' : 'var(--text-2)',
-                  border:     `1px solid ${filter===s ? 'var(--accent-border)' : 'var(--border)'}`,
-                }}>
+                className={`xc-tab capitalize ${filter === s ? 'xc-tab-active' : ''}`}>
                 {s}{count !== null ? ` (${count})` : ''}
               </button>
             );

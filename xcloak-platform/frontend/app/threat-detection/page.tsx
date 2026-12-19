@@ -945,12 +945,10 @@ export default function ThreatDetectionPage() {
       )}
 
       {/* Tab bar */}
-      <div className="flex gap-0.5 mb-4 overflow-x-auto pb-1">
+      <div className="xc-tabs mb-4">
         {TABS.map(t => (
           <button key={t.id} onClick={() => setTab(t.id)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-              tab === t.id ? 'g-btn g-btn-primary' : 'g-btn g-btn-ghost'
-            }`}>
+            className={`xc-tab ${tab === t.id ? 'xc-tab-active' : ''}`}>
             <t.icon className="w-3.5 h-3.5" />
             {t.label}
           </button>
@@ -1169,9 +1167,9 @@ export default function ThreatDetectionPage() {
           </div>
 
           <div className="g-card overflow-hidden">
-            <table className="w-full text-xs">
-              <thead>
-                <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
+            <table className="g-table w-full text-xs">
+              <thead className="g-thead">
+                <tr style={{ borderBottom: '1px solid var(--border)' }}>
                   {['Type','Score','Severity','Description','Detected','Status'].map(h => (
                     <th key={h} className="px-4 py-2.5 text-left font-semibold" style={{ color: 'var(--text-3)' }}>{h}</th>
                   ))}
@@ -1179,7 +1177,7 @@ export default function ThreatDetectionPage() {
               </thead>
               <tbody>
                 {anomalies.slice(0, 50).map(a => (
-                  <tr key={a.id} style={{ borderBottom: '1px solid var(--border)', opacity: a.acknowledged ? 0.5 : 1 }}>
+                  <tr key={a.id} className="g-tr" style={{ opacity: a.acknowledged ? 0.5 : 1 }}>
                     <td className="px-4 py-3">
                       <span className="font-mono text-[11px]" style={{ color: 'var(--text-2)' }}>{a.finding_type}</span>
                     </td>
@@ -1231,9 +1229,9 @@ export default function ThreatDetectionPage() {
           </div>
 
           <div className="g-card overflow-hidden">
-            <table className="w-full text-xs">
-              <thead>
-                <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
+            <table className="g-table w-full text-xs">
+              <thead className="g-thead">
+                <tr style={{ borderBottom: '1px solid var(--border)' }}>
                   {['Type','Value','Severity','Description','Status','Added'].map(h => (
                     <th key={h} className="px-4 py-2.5 text-left font-semibold" style={{ color: 'var(--text-3)' }}>{h}</th>
                   ))}
@@ -1241,7 +1239,7 @@ export default function ThreatDetectionPage() {
               </thead>
               <tbody>
                 {iocs.slice(0, 100).map(ioc => (
-                  <tr key={ioc.id} style={{ borderBottom: '1px solid var(--border)' }}>
+                  <tr key={ioc.id} className="g-tr">
                     <td className="px-4 py-3">
                       <span className="text-[10px] px-1.5 py-0.5 rounded uppercase font-bold"
                         style={{ background: 'var(--glass-bg-2)', color: 'var(--accent)', border: '1px solid var(--border)' }}>
@@ -1307,9 +1305,9 @@ export default function ThreatDetectionPage() {
                 <p className="px-4 pt-4 pb-2 text-xs font-semibold" style={{ color: 'var(--text-1)' }}>
                   Per-Rule Trigger Analytics
                 </p>
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
+                <table className="g-table w-full text-xs">
+                  <thead className="g-thead">
+                    <tr style={{ borderBottom: '1px solid var(--border)' }}>
                       {['Rule','Severity','MITRE','Hits','Hit Rate','Last Triggered','Status'].map(h => (
                         <th key={h} className="px-4 py-2.5 text-left font-semibold" style={{ color: 'var(--text-3)' }}>{h}</th>
                       ))}
@@ -1317,7 +1315,7 @@ export default function ThreatDetectionPage() {
                   </thead>
                   <tbody>
                     {analytics.rules.map(r => (
-                      <tr key={r.id} style={{ borderBottom: '1px solid var(--border)' }}>
+                      <tr key={r.id} className="g-tr">
                         <td className="px-4 py-3 max-w-[200px]">
                           <p className="font-medium truncate" style={{ color: 'var(--text-1)' }}>{r.title}</p>
                         </td>

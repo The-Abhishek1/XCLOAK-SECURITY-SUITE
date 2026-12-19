@@ -76,7 +76,6 @@ export default function AgentsPage() {
   const [selected, setSelected]   = useState<Set<number>>(new Set());
   const [bulkMode, setBulkMode]   = useState(false);
   const [bulkDispatching, setBulkDispatching] = useState(false);
-  const [showBulkMenu, setShowBulkMenu] = useState(false);
 
   // Group filter
   const [activeGroup, setActiveGroup] = useState<number | null>(null);
@@ -117,14 +116,6 @@ export default function AgentsPage() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
-
-  // Close bulk dropdown on outside click
-  useEffect(() => {
-    if (!showBulkMenu) return;
-    const close = () => setShowBulkMenu(false);
-    document.addEventListener('click', close);
-    return () => document.removeEventListener('click', close);
-  }, [showBulkMenu]);
 
   const addTask = () => setTasks(p => [...p, { id: String(Date.now()), task_type: 'collect_processes', payload_value: '' }]);
   const removeTask = (id: string) => setTasks(p => p.filter(t => t.id !== id));
@@ -191,7 +182,6 @@ export default function AgentsPage() {
 
   const executeBulkDispatch = async (action: string) => {
     setBulkDispatching(true);
-    setShowBulkMenu(false);
     try {
       const { data } = await agentsAPI.bulk({ agent_ids: Array.from(selected), action });
       notify(data.status === 'pending_approval' ? `${data.total} requests awaiting approval` : `${data.total} task${data.total === 1 ? '' : 's'} queued`);
@@ -340,10 +330,10 @@ export default function AgentsPage() {
         )}
 
         {/* ── Search + Filters + Bulk bar ───────────────────────────── */}
-        <div className="flex items-center gap-3 flex-wrap">
+        <div className="xc-toolbar">
           {/* Search */}
           <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
             <input
               aria-label="Search endpoints" value={search}
               onChange={e => setSearch(e.target.value)}
@@ -354,23 +344,23 @@ export default function AgentsPage() {
           </div>
 
           {/* Status tabs */}
-          <div role="group" aria-label="Heartbeat status" className="flex flex-wrap rounded-lg" style={{ border: '1px solid var(--border)' }}>
+          <div role="group" aria-label="Heartbeat status" className="flex flex-wrap rounded-md overflow-hidden" style={{ border: '1px solid var(--border)', background: 'var(--bg-0)' }}>
             {statusTabs.map(tab => {
               const count = tab === 'all' ? scopedAgents.length : scopedAgents.filter(a => heartbeat(a) === tab).length;
               return (
                 <button key={tab} aria-pressed={statusTab === tab} onClick={() => setStatusTab(tab)}
-                  className="px-3 py-1.5 text-[11px] font-semibold capitalize transition-all flex items-center gap-1.5"
+                  className="px-2.5 py-1.5 text-[11px] font-medium capitalize transition-colors flex items-center gap-1.5"
                   style={{ background: statusTab === tab ? 'var(--accent)' : 'transparent', color: statusTab === tab ? '#fff' : 'var(--text-3)' }}>
-                  {tab === 'current' && <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--green)' }} />}
-                  {tab === 'offline' && <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--text-3)' }} />}
-                  {tab.replaceAll('_', ' ')} <span className="opacity-70">({count})</span>
+                  {tab === 'current' && <span className="h-1.5 w-1.5 rounded-full" style={{ background: statusTab === tab ? '#fff' : 'var(--green)' }} />}
+                  {tab === 'offline' && <span className="h-1.5 w-1.5 rounded-full" style={{ background: statusTab === tab ? '#fff' : 'var(--text-3)' }} />}
+                  {tab.replaceAll('_', ' ')} <span className="opacity-75 tabular-nums">({count})</span>
                 </button>
               );
             })}
           </div>
 
           {/* OS filter */}
-          <div role="group" aria-label="Operating system" className="flex flex-wrap rounded-lg" style={{ border: '1px solid var(--border)' }}>
+          <div role="group" aria-label="Operating system" className="flex flex-wrap rounded-md overflow-hidden" style={{ border: '1px solid var(--border)', background: 'var(--bg-0)' }}>
             {([
               { v: 'all', l: 'All OS' },
               { v: 'windows', l: 'Win' },
@@ -379,7 +369,7 @@ export default function AgentsPage() {
               { v: 'android', l: 'Mobile' },
             ] as const).map(({ v, l }) => (
               <button key={v} aria-pressed={osFilter === v} onClick={() => setOsFilter(v)}
-                className="px-3 py-1.5 text-[11px] font-medium transition-all"
+                className="px-2.5 py-1.5 text-[11px] font-medium transition-colors"
                 style={{ background: osFilter === v ? 'var(--accent)' : 'transparent', color: osFilter === v ? '#fff' : 'var(--text-3)' }}>
                 {l}
               </button>
@@ -387,7 +377,7 @@ export default function AgentsPage() {
           </div>
 
           {/* Risk filter */}
-          <div role="group" aria-label="Endpoint risk" className="flex flex-wrap rounded-lg" style={{ border: '1px solid var(--border)' }}>
+          <div role="group" aria-label="Endpoint risk" className="flex flex-wrap rounded-md overflow-hidden" style={{ border: '1px solid var(--border)', background: 'var(--bg-0)' }}>
             {([
               { v: 'all', l: 'Any Risk' },
               { v: 'high', l: 'High' },
@@ -396,9 +386,9 @@ export default function AgentsPage() {
               { v: 'unscored', l: 'Unscored' },
             ] as const).map(({ v, l }) => (
               <button key={v} aria-pressed={riskFilter === v} onClick={() => setRiskFilter(v)}
-                className="px-3 py-1.5 text-[11px] font-medium transition-all"
+                className="px-2.5 py-1.5 text-[11px] font-medium transition-colors"
                 style={{
-                  background: riskFilter === v ? (v === 'high' ? '#f85149' : v === 'medium' ? '#fb923c' : v === 'low' ? '#22c55e' : 'var(--accent)') : 'transparent',
+                  background: riskFilter === v ? (v === 'high' ? 'var(--red)' : v === 'medium' ? 'var(--orange)' : v === 'low' ? 'var(--green)' : 'var(--accent)') : 'transparent',
                   color: riskFilter === v ? '#fff' : 'var(--text-3)',
                 }}>
                 {l}
@@ -409,8 +399,8 @@ export default function AgentsPage() {
           {/* Bulk mode toggle */}
           {canManageAgents && <button
             onClick={() => { setBulkMode(b => !b); if (bulkMode) clearSelection(); }}
-            className="g-btn g-btn-ghost text-xs"
-            style={{ color: bulkMode ? 'var(--accent)' : 'var(--text-2)' }}>
+            className="g-btn g-btn-ghost text-xs ml-auto"
+            style={{ color: bulkMode ? 'var(--accent)' : 'var(--text-2)', borderColor: bulkMode ? 'var(--accent-border)' : undefined }}>
             <CheckSquare className="h-3.5 w-3.5" />
             {bulkMode ? 'Exit Bulk' : 'Bulk Select'}
           </button>}
@@ -645,65 +635,60 @@ export default function AgentsPage() {
 
       {/* ── Multi-task dispatch modal ─────────────────────────────────── */}
       {modal && (
-        <div className="g-modal-backdrop" onClick={e => e.target === e.currentTarget && setModal(null)}>
-          <div role="dialog" aria-label="Endpoint tasks" className="g-modal" style={{ maxWidth: 560 }}>
-            <div className="flex items-center justify-between p-5" style={{ borderBottom: '1px solid var(--border)' }}>
-              <div>
-                <h2 className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>
-                  {modal.hostname}
-                </h2>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--text-3)' }}>{modal.ip_address} · {modal.os}</p>
-              </div>
-              <button onClick={() => setModal(null)} style={{ color: 'var(--text-2)', fontSize: 18, lineHeight: 1 }} title="Close">×</button>
-            </div>
-
-                <div className="p-5 space-y-3 max-h-[50vh] overflow-y-auto">
-                  {tasks.map((task, idx) => {
-                    const def = COLLECTION_TASKS.find(d => d.v === task.task_type);
-                    return (
-                      <div key={task.id} className="rounded-xl p-3 space-y-2"
-                        style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)' }}>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium shrink-0" style={{ color: 'var(--text-3)' }}>#{idx + 1}</span>
-                          <select aria-label={`Task ${idx + 1}`} value={task.task_type}
-                            onChange={e => updateTask(task.id, 'task_type', e.target.value)}
-                            className="g-select flex-1" style={{ height: 34 }}>
-                            {COLLECTION_TASKS.map(d => <option key={d.v} value={d.v}>{d.l}</option>)}
-                          </select>
-                          {tasks.length > 1 && (
-                            <button aria-label={`Remove task ${idx + 1}`} onClick={() => removeTask(task.id)} className="shrink-0 p-1 rounded"
-                              style={{ color: 'var(--text-3)', fontSize: 14, lineHeight: 1 }}
-                              onMouseEnter={e => (e.currentTarget as HTMLElement).style.color = 'var(--red)'}
-                              onMouseLeave={e => (e.currentTarget as HTMLElement).style.color = 'var(--text-3)'}
-                              title="Remove">
-                              ×
-                            </button>
-                          )}
-                        </div>
-                        {def && def.payload !== 'none' && (
-                          <input value={task.payload_value}
-                            onChange={e => updateTask(task.id, 'payload_value', e.target.value)}
-                            placeholder={'placeholder' in def ? def.placeholder : ''}
-                            className="g-input mono text-xs"
-                            style={{ height: 32 }} />
-                        )}
-                      </div>
-                    );
-                  })}
-                  <button onClick={addTask}
-                    className="w-full g-btn g-btn-ghost text-xs justify-center"
-                    style={{ border: '1px dashed var(--border)' }}>
-                    <Plus className="h-3.5 w-3.5" /> Add another task
-                  </button>
+        <Modal
+          open={Boolean(modal)}
+          title={modal.hostname}
+          subtitle={`${modal.ip_address} · ${modal.os}`}
+          onClose={() => setModal(null)}
+          maxWidth={560}
+          footer={
+            <>
+              <button onClick={() => setModal(null)} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={dispatchAll} disabled={dispatching || !validTasks} className="g-btn g-btn-primary text-xs">
+                {dispatching ? 'Dispatching…' : `Dispatch ${tasks.length} Task${tasks.length !== 1 ? 's' : ''}`}
+              </button>
+            </>
+          }>
+          <div className="space-y-3 max-h-[50vh] overflow-y-auto" aria-label="Endpoint tasks">
+            {tasks.map((task, idx) => {
+              const def = COLLECTION_TASKS.find(d => d.v === task.task_type);
+              return (
+                <div key={task.id} className="rounded-lg p-3 space-y-2"
+                  style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium shrink-0 mono" style={{ color: 'var(--text-3)' }}>#{idx + 1}</span>
+                    <select aria-label={`Task ${idx + 1}`} value={task.task_type}
+                      onChange={e => updateTask(task.id, 'task_type', e.target.value)}
+                      className="g-select flex-1" style={{ height: 34 }}>
+                      {COLLECTION_TASKS.map(d => <option key={d.v} value={d.v}>{d.l}</option>)}
+                    </select>
+                    {tasks.length > 1 && (
+                      <button aria-label={`Remove task ${idx + 1}`} onClick={() => removeTask(task.id)} className="shrink-0 p-1 rounded"
+                        style={{ color: 'var(--text-3)', fontSize: 14, lineHeight: 1 }}
+                        onMouseEnter={e => (e.currentTarget as HTMLElement).style.color = 'var(--red)'}
+                        onMouseLeave={e => (e.currentTarget as HTMLElement).style.color = 'var(--text-3)'}
+                        title="Remove">
+                        ×
+                      </button>
+                    )}
+                  </div>
+                  {def && def.payload !== 'none' && (
+                    <input value={task.payload_value}
+                      onChange={e => updateTask(task.id, 'payload_value', e.target.value)}
+                      placeholder={'placeholder' in def ? def.placeholder : ''}
+                      className="g-input mono text-xs"
+                      style={{ height: 32 }} />
+                  )}
                 </div>
-                <div className="flex gap-3 p-5 pt-0">
-                  <button onClick={() => setModal(null)} className="g-btn g-btn-ghost flex-1 justify-center">Cancel</button>
-                  <button onClick={dispatchAll} disabled={dispatching || !validTasks} className="g-btn g-btn-primary flex-1 justify-center">
-                    {dispatching ? 'Dispatching…' : `Dispatch ${tasks.length} Task${tasks.length !== 1 ? 's' : ''}`}
-                  </button>
-                </div>
+              );
+            })}
+            <button onClick={addTask}
+              className="w-full g-btn g-btn-ghost text-xs justify-center"
+              style={{ border: '1px dashed var(--border-md)' }}>
+              <Plus className="h-3.5 w-3.5" /> Add another task
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
       {confirmAction && (
         <Modal

@@ -10,15 +10,14 @@ interface ThemeContextType {
 }
 
 const ThemeContext = createContext<ThemeContextType>({
-  theme: 'light',
+  theme: 'dark',
   toggle: () => {},
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  // Default to 'light'. The inline script in layout.tsx already set
-  // data-theme on <html> before hydration, so read that to stay in sync
-  // (avoids a flash where this state briefly differs from the DOM).
-  const [theme, setTheme] = useState<Theme>('light');
+  // Default to Crisp Dark mode. The inline script in layout.tsx sets
+  // data-theme on <html> before hydration so there is zero flash.
+  const [theme, setTheme] = useState<Theme>('dark');
 
   useEffect(() => {
     const current = document.documentElement.getAttribute('data-theme') as Theme | null;

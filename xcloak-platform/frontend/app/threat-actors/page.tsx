@@ -1042,15 +1042,13 @@ export default function ThreatActorsPage() {
       )}
 
       {/* Tab bar */}
-      <div className="flex gap-0.5 mb-4 overflow-x-auto pb-1">
+      <div className="xc-tabs mb-4">
         {TABS.map(t => {
           const disabled = t.needsActor && !selected;
           return (
             <button key={t.id} onClick={() => !disabled && setTab(t.id)}
               title={disabled ? 'Select an actor first' : undefined}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors
-                ${tab === t.id ? 'g-btn g-btn-primary' : 'g-btn g-btn-ghost'}
-                ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}>
+              className={`xc-tab ${tab === t.id ? 'xc-tab-active' : ''} ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}>
               <t.icon className="w-3.5 h-3.5" />
               {t.label}
             </button>
@@ -1320,7 +1318,7 @@ export default function ThreatActorsPage() {
 
           {infra.length > 0 ? (
             <div className="g-card overflow-hidden">
-              <table className="w-full text-xs">
+              <table className="g-table w-full text-xs">
                 <thead>
                   <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
                     {['Indicator','Type','Severity','Hits','Last Seen'].map(h => (
@@ -1378,7 +1376,7 @@ export default function ThreatActorsPage() {
               )}
 
               <div className="g-card overflow-hidden">
-                <table className="w-full text-xs">
+                <table className="g-table w-full text-xs">
                   <thead>
                     <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
                       {['Technique','Tactic','Sigma Rules','Alerts','Coverage'].map(h => (
@@ -1428,7 +1426,7 @@ export default function ThreatActorsPage() {
           </p>
           {iocs.length > 0 ? (
             <div className="g-card overflow-hidden">
-              <table className="w-full text-xs">
+              <table className="g-table w-full text-xs">
                 <thead>
                   <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
                     {['Indicator','Type','Severity','Hits','Last Seen','Description'].map(h => (
@@ -1476,7 +1474,7 @@ export default function ThreatActorsPage() {
           )}
           {timelineEvents.length > 0 ? (
             <div className="g-card overflow-hidden">
-              <table className="w-full text-xs">
+              <table className="g-table w-full text-xs">
                 <thead>
                   <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
                     {['When','Rule','Severity','Technique','Host','Confidence'].map(h => (
@@ -1553,7 +1551,7 @@ export default function ThreatActorsPage() {
           {exposure.recent_alerts.length > 0 && (
             <div className="g-card overflow-hidden">
               <p className="text-xs font-semibold px-4 pt-3 pb-2" style={{ color: 'var(--text-1)' }}>Recent Matching Alerts</p>
-              <table className="w-full text-xs">
+              <table className="g-table w-full text-xs">
                 <thead>
                   <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
                     {['Rule','Severity','Host','Technique','Confidence','When'].map(h => (
@@ -1607,7 +1605,7 @@ export default function ThreatActorsPage() {
               </div>
 
               <div className="g-card overflow-hidden">
-                <table className="w-full text-xs">
+                <table className="g-table w-full text-xs">
                   <thead>
                     <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--glass-bg)' }}>
                       {['Technique','Sigma (enabled/total)','Correlation Rules','Status'].map(h => (

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Copy, KeyRound, RefreshCw, Trash2 } from 'lucide-react';
-import { ActionButton, DataTable, EmptyState, SectionCard } from '@/components/design-system';
+import { ActionButton, DataTable, EmptyState, Modal, SectionCard } from '@/components/design-system';
 import { apiKeysAPI, type APIKey } from '@/lib/api';
 
 function keyStatus(key: APIKey) {
@@ -27,6 +27,7 @@ export function APIKeyManagement({ canCreate, roles }: { canCreate: boolean; rol
   const [role, setRole] = useState('viewer');
   const [lifetime, setLifetime] = useState(90);
   const [issuedKey, setIssuedKey] = useState('');
+  const [confirmRevoke, setConfirmRevoke] = useState<APIKey | null>(null);
 
   const refresh = useCallback(async () => {
     setLoadError('');
@@ -67,8 +68,13 @@ export function APIKeyManagement({ canCreate, roles }: { canCreate: boolean; rol
     }
   }
 
-  async function revoke(key: APIKey) {
-    if (busy || !window.confirm(`Revoke “${key.label}”? Any integration using it will lose access.`)) return;
+  function revoke(key: APIKey) {
+    if (busy) return;
+    setConfirmRevoke(key);
+  }
+
+  async function executeRevoke(key: APIKey) {
+    setConfirmRevoke(null);
     setError('');
     setNotice('');
     setBusy(true);
@@ -176,6 +182,24 @@ export function APIKeyManagement({ canCreate, roles }: { canCreate: boolean; rol
           Other routes with the general limiter accept up to 120 per minute. Limits apply per client IP and route.
         </p>
       </SectionCard>
+
+      {confirmRevoke && (
+        <Modal
+          open={Boolean(confirmRevoke)}
+          title={`Revoke API key "${confirmRevoke.label}"?`}
+          onClose={() => setConfirmRevoke(null)}
+          maxWidth={420}
+          footer={
+            <>
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmRevoke(null)}>Cancel</button>
+              <button type="button" className="g-btn g-btn-danger text-xs" onClick={() => void executeRevoke(confirmRevoke)}>Revoke Key</button>
+            </>
+          }>
+          <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+            Any integration or automation script authenticating with prefix <code className="mono">{confirmRevoke.key_prefix}…</code> will immediately lose access.
+          </p>
+        </Modal>
+      )}
     </div>
   );
 }

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Activity, AlertTriangle, Bell, BookOpen, Cpu, Shield } from 'lucide-react';
 import { RootLayout } from '@/components/layout/RootLayout';
-import { MetricCard } from '@/components/design-system';
+import { MetricCard, SectionCard, StatusBadge } from '@/components/design-system';
 import { agentsAPI, dashboardAPI } from '@/lib/api';
 import type { DashboardFilters, DashboardHealth, DashboardRange, DashboardSnapshot, FleetHealthSnapshot } from '@/types';
 
@@ -42,13 +42,12 @@ function NumberValue({ value }: { value: number }) {
 
 function Panel({ title, href, link, children }: { title: string; href?: string; link?: string; children: ReactNode }) {
   return (
-    <section className="g-card min-w-0 space-y-3 p-4" aria-label={title}>
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">{title}</h2>
-        {href && <Link href={href} className="text-xs" style={{ color: 'var(--accent)' }}>{link}</Link>}
-      </header>
-      {children}
-    </section>
+    <SectionCard
+      title={title}
+      actions={href ? <Link href={href} className="text-[11.5px] font-medium hover:underline" style={{ color: 'var(--accent)' }}>{link}</Link> : undefined}
+    >
+      <div className="space-y-3">{children}</div>
+    </SectionCard>
   );
 }
 
@@ -157,19 +156,23 @@ function AlertPreview({ data, draft, onDraft, onApply, onClear }: {
               `Showing ${data.alert_preview.length} of ${data.matching_alerts.toLocaleString('en')} matching alerts.`}
           </p>
           {data.alert_preview.length > 0 && (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead><tr>{['Rule', 'Endpoint', 'Severity', 'Status', 'Recorded (UTC)'].map(label => (
-                  <th key={label} scope="col" className="whitespace-nowrap py-2 pr-3">{label}</th>
-                ))}</tr></thead>
-                <tbody className="divide-y divide-[var(--border)]">
+            <div className="g-table overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="g-thead">
+                    {['Rule', 'Endpoint', 'Severity', 'Status', 'Recorded (UTC)'].map(label => (
+                      <th key={label} scope="col" className="whitespace-nowrap px-3.5 py-2.5 text-[10.5px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>{label}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
                   {data.alert_preview.map(alert => (
-                    <tr key={alert.id}>
-                      <td className="py-2 pr-3 font-medium break-words">{alert.rule_name || 'Unnamed rule'}</td>
-                      <td className="py-2 pr-3 break-words">{alert.hostname || '—'}</td>
-                      <td className="py-2 pr-3 capitalize">{alert.severity || 'Unknown'}</td>
-                      <td className="py-2 pr-3 capitalize">{alert.snoozed ? 'Snoozed' : alert.status}</td>
-                      <td className="py-2"><time dateTime={alert.created_at}>{timestamp(alert.created_at)}</time></td>
+                    <tr key={alert.id} className="g-tr">
+                      <td className="px-3.5 py-2.5 font-medium break-words" style={{ color: 'var(--text-1)' }}>{alert.rule_name || 'Unnamed rule'}</td>
+                      <td className="px-3.5 py-2.5 mono break-words" style={{ color: 'var(--text-2)' }}>{alert.hostname || '—'}</td>
+                      <td className="px-3.5 py-2.5"><StatusBadge status={alert.severity || 'info'} size="sm" /></td>
+                      <td className="px-3.5 py-2.5 capitalize" style={{ color: 'var(--text-2)' }}>{alert.snoozed ? 'Snoozed' : alert.status}</td>
+                      <td className="px-3.5 py-2.5 mono whitespace-nowrap" style={{ color: 'var(--text-3)' }}><time dateTime={alert.created_at}>{timestamp(alert.created_at)}</time></td>
                     </tr>
                   ))}
                 </tbody>
@@ -234,14 +237,14 @@ export default function DashboardPage() {
   return (
     <RootLayout title="Dashboard" subtitle={DEMO_ONLY ? 'Demo sample data' : undefined} onRefresh={load} refreshing={refreshing}>
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="xc-toolbar">
           <div role="group" aria-label="Activity time range" className="flex flex-wrap gap-1">
             {(Object.keys(RANGES) as DashboardRange[]).map(value => (
               <button type="button" key={value} aria-pressed={range === value} onClick={() => setRange(value)}
                 className={`g-btn text-xs ${range === value ? 'g-btn-primary' : 'g-btn-ghost'}`}>{RANGES[value]}</button>
             ))}
           </div>
-          <span role="status" className="text-xs" style={{ color: 'var(--text-3)' }}>
+          <span role="status" className="text-[11.5px] mono" style={{ color: 'var(--text-3)' }}>
             {pending ? 'Updating Dashboard…' : activity ? `${DEMO_ONLY ? 'Sample through' : 'Updated'} ${timestamp(activity.as_of)}` : 'Dashboard data unavailable'}
           </span>
         </div>
@@ -266,10 +269,21 @@ export default function DashboardPage() {
             {DEMO_ONLY ? <p className="text-sm">Endpoint check-ins require a live backend.</p> : fleet ? (
               <>
                 <p className="text-xs" style={{ color: 'var(--text-3)' }}>{fleet.total} enrolled endpoints</p>
-                <dl className="grid grid-cols-2 gap-3 text-xs">
-                  {([['Current', fleet.current], ['Delayed', fleet.delayed], ['Offline', fleet.offline],
-                    ['Low storage', fleet.low_storage], ['Low battery', fleet.low_battery]] as const).map(([label, value]) => (
-                    <div key={label}><dt>{label}</dt><dd className="text-lg font-semibold"><NumberValue value={value} /></dd></div>
+                <dl className="grid grid-cols-2 gap-2 text-xs">
+                  {([
+                    ['Current', fleet.current, 'var(--green)'],
+                    ['Delayed', fleet.delayed, 'var(--yellow)'],
+                    ['Offline', fleet.offline, 'var(--text-3)'],
+                    ['Low storage', fleet.low_storage, 'var(--orange)'],
+                    ['Low battery', fleet.low_battery, 'var(--orange)'],
+                  ] as const).map(([label, value, dotColor]) => (
+                    <div key={label} className="rounded-md px-2.5 py-2" style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
+                      <dt className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-3)' }}>
+                        <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ background: dotColor }} />
+                        {label}
+                      </dt>
+                      <dd className="text-base font-semibold mt-0.5" style={{ color: 'var(--text-1)' }}><NumberValue value={value} /></dd>
+                    </div>
                   ))}
                 </dl>
               </>

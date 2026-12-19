@@ -820,8 +820,8 @@ export default function TimelinePage() {
                 {grouped.map(([dk, evs]) => (
                   <div key={dk}>
                     {/* Day header */}
-                    <div className="flex items-center gap-2 mb-3 sticky top-0 z-10 py-1"
-                      style={{ background: 'transparent', backdropFilter: 'blur(8px)' }}>
+                    <div className="flex items-center gap-2 mb-3 sticky top-0 z-10 py-1.5"
+                      style={{ background: 'var(--bg-0)' }}>
                       <span className="text-xs font-bold" style={{ color: 'var(--text-1)' }}>
                         {dayLabel(dk)}
                       </span>

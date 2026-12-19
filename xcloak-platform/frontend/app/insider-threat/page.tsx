@@ -430,8 +430,8 @@ function PolicyViolationsPanel({ violations }: { violations: PolicyViolation[] }
   if (violations.length === 0) return <Empty icon={Shield} text="No policy violations in last 30 days." />;
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-xs">
-        <thead>
+      <table className="g-table w-full text-xs">
+        <thead className="g-thead">
           <tr style={{ borderBottom: '1px solid var(--border)' }}>
             {['Policy', 'Event', 'User', 'Time'].map(h => (
               <th key={h} className="text-left px-3 py-2 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>{h}</th>
@@ -1074,15 +1074,10 @@ export default function InsiderThreatPage() {
         </div>
 
         {/* View tabs */}
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="xc-tabs">
           {([['users', 'High-Risk Users'], ['analytics', 'Analytics'], ['policy', 'Policy Engine'], ['watchlist', 'Watchlists']] as const).map(([v, l]) => (
             <button key={v} onClick={() => setView(v)}
-              className="g-btn text-xs"
-              style={{
-                background: view === v ? 'var(--accent-glow)' : 'var(--glass-bg)',
-                color: view === v ? 'var(--accent)' : 'var(--text-2)',
-                border: `1px solid ${view === v ? 'var(--accent-border)' : 'var(--border)'}`,
-              }}>{l}
+              className={`xc-tab ${view === v ? 'xc-tab-active' : ''}`}>{l}
             </button>
           ))}
           <select value={days} onChange={e => setDays(+e.target.value)} className="g-select text-xs ml-auto">

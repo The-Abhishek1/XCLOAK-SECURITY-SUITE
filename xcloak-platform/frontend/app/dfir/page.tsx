@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { dfirAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard } from '@/components/design-system';
+import { MetricCard, Modal } from '@/components/design-system';
 import { Activity, BookOpen, Brain, ChevronDown, ChevronRight, Clock, Database, Download, ExternalLink, Eye, FileText, GitBranch, Globe, Package, Play, Plus, Save, Search, Shield, Trash2, X, Zap } from 'lucide-react';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -425,36 +425,40 @@ export default function DFIRPage() {
       {toast && <div className="fixed bottom-5 right-5 z-50 g-panel px-4 py-3 text-sm" style={{ color: 'var(--text-1)' }}>{toast}</div>}
 
       {/* Response modal */}
-      {showResponse && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={e => e.target === e.currentTarget && setShowResponse(false)}>
-          <div className="g-card p-5 space-y-3 w-full max-w-sm">
-            <p className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>Response Action</p>
-            <select value={responseAction} onChange={e => setResponseAction(e.target.value)} className="g-select w-full text-sm">
-              {RESPONSE_ACTS.map(a => <option key={a} value={a}>{a.replace(/_/g, ' ')}</option>)}
-            </select>
-            <input value={responseTarget} onChange={e => setResponseTarget(e.target.value)} className="g-input w-full text-sm"
-              placeholder={responseAction === 'kill_process' ? 'PID' : responseAction === 'quarantine_file' ? 'File path' : responseAction === 'block_ip' ? 'IP address' : 'Target host'} />
-            {(responseAction === 'kill_process' || responseAction === 'quarantine_file') && (
-              <input value={responseTargetHost} onChange={e => setResponseTargetHost(e.target.value)} className="g-input w-full text-sm" placeholder="Target host (which agent to dispatch to)" />
-            )}
-            <div className="flex gap-2 justify-end">
-              <button onClick={() => setShowResponse(false)} className="g-btn g-btn-ghost text-xs">Cancel</button>
-              <button onClick={sendResponse} className="g-btn g-btn-primary text-xs">Execute</button>
-            </div>
-          </div>
+      <Modal
+        open={showResponse}
+        title="Response Action"
+        onClose={() => setShowResponse(false)}
+        maxWidth={400}
+        footer={
+          <>
+            <button onClick={() => setShowResponse(false)} className="g-btn g-btn-ghost text-xs">Cancel</button>
+            <button onClick={sendResponse} className="g-btn g-btn-primary text-xs">Execute</button>
+          </>
+        }>
+        <div className="space-y-3">
+          <select value={responseAction} onChange={e => setResponseAction(e.target.value)} className="g-select w-full text-sm">
+            {RESPONSE_ACTS.map(a => <option key={a} value={a}>{a.replace(/_/g, ' ')}</option>)}
+          </select>
+          <input value={responseTarget} onChange={e => setResponseTarget(e.target.value)} className="g-input w-full text-sm"
+            placeholder={responseAction === 'kill_process' ? 'PID' : responseAction === 'quarantine_file' ? 'File path' : responseAction === 'block_ip' ? 'IP address' : 'Target host'} />
+          {(responseAction === 'kill_process' || responseAction === 'quarantine_file') && (
+            <input value={responseTargetHost} onChange={e => setResponseTargetHost(e.target.value)} className="g-input w-full text-sm" placeholder="Target host (which agent to dispatch to)" />
+          )}
         </div>
-      )}
+      </Modal>
 
       {/* Tab bar */}
-      <div className="flex gap-1 mb-4 flex-wrap items-center">
-        {TABS.map(({ key, label, icon: Icon }) => (
-          <button key={key} onClick={() => setTab(key as TabKey)}
-            className="px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5"
-            style={{ background: tab === key ? 'var(--accent-glow)' : 'var(--glass-bg)', border: `1px solid ${tab === key ? 'var(--accent-border)' : 'var(--border)'}`, color: tab === key ? 'var(--accent)' : 'var(--text-2)' }}>
-            <Icon className="h-3 w-3" />{label}
-          </button>
-        ))}
-        <div className="flex gap-2 ml-auto items-center">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4 border-b" style={{ borderColor: 'var(--border)' }}>
+        <div className="xc-tabs border-b-0">
+          {TABS.map(({ key, label, icon: Icon }) => (
+            <button key={key} onClick={() => setTab(key as TabKey)}
+              className={`xc-tab ${tab === key ? 'xc-tab-active' : ''}`}>
+              <Icon className="h-3.5 w-3.5" />{label}
+            </button>
+          ))}
+        </div>
+        <div className="flex gap-2 items-center pb-1.5">
           <div className="relative">
             <Search className="absolute left-2.5 top-2 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
             <input value={searchQ} onChange={e => setSearchQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && runSearch()}

@@ -252,7 +252,7 @@ function SourceSetup({ preset, origin, onClose, onCreated }: {
       <form onSubmit={create} className="space-y-3">
         <label className="block">Source name<input className="g-input mt-1 w-full" value={name} onChange={e => setName(e.target.value)} maxLength={100} required /></label>
         <label className="block">Transport
-          <select className="g-input mt-1 w-full" value={transport} onChange={e => setTransport(e.target.value as LogSource['source_type'])}>
+          <select className="g-select mt-1 w-full" value={transport} onChange={e => setTransport(e.target.value as LogSource['source_type'])}>
             <option value="syslog">Syslog</option><option value="http">HTTP push</option>
           </select>
         </label>
@@ -444,8 +444,8 @@ function SourceDetail({ src, health, origin, canManage, revision, onClose, onCha
         <button className="g-btn g-btn-ghost" aria-label="Close source details" onClick={onClose}><X className="h-4 w-4" /></button>
       </div>
     </header>
-    <div className="flex flex-wrap gap-1 border-b border-[var(--border)] pb-2">
-      {detailTabs.map(item => <button className={`g-btn text-xs ${tab === item ? 'g-btn-primary' : 'g-btn-ghost'}`} aria-pressed={tab === item} key={item} onClick={() => setTab(item)}>{item}</button>)}
+    <div className="xc-tabs">
+      {detailTabs.map(item => <button className={`xc-tab ${tab === item ? 'xc-tab-active' : ''}`} aria-pressed={tab === item} key={item} onClick={() => setTab(item)}>{item}</button>)}
     </div>
     <div className="space-y-3 text-sm">{content}</div>
   </section>;
@@ -461,9 +461,9 @@ function Marketplace({ canManage, onSelect }: { canManage: boolean; onSelect: (p
   );
   return <section className="space-y-4" aria-label="Source templates">
     <p>Use a template to prefill a source. Configure the device or forwarding service to push logs over the selected transport.</p>
-    <div className="flex flex-wrap gap-3">
+    <div className="xc-toolbar">
       <input className="g-input w-full sm:w-64" aria-label="Search templates" placeholder="Search templates" value={query} onChange={e => setQuery(e.target.value)} />
-      <select className="g-input" aria-label="Template category" value={category} onChange={e => setCategory(e.target.value)}>
+      <select className="g-select" aria-label="Template category" value={category} onChange={e => setCategory(e.target.value)}>
         <option value="">All categories</option>
         {categories.map(value => <option key={value}>{value}</option>)}
       </select>
@@ -505,8 +505,8 @@ function MonitoringView({ monitoring, onOpen }: { monitoring: Monitoring; onOpen
         <dt><StatusBadge status={status} /></dt><dd className="mt-1 font-mono text-lg">{monitoring[status]}</dd>
       </div>)}
     </dl>
-    <div className="g-card divide-y divide-[var(--border)]">
-      {monitoring.sources.map(src => <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2" key={src.id}>
+    <div className="xc-list">
+      {monitoring.sources.map(src => <div className="xc-list-row flex flex-wrap items-center justify-between gap-3" key={src.id}>
         <button className="g-btn g-btn-ghost text-xs" onClick={() => onOpen(src.id)}>{src.name}</button>
         <StatusBadge status={src.status} />
         <span className="text-xs"><ReceiptTime value={src.last_event} /></span>
@@ -680,18 +680,18 @@ export default function LogSourcesPage() {
     setTab('Sources');
   }
 
-  return <RootLayout title="Log Sources" subtitle="Configure senders and verify log receipts">
+  return <RootLayout title="Log Sources" subtitle="Configure senders and verify log receipts" onRefresh={refresh} refreshing={loading}>
     <div className="space-y-4">
-      <header className="g-card flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-        <nav aria-label="Log Sources tabs" className="flex flex-wrap gap-1">
-          {mainTabs.map(({ label, icon: Icon }) => <button key={label} className={`g-btn text-xs ${tab === label ? 'g-btn-primary' : 'g-btn-ghost'}`}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b" style={{ borderColor: 'var(--border)' }}>
+        <nav aria-label="Log Sources tabs" className="xc-tabs border-b-0">
+          {mainTabs.map(({ label, icon: Icon }) => <button key={label} className={`xc-tab ${tab === label ? 'xc-tab-active' : ''}`}
             aria-pressed={tab === label} onClick={() => setTab(label)}>
-            <Icon className="h-4 w-4" />{label}
+            <Icon className="h-3.5 w-3.5" />{label}
           </button>)}
         </nav>
-        <div className="flex flex-wrap gap-2">
-          <button className="g-btn g-btn-ghost text-xs" onClick={refresh} disabled={loading}><RefreshCw className="h-4 w-4" />Refresh</button>
-          {canManage && <button className="g-btn g-btn-primary text-xs" onClick={() => setPreset(generic)}><Plus className="h-4 w-4" />Add Source</button>}
+        <div className="flex flex-wrap gap-2 pb-2">
+          <button className="g-btn g-btn-ghost text-xs" onClick={refresh} disabled={loading}><RefreshCw className="h-3.5 w-3.5" />Refresh</button>
+          {canManage && <button className="g-btn g-btn-primary text-xs" onClick={() => setPreset(generic)}><Plus className="h-3.5 w-3.5" />Add Source</button>}
         </div>
       </header>
 
@@ -715,13 +715,13 @@ export default function LogSourcesPage() {
         <p role={monitoringError ? 'alert' : 'status'}>{monitoringError || loadingText}</p>)}
 
       {tab === 'Sources' && <section className="space-y-4" aria-label="Configured sources">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="xc-toolbar">
           <input className="g-input w-full sm:w-64" aria-label="Search sources" placeholder="Search name, device type or IP" value={query} onChange={e => setQuery(e.target.value)} />
-          <select className="g-input" aria-label="Source status" value={status} onChange={e => setStatus(e.target.value)}>
+          <select className="g-select" aria-label="Source status" value={status} onChange={e => setStatus(e.target.value)}>
             <option value="">All statuses</option>
             {Object.entries(statuses).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}
           </select>
-          <select className="g-input" aria-label="Source category" value={category} onChange={e => setCategory(e.target.value)}>
+          <select className="g-select" aria-label="Source category" value={category} onChange={e => setCategory(e.target.value)}>
             <option value="">All categories</option>
             {categories.map(value => <option key={value}>{value}</option>)}
           </select>
