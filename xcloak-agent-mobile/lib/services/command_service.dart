@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'api_client.dart';
 import 'log_forwarder.dart';
 import 'posture_collector.dart';
@@ -65,6 +67,9 @@ class CommandService {
 
       case 'collect_apps':
       case 'scan_threats':
+        if (Platform.isIOS) {
+          throw Exception('collect_apps is restricted by the iOS sandbox — requires Apple MDM');
+        }
         final count = await ThreatDetector.runInventoryScan();
         return 'app inventory uploaded — $count packages';
 
@@ -80,9 +85,11 @@ class CommandService {
       // ── Soft management ──────────────────────────────────────────────────
 
       case 'sync':
-        // Trigger posture refresh and push current app inventory.
+        // Trigger posture refresh and (on Android) push current app inventory.
         await _execute('collect_posture', cmd, client, deviceId);
-        await _execute('collect_apps', cmd, client, deviceId);
+        if (Platform.isAndroid) {
+          await _execute('collect_apps', cmd, client, deviceId);
+        }
         return 'full sync completed';
 
       case 'message':
@@ -117,14 +124,19 @@ class CommandService {
 
       case 'lock':
       case 'lock_screen':
-        throw Exception('lock_screen requires Device Admin receiver — not supported in BYOD mode');
+        throw Exception(Platform.isIOS
+            ? 'lock_screen requires Apple MDM supervision profile — not supported in BYOD mode'
+            : 'lock_screen requires Device Admin receiver — not supported in BYOD mode');
 
       case 'clear_passcode':
-        throw Exception('clear_passcode requires Device Owner profile — not supported in BYOD mode');
+        throw Exception(Platform.isIOS
+            ? 'clear_passcode requires Apple MDM supervision profile — not supported in BYOD mode'
+            : 'clear_passcode requires Device Owner profile — not supported in BYOD mode');
 
       case 'wipe':
-        // Intentionally rejected; factory reset requires Device Owner mode.
-        throw Exception('wipe rejected — Device Owner mode required');
+        throw Exception(Platform.isIOS
+            ? 'wipe rejected — Apple MDM supervision profile required'
+            : 'wipe rejected — Device Owner mode required');
 
       default:
         // Throw, not return — an unrecognized command type must acknowledge

@@ -54,6 +54,21 @@ jobs:
       - run: go test -count=1 -timeout 60s ./agent -run 'Test(RemovableDiskPolicy|WindowsPolicyRegistry|WindowsSecurity|WindowsEventLog)'
       - run: go build ./...
 
+  macos-tests:
+    name: Native macOS agent tests
+    runs-on: macos-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: xcloak-agent-desktop/go.mod
+          cache-dependency-path: xcloak-agent-desktop/go.sum
+      - run: go vet ./...
+      - run: go test -count=1 -timeout 60s ./agent -run 'Test(ParseMacOS|BuildMacOS|MacOSNative)'
+      - run: go build ./...
+
   # ── Cross-compile check ────────────────────────────────────────────────────
   # Validates that the agent compiles for every supported platform without
   # running tests (cgo cross-compilers for all targets are not available on
@@ -72,6 +87,12 @@ jobs:
             cgo: "0"            # CGO disabled for Windows cross-compile
           - goos: linux
             goarch: arm64
+            cgo: "0"
+          - goos: darwin
+            goarch: arm64
+            cgo: "0"
+          - goos: darwin
+            goarch: amd64
             cgo: "0"
 
     steps:

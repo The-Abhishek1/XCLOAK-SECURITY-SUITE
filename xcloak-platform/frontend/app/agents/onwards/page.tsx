@@ -526,6 +526,19 @@ export default function OnboardPage() {
                     </span>
                   </div>
                   <p className="pt-1">
+                    <strong>macOS (Apple Silicon &amp; Intel LaunchDaemon install):</strong> Run this in Terminal on the target Mac. It downloads the
+                    matching <code className="mono">darwin-arm64</code> or <code className="mono">darwin-amd64</code> binary, verifies its checksum, enrolls with your token, and starts{' '}
+                    <code className="mono">com.xcloak.agent</code>.
+                  </p>
+                  <CodeBlock
+                    code={`curl -fsSL ${downloadBase}/xcloak-agent-install-macos.sh -o /tmp/xcloak-agent-install-macos.sh && printf '%s\\n' '${token}' | sudo bash /tmp/xcloak-agent-install-macos.sh --server ${serverURL}${serverURL.includes('localhost') ? ' --ca /opt/xcloak/ca.crt' : ''} --mode active`}
+                    copyKey="macos-install"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-darwin-arm64`}>Download macOS (Apple Silicon)</a>
+                    <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-darwin-amd64`}>Download macOS (Intel)</a>
+                  </div>
+                  <p className="pt-1">
                     <strong>Windows (PowerShell as Administrator):</strong> Download the signed executable, write{' '}
                     <code className="mono">.env</code>, and run it:
                   </p>

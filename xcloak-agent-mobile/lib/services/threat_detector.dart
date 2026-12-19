@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:android_posture/android_posture.dart';
 import 'package:installed_apps/installed_apps.dart';
 
@@ -8,6 +10,10 @@ import 'secure_storage.dart';
 /// Uploads the installed packages that Android makes visible to the agent.
 class ThreatDetector {
   static Future<int> runInventoryScan() async {
+    if (!Platform.isAndroid) {
+      // Apple's iOS sandbox restricts enumerating third-party installed apps.
+      return 0;
+    }
     final deviceId = await SecureStore.deviceId();
     if (deviceId == null) {
       throw StateError('Device is not enrolled');

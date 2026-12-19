@@ -822,6 +822,7 @@ class _PostureTabState extends State<_PostureTab>
   bool _devExpanded = false;
   DevicePosture?     _posture;
   AndroidDeviceInfo? _devInfo;
+  IosDeviceInfo?     _iosInfo;
 
   @override
   void initState() {
@@ -839,9 +840,14 @@ class _PostureTabState extends State<_PostureTab>
     setState(() => _loading = true);
     final p  = await PostureCollector.collect();
     AndroidDeviceInfo? di;
-    try { di = await DeviceInfoPlugin().androidInfo; } catch (_) {}
+    IosDeviceInfo? ii;
+    if (Platform.isIOS) {
+      try { ii = await DeviceInfoPlugin().iosInfo; } catch (_) {}
+    } else if (Platform.isAndroid) {
+      try { di = await DeviceInfoPlugin().androidInfo; } catch (_) {}
+    }
     if (!mounted) return;
-    setState(() { _posture = p; _devInfo = di; _loading = false; });
+    setState(() { _posture = p; _devInfo = di; _iosInfo = ii; _loading = false; });
     _anim = Tween(begin: 0.0, end: _score / 100)
         .animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic));
     _ctrl.forward(from: 0);
@@ -1111,6 +1117,15 @@ class _PostureTabState extends State<_PostureTab>
                   value: _devInfo!.fingerprint.length > 36
                     ? '${_devInfo!.fingerprint.substring(0, 36)}…'
                     : _devInfo!.fingerprint),
+              ],
+              if (_iosInfo != null) ...[
+                _InfoRow(label: 'iOS Model',       value: _iosInfo!.utsname.machine),
+                _InfoRow(label: 'Device Name',     value: _iosInfo!.name),
+                if ((_iosInfo!.identifierForVendor ?? '').isNotEmpty)
+                  _InfoRow(label: 'Vendor ID',
+                    value: _iosInfo!.identifierForVendor!.length > 24
+                      ? '${_iosInfo!.identifierForVendor!.substring(0, 24)}…'
+                      : _iosInfo!.identifierForVendor!),
               ],
               const SizedBox(height: 8),
             ],

@@ -140,6 +140,7 @@ func SelfEnrollDevice(c *gin.Context) {
 		DeviceIdentity  string `json:"device_identity"`
 		DeviceName      string `json:"device_name"`
 		Model           string `json:"model"`
+		Platform        string `json:"platform"`
 		OSVersion       string `json:"os_version"`
 		BuildVersion    string `json:"build_version"`
 		OwnerEmail      string `json:"owner_email"`
@@ -172,15 +173,20 @@ func SelfEnrollDevice(c *gin.Context) {
 		return
 	}
 	if !services.ValidMobileDeviceIdentity(req.DeviceIdentity) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "upgrade the Android agent to enroll with a device identity", "code": "android_identity_required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "upgrade the mobile agent to enroll with a device identity", "code": "mobile_identity_required"})
 		return
+	}
+
+	platform := "android"
+	if strings.EqualFold(req.Platform, "ios") || strings.HasPrefix(req.DeviceIdentity, "ios-v1:") {
+		platform = "ios"
 	}
 
 	device := services.MDMDevice{
 		DeviceIdentity:  req.DeviceIdentity,
 		DeviceName:      req.DeviceName,
 		Model:           req.Model,
-		Platform:        "android",
+		Platform:        platform,
 		OSVersion:       req.OSVersion,
 		BuildVersion:    req.BuildVersion,
 		OwnerEmail:      req.OwnerEmail,

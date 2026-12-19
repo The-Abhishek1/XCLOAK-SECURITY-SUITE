@@ -1,4 +1,5 @@
-import 'package:android_posture/android_posture.dart';
+import 'dart:io';
+
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 
@@ -7,10 +8,9 @@ import 'posture_collector.dart';
 import 'secure_storage.dart';
 
 class EnrollmentService {
-  // Enrolls this device against the XCloak backend. The enriched metadata
-  // (manufacturer, SDK, security patch, storage, RAM) lets the server
-  // immediately populate the device record without waiting for the first
-  // check-in cycle.
+  // Enrolls this device against the Xcloak backend. The enriched metadata
+  // (manufacturer, OS/SDK, storage, RAM) lets the server immediately populate
+  // the device record without waiting for the first check-in cycle.
   static Future<void> enroll({
     required String serverUrl,
     required String enrollToken,
@@ -21,25 +21,34 @@ class EnrollmentService {
     final baseUrl = serverUrl.replaceAll(RegExp(r'/+$'), '');
     final client  = ApiClient(baseUrl: baseUrl);
 
-    final identity = await AndroidPosture.deviceIdentity();
-    if (identity == null) {
-      throw StateError('Android could not provide a device identity. Reopen the app and try again.');
+    final identity = await PostureCollector.deviceIdentity();
+    if (identity == null || identity.isEmpty) {
+      final platformLabel = Platform.isIOS ? 'iOS' : 'Android';
+      throw StateError('$platformLabel could not provide a device identity. Reopen the app and try again.');
     }
-    final name       = await PostureCollector.deviceName();
-    final model      = await PostureCollector.model();
-    final posture    = await PostureCollector.collect();
-    final androidInfo = await DeviceInfoPlugin().androidInfo;
+    final name    = await PostureCollector.deviceName();
+    final model   = await PostureCollector.model();
+    final posture = await PostureCollector.collect();
+
+    String buildFingerprint = '';
+    if (Platform.isIOS) {
+      final iosInfo = await DeviceInfoPlugin().iosInfo;
+      buildFingerprint = iosInfo.utsname.version;
+    } else {
+      final androidInfo = await DeviceInfoPlugin().androidInfo;
+      buildFingerprint = androidInfo.fingerprint;
+    }
 
     final body = {
       'enroll_token':        enrollToken,
       'device_identity':     identity,
       'device_name':         name,
       'model':               model,
+      'platform':            Platform.isIOS ? 'ios' : 'android',
       ...posture.toJson(),
       if (ownerEmail != null && ownerEmail.isNotEmpty) 'owner_email': ownerEmail,
       if (fcmToken != null && fcmToken.isNotEmpty) 'push_token': fcmToken,
-      // Build fingerprint for forensic tracing
-      'build_fingerprint':   androidInfo.fingerprint,
+      'build_fingerprint':   buildFingerprint,
     };
 
     final result = await client.post('/api/mdm/self-enroll', body);

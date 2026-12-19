@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build linux
 
 package agent
 
@@ -10,17 +10,6 @@ import (
 	"strings"
 	"syscall"
 )
-
-type DiskUsage struct {
-	AgentID    int    `json:"agent_id"`
-	MountPoint string `json:"mount_point"`
-	Device     string `json:"device"`
-	FSType     string `json:"fs_type"`
-	TotalGB    float64 `json:"total_gb"`
-	UsedGB     float64 `json:"used_gb"`
-	FreeGB     float64 `json:"free_gb"`
-	UsedPct    float64 `json:"used_pct"`
-}
 
 // CollectDiskUsage enumerates mount points from /proc/mounts and calls
 // syscall.Statfs to get capacity/usage per filesystem. Virtual and

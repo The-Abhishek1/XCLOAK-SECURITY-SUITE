@@ -29,7 +29,7 @@ class XCloakAgentApp extends StatelessWidget {
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: ThemeController.instance,
       builder: (_, mode, __) => MaterialApp(
-        title: 'XCloak',
+        title: 'Xcloak',
         debugShowCheckedModeBanner: false,
         theme: XCloakTheme.light(),
         darkTheme: XCloakTheme.dark(),

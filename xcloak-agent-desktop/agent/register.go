@@ -11,6 +11,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 
 	"golang.org/x/term"
@@ -156,6 +158,17 @@ func deriveMachineID(hostname string) string {
 }
 
 func detectOS() string {
+	switch runtime.GOOS {
+	case "darwin":
+		if out, err := exec.Command("sw_vers", "-productVersion").Output(); err == nil {
+			if ver := strings.TrimSpace(string(out)); ver != "" {
+				return "macOS " + ver
+			}
+		}
+		return "macOS (Darwin)"
+	case "windows":
+		return "Windows"
+	}
 	data, err := os.ReadFile("/etc/os-release")
 	if err != nil {
 		return "Linux"

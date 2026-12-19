@@ -10,6 +10,7 @@ const intervalSecurityPosture = 10 * time.Minute
 type desktopPosture struct {
 	LinuxPolicy         *linuxPolicyEvidence   `json:"linux_policy,omitempty"`
 	WindowsPolicy       *windowsPolicyEvidence `json:"windows_policy,omitempty"`
+	MacOSPolicy         *macosPolicyEvidence   `json:"macos_policy,omitempty"`
 	SecureBoot          *bool                  `json:"secure_boot,omitempty"`
 	TPMPresent          *bool                  `json:"tpm_present,omitempty"`
 	SystemDiskProtected *bool                  `json:"system_disk_protected,omitempty"`

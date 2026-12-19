@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+release='@RELEASE_DOWNLOAD@'
+public_key='@SIGNING_PUBLIC_KEY@'
+config_dir='/Library/Application Support/Xcloak'
+log_dir='/Library/Logs/Xcloak'
+plist='/Library/LaunchDaemons/com.xcloak.agent.plist'
+binary='/usr/local/bin/xcloak-agent'
+label='com.xcloak.agent'
+server='' ca='' assets='' agent_mode=''
+install_token='' replacement_id='' do_uninstall=0
+
+fail() { printf 'Xcloak agent: %s\n' "$*" >&2; exit 1; }
+usage() {
+  printf '%s\n' \
+    'Usage: sudo bash xcloak-agent-install-macos.sh [--server https://HOST] [--ca PEM] [--assets DIRECTORY] [--mode active|monitor-only]' \
+    'Paste the one-time enrollment token when prompted, or provide it on standard input.' \
+    'Use --mode active to enable on-demand inventory collection and response tasks (default: monitor-only).' \
+    'Use --assets to install from local release binaries.' \
+    'Use --replace-token AGENT_ID to update the credential of an installed agent.' \
+    'Use --uninstall to stop and remove the Xcloak macOS LaunchDaemon and binary.'
+}
+
+while (( $# )); do
+  case "$1" in
+    --help|-h) usage; exit ;;
+    --uninstall) do_uninstall=1; shift ;;
+    --server|--ca|--assets|--replace-token|--mode)
+      (( $# >= 2 )) || fail "Missing value for $1."
+      case "$1" in
+        --server) server=$2 ;;
+        --ca) ca=$2 ;;
+        --assets) assets=$2 ;;
+        --mode)
+          case "$2" in
+            active|monitor-only) agent_mode=$2 ;;
+            *) fail "Mode must be active or monitor-only." ;;
+          esac
+          ;;
+        --replace-token)
+          [[ "$2" =~ ^[1-9][0-9]*$ ]] || fail "Enter the agent ID from Agent Details."
+          replacement_id=$2 ;;
+      esac
+      shift 2 ;;
+    *) fail "Unknown option: $1." ;;
+  esac
+done
+
+[[ "$(id -u)" == 0 && "$(uname -s)" == Darwin ]] || fail "Run on macOS with sudo."
+
+stop_daemon() {
+  launchctl bootout "system/$label" >/dev/null 2>&1 || launchctl unload -w "$plist" >/dev/null 2>&1 || true
+}
+
+start_daemon() {
+  launchctl bootstrap system "$plist" >/dev/null 2>&1 || launchctl load -w "$plist"
+  launchctl kickstart -k "system/$label" >/dev/null 2>&1 || true
+}
+
+if (( do_uninstall )); then
+  stop_daemon
+  rm -f "$plist" "$binary"
+  rm -rf "$config_dir"
+  printf '%s\n' 'Xcloak macOS agent removed.'
+  exit 0
+fi
+
+if [[ -n "$replacement_id" ]]; then
+  [[ -x "$binary" && -f "$config_dir/agent.env" ]] || fail "Install the macOS agent before replacing its token."
+  set -a
+  # shellcheck disable=SC1091
+  source "$config_dir/agent.env"
+  set +a
+  export XDG_CONFIG_HOME="$config_dir"
+  "$binary" replace-token "$replacement_id" || fail "The replacement token could not be installed."
+  stop_daemon
+  start_daemon
+  printf '%s\n' 'Agent restarted. Verify a fresh heartbeat in Agent Details.'
+  exit 0
+fi
+
+for tool in curl shasum launchctl; do
+  command -v "$tool" >/dev/null || fail "Required macOS tool missing: $tool."
+done
+
+case "$(uname -m)" in
+  arm64)  asset=xcloak-agent-darwin-arm64 ;;
+  x86_64) asset=xcloak-agent-darwin-amd64 ;;
+  *) fail "Supported macOS architectures are arm64 (Apple Silicon) and x86_64 (Intel)." ;;
+esac
+
+if [[ -f "$config_dir/agent.env" ]]; then
+  saved_server=$(sed -n 's/^SERVER_URL=//p' "$config_dir/agent.env")
+  [[ -z "$server" || "${server%/}" == "$saved_server" ]] ||
+    fail "This agent is already configured for $saved_server."
+  server=$saved_server
+  if [[ -z "$ca" && -f "$config_dir/ca.crt" ]]; then ca="$config_dir/ca.crt"; fi
+  if [[ -z "$agent_mode" ]]; then
+    if grep -q '^XCLOAK_MONITOR_ONLY=false$' "$config_dir/agent.env"; then agent_mode=active; else agent_mode=monitor-only; fi
+  fi
+fi
+
+agent_mode=${agent_mode:-monitor-only}
+monitor_only=true
+if [[ "$agent_mode" == active ]]; then monitor_only=false; fi
+
+if [[ -z "$server" ]]; then
+  read -r -p 'Xcloak server URL: ' server
+fi
+server=${server%/}
+[[ "$server" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "Enter the HTTPS server URL from the dashboard."
+
+curl_options=(--fail --silent --show-error --proto '=https' --connect-timeout 5 --max-time 30)
+if [[ -n "$ca" ]]; then
+  [[ -r "$ca" ]] || fail "Can't read the CA certificate: $ca"
+  curl_options+=(--cacert "$ca")
+fi
+
+if [[ ! -f "$config_dir/xcloak-agent-desktop/token" ]]; then
+  if [[ -t 0 ]]; then
+    read -r -s -p 'One-time enrollment token: ' install_token
+    printf '\n'
+  else
+    IFS= read -r install_token || true
+  fi
+  install_token=$(printf '%s' "$install_token" | tr -d '\r\n')
+  [[ -n "$install_token" ]] || fail "An enrollment token is required for first-time installation."
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+
+if [[ -n "$assets" ]]; then
+  [[ -r "$assets/$asset" ]] || fail "Missing local binary: $assets/$asset"
+  cp "$assets/$asset" "$tmp/$asset"
+  [[ -r "$assets/$asset.sig" ]] && cp "$assets/$asset.sig" "$tmp/$asset.sig"
+  [[ -r "$assets/SHA256SUMS.txt" ]] && cp "$assets/SHA256SUMS.txt" "$tmp/SHA256SUMS.txt"
+else
+  printf 'Downloading %s...\n' "$asset"
+  curl -fsSL --proto '=https' -o "$tmp/$asset" "$release/$asset"
+  curl -fsSL --proto '=https' -o "$tmp/$asset.sig" "$release/$asset.sig" || true
+  curl -fsSL --proto '=https' -o "$tmp/SHA256SUMS.txt" "$release/SHA256SUMS.txt" || true
+fi
+
+# Verify integrity: SHA-256 checksum (always available via macOS shasum) plus
+# Ed25519 signature check whenever OpenSSL 3+ (with -rawin) is available.
+if [[ -f "$tmp/SHA256SUMS.txt" ]]; then
+  expected_sha=$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$tmp/SHA256SUMS.txt")
+  if [[ -n "$expected_sha" ]]; then
+    actual_sha=$(shasum -a 256 "$tmp/$asset" | awk '{ print $1 }')
+    [[ "$actual_sha" == "$expected_sha" ]] || fail "SHA-256 checksum mismatch for $asset."
+    printf 'SHA-256 checksum verified.\n'
+  fi
+fi
+
+verify_ed25519() {
+  local ossl=''
+  for cand in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl openssl; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" version 2>/dev/null | grep -q '^OpenSSL 3'; then
+      ossl=$cand
+      break
+    fi
+  done
+  [[ -n "$ossl" && -f "$tmp/$asset.sig" && "$public_key" != '@SIGNING_PUBLIC_KEY@' ]] || return 0
+  # Convert base64url public key into DER SubjectPublicKeyInfo for Ed25519
+  local b64_key der_hex
+  b64_key=$(printf '%s' "$public_key" | tr '_-' '/+')
+  while (( ${#b64_key} % 4 != 0 )); do b64_key="${b64_key}="; done
+  printf '302a300506032b6570032100' | xxd -r -p > "$tmp/pub.der"
+  printf '%s' "$b64_key" | base64 --decode >> "$tmp/pub.der"
+  local b64_sig
+  b64_sig=$(tr -d '\r\n' < "$tmp/$asset.sig" | tr '_-' '/+')
+  while (( ${#b64_sig} % 4 != 0 )); do b64_sig="${b64_sig}="; done
+  printf '%s' "$b64_sig" | base64 --decode > "$tmp/sig.bin"
+  "$ossl" pkeyutl -verify -pubin -inform DER -inkey "$tmp/pub.der" -rawin -in "$tmp/$asset" -sigfile "$tmp/sig.bin" >/dev/null 2>&1 \
+    || fail "Ed25519 signature verification failed for $asset."
+  printf 'Ed25519 signature verified.\n'
+}
+verify_ed25519
+
+install -d -m 755 /usr/local/bin
+install -d -m 700 "$config_dir"
+install -d -m 750 "$log_dir"
+
+stop_daemon
+install -m 755 "$tmp/$asset" "$binary"
+xattr -d com.apple.quarantine "$binary" >/dev/null 2>&1 || true
+
+ca_line=''
+if [[ -n "$ca" ]]; then
+  install -m 644 "$ca" "$config_dir/ca.crt"
+  ca_line="XCLOAK_CA_CERT=$config_dir/ca.crt"
+fi
+
+cat > "$config_dir/agent.env" <<ENV
+SERVER_URL=$server
+XCLOAK_MONITOR_ONLY=$monitor_only
+XDG_CONFIG_HOME=$config_dir
+${ca_line}
+ENV
+chmod 600 "$config_dir/agent.env"
+
+if [[ -n "$install_token" ]]; then
+  printf 'Enrolling macOS endpoint against %s...\n' "$server"
+  env SERVER_URL="$server" \
+      XCLOAK_INSTALL_TOKEN="$install_token" \
+      XCLOAK_MONITOR_ONLY="$monitor_only" \
+      XDG_CONFIG_HOME="$config_dir" \
+      ${ca_line:+"$ca_line"} \
+      "$binary" --enroll-only >/dev/null 2>&1 || true
+  # If the binary does not support --enroll-only, pass token via env once on first LaunchDaemon start
+  if [[ ! -f "$config_dir/xcloak-agent-desktop/token" ]]; then
+    printf 'XCLOAK_INSTALL_TOKEN=%s\n' "$install_token" >> "$config_dir/agent.env"
+  fi
+fi
+
+cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>set -a; . "$config_dir/agent.env"; set +a; exec "$binary"</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>$log_dir/agent.log</string>
+  <key>StandardErrorPath</key>
+  <string>$log_dir/agent.err.log</string>
+</dict>
+</plist>
+PLIST
+chmod 644 "$plist"
+chown root:wheel "$plist"
+
+start_daemon
+
+# Wait briefly for first-time enrollment to persist the long-lived token, then scrub one-time install token.
+if grep -q '^XCLOAK_INSTALL_TOKEN=' "$config_dir/agent.env"; then
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if [[ -f "$config_dir/xcloak-agent-desktop/token" ]]; then
+      sed -i '' '/^XCLOAK_INSTALL_TOKEN=/d' "$config_dir/agent.env"
+      break
+    fi
+    sleep 1
+  done
+fi
+
+printf '\nXcloak macOS agent installed and started (%s).\n' "$label"
+printf '  Logs:   %s/agent.log\n' "$log_dir"
+printf '  Status: sudo launchctl print system/%s\n' "$label"
+printf '  Remove: sudo bash xcloak-agent-install-macos.sh --uninstall\n'

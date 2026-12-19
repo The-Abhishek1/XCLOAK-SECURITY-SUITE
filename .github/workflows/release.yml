@@ -128,12 +128,20 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "$LDFLAGS" \
             -o xcloak-agent-windows-amd64.exe ./main.go
 
-          for file in xcloak-agent-linux-amd64 xcloak-agent-linux-arm64 xcloak-agent-windows-amd64.exe; do
+          # macOS arm64 & amd64 (cross-compile — CGO disabled)
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "$LDFLAGS" \
+            -o xcloak-agent-darwin-arm64 ./main.go
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "$LDFLAGS" \
+            -o xcloak-agent-darwin-amd64 ./main.go
+
+          for file in xcloak-agent-linux-amd64 xcloak-agent-linux-arm64 xcloak-agent-windows-amd64.exe xcloak-agent-darwin-arm64 xcloak-agent-darwin-amd64; do
             "$RUNNER_TEMP/sign-release" "$file" > "$file.sig"
           done
           sha256sum xcloak-agent-linux-amd64 \
                     xcloak-agent-linux-arm64 \
-                    xcloak-agent-windows-amd64.exe > SHA256SUMS.txt
+                    xcloak-agent-windows-amd64.exe \
+                    xcloak-agent-darwin-arm64 \
+                    xcloak-agent-darwin-amd64 > SHA256SUMS.txt
 
       - name: Assemble the self-hosted distribution
         env:
@@ -151,7 +159,7 @@ jobs:
             --output="dist/self-hosted/xcloak-source-$GITHUB_REF_NAME.tar.gz" "$GITHUB_SHA"
           (
             cd dist/self-hosted
-            for file in xcloak-selfhost-*.tar.gz xcloak-source-*.tar.gz xcloak-agent-install; do
+            for file in xcloak-selfhost-*.tar.gz xcloak-source-*.tar.gz xcloak-agent-install xcloak-agent-install-macos.sh; do
               "$RUNNER_TEMP/sign-release" "$file" > "$file.sig"
             done
           )
@@ -211,6 +219,8 @@ jobs:
             xcloak-agent-desktop/xcloak-agent-linux-amd64
             xcloak-agent-desktop/xcloak-agent-linux-arm64
             xcloak-agent-desktop/xcloak-agent-windows-amd64.exe
+            xcloak-agent-desktop/xcloak-agent-darwin-arm64
+            xcloak-agent-desktop/xcloak-agent-darwin-amd64
             xcloak-agent-desktop/*.sig
             xcloak-agent-desktop/SHA256SUMS.txt
             xcloak-agent-mobile/build/app/outputs/flutter-apk/app-release.apk
@@ -318,6 +328,8 @@ jobs:
             --pattern "xcloak-agent-linux-amd64" \
             --pattern "xcloak-agent-linux-arm64" \
             --pattern "xcloak-agent-windows-amd64.exe" \
+            --pattern "xcloak-agent-darwin-arm64" \
+            --pattern "xcloak-agent-darwin-amd64" \
             --dir /tmp/release-binaries
 
       - name: Sign binaries and publish to GitHub & backend
@@ -379,6 +391,8 @@ jobs:
           publish "linux_amd64"    "xcloak-agent-linux-amd64"
           publish "linux_arm64"    "xcloak-agent-linux-arm64"
           publish "windows_amd64"  "xcloak-agent-windows-amd64.exe"
+          publish "darwin_arm64"   "xcloak-agent-darwin-arm64"
+          publish "darwin_amd64"   "xcloak-agent-darwin-amd64"
 
   # ── Publish Helm chart to GitHub Pages (Helm repo) ─────────────────────────
   # After running this once, users can:

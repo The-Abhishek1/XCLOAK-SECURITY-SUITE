@@ -23,10 +23,10 @@ var (
 	ErrMobileGrantNotFound       = errors.New("mobile enrollment grant not found")
 )
 
-var androidIdentityFormat = regexp.MustCompile(`^android-v1:[0-9a-f]{64}$`)
+var mobileIdentityFormat = regexp.MustCompile(`^(android|ios)-v1:[0-9a-f]{64}$`)
 
 func ValidMobileDeviceIdentity(identity string) bool {
-	return androidIdentityFormat.MatchString(identity)
+	return mobileIdentityFormat.MatchString(identity)
 }
 
 type EnrollmentToken struct {

@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
+import 'dart:ui';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -37,7 +40,7 @@ Future<void> initializeBackgroundService() async {
       autoStartOnBoot: false, // Android 15+ forbids starting dataSync FGS from BOOT_COMPLETED
       isForegroundMode: true,
       notificationChannelId: 'xcloak_agent',
-      initialNotificationTitle: 'XCloak Agent',
+      initialNotificationTitle: 'Xcloak Agent',
       initialNotificationContent: 'Monitoring device security…',
       foregroundServiceNotificationId: 888,
     ),
@@ -62,7 +65,20 @@ Future<bool> startEnrolledMonitoring() async {
 }
 
 @pragma('vm:entry-point')
-Future<bool> onIosBackground(ServiceInstance service) async => true;
+Future<bool> onIosBackground(ServiceInstance service) async {
+  WidgetsFlutterBinding.ensureInitialized();
+  DartPluginRegistrant.ensureInitialized();
+  if (!await SecureStore.isEnrolled()) {
+    return true;
+  }
+  var appVersion = '';
+  try {
+    appVersion = (await PackageInfo.fromPlatform()).version;
+  } catch (_) {}
+  await _checkIn(service, appVersion, () {});
+  await _pollCommands();
+  return true;
+}
 
 @pragma('vm:entry-point')
 void onServiceStart(ServiceInstance service) async {
@@ -97,7 +113,9 @@ void onServiceStart(ServiceInstance service) async {
   activeTimers.add(Timer.periodic(_checkinInterval, (_) => _checkIn(service, appVersion, stopServiceCleanly)));
   activeTimers.add(Timer.periodic(_cmdPollInterval, (_) => _pollCommands()));
   _schedulePeriodic(activeTimers, _logInterval,       LogForwarder.forwardBatch);
-  _schedulePeriodic(activeTimers, _inventoryInterval, _runInventory);
+  if (Platform.isAndroid) {
+    _schedulePeriodic(activeTimers, _inventoryInterval, _runInventory);
+  }
 }
 
 // Applies random jitter before the first tick, then uses a fixed interval.
@@ -133,7 +151,7 @@ Future<void> _checkIn(ServiceInstance service, String appVersion, void Function(
     await client.post('/api/agents/heartbeat', {
       'agent_id':         agentId,
       'version':          appVersion,
-      'platform':         'android',
+      'platform':         Platform.isIOS ? 'ios' : 'android',
       if (posture.batteryLevel >= 0) 'battery_level': posture.batteryLevel,
       'battery_charging': posture.batteryCharging,
       'network_type':     posture.networkType,
@@ -177,7 +195,7 @@ void _updateNotification(ServiceInstance service, String content) {
   _lastNotificationContent = content;
   if (service is AndroidServiceInstance) {
     service.setForegroundNotificationInfo(
-      title: 'XCloak Agent',
+      title: 'Xcloak Agent',
       content: content,
     );
   }
