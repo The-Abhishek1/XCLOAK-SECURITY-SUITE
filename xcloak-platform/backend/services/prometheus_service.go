@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -163,72 +165,73 @@ var (
 	}, []string{"integration", "event_type", "outcome"})
 )
 
-// RefreshMetrics queries the DB and updates all gauge metrics.
-// Call periodically (every 30s) from the scheduler.
+// RefreshMetrics queries the DB across all active tenants (under per-tenant
+// RLS context so production xcloak_app connections report real fleet totals)
+// and updates all Prometheus gauges. Call periodically from the scheduler.
 func RefreshMetrics() {
 	db := database.DB
 	if db == nil {
 		return
 	}
+	tenantIDs, err := database.AllActiveTenantIDs()
+	if err != nil || len(tenantIDs) == 0 {
+		return
+	}
 
-	var v float64
+	var (
+		agentsTotal, agentsOnline                           int
+		alertsTotal, alertsCrit, alertsHigh                 int
+		incidentsOpen, vulnsCrit, iocsActive, quarantined   int
+		sigmaActive, yaraActive, tasksPending               int
+		fim24h, yaraMatches24h, soar24h                     int
+	)
+	countInTx := func(tx *sql.Tx, q string) int {
+		var n int
+		if err := tx.QueryRow(q).Scan(&n); err != nil {
+			return 0
+		}
+		return n
+	}
 
-	// Agents
-	db.QueryRow(`SELECT COUNT(*) FROM agents WHERE COALESCE(status, '') NOT IN ('revoked', 'unenrolled')`).Scan(&v)
-	AgentsTotal.Set(v)
-	db.QueryRow(`SELECT COUNT(*) FROM agents WHERE (status='online' OR last_seen > now() - INTERVAL '5 minutes') AND COALESCE(status, '') NOT IN ('revoked', 'unenrolled', 'blocked')`).Scan(&v)
-	AgentsOnline.Set(v)
+	ctx := context.Background()
+	for _, tid := range tenantIDs {
+		_ = database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+			agentsTotal += countInTx(tx, `SELECT COUNT(*) FROM agents WHERE COALESCE(status, '') NOT IN ('revoked', 'unenrolled')`)
+			agentsOnline += countInTx(tx, `SELECT COUNT(*) FROM agents WHERE (status='online' OR last_seen > now() - INTERVAL '5 minutes') AND COALESCE(status, '') NOT IN ('revoked', 'unenrolled', 'blocked')`)
+			alertsTotal += countInTx(tx, `SELECT COUNT(*) FROM alerts`)
+			alertsCrit += countInTx(tx, `SELECT COUNT(*) FROM alerts WHERE severity='critical' AND COALESCE(status, 'open') != 'resolved'`)
+			alertsHigh += countInTx(tx, `SELECT COUNT(*) FROM alerts WHERE severity='high' AND COALESCE(status, 'open') != 'resolved'`)
+			incidentsOpen += countInTx(tx, `SELECT COUNT(*) FROM incidents WHERE status IN ('open','investigating')`)
+			vulnsCrit += countInTx(tx, `SELECT COUNT(*) FROM vulnerabilities WHERE severity='critical'`)
+			iocsActive += countInTx(tx, `SELECT COUNT(*) FROM iocs WHERE enabled=TRUE`)
+			quarantined += countInTx(tx, `SELECT COUNT(*) FROM quarantined_files`)
+			sigmaActive += countInTx(tx, `SELECT COUNT(*) FROM sigma_rules WHERE enabled=TRUE`)
+			yaraActive += countInTx(tx, `SELECT COUNT(*) FROM yara_rules WHERE enabled=TRUE`)
+			tasksPending += countInTx(tx, `SELECT COUNT(*) FROM agent_tasks WHERE status='pending'`)
+			fim24h += countInTx(tx, `SELECT COUNT(*) FROM fim_alerts WHERE created_at > now() - INTERVAL '24h'`)
+			yaraMatches24h += countInTx(tx, `SELECT COUNT(*) FROM yara_matches WHERE created_at > now() - INTERVAL '24h'`)
+			soar24h += countInTx(tx, `SELECT COUNT(*) FROM playbook_executions WHERE created_at > now() - INTERVAL '24h'`)
+			return nil
+		})
+	}
 
-	// Alerts
-	db.QueryRow(`SELECT COUNT(*) FROM alerts`).Scan(&v)
-	AlertsTotal.Set(v)
-	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE severity='critical' AND COALESCE(status, 'open') != 'resolved'`).Scan(&v)
-	AlertsCritical.Set(v)
-	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE severity='high' AND COALESCE(status, 'open') != 'resolved'`).Scan(&v)
-	AlertsHigh.Set(v)
+	AgentsTotal.Set(float64(agentsTotal))
+	AgentsOnline.Set(float64(agentsOnline))
+	AlertsTotal.Set(float64(alertsTotal))
+	AlertsCritical.Set(float64(alertsCrit))
+	AlertsHigh.Set(float64(alertsHigh))
+	IncidentsOpen.Set(float64(incidentsOpen))
+	VulnerabilitiesCritical.Set(float64(vulnsCrit))
+	IOCsActive.Set(float64(iocsActive))
+	QuarantinedFiles.Set(float64(quarantined))
+	SigmaRulesActive.Set(float64(sigmaActive))
+	YaraRulesActive.Set(float64(yaraActive))
+	AgentTasksPending.Set(float64(tasksPending))
+	FIMViolations24h.Set(float64(fim24h))
+	YARAMatches24h.Set(float64(yaraMatches24h))
+	SOARExecutions24h.Set(float64(soar24h))
 
-	// Incidents
-	db.QueryRow(`SELECT COUNT(*) FROM incidents WHERE status IN ('open','investigating')`).Scan(&v)
-	IncidentsOpen.Set(v)
-
-	// Vulnerabilities
-	db.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE severity='critical'`).Scan(&v)
-	VulnerabilitiesCritical.Set(v)
-
-	// IOCs
-	db.QueryRow(`SELECT COUNT(*) FROM iocs WHERE enabled=TRUE`).Scan(&v)
-	IOCsActive.Set(v)
-
-	// Quarantine
-	db.QueryRow(`SELECT COUNT(*) FROM quarantined_files`).Scan(&v)
-	QuarantinedFiles.Set(v)
-
-	// Rules
-	db.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE enabled=TRUE`).Scan(&v)
-	SigmaRulesActive.Set(v)
-	db.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE enabled=TRUE`).Scan(&v)
-	YaraRulesActive.Set(v)
-
-	// Tasks
-	db.QueryRow(`SELECT COUNT(*) FROM agent_tasks WHERE status='pending'`).Scan(&v)
-	AgentTasksPending.Set(v)
-
-	// Last 24h activity
-	db.QueryRow(`SELECT COUNT(*) FROM fim_alerts WHERE created_at > now() - INTERVAL '24h'`).Scan(&v)
-	FIMViolations24h.Set(v)
-	db.QueryRow(`SELECT COUNT(*) FROM yara_matches WHERE created_at > now() - INTERVAL '24h'`).Scan(&v)
-	YARAMatches24h.Set(v)
-	db.QueryRow(`SELECT COUNT(*) FROM playbook_executions WHERE created_at > now() - INTERVAL '24h'`).Scan(&v)
-	SOARExecutions24h.Set(v)
-
-	// Compute threat score (open/active findings only)
-	var critAlerts, highAlerts, openInc, critVulns int
-	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE severity='critical' AND COALESCE(status, 'open') != 'resolved'`).Scan(&critAlerts)
-	db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE severity='high' AND COALESCE(status, 'open') != 'resolved'`).Scan(&highAlerts)
-	db.QueryRow(`SELECT COUNT(*) FROM incidents WHERE status IN ('open','investigating')`).Scan(&openInc)
-	db.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE severity='critical'`).Scan(&critVulns)
-
-	score := critAlerts*15 + highAlerts*8 + openInc*20 + critVulns*5
+	score := alertsCrit*15 + alertsHigh*8 + incidentsOpen*20 + vulnsCrit*5
 	if score > 100 {
 		score = 100
 	}

@@ -79,11 +79,12 @@ func CreateIncident(
 // user-facing API paths that have a real tenant context from the request.
 func GetIncidents(tenantID int) ([]models.Incident, error) {
 	return queryIncidents(tenantID, `
-		SELECT id, COALESCE(agent_id,0), COALESCE(title,''), COALESCE(severity,''), COALESCE(status,'open'),
-		       COALESCE(description,''), created_at AT TIME ZONE 'UTC', tenant_id
-		FROM incidents
-		WHERE tenant_id = $1
-		ORDER BY created_at DESC
+		SELECT i.id, COALESCE(i.agent_id,0), COALESCE(a.hostname,''), COALESCE(i.title,''), COALESCE(i.severity,''), COALESCE(i.status,'open'),
+		       COALESCE(i.description,''), i.created_at AT TIME ZONE 'UTC', i.tenant_id
+		FROM incidents i
+		LEFT JOIN agents a ON a.id = i.agent_id AND a.tenant_id = i.tenant_id
+		WHERE i.tenant_id = $1
+		ORDER BY i.created_at DESC
 	`, tenantID)
 }
 
@@ -100,10 +101,12 @@ func GetAllIncidents() ([]models.Incident, error) {
 	var all []models.Incident
 	for _, tid := range tenantIDs {
 		incidents, err := queryIncidents(tid, `
-			SELECT id, agent_id, title, severity, status, description, created_at, tenant_id
-			FROM incidents
-			WHERE tenant_id = $1
-			ORDER BY created_at DESC
+			SELECT i.id, COALESCE(i.agent_id,0), COALESCE(a.hostname,''), COALESCE(i.title,''), COALESCE(i.severity,''), COALESCE(i.status,'open'),
+			       COALESCE(i.description,''), i.created_at, i.tenant_id
+			FROM incidents i
+			LEFT JOIN agents a ON a.id = i.agent_id AND a.tenant_id = i.tenant_id
+			WHERE i.tenant_id = $1
+			ORDER BY i.created_at DESC
 		`, tid)
 		if err != nil {
 			continue
@@ -122,6 +125,7 @@ func queryIncidents(tenantID int, query string, args ...interface{}) ([]models.I
 			err := rows.Scan(
 				&incident.ID,
 				&incident.AgentID,
+				&incident.Hostname,
 				&incident.Title,
 				&incident.Severity,
 				&incident.Status,

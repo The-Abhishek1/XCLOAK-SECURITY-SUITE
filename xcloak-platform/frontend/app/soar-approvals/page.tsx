@@ -85,13 +85,18 @@ const CATEGORY_ICON: Record<string, any> = {
   endpoint: Monitor, identity: User, network: Globe, email: Mail, cloud: Cloud,
 };
 
-function OverviewTab({ dash }: { dash: any }) {
+function OverviewTab({ dash, pendingTasksCount = 0 }: { dash: any; pendingTasksCount?: number }) {
   if (!dash) return <div style={{ color: 'var(--text-3)', padding: 40, textAlign: 'center' }}>Loading dashboard…</div>;
   const totalByCategory = (dash.by_category || []).reduce((sum: number, c: any) => sum + c.count, 0) || 1;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-        <MetricCard label="Pending" value={dash.pending} color="#f97316" />
+        <MetricCard
+          label="Pending"
+          value={(dash.pending ?? 0) + pendingTasksCount}
+          sub={pendingTasksCount > 0 ? `${pendingTasksCount} endpoint task${pendingTasksCount !== 1 ? 's' : ''}` : undefined}
+          color="#f97316"
+        />
         <MetricCard label="Approved" value={dash.approved} color="#22c55e" />
         <MetricCard label="Rejected" value={dash.rejected} color="#ef4444" />
         <MetricCard label="Expired" value={dash.expired} color="#6b7280" />
@@ -821,6 +826,8 @@ export default function SoarApprovalsPage() {
   const [requests, setRequests] = useState<any[]>([]);
   const [pendingTasks, setPendingTasks] = useState<any[]>([]);
   const [taskBusy, setTaskBusy] = useState<number | null>(null);
+  const [taskError, setTaskError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [requestDetail, setRequestDetail] = useState<any>(null);
   const [comments, setComments] = useState<any[]>([]);
@@ -839,30 +846,64 @@ export default function SoarApprovalsPage() {
 
   const loadRequests = async () => {
     const [res, tasksRes] = await Promise.all([
-      aqAPI.getQueue(),
+      aqAPI.getQueue().catch(() => ({ data: [] })),
       tasksAPI.getPendingApproval().catch(() => ({ data: [] })),
     ]);
     setRequests(res.data || []);
     setPendingTasks(Array.isArray(tasksRes.data) ? tasksRes.data : []);
   };
 
+  const refreshAll = async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([
+        aqAPI.getDashboard().then(r => setDash(r.data)).catch(() => {}),
+        loadRequests(),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const handleTaskApprove = async (taskId: number) => {
     setTaskBusy(taskId);
-    try { await tasksAPI.approve(taskId); await loadRequests(); }
-    finally { setTaskBusy(null); }
+    setTaskError(null);
+    try {
+      await tasksAPI.approve(taskId);
+      showToast(`Endpoint task #${taskId} approved and queued for dispatch.`, 'success');
+      await refreshAll();
+    } catch (err: any) {
+      const msg = err?.response?.data?.error || (err?.response?.status === 409
+        ? 'Four-eyes policy: a different administrator must approve script execution tasks.'
+        : 'Failed to approve endpoint task.');
+      setTaskError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setTaskBusy(null);
+    }
   };
 
   const handleTaskReject = async (taskId: number) => {
     setTaskBusy(taskId);
-    try { await tasksAPI.reject(taskId, 'Rejected in Approval Queue'); await loadRequests(); }
-    finally { setTaskBusy(null); }
+    setTaskError(null);
+    try {
+      await tasksAPI.reject(taskId, 'Rejected in Approval Queue');
+      showToast(`Endpoint task #${taskId} rejected.`, 'info');
+      await refreshAll();
+    } catch (err: any) {
+      const msg = err?.response?.data?.error || 'Failed to reject endpoint task.';
+      setTaskError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setTaskBusy(null);
+    }
   };
 
   useEffect(() => {
     loaded.current['overview'] = true;
-    aqAPI.getDashboard().then(r => setDash(r.data));
+    aqAPI.getDashboard().then(r => setDash(r.data)).catch(() => {});
     loadRequests();
-    aqAPI.getApprovers().then(r => setApprovers(r.data || []));
+    aqAPI.getApprovers().then(r => setApprovers(r.data || [])).catch(() => {});
   }, []);
 
   const selectRequest = async (id: number) => {
@@ -870,10 +911,10 @@ export default function SoarApprovalsPage() {
     setDetailTab('overview');
     setAiResult(null);
     const [det, cmts, tl, ev] = await Promise.all([
-      aqAPI.getRequest(id),
-      aqAPI.getComments(id),
-      aqAPI.getTimeline(id),
-      aqAPI.getEvidence(id),
+      aqAPI.getRequest(id).catch(() => ({ data: null })),
+      aqAPI.getComments(id).catch(() => ({ data: [] })),
+      aqAPI.getTimeline(id).catch(() => ({ data: [] })),
+      aqAPI.getEvidence(id).catch(() => ({ data: null })),
     ]);
     setRequestDetail(det.data);
     setComments(cmts.data || []);
@@ -938,37 +979,47 @@ export default function SoarApprovalsPage() {
     if (!loaded.current[t]) loaded.current[t] = true;
     if (t === 'queue') { /* requests already loaded */ }
     if (t === 'policies' && policies.length === 0) {
-      aqAPI.getPolicies().then(r => setPolicies(r.data || []));
-      aqAPI.getMatrix().then(r => setMatrix(r.data || []));
+      aqAPI.getPolicies().then(r => setPolicies(r.data || [])).catch(() => {});
+      aqAPI.getMatrix().then(r => setMatrix(r.data || [])).catch(() => {});
     }
     if (t === 'analytics' && !analytics) {
-      aqAPI.getAnalytics().then(r => setAnalytics(r.data));
+      aqAPI.getAnalytics().then(r => setAnalytics(r.data)).catch(() => {});
     }
     if (t === 'audit' && audit.length === 0) {
-      aqAPI.getAudit().then(r => setAudit(r.data || []));
+      aqAPI.getAudit().then(r => setAudit(r.data || [])).catch(() => {});
     }
   };
+
+  const totalPending = (dash?.pending ?? 0) + pendingTasks.length;
 
   return (
     <RootLayout title="Approval Queue"
       subtitle="Human-in-the-loop approval for high-risk SOAR actions · AI-assisted risk assessment · Immutable audit trail"
-      actions={dash?.pending > 0 ? (
-        <div style={{ padding: '6px 14px', borderRadius: 6, background: '#f9731622', color: '#f97316', fontSize: 12, fontWeight: 700, border: '1px solid #f9731644' }}>
-          {dash.pending} pending approval{dash.pending !== 1 ? 's' : ''}
+      onRefresh={refreshAll}
+      refreshing={refreshing}
+      actions={totalPending > 0 ? (
+        <div style={{ padding: '5px 12px', borderRadius: 6, background: 'var(--orange-bg)', color: 'var(--orange)', fontSize: 12, fontWeight: 600, border: '1px solid var(--orange-border)' }}>
+          {totalPending} pending approval{totalPending !== 1 ? 's' : ''}
         </div>
       ) : undefined}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 20, height: '100%' }}>
         {pendingTasks.length > 0 && (
           <SectionCard title={`Pending Endpoint Tasks (${pendingTasks.length})`} subtitle="Live high-risk agent actions waiting for operator approval">
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {taskError && (
+                <div role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 12px', borderRadius: 7, background: 'var(--red-bg)', border: '1px solid var(--red-border)', color: 'var(--red)', fontSize: 12 }}>
+                  <span>{taskError}</span>
+                  <button type="button" onClick={() => setTaskError(null)} aria-label="Dismiss error" style={{ color: 'var(--red)', fontWeight: 600 }}>×</button>
+                </div>
+              )}
               {pendingTasks.map((t: any) => (
-                <div key={t.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '10px 12px', background: 'var(--bg-2)', borderRadius: 8, border: '1px solid var(--border)' }}>
+                <div key={t.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '10px 12px', background: 'var(--bg-1)', borderRadius: 8, border: '1px solid var(--border)' }}>
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-1)' }}>
-                      #{t.id} · {t.task_type || t.type || 'Endpoint Task'} <span style={{ color: 'var(--text-3)', fontWeight: 400 }}>on Agent #{t.agent_id}</span>
+                      #{t.id} · {t.task_type || t.type || 'Endpoint Task'} <span style={{ color: 'var(--text-3)', fontWeight: 400 }}>on {t.hostname || `Agent #${t.agent_id}`}</span>
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 2 }}>
-                      Requested by {t.created_by || 'operator'} · {t.created_at ? timeAgo(t.created_at) : ''}
+                      Requested by {t.requested_by || t.created_by || 'operator'} · {t.created_at ? timeAgo(t.created_at) : ''}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
@@ -992,7 +1043,7 @@ export default function SoarApprovalsPage() {
         />
 
         <div style={{ display: tab === 'overview' ? 'block' : 'none' }}>
-          <OverviewTab dash={dash} />
+          <OverviewTab dash={dash} pendingTasksCount={pendingTasks.length} />
         </div>
         <div style={{ display: tab === 'queue' ? 'block' : 'none' }}>
           {loaded.current['queue'] && (

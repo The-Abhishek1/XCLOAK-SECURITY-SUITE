@@ -510,7 +510,15 @@ export function EnrollmentInventory({ refresh }: { refresh: number }) {
       {selected && !listError && (
         <SectionCard
           title={deviceLabel(selected)}
-          subtitle={`Device #${selected.id}${selected.manufacturer ? ` · ${selected.manufacturer}` : ''}${selected.model ? ` ${selected.model}` : ''} · ${selected.platform} ${selected.os_version || ''}`}
+          subtitle={`Device #${selected.id}${(() => {
+            const mfr = (selected.manufacturer || '').trim();
+            const mod = (selected.model || '').trim();
+            const hw = mfr && mod && mod.toLowerCase().startsWith(mfr.toLowerCase()) ? mod : [mfr, mod].filter(Boolean).join(' ');
+            const plat = (selected.platform || '').trim();
+            const osv = (selected.os_version || '').trim();
+            const osLabel = plat && osv && osv.toLowerCase().startsWith(plat.toLowerCase()) ? osv : [plat, osv].filter(Boolean).join(' ');
+            return `${hw ? ` · ${hw}` : ''}${osLabel ? ` · ${osLabel}` : ''}`;
+          })()}`}
           actions={statusBadge(selected.status)}
         >
           {/* Live Hardware & Security Posture Grid */}

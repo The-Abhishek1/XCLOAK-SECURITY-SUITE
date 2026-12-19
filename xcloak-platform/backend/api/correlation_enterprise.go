@@ -344,7 +344,18 @@ func GetCorrelationAlertGrouping(c *gin.Context) {
 		// By host
 		hostRows, _ := tx.Query(`
 			SELECT COALESCE(a.hostname,'unknown') AS host, al.agent_id,
-			       COUNT(*) AS alert_count, MAX(al.severity) AS max_severity
+			       COUNT(*) AS alert_count,
+			       CASE MAX(CASE LOWER(al.severity)
+			           WHEN 'critical' THEN 4
+			           WHEN 'high' THEN 3
+			           WHEN 'medium' THEN 2
+			           WHEN 'low' THEN 1
+			           ELSE 0 END)
+			           WHEN 4 THEN 'critical'
+			           WHEN 3 THEN 'high'
+			           WHEN 2 THEN 'medium'
+			           WHEN 1 THEN 'low'
+			           ELSE 'info' END AS max_severity
 			FROM alerts al
 			LEFT JOIN agents a ON a.id=al.agent_id
 			WHERE al.tenant_id=$1 AND al.created_at>=NOW()-($2 * INTERVAL '1 hour')

@@ -1662,8 +1662,11 @@ function AgentDetail({ agentId }: { agentId: number }) {
             )}
 
             {/* ── Live Response ─────────────────────────────────────── */}
-            {activeTab === 'live_response' && !canRequestLiveResponse && <EmptyState msg="Live Response requires agent management and script permissions." />}
-            {activeTab === 'live_response' && canRequestLiveResponse && (
+            {activeTab === 'live_response' && isMobile && (
+              <EmptyState msg="Live Response shell execution is available on Linux and Windows desktop endpoints. Use Mobile (MDM) for Android remote device actions." />
+            )}
+            {activeTab === 'live_response' && !isMobile && !canRequestLiveResponse && <EmptyState msg="Live Response requires agent management and script permissions." />}
+            {activeTab === 'live_response' && !isMobile && canRequestLiveResponse && (
               <div className="space-y-3">
                 <div className="flex items-center gap-2">
                   <Terminal className="h-4 w-4" style={{ color: 'var(--accent)' }} />

@@ -371,22 +371,41 @@ func GetSTTEOrg(c *gin.Context) {
 	var maxAgents, retDays int
 	var maint bool
 
+	planMaxAgents := services.MaxAgentsLimit(tid)
+	planMaxRetention := services.MaxRetentionDays(tid)
+	defaultAgents := planMaxAgents
+	if defaultAgents <= 0 {
+		defaultAgents = 1000
+	}
+	defaultRetention := 365
+	if planMaxRetention > 0 && defaultRetention > planMaxRetention {
+		defaultRetention = planMaxRetention
+	}
+
 	if err := row.Scan(&name, &disp, &logo, &domain, &tz, &locale, &fmt2,
 		&contact, &support, &maxAgents, &retDays, &maint, &updatedAt); err != nil {
-		// return defaults
+		// return defaults aligned to active license tier
 		c.JSON(http.StatusOK, gin.H{
 			"org_name": "XCloak Security", "display_name": "XCloak Security Suite",
 			"timezone": "UTC", "locale": "en-US", "date_format": "YYYY-MM-DD",
-			"max_agents": 1000, "data_retention_days": 365,
+			"max_agents": defaultAgents, "plan_max_agents": planMaxAgents,
+			"data_retention_days": defaultRetention, "plan_max_retention_days": planMaxRetention,
 			"require_mfa": policy.MFARequired, "maintenance_mode": false,
 		})
 		return
+	}
+	if planMaxAgents > 0 && maxAgents > planMaxAgents {
+		maxAgents = planMaxAgents
+	}
+	if planMaxRetention > 0 && retDays > planMaxRetention {
+		retDays = planMaxRetention
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"org_name": name, "display_name": disp, "logo_url": logo, "domain": domain,
 		"timezone": tz, "locale": locale, "date_format": fmt2,
 		"contact_email": contact, "support_email": support,
-		"max_agents": maxAgents, "data_retention_days": retDays,
+		"max_agents": maxAgents, "plan_max_agents": planMaxAgents,
+		"data_retention_days": retDays, "plan_max_retention_days": planMaxRetention,
 		"require_mfa": policy.MFARequired, "maintenance_mode": maint, "updated_at": updatedAt,
 	})
 }
@@ -426,6 +445,23 @@ func PatchSTTEOrg(c *gin.Context) {
 	}
 	for _, f := range intFields {
 		if v, ok := body[f]; ok {
+			if f == "max_agents" {
+				if num, okNum := v.(float64); okNum {
+					if int(num) < 1 {
+						c.JSON(http.StatusBadRequest, gin.H{"error": "max_agents must be at least 1"})
+						return
+					}
+					planMax := services.MaxAgentsLimit(tid)
+					if planMax > 0 && int(num) > planMax {
+						c.JSON(http.StatusPaymentRequired, gin.H{
+							"error":   fmt.Sprintf("Your active plan allows up to %d agents. Upgrade your license in Settings → System → Licensing.", planMax),
+							"code":    "agent_limit_exceeded",
+							"upgrade": "/settings?tab=licensing",
+						})
+						return
+					}
+				}
+			}
 			if f == "data_retention_days" {
 				if num, okNum := v.(float64); okNum {
 					maxDays := services.MaxRetentionDays(tid)

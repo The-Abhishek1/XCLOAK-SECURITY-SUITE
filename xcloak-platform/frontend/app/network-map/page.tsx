@@ -25,7 +25,16 @@ import {
   Workflow, UserCheck,
 } from 'lucide-react';
 
-const ForceGraph2D = dynamic(() => import('react-force-graph-2d'), { ssr: false });
+const ForceGraph2D = dynamic(
+  async () => {
+    const mod = await import('react-force-graph-2d');
+    const FG = mod.default;
+    return function ForceGraphWrapped({ fgRef, ...props }: any) {
+      return <FG ref={fgRef} {...props} />;
+    };
+  },
+  { ssr: false }
+);
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -2102,7 +2111,7 @@ export default function NetworkMapPage() {
               if (rect) setMousePos({ x: e.clientX - rect.left, y: e.clientY - rect.top });
             }}>
             <ForceGraph2D
-              ref={graphRef}
+              fgRef={graphRef}
               width={dims.width}
               height={dims.height}
               graphData={data}

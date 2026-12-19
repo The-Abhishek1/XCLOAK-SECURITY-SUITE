@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import QRCode from 'qrcode';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { integrationsAPI, mdmAPI } from '@/lib/api';
-import { ArrowLeft, Check, CheckCircle, ChevronRight, Copy, Cpu, FileText, Key, Play, QrCode, RefreshCw, Shield, Smartphone, Terminal } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, CheckCircle, ChevronDown, ChevronRight, Copy, Cpu, Download, FileText, Key, Play, QrCode, RefreshCw, Shield, Smartphone, Terminal } from 'lucide-react';
 
 const STEPS = [
   { id: 1, label: 'Generate Token', icon: Key      },
@@ -62,6 +62,7 @@ export default function OnboardPage() {
   const [copied, setCopied]         = useState<string | null>(null);
   const [checking, setChecking]     = useState(false);
   const [found, setFound] = useState(false);
+  const [showManualMobile, setShowManualMobile] = useState(false);
   const [enrollmentId, setEnrollmentId] = useState<number | null>(null);
   const [verification, setVerification] = useState('');
   const [endpoint, setEndpoint] = useState<{
@@ -113,16 +114,20 @@ export default function OnboardPage() {
     }
   };
 
-  const checkForAgent = async () => {
-    if (enrollmentId === null || checking) return;
-    setVerification('');
-    setChecking(true);
+  const checkForAgent = useCallback(async (silent = false) => {
+    if (enrollmentId === null) return;
+    if (!silent) {
+      setVerification('');
+      setChecking(true);
+    }
     try {
       if (platform === 'mobile') {
         const { data } = await mdmAPI.getTokenStatus(enrollmentId);
         const enrolled = (data?.used_count ?? 0) > 0;
         setFound(enrolled);
-        if (!enrolled) setVerification(data.expired ? 'This token expired. Generate a new one to continue.' : 'No enrollment has been recorded for this token.');
+        if (!enrolled && !silent) {
+          setVerification(data.expired ? 'This token expired. Generate a new one to continue.' : 'No enrollment has been recorded for this token.');
+        }
         return;
       }
       const { data } = await integrationsAPI.getInstallTokenStatus(enrollmentId);
@@ -131,17 +136,26 @@ export default function OnboardPage() {
         id: data.agent_id, hostname: data.hostname, heartbeat: data.heartbeat_state,
         heartbeatReceived: data.heartbeat_received, processesReceived: data.process_inventory_received,
       } : null);
-      if (!data.agent_id) setVerification(
+      if (!data.agent_id && !silent) setVerification(
         data.expired ? 'This token expired. Generate a new one to continue.' :
         data.used ? 'The server has no endpoint linked to this token. Check the agent registration log.' :
         'This token is waiting to be used.',
       );
     } catch {
-      setVerification('Unable to check enrollment. Retry after confirming the server is reachable.');
+      if (!silent) setVerification('Unable to check enrollment. Retry after confirming the server is reachable.');
     } finally {
-      setChecking(false);
+      if (!silent) setChecking(false);
     }
-  };
+  }, [enrollmentId, platform]);
+
+  // Auto-poll every 3s while on Step 4 so the wizard flips green automatically once enrolled.
+  useEffect(() => {
+    if (step !== 4 || found || enrollmentId === null) return;
+    const timer = window.setInterval(() => {
+      void checkForAgent(true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [step, found, enrollmentId, checkForAgent]);
 
   function CodeBlock({ code, copyKey }: { code: string; copyKey: string }) {
     return (
@@ -266,74 +280,108 @@ export default function OnboardPage() {
           <div className="g-card p-6 space-y-4">
             {platform === 'mobile' ? (
               <>
-                <div>
-                  <p className="text-sm font-semibold mb-1" style={{ color: 'var(--text-1)' }}>
-                    Configure the mobile app
-                  </p>
-                  <p className="text-xs" style={{ color: 'var(--text-3)' }}>
-                    Open the XCloak app on the device, go to the Setup screen, and enter these two values by hand
-                    — there's no config file on mobile.
-                  </p>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold mb-1" style={{ color: 'var(--text-1)' }}>
+                      Scan QR code from the XCloak Android app
+                    </p>
+                    <p className="text-xs" style={{ color: 'var(--text-3)' }}>
+                      Open XCloak on the phone, tap <strong>Scan QR Code</strong> on the Setup screen, and point at the QR below.
+                      Server URL and enrollment token fill automatically.
+                    </p>
+                  </div>
+                  <a className="g-btn g-btn-ghost text-xs shrink-0" href={`${downloadBase}/app-release.apk`}>
+                    <Download className="h-3.5 w-3.5" /> Download APK
+                  </a>
                 </div>
 
-                <div className="rounded-xl p-3 flex items-start gap-2"
-                  style={{ background: 'var(--accent-glow)', border: '1px solid var(--accent-border)' }}>
-                  <Key className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-[10px] font-semibold mb-1" style={{ color: 'var(--accent)' }}>
-                      Your enrollment token — shown once, copy it now
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <code className="flex-1 text-[11px] font-mono break-all" style={{ color: 'var(--text-1)' }}>
-                        {token}
-                      </code>
-                      <button onClick={() => copyText(token, 'token-raw')}
-                        className="shrink-0" style={{ color: 'var(--accent)' }}>
-                        {copied === 'token-raw'
-                          ? <Check className="h-4 w-4" />
-                          : <Copy className="h-4 w-4" />}
-                      </button>
+                {(serverURL.includes('localhost') || serverURL.includes('127.0.0.1')) && (
+                  <div className="rounded-lg p-3 flex items-start gap-2.5 text-xs"
+                    style={{ background: 'var(--orange-bg)', border: '1px solid var(--orange-border)', color: 'var(--orange)' }}>
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold">Localhost URL detected:</span> A phone over Wi-Fi cannot reach{' '}
+                      <code className="mono">localhost</code>. Go back and enter your server&apos;s LAN IP or domain
+                      (unless connected via USB with <code className="mono">adb reverse</code>).
                     </div>
                   </div>
-                </div>
+                )}
 
-                <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-4 items-center rounded-xl p-4"
-                  style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)' }}>
+                <div className="grid grid-cols-1 md:grid-cols-[216px_1fr] gap-5 items-center rounded-lg p-4"
+                  style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
                   <div className="flex flex-col items-center gap-2">
                     {qrDataUrl ? (
-                      <img src={qrDataUrl} alt="Mobile enrollment QR code"
-                        className="rounded-lg border p-1 bg-white" style={{ width: 184, height: 184, borderColor: 'var(--border)' }} />
+                      <div className="rounded-lg p-2 bg-white border" style={{ borderColor: 'var(--border)' }}>
+                        <img src={qrDataUrl} alt="Mobile enrollment QR code"
+                          style={{ width: 184, height: 184, display: 'block' }} />
+                      </div>
                     ) : (
-                      <div className="flex items-center justify-center rounded-lg border" style={{ width: 184, height: 184, borderColor: 'var(--border)' }}>
+                      <div className="flex items-center justify-center rounded-lg border" style={{ width: 200, height: 200, borderColor: 'var(--border)' }}>
                         <QrCode className="h-10 w-10" style={{ color: 'var(--text-3)' }} />
                       </div>
                     )}
-                    <span className="text-[10px] font-medium" style={{ color: 'var(--text-3)' }}>Scan from Android setup</span>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-2)' }}>Scan with XCloak Agent</span>
+                    <span className="text-[10px]" style={{ color: 'var(--text-3)' }}>One-time · expires in 24h</span>
                   </div>
+
                   <div className="space-y-3 min-w-0">
-                    <div>
-                      <p className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-2)' }}>Server URL field</p>
-                      <CodeBlock code={serverURL} copyKey="mobile-url" />
-                    </div>
-                    <div>
-                      <p className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-2)' }}>Enrollment Token field</p>
-                      <CodeBlock code={token} copyKey="mobile-token" />
-                    </div>
-                    <div>
-                      <p className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-2)' }}>Quick-enroll URI (QR payload)</p>
+                    <ol className="space-y-2 text-xs" style={{ color: 'var(--text-2)' }}>
+                      <li className="flex items-start gap-2">
+                        <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold mt-0.5"
+                          style={{ background: 'var(--accent-glow)', color: 'var(--accent)', border: '1px solid var(--accent-border)' }}>1</span>
+                        <span>Install <strong>XCloak Agent</strong> (<code className="mono">app-release.apk</code>) on the Android device.</span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold mt-0.5"
+                          style={{ background: 'var(--accent-glow)', color: 'var(--accent)', border: '1px solid var(--accent-border)' }}>2</span>
+                        <span>Open the app and tap <strong>Scan QR Code</strong> on the Setup screen.</span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold mt-0.5"
+                          style={{ background: 'var(--accent-glow)', color: 'var(--accent)', border: '1px solid var(--accent-border)' }}>3</span>
+                        <span>Tap <strong>Enroll Device</strong> — then click <strong>Next</strong> to verify connection.</span>
+                      </li>
+                    </ol>
+
+                    <div className="pt-2" style={{ borderTop: '1px solid var(--border)' }}>
+                      <p className="text-[11px] font-medium mb-1.5" style={{ color: 'var(--text-3)' }}>
+                        Or copy quick-enroll link (paste in app)
+                      </p>
                       <CodeBlock code={mobileEnrollURI} copyKey="mobile-uri" />
                     </div>
                   </div>
                 </div>
 
-                <div className="rounded-xl p-3 text-xs space-y-1"
-                  style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)' }}>
-                  <p className="font-semibold" style={{ color: 'var(--text-1)' }}>How token persistence works:</p>
+                {/* Collapsible manual entry fallback */}
+                <div className="rounded-lg overflow-hidden" style={{ border: '1px solid var(--border)', background: 'var(--bg-1)' }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowManualMobile(v => !v)}
+                    className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-medium transition-colors hover:bg-[var(--bg-3)]"
+                    style={{ color: 'var(--text-2)' }}>
+                    <span>Manual entry fallback (Server URL &amp; Enrollment Token)</span>
+                    <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showManualMobile ? 'rotate-180' : ''}`} />
+                  </button>
+                  {showManualMobile && (
+                    <div className="px-3.5 pb-3.5 pt-2 space-y-3" style={{ borderTop: '1px solid var(--border)' }}>
+                      <div>
+                        <p className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-2)' }}>Server URL</p>
+                        <CodeBlock code={serverURL} copyKey="mobile-url" />
+                      </div>
+                      <div>
+                        <p className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-2)' }}>Enrollment Token (shown once)</p>
+                        <CodeBlock code={token} copyKey="mobile-token" />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-lg p-3 text-xs space-y-1"
+                  style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
+                  <p className="font-semibold" style={{ color: 'var(--text-1)' }}>How device credentials work:</p>
                   <p style={{ color: 'var(--text-3)' }}>
-                    On enroll, the app posts device posture (model, OS version, security patch, root/encryption
-                    status, storage, RAM) to <code className="mono">/api/mdm/self-enroll</code> along with this
-                    token, then saves the returned session credentials to secure on-device storage. You won't
-                    need to re-enter this token unless the app is reinstalled.
+                    On enroll, the app submits initial posture to <code className="mono">/api/mdm/self-enroll</code> and
+                    stores its persistent device token in Android Keystore. You won&apos;t need this token again unless the app is reinstalled.
                   </p>
                 </div>
               </>
@@ -409,33 +457,52 @@ export default function OnboardPage() {
             {platform === 'mobile' ? (
               <>
                 <p className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>
-                  Install and enroll
+                  Install and enroll on Android
                 </p>
 
-                <div>
-                  <p className="text-xs font-medium mb-2" style={{ color: 'var(--text-2)' }}>
-                    1. Get the APK onto the device
-                  </p>
-                  <a className="g-btn g-btn-ghost" href={`${downloadBase}/app-release.apk`}>Download the signed Android APK</a>
+                <div className="grid grid-cols-1 md:grid-cols-[172px_1fr] gap-4 items-center rounded-lg p-4"
+                  style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
+                  <div className="flex flex-col items-center gap-1.5">
+                    {qrDataUrl && (
+                      <div className="rounded-lg p-1.5 bg-white border" style={{ borderColor: 'var(--border)' }}>
+                        <img src={qrDataUrl} alt="Mobile enrollment QR code"
+                          style={{ width: 148, height: 148, display: 'block' }} />
+                      </div>
+                    )}
+                    <span className="text-[10px]" style={{ color: 'var(--text-3)' }}>Scan in XCloak app</span>
+                  </div>
+                  <div className="space-y-3 text-xs">
+                    <div>
+                      <p className="font-medium mb-1.5" style={{ color: 'var(--text-1)' }}>1. Install the signed APK</p>
+                      <a className="g-btn g-btn-primary text-xs" href={`${downloadBase}/app-release.apk`}>
+                        <Download className="h-3.5 w-3.5" /> Download app-release.apk
+                      </a>
+                    </div>
+                    <div>
+                      <p className="font-semibold mb-1" style={{ color: 'var(--text-1)' }}>2. Enroll in the app</p>
+                      <ol className="list-decimal ml-4 space-y-1" style={{ color: 'var(--text-2)' }}>
+                        <li>Open XCloak and tap <strong>Scan QR Code</strong> (or tap <strong>Paste</strong> if you copied the link)</li>
+                        <li>Optionally enter the device owner&apos;s email</li>
+                        <li>Tap <strong>Enroll Device</strong> and grant notification permission when prompted</li>
+                      </ol>
+                    </div>
+                  </div>
                 </div>
 
-                <div className="rounded-xl p-3 text-xs"
-                  style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)' }}>
-                  <p className="font-semibold mb-1" style={{ color: 'var(--text-1)' }}>2. In the app:</p>
-                  <ol className="list-decimal ml-4 space-y-1" style={{ color: 'var(--text-2)' }}>
-                    <li>Open XCloak — you'll land on the Setup screen (not yet enrolled)</li>
-                    <li>Paste the <strong>Server URL</strong> and <strong>Enrollment Token</strong> from Step 2</li>
-                    <li>Optionally enter an owner email</li>
-                    <li>Tap <strong>Enroll</strong></li>
-                  </ol>
-                </div>
-
-                <div className="rounded-xl p-3 text-xs"
-                  style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)' }}>
-                  <p className="font-semibold mb-1" style={{ color: 'var(--text-1)' }}>Expected result:</p>
+                <div className="rounded-lg p-3 text-xs space-y-1"
+                  style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
+                  <p className="font-semibold" style={{ color: 'var(--text-1)' }}>Private / self-signed TLS certificate?</p>
                   <p style={{ color: 'var(--text-3)' }}>
-                    The app switches to Agent Mode / Admin Console selection — enrollment succeeded and the
-                    device now appears under MDM devices.
+                    If your self-hosted server uses an internal CA (<code className="mono">/opt/xcloak/ca.crt</code>), install it once on the phone under{' '}
+                    <strong>Settings → Security → Encryption &amp; credentials → Install a certificate → CA certificate</strong>.
+                  </p>
+                </div>
+
+                <div className="rounded-lg p-3 text-xs space-y-1"
+                  style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
+                  <p className="font-semibold" style={{ color: 'var(--text-1)' }}>Expected result</p>
+                  <p style={{ color: 'var(--text-3)' }}>
+                    The app switches to <strong>Agent Mode / Admin Console</strong> selection and the phone appears immediately under <strong>Mobile (MDM)</strong>.
                   </p>
                 </div>
               </>
@@ -512,7 +579,7 @@ export default function OnboardPage() {
               }
             </div>
 
-            <button onClick={checkForAgent} disabled={checking}
+            <button onClick={() => void checkForAgent(false)} disabled={checking}
               className="g-btn g-btn-ghost w-full justify-center">
               {checking
                 ? <><RefreshCw className="h-4 w-4 animate-spin" /> Checking…</>

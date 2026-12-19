@@ -1090,7 +1090,7 @@ export default function VulnerabilitiesPage() {
   useEffect(() => {
     loaded.current['overview'] = true;
     vmAPI.getDashboard().then(r => setDash(r.data));
-    vmAPI.getInventory().then(r => setFindings(r.data || []));
+    vmAPI.getInventory({ limit: 500 }).then(r => setFindings(r.data || []));
   }, []);
 
   const selectFinding = async (id: number) => {
@@ -1109,7 +1109,7 @@ export default function VulnerabilitiesPage() {
     await vmAPI.findingAction(id, { action });
     const det = await vmAPI.getFinding(id);
     setFindingDetail(det.data);
-    vmAPI.getInventory().then(r => setFindings(r.data || []));
+    vmAPI.getInventory({ limit: 500 }).then(r => setFindings(r.data || []));
   };
 
   const switchTab = (t: Tab) => {
@@ -1148,7 +1148,7 @@ export default function VulnerabilitiesPage() {
         <div style={{ display: tab === 'overview' ? 'block' : 'none' }}><OverviewTab dash={dash} /></div>
         <div style={{ display: tab === 'inventory' ? 'block' : 'none' }}>
           {loaded.current['inventory'] && (
-            <InventoryTab findings={findings} selectedId={selectedId} onSelect={selectFinding} onRefresh={() => vmAPI.getInventory().then(r => setFindings(r.data||[]))}
+            <InventoryTab findings={findings} selectedId={selectedId} onSelect={selectFinding} onRefresh={() => vmAPI.getInventory({ limit: 500 }).then(r => setFindings(r.data||[]))}
               findingDetail={findingDetail} aiResult={aiResult} aiLoading={aiLoading}
               detailSub={detailSub} setDetailSub={setDetailSub} onAction={onAction}
               filterSev={filterSev} setFilterSev={setFilterSev} filterKev={filterKev} setFilterKev={setFilterKev}

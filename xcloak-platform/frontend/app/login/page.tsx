@@ -542,14 +542,14 @@ function LoginContent() {
                 <form onSubmit={handleLogin} className="space-y-4">
                   <Field label="Username">
                     <div className="relative">
-                      <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
+                      <User className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
                       <input value={loginForm.username} onChange={e => setLoginForm(f => ({ ...f, username: e.target.value }))}
                         placeholder="Username" required autoComplete="username" className="g-input pl-9" />
                     </div>
                   </Field>
                   <Field label="Password">
                     <div className="relative">
-                      <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
+                      <Lock className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
                       <input type={showPass ? 'text' : 'password'}
                         value={loginForm.password} onChange={e => setLoginForm(f => ({ ...f, password: e.target.value }))}
                         placeholder="Password" required autoComplete="current-password" className="g-input pl-9 pr-10" />
@@ -649,7 +649,7 @@ function LoginContent() {
                   </div>
                   <Field label="Organization name">
                     <div className="relative">
-                      <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
+                      <Building2 className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
                       <input value={regForm.org_name}
                         onChange={e => setRegForm(f => {
                           const auto = slugify(f.org_name);
@@ -661,10 +661,10 @@ function LoginContent() {
                   </Field>
                   <Field label="Org slug (used for SSO login)">
                     <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono" style={{ color: 'var(--text-3)' }}>@</span>
+                      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono" style={{ color: 'var(--text-3)' }}>@</span>
                       <input value={regForm.slug}
                         onChange={e => setRegForm(f => ({ ...f, slug: slugify(e.target.value) }))}
-                        placeholder="acme-corp" required className="g-input pl-7 font-mono" />
+                        placeholder="acme-corp" required className="g-input pl-8 font-mono" />
                     </div>
                   </Field>
                   <Field label="Admin username">
@@ -683,7 +683,7 @@ function LoginContent() {
                   </Field>
                   <Field label="Password">
                     <div className="relative">
-                      <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
+                      <Lock className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
                       <input type={showPass ? 'text' : 'password'}
                         value={regForm.password} onChange={e => setRegForm(f => ({ ...f, password: e.target.value }))}
                         placeholder="Min 8 characters" required minLength={8} className="g-input pl-9 pr-10" />

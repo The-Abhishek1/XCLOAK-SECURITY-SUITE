@@ -10,6 +10,7 @@ import '../theme/xcloak_theme.dart';
 import '../widgets/xcloak_brand_hero.dart';
 import 'admin_login.dart';
 import 'mode_select.dart';
+import 'qr_scanner_screen.dart';
 
 class SetupScreen extends StatefulWidget {
   const SetupScreen({super.key});
@@ -71,6 +72,18 @@ class _SetupScreenState extends State<SetupScreen> {
       ));
     }
     return true;
+  }
+
+  Future<void> _scanQrCode() async {
+    final scanned = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const QrScannerScreen()),
+    );
+    if (scanned == null || scanned.isEmpty) return;
+    if (!_applyQuickEnrollUri(scanned, showFeedback: true) && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Scanned QR code is not a valid xcloak://enroll link.'),
+      ));
+    }
   }
 
   Future<void> _pasteQuickEnroll() async {
@@ -171,10 +184,22 @@ class _SetupScreenState extends State<SetupScreen> {
                     Text('Connect to your XCloak server to start monitoring.',
                         style: TextStyle(fontSize: 13, color: cs.onSurface.withValues(alpha: .55))),
                     const SizedBox(height: 16),
-                    OutlinedButton.icon(
-                      onPressed: _loading ? null : _pasteQuickEnroll,
-                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
-                      label: const Text('Paste Quick-Enroll Link (or Scan QR with Camera)'),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _loading ? null : _scanQrCode,
+                            icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                            label: const Text('Scan QR Code'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        OutlinedButton.icon(
+                          onPressed: _loading ? null : _pasteQuickEnroll,
+                          icon: const Icon(Icons.content_paste_rounded, size: 17),
+                          label: const Text('Paste'),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 18),
 

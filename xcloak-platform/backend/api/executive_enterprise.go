@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -153,7 +154,7 @@ func GetEXEDashboard(c *gin.Context) {
 	var slaComp, patchComp, detCov, autoRate int
 	var falsePos float64
 	var financialRisk int64
-	db.QueryRow(`SELECT security_score, risk_score, compliance_score, total_incidents, critical_incidents,
+	errSnap := db.QueryRow(`SELECT security_score, risk_score, compliance_score, total_incidents, critical_incidents,
 		total_vulns, critical_vulns, total_assets, critical_assets, mttd_hours, mttr_hours,
 		sla_compliance, patch_compliance, detection_coverage, automation_rate, false_positive_rate, financial_risk_usd
 		FROM exe_snapshots WHERE tenant_id=$1 ORDER BY snapshot_date DESC LIMIT 1`, tid).Scan(
@@ -161,6 +162,33 @@ func GetEXEDashboard(c *gin.Context) {
 		&totalVulns, &critVulns, &totalAssets, &critAssets, &mttd, &mttr,
 		&slaComp, &patchComp, &detCov, &autoRate, &falsePos, &financialRisk,
 	)
+	if errSnap != nil || (secScore == 0 && totalInc == 0 && totalAssets == 0) {
+		_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM incidents WHERE tenant_id=$1`, tid).Scan(&totalInc)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM incidents WHERE tenant_id=$1 AND LOWER(severity)='critical'`, tid).Scan(&critInc)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE tenant_id=$1`, tid).Scan(&totalVulns)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE tenant_id=$1 AND LOWER(severity)='critical'`, tid).Scan(&critVulns)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1`, tid).Scan(&totalAssets)
+			_ = tx.QueryRow(`SELECT COALESCE(score, 0) FROM risk_posture_snapshots WHERE tenant_id=$1 ORDER BY snapshot_at DESC LIMIT 1`, tid).Scan(&riskScore)
+			if riskScore > 100 {
+				riskScore = 100
+			}
+			secScore = 100 - riskScore
+			var sigmaEnabled int
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND enabled=TRUE`, tid).Scan(&sigmaEnabled)
+			if sigmaEnabled > 0 {
+				detCov = 85
+			}
+			patchComp = 100
+			if totalVulns > 0 {
+				var patched int
+				_ = tx.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE tenant_id=$1 AND patch_status='patched'`, tid).Scan(&patched)
+				patchComp = (patched * 100) / totalVulns
+			}
+			slaComp = 100
+			return nil
+		})
+	}
 
 	// 30-day trend series — one row per snapshot, matching what the frontend expects
 	type trendPoint struct {
@@ -649,6 +677,10 @@ func GetEXEIncidents(c *gin.Context) {
 
 	var open int
 	db.QueryRow(`SELECT COUNT(*) FROM incidents WHERE tenant_id=$1 AND status NOT IN ('closed','resolved')`, tid).Scan(&open)
+	if totalInc == 0 {
+		db.QueryRow(`SELECT COUNT(*) FROM incidents WHERE tenant_id=$1`, tid).Scan(&totalInc)
+		db.QueryRow(`SELECT COUNT(*) FROM incidents WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&critInc)
+	}
 
 	var repeatIncidents int
 	db.QueryRow(`SELECT COUNT(*) FROM (
@@ -694,6 +726,13 @@ func GetEXEAssets(c *gin.Context) {
 
 	var totalAssets, critAssets int
 	db.QueryRow(`SELECT total_assets, critical_assets FROM exe_snapshots WHERE tenant_id=$1 ORDER BY snapshot_date DESC LIMIT 1`, tid).Scan(&totalAssets, &critAssets)
+	if totalAssets == 0 {
+		db.QueryRow(`SELECT COUNT(*) FROM assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)
+		if totalAssets == 0 {
+			db.QueryRow(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1`, tid).Scan(&totalAssets)
+		}
+		db.QueryRow(`SELECT COUNT(*) FROM assets WHERE tenant_id=$1 AND criticality IN ('critical','high')`, tid).Scan(&critAssets)
+	}
 
 	type catRow struct {
 		Name        string `json:"name"`
@@ -1048,7 +1087,7 @@ func PostEXEAI(c *gin.Context) {
 	var slaComp, patchComp, detCov, autoRate int
 	var falsePos float64
 	var financialRisk int64
-	db.QueryRow(`SELECT security_score, risk_score, compliance_score, total_incidents, critical_incidents,
+	errSnap := db.QueryRow(`SELECT security_score, risk_score, compliance_score, total_incidents, critical_incidents,
 		total_vulns, critical_vulns, total_assets, critical_assets, mttd_hours, mttr_hours,
 		sla_compliance, patch_compliance, detection_coverage, automation_rate, false_positive_rate, financial_risk_usd
 		FROM exe_snapshots WHERE tenant_id=$1 ORDER BY snapshot_date DESC LIMIT 1`, tid).Scan(
@@ -1056,6 +1095,33 @@ func PostEXEAI(c *gin.Context) {
 		&totalVulns, &critVulns, &totalAssets, &critAssets, &mttd, &mttr,
 		&slaComp, &patchComp, &detCov, &autoRate, &falsePos, &financialRisk,
 	)
+	if errSnap != nil || (secScore == 0 && totalInc == 0 && totalAssets == 0) {
+		_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM incidents WHERE tenant_id=$1`, tid).Scan(&totalInc)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM incidents WHERE tenant_id=$1 AND LOWER(severity)='critical'`, tid).Scan(&critInc)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE tenant_id=$1`, tid).Scan(&totalVulns)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE tenant_id=$1 AND LOWER(severity)='critical'`, tid).Scan(&critVulns)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1`, tid).Scan(&totalAssets)
+			_ = tx.QueryRow(`SELECT COALESCE(score, 0) FROM risk_posture_snapshots WHERE tenant_id=$1 ORDER BY snapshot_at DESC LIMIT 1`, tid).Scan(&riskScore)
+			if riskScore > 100 {
+				riskScore = 100
+			}
+			secScore = 100 - riskScore
+			var sigmaEnabled int
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND enabled=TRUE`, tid).Scan(&sigmaEnabled)
+			if sigmaEnabled > 0 {
+				detCov = 85
+			}
+			patchComp = 100
+			if totalVulns > 0 {
+				var patched int
+				_ = tx.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE tenant_id=$1 AND patch_status='patched'`, tid).Scan(&patched)
+				patchComp = (patched * 100) / totalVulns
+			}
+			slaComp = 100
+			return nil
+		})
+	}
 
 	var secScorePrev, riskScorePrev, totalIncPrev int
 	db.QueryRow(`SELECT security_score, risk_score, total_incidents FROM exe_snapshots

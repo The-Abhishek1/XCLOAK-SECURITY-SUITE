@@ -166,6 +166,11 @@ func ScanWithYara(agentID int, target string) []models.YaraMatch {
 // path, which already only ever had one rule file anyway. recursive scans
 // a directory (-r) instead of a single file.
 func runYara(agentID int, ruleFiles []string, target string, recursive bool) []models.YaraMatch {
+	if _, err := exec.LookPath("yara"); err != nil {
+		// Native `yara` binary is not installed on this endpoint — fall back
+		// to the built-in pure-Go YARA matcher so scanning works out of the box.
+		return runYaraPureGo(agentID, ruleFiles, target, recursive)
+	}
 
 	args := []string{"-s", "-m", "-w", "-z", strconv.Itoa(MaxFileSize)}
 	if recursive {

@@ -1024,7 +1024,9 @@ function RiskTab({ d }: { d: any }) {
           </SectionCard>
 
           <SectionCard title="Risk by Business Unit">
-            {(d.by_business_unit ?? []).slice(0, 6).map((b: any) => (
+            {(d.by_business_unit ?? []).length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text-3)', padding: '8px 0' }}>No business units assigned to assets yet.</div>
+            ) : (d.by_business_unit ?? []).slice(0, 6).map((b: any) => (
               <div key={b.business_unit} style={{ marginBottom: 8 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 3 }}>
                   <span>{b.business_unit}</span>
@@ -1038,7 +1040,9 @@ function RiskTab({ d }: { d: any }) {
       </div>
 
       <SectionCard title="Attack Paths">
-        {(d.attack_paths ?? []).map((p: any, i: number) => (
+        {(d.attack_paths ?? []).length === 0 ? (
+          <div style={{ fontSize: 12, color: 'var(--text-3)', padding: '8px 0' }}>No multi-hop attack paths detected across current assets.</div>
+        ) : (d.attack_paths ?? []).map((p: any, i: number) => (
           <div key={i} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 0', borderBottom: '1px solid var(--border)' }}>
             <div style={{ fontSize: 13, fontFamily: 'monospace', color: 'var(--text-1)' }}>{p.path}</div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -1087,7 +1091,9 @@ function ComplianceTab({ d }: { d: any }) {
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <SectionCard title="Policy Violations">
-            {(d.policy_violations ?? []).map((v: any, i: number) => (
+            {(d.policy_violations ?? []).length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text-3)', padding: '8px 0' }}>No active policy violations detected.</div>
+            ) : (d.policy_violations ?? []).map((v: any, i: number) => (
               <div key={i} style={{ display: 'flex', justifyContent: 'space-between', padding: '7px 0', borderBottom: '1px solid var(--border)', fontSize: 13 }}>
                 <span>{v.policy}</span>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -1099,7 +1105,9 @@ function ComplianceTab({ d }: { d: any }) {
           </SectionCard>
 
           <SectionCard title="Audit Findings">
-            {(d.audit_findings ?? []).map((f: any, i: number) => (
+            {(d.audit_findings ?? []).length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text-3)', padding: '8px 0' }}>No open audit findings.</div>
+            ) : (d.audit_findings ?? []).map((f: any, i: number) => (
               <div key={i} style={{ padding: '8px 0', borderBottom: '1px solid var(--border)', fontSize: 13 }}>
                 <div style={{ display: 'flex', gap: 8, marginBottom: 4 }}>{pill(f.severity, f.severity)}</div>
                 <div style={{ color: 'var(--text-1)' }}>{f.finding}</div>

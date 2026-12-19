@@ -204,6 +204,46 @@ func GetQEQueue(c *gin.Context) {
 func GetQEItem(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	tid := tenantIDFromContext(c)
+
+	// Synthetic IDs >= 1000000 represent live endpoint-quarantined files from quarantined_files.
+	if id >= 1000000 {
+		qfID := id - 1000000
+		var agentID int
+		var fname, origPath, qPath, host, reason string
+		var qat *time.Time
+		err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`
+				SELECT q.agent_id, COALESCE(q.file_name,''), COALESCE(q.original_path,''),
+				       COALESCE(q.quarantine_path,''), COALESCE(a.hostname,'agent'),
+				       COALESCE(q.reason,'Quarantined by endpoint agent'), q.quarantined_at
+				FROM quarantined_files q
+				JOIN agents a ON a.id = q.agent_id
+				WHERE q.id = $1 AND q.tenant_id = $2
+			`, qfID, tid).Scan(&agentID, &fname, &origPath, &qPath, &host, &reason, &qat)
+		})
+		if err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+			return
+		}
+		c.JSON(http.StatusOK, map[string]interface{}{
+			"id": id, "quarantine_id": fmt.Sprintf("QF-%d", qfID),
+			"asset_name": fmt.Sprintf("%s (%s)", fname, host), "asset_type": "file",
+			"severity": "high", "risk_score": 80, "status": "active", "owner": host,
+			"source_detection": "Endpoint Agent", "incident_id": "", "case_id": "",
+			"quarantine_type": "file_quarantine", "quarantine_reason": reason,
+			"detection_rule": "Endpoint Quarantine", "mitre_techniques": []string{"T1204"},
+			"related_alerts": []string{}, "business_impact": fmt.Sprintf("Original: %s → Vault: %s", origPath, qPath),
+			"analyst_notes": fmt.Sprintf("Agent #%d (%s)\nOriginal path: %s\nQuarantine path: %s", agentID, host, origPath, qPath),
+			"approval_status": "not_required", "approved_by": "",
+			"evidence_collected": true, "evidence_types": []string{"quarantined_file"},
+			"release_type": "", "expires_at": nil, "created_at": qat,
+			"timeline": []map[string]interface{}{
+				{"event": "file_quarantined", "actor": host, "details": fmt.Sprintf("%s moved to %s", origPath, qPath), "created_at": qat},
+			},
+		})
+		return
+	}
+
 	var qid, name, atype, sev, st, owner, src, inc, cas, qtype, qreason, rule, mitre, alerts, impact, notes, appSt, approvedBy, evTypes, relType string
 	var rid, riskScore int
 	var evCol bool
@@ -335,6 +375,44 @@ func PostQEAction(c *gin.Context) {
 		ExpiresAt string `json:"expires_at"`
 	}
 	c.ShouldBindJSON(&b)
+
+	// Handle actions on live endpoint-quarantined files (synthetic ID >= 1000000).
+	if id >= 1000000 {
+		qfID := id - 1000000
+		var qfAgentID int
+		var origPath, qPath, fname string
+		err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`
+				SELECT agent_id, COALESCE(original_path,''), COALESCE(quarantine_path,''), COALESCE(file_name,'')
+				FROM quarantined_files WHERE id=$1 AND tenant_id=$2
+			`, qfID, tid).Scan(&qfAgentID, &origPath, &qPath, &fname)
+		})
+		if err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+			return
+		}
+		agentDispatched := false
+		if b.Action == "release" && qfAgentID > 0 && origPath != "" && qPath != "" {
+			payload, _ := json.Marshal(map[string]string{"quarantine_path": qPath, "restore_path": origPath})
+			if err := repositories.CreateTask(models.AgentTask{AgentID: qfAgentID, TaskType: "restore_file", Payload: payload}, tid); err == nil {
+				agentDispatched = true
+			}
+			_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+				_, delErr := tx.Exec(`DELETE FROM quarantined_files WHERE id=$1 AND tenant_id=$2`, qfID, tid)
+				return delErr
+			})
+			services.LogEvent("RELEASE_QUARANTINE", fmt.Sprintf("%s restored on agent #%d", origPath, qfAgentID), actor)
+		} else if b.Action == "collect_evidence" && qfAgentID > 0 {
+			for _, taskType := range []string{"collect_processes", "collect_connections", "collect_auth_logs", "collect_file_hashes"} {
+				if err := repositories.CreateTask(models.AgentTask{AgentID: qfAgentID, TaskType: taskType, Payload: []byte(`{}`)}, tid); err == nil {
+					agentDispatched = true
+				}
+			}
+		}
+		qeAudit(tid, id, fmt.Sprintf("QF-%d", qfID), fname, b.Action, actor, fmt.Sprintf("%s (agent_dispatched=%v)", b.Notes, agentDispatched))
+		c.JSON(http.StatusOK, gin.H{"ok": true, "action": b.Action, "agent_dispatched": agentDispatched})
+		return
+	}
 
 	var qid, name, assetType string
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {

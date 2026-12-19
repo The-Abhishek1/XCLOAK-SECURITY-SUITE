@@ -728,13 +728,15 @@ export default function AIAssistantEnterprise() {
                     <div ref={chatEndRef} />
                   </div>
 
-                  {/* template shortcuts */}
-                  <div style={{ padding: '8px 18px', borderTop: '1px solid var(--border)', display: 'flex', gap: 6, overflowX: 'auto' }}>
-                    {(TEMPLATE_PROMPTS[chatMode] ?? []).map((p, i) => (
-                      <ActionButton key={i} variant="ghost" onClick={() => sendMessage(p, chatMode)}
-                        style={{ fontSize: 11, padding: '4px 10px', whiteSpace: 'nowrap', flexShrink: 0 }}>{p}</ActionButton>
-                    ))}
-                  </div>
+                  {/* template shortcuts (shown above input once chat has messages) */}
+                  {messages.length > 0 && (
+                    <div style={{ padding: '8px 18px', borderTop: '1px solid var(--border)', display: 'flex', gap: 6, overflowX: 'auto' }}>
+                      {(TEMPLATE_PROMPTS[chatMode] ?? []).map((p, i) => (
+                        <ActionButton key={i} variant="ghost" onClick={() => sendMessage(p, chatMode)}
+                          style={{ fontSize: 11, padding: '4px 10px', whiteSpace: 'nowrap', flexShrink: 0 }}>{p}</ActionButton>
+                      ))}
+                    </div>
+                  )}
 
                   {/* input */}
                   <div style={{ padding: '12px 18px', borderTop: '1px solid var(--border)', display: 'flex', gap: 10 }}>

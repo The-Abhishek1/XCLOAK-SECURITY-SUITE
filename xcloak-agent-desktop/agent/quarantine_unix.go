@@ -61,6 +61,11 @@ func QuarantineFile(
 		}
 	}
 
+	// Strip execute bits and restrict access so the quarantined artifact cannot run.
+	_ = os.Chmod(newPath, 0600)
+
+	reportQuarantinedFile(task.AgentID, payload.Path, newPath, fileName, payload.Reason)
+
 	fmt.Println(
 		"Quarantined:",
 		payload.Path,

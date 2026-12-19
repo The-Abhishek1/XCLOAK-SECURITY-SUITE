@@ -28,7 +28,11 @@ type SOCMetrics struct {
 
 // GetSOCMetrics builds analyst performance metrics from the alerts table.
 func GetSOCMetrics(tenantID int) (SOCMetrics, error) {
-	var m SOCMetrics
+	m := SOCMetrics{
+		Analysts:     []AnalystMetrics{},
+		BacklogTrend: []models.DailyCount{},
+		AlertsByDay:  []models.DailyCount{},
+	}
 
 	// Per-analyst metrics from acknowledged alerts
 	rows, err := database.RDB().Query(`

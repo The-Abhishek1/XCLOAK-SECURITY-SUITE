@@ -882,7 +882,7 @@ export default function AttackPathPage() {
                             ))}
                           </p>
                           <p className="text-[10px] mt-1.5" style={{ color: 'var(--text-3)' }}>
-                            score {p.score} · cost {p.total_cost} · {p.hops.length - 1} hop{p.hops.length !== 2 ? 's' : ''}
+                            score {typeof p.score === 'number' ? p.score.toFixed(1) : p.score} · cost {p.total_cost} · {p.hops.length - 1} hop{p.hops.length !== 2 ? 's' : ''}
                           </p>
                         </button>
                       );

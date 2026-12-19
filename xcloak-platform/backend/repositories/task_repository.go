@@ -60,13 +60,29 @@ func QueueTaskForApproval(ctx context.Context, task models.AgentTask, tenantID i
 // tenantID so an admin can't approve/release another tenant's destructive
 // action. Only affects rows still in pending_approval, so approving an
 // already-expired/rejected/wrong-tenant task is a no-op (0 rows affected).
+//
+// For execute_script tasks, four-eyes separation of duties is enforced
+// whenever the tenant has more than one active admin. In solo-admin tenants
+// (<= 1 active admin), the sole authenticated administrator can approve after
+// explicit review in the Approval Queue instead of being permanently deadlocked.
 func ApproveTask(taskID int, tenantID int, approverID int) (int64, error) {
 	var affected int64
 	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 		res, err := tx.Exec(`
 			UPDATE agent_tasks SET status = 'pending'
 			WHERE id = $1 AND status = 'pending_approval' AND tenant_id = $2
-			  AND (task_type <> 'execute_script' OR (requested_by_user_id IS NOT NULL AND requested_by_user_id <> NULLIF($3,0)))
+			  AND (
+			    task_type <> 'execute_script'
+			    OR (requested_by_user_id IS NOT NULL AND requested_by_user_id <> NULLIF($3, 0))
+			    OR (
+			      NULLIF($3, 0) IS NOT NULL
+			      AND (
+			        SELECT COUNT(*)
+			        FROM users
+			        WHERE tenant_id = $2 AND role = 'admin' AND is_active = true
+			      ) <= 1
+			    )
+			  )
 		`, taskID, tenantID, approverID)
 		if err != nil {
 			return err

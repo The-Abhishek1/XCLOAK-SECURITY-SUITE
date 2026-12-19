@@ -53,9 +53,20 @@ func EnsureEndpointLogPartitions() {
 
 		tx, err := database.MigrationDB.Begin()
 		if err == nil {
-			_, err = tx.Exec(sql)
+			// Serialize partition DDL + REVOKE across concurrent startup routines
+			// and HA backend replicas so PostgreSQL never hits XX000
+			// "tuple concurrently updated" on pg_class.
+			_, err = tx.Exec(`SELECT pg_advisory_xact_lock(73492101)`)
 			if err == nil {
-				_, err = tx.Exec("REVOKE SELECT, INSERT, UPDATE, DELETE ON " + partName + " FROM xcloak_app")
+				var exists bool
+				if scanErr := tx.QueryRow(`SELECT to_regclass($1) IS NOT NULL`, partName).Scan(&exists); scanErr != nil {
+					err = scanErr
+				} else if !exists {
+					_, err = tx.Exec(sql)
+					if err == nil {
+						_, err = tx.Exec("REVOKE SELECT, INSERT, UPDATE, DELETE ON " + partName + " FROM xcloak_app")
+					}
+				}
 			}
 			if err == nil {
 				err = tx.Commit()

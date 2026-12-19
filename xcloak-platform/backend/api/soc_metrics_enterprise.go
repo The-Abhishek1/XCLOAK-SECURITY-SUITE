@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -238,7 +239,7 @@ func GetSMEDashboard(c *gin.Context) {
 		slaComp, pbExec                                           int
 		mttd, mttr                                                float64
 	)
-	_ = db.QueryRow(`SELECT snapshot_date,soc_health_score,active_analysts,analysts_online,
+	errSnap := db.QueryRow(`SELECT snapshot_date,soc_health_score,active_analysts,analysts_online,
 		automation_coverage,total_alerts,critical_alerts,high_alerts,alert_queue_size,
 		total_incidents,critical_incidents,open_incidents,open_cases,case_backlog,
 		sla_compliance,playbook_executions,mttd_mins,mttr_mins
@@ -247,6 +248,29 @@ func GetSMEDashboard(c *gin.Context) {
 			&totalAlerts, &critAlerts, &highAlerts, &alertQueue,
 			&totalInc, &critInc, &openInc, &openCases, &casePending,
 			&slaComp, &pbExec, &mttd, &mttr)
+	if errSnap != nil || date == "" {
+		_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			date = time.Now().UTC().Format("2006-01-02")
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1`, tid).Scan(&totalAlerts)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND COALESCE(status,'open')='open'`, tid).Scan(&alertQueue)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND LOWER(severity)='critical'`, tid).Scan(&critAlerts)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND LOWER(severity)='high'`, tid).Scan(&highAlerts)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM incidents WHERE tenant_id=$1`, tid).Scan(&totalInc)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM incidents WHERE tenant_id=$1 AND LOWER(severity)='critical'`, tid).Scan(&critInc)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM incidents WHERE tenant_id=$1 AND status NOT IN ('closed','resolved')`, tid).Scan(&openInc)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM cases WHERE tenant_id=$1 AND status NOT IN ('closed','resolved')`, tid).Scan(&openCases)
+			casePending = openCases
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM users WHERE tenant_id=$1`, tid).Scan(&activeAnalysts)
+			analystsOnline = activeAnalysts
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM playbook_executions WHERE tenant_id=$1`, tid).Scan(&pbExec)
+			slaComp = 100
+			healthScore = 100 - (critAlerts*8 + highAlerts*3 + openInc*2)
+			if healthScore < 15 {
+				healthScore = 15
+			}
+			return nil
+		})
+	}
 
 	// 30-day trend
 	trend := []map[string]interface{}{}
@@ -292,11 +316,24 @@ func GetSMEAlerts(c *gin.Context) {
 		total, crit, high, med, low, suppressed, fp, escalated, dups, queueSize int
 		procMins                                                                float64
 	)
-	_ = db.QueryRow(`SELECT total_alerts,critical_alerts,high_alerts,medium_alerts,low_alerts,
+	errAlertsSnap := db.QueryRow(`SELECT total_alerts,critical_alerts,high_alerts,medium_alerts,low_alerts,
 		suppressed_alerts,false_positives,escalated_alerts,duplicate_alerts,
 		alert_queue_size,alert_processing_mins
 		FROM sme_snapshots WHERE tenant_id=$1 ORDER BY snapshot_date DESC LIMIT 1`, tid).
 		Scan(&total, &crit, &high, &med, &low, &suppressed, &fp, &escalated, &dups, &queueSize, &procMins)
+	if errAlertsSnap != nil || total == 0 {
+		_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1`, tid).Scan(&total)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND LOWER(severity)='critical'`, tid).Scan(&crit)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND LOWER(severity)='high'`, tid).Scan(&high)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND LOWER(severity)='medium'`, tid).Scan(&med)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND LOWER(severity)='low'`, tid).Scan(&low)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=$1 AND COALESCE(status,'open')='open'`, tid).Scan(&queueSize)
+			_ = tx.QueryRow(`SELECT COALESCE(SUM(match_count),0) FROM suppression_rules WHERE tenant_id=$1`, tid).Scan(&suppressed)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM incidents WHERE tenant_id=$1`, tid).Scan(&escalated)
+			return nil
+		})
+	}
 
 	// 30-day alert volume trend
 	volTrend := []map[string]interface{}{}

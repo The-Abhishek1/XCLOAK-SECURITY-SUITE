@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -135,32 +136,50 @@ func createVMTables() {
 }
 
 // syncEndpointVulnsToVM copies newly discovered real endpoint CVEs from the
-// vulnerabilities table into vm_findings so /vulnerabilities reflects live
-// agent OSV scans automatically.
+// vulnerabilities table into vm_findings and refreshes vm_assets so
+// /vulnerabilities reflects live agent OSV scans automatically.
 func syncEndpointVulnsToVM(tid int) {
 	if database.DB == nil {
 		return
 	}
-	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`
 			INSERT INTO vm_findings (
-				tenant_id, cve_id, cvss_score, severity, description, product,
+				tenant_id, cve_id, cvss_score, epss_score, epss_percentile,
+				kev_listed, kev_date_added, severity, description, product,
 				affected_versions, status, asset_id, asset_name, asset_ip,
 				risk_score, scan_type, detected_at
 			)
 			SELECT
-				$1,
+				$1::int,
 				COALESCE(NULLIF(v.cve_id, ''), 'VULN-' || v.id::text),
 				COALESCE(v.cvss_score, 0),
-				LOWER(COALESCE(NULLIF(v.severity, ''), 'medium')),
+				COALESCE(v.epss_score, 0),
+				COALESCE(v.epss_percentile, 0),
+				COALESCE(v.is_kev, false),
+				COALESCE(v.kev_date_added::text, ''),
+				CASE LOWER(COALESCE(NULLIF(v.severity, ''), 'medium'))
+					WHEN 'critical' THEN 'critical'
+					WHEN 'high' THEN 'high'
+					WHEN 'medium' THEN 'medium'
+					WHEN 'low' THEN 'low'
+					ELSE 'medium'
+				END,
 				COALESCE(v.description, ''),
 				COALESCE(v.package_name, ''),
 				COALESCE(v.package_version, ''),
-				'open',
+				COALESCE(NULLIF(v.patch_status, ''), 'open'),
 				v.agent_id,
 				COALESCE(a.hostname, 'agent-' || v.agent_id::text),
-				COALESCE(a.ip, ''),
-				COALESCE(v.cvss_score, 5.0) * 10,
+				COALESCE(a.ip_address, ''),
+				CASE
+					WHEN COALESCE(v.is_kev, false) THEN 95.0
+					WHEN COALESCE(v.cvss_score, 0) > 0 THEN LEAST(100.0, v.cvss_score * 10.0)
+					WHEN LOWER(COALESCE(v.severity, '')) = 'critical' THEN 90.0
+					WHEN LOWER(COALESCE(v.severity, '')) = 'high' THEN 75.0
+					WHEN LOWER(COALESCE(v.severity, '')) = 'low' THEN 25.0
+					ELSE 50.0
+				END,
 				'osv_agent',
 				COALESCE(v.detected_at, NOW())
 			FROM vulnerabilities v
@@ -173,9 +192,65 @@ func syncEndpointVulnsToVM(tid int) {
 				  AND f.cve_id = COALESCE(NULLIF(v.cve_id, ''), 'VULN-' || v.id::text)
 				  AND f.product = COALESCE(v.package_name, '')
 			  )
+		`, tid); err != nil {
+			return err
+		}
+
+		// Keep vm_assets synchronized with enrolled agents & live finding counts.
+		if _, err := tx.Exec(`
+			INSERT INTO vm_assets (
+				tenant_id, hostname, ip_address, os, vuln_count, critical_count, high_count, risk_score, last_scanned_at
+			)
+			SELECT
+				$1::int,
+				COALESCE(NULLIF(a.hostname, ''), 'agent-' || a.id::text),
+				COALESCE(a.ip_address, ''),
+				COALESCE(a.os, 'unknown'),
+				COUNT(f.id),
+				COUNT(f.id) FILTER (WHERE f.severity = 'critical'),
+				COUNT(f.id) FILTER (WHERE f.severity = 'high'),
+				COALESCE(MAX(f.risk_score), 0),
+				MAX(f.detected_at)
+			FROM agents a
+			LEFT JOIN vm_findings f ON f.tenant_id = $1 AND f.asset_id = a.id AND f.status NOT IN ('patched', 'closed', 'mitigated')
+			WHERE a.tenant_id = $1
+			  AND NOT EXISTS (
+				SELECT 1 FROM vm_assets va WHERE va.tenant_id = $1 AND va.hostname = COALESCE(NULLIF(a.hostname, ''), 'agent-' || a.id::text)
+			  )
+			GROUP BY a.id, a.hostname, a.ip_address, a.os
+		`, tid); err != nil {
+			return err
+		}
+
+		_, err := tx.Exec(`
+			UPDATE vm_assets va SET
+				ip_address = COALESCE(a.ip_address, va.ip_address),
+				os = COALESCE(NULLIF(a.os, ''), va.os),
+				vuln_count = sub.cnt,
+				critical_count = sub.crit,
+				high_count = sub.high,
+				risk_score = sub.max_risk,
+				last_scanned_at = COALESCE(sub.last_scan, va.last_scanned_at)
+			FROM agents a
+			LEFT JOIN LATERAL (
+				SELECT
+					COUNT(*) AS cnt,
+					COUNT(*) FILTER (WHERE severity = 'critical') AS crit,
+					COUNT(*) FILTER (WHERE severity = 'high') AS high,
+					COALESCE(MAX(risk_score), 0) AS max_risk,
+					MAX(detected_at) AS last_scan
+				FROM vm_findings f
+				WHERE f.tenant_id = $1 AND f.asset_id = a.id AND f.status NOT IN ('patched', 'closed', 'mitigated')
+			) sub ON TRUE
+			WHERE va.tenant_id = $1
+			  AND a.tenant_id = $1
+			  AND va.hostname = COALESCE(NULLIF(a.hostname, ''), 'agent-' || a.id::text)
 		`, tid)
 		return err
 	})
+	if err != nil {
+		slog.Warn("syncEndpointVulnsToVM failed", "tenant_id", tid, "error", err)
+	}
 }
 
 // GetVMDashboard — GET /api/vm/dashboard
@@ -239,8 +314,13 @@ func GetVMInventory(c *gin.Context) {
 	createVMTables()
 	tid := tenantIDFromContext(c)
 	syncEndpointVulnsToVM(tid)
-	limit := parseLimit(c, 100)
-	q := `SELECT id,cve_id,cvss_score,epss_score,epss_percentile,kev_listed,severity,vendor,product,affected_versions,patch_available,actively_exploited,exploit_available,status,asset_name,asset_ip,internet_facing,asset_criticality,risk_score,scan_type,detected_at,published_at
+	limit := parseLimit(c, 500)
+	q := `SELECT id, cve_id, COALESCE(cvss_score,0), COALESCE(epss_score,0), COALESCE(epss_percentile,0), COALESCE(kev_listed,false),
+		COALESCE(severity,'medium'), COALESCE(vendor,''), COALESCE(product,''), COALESCE(affected_versions,''),
+		COALESCE(patch_available,false), COALESCE(actively_exploited,false), COALESCE(exploit_available,false),
+		COALESCE(status,'open'), COALESCE(asset_name,''), COALESCE(asset_ip,''), COALESCE(internet_facing,false),
+		COALESCE(asset_criticality,'medium'), COALESCE(risk_score,0), COALESCE(scan_type,'agent'),
+		COALESCE(detected_at::text,''), published_at
 		FROM vm_findings WHERE tenant_id=$1`
 	args := []interface{}{tid}
 	i := 2
@@ -355,7 +435,14 @@ func GetVMFinding(c *gin.Context) {
 		VerifiedAt        *string `json:"verified_at"`
 	}
 	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT id,cve_id,cvss_score,cvss_vector,epss_score,epss_percentile,kev_listed,kev_date_added,severity,description,vendor,product,affected_versions,fixed_version,patch_available,patch_url,actively_exploited,exploit_available,exploit_maturity,malware_families,threat_actors,cisa_advisory,status,asset_id,asset_name,asset_ip,internet_facing,asset_criticality,risk_score,scan_type,detected_at,published_at,patch_released_at,patched_at,verified_at
+		return tx.QueryRow(`SELECT id, cve_id, COALESCE(cvss_score,0), COALESCE(cvss_vector,''), COALESCE(epss_score,0), COALESCE(epss_percentile,0),
+			COALESCE(kev_listed,false), COALESCE(kev_date_added,''), COALESCE(severity,'medium'), COALESCE(description,''),
+			COALESCE(vendor,''), COALESCE(product,''), COALESCE(affected_versions,''), COALESCE(fixed_version,''),
+			COALESCE(patch_available,false), COALESCE(patch_url,''), COALESCE(actively_exploited,false), COALESCE(exploit_available,false),
+			COALESCE(exploit_maturity,'none'), COALESCE(malware_families,''), COALESCE(threat_actors,''), COALESCE(cisa_advisory,''),
+			COALESCE(status,'open'), COALESCE(asset_id,0), COALESCE(asset_name,''), COALESCE(asset_ip,''),
+			COALESCE(internet_facing,false), COALESCE(asset_criticality,'medium'), COALESCE(risk_score,0), COALESCE(scan_type,'agent'),
+			COALESCE(detected_at::text,''), published_at, patch_released_at, patched_at, verified_at
 			FROM vm_findings WHERE id=$1 AND tenant_id=$2`, fid, tid).Scan(
 			&f.ID, &f.CVEID, &f.CVSSScore, &f.CVSSVector, &f.EPSSScore, &f.EPSSPercentile, &f.KEVListed, &f.KEVDateAdded, &f.Severity, &f.Description, &f.Vendor, &f.Product, &f.AffectedVersions, &f.FixedVersion, &f.PatchAvailable, &f.PatchURL, &f.ActivelyExploited, &f.ExploitAvailable, &f.ExploitMaturity, &f.MalwareFamilies, &f.ThreatActors, &f.CISAAdvisory, &f.Status, &f.AssetID, &f.AssetName, &f.AssetIP, &f.InternetFacing, &f.AssetCriticality, &f.RiskScore, &f.ScanType, &f.DetectedAt, &f.PublishedAt, &f.PatchReleasedAt, &f.PatchedAt, &f.VerifiedAt)
 	})
@@ -450,7 +537,11 @@ func GetVMAssets(c *gin.Context) {
 	}
 	list := []Asset{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT id,hostname,ip_address,os,os_version,owner,business_unit,internet_facing,risk_score,criticality,asset_value,network_zone,vuln_count,critical_count,high_count,last_scanned_at,created_at FROM vm_assets WHERE tenant_id=$1 ORDER BY risk_score DESC, critical_count DESC`, tid)
+		rows, err := tx.Query(`SELECT id, COALESCE(hostname,''), COALESCE(ip_address,''), COALESCE(os,''), COALESCE(os_version,''),
+			COALESCE(owner,''), COALESCE(business_unit,''), COALESCE(internet_facing,false), COALESCE(risk_score,0),
+			COALESCE(criticality,'medium'), COALESCE(asset_value,'medium'), COALESCE(network_zone,'internal'),
+			COALESCE(vuln_count,0), COALESCE(critical_count,0), COALESCE(high_count,0), last_scanned_at, COALESCE(created_at::text,'')
+			FROM vm_assets WHERE tenant_id=$1 ORDER BY risk_score DESC, critical_count DESC`, tid)
 		if err != nil {
 			return err
 		}
@@ -497,7 +588,11 @@ func GetVMAsset(c *gin.Context) {
 		LastScannedAt       *string `json:"last_scanned_at"`
 	}
 	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT id,hostname,ip_address,os,os_version,owner,business_unit,internet_facing,risk_score,criticality,asset_value,network_zone,installed_software,running_services,open_ports,business_application,vuln_count,critical_count,high_count,last_scanned_at
+		return tx.QueryRow(`SELECT id, COALESCE(hostname,''), COALESCE(ip_address,''), COALESCE(os,''), COALESCE(os_version,''),
+			COALESCE(owner,''), COALESCE(business_unit,''), COALESCE(internet_facing,false), COALESCE(risk_score,0),
+			COALESCE(criticality,'medium'), COALESCE(asset_value,'medium'), COALESCE(network_zone,'internal'),
+			COALESCE(installed_software,''), COALESCE(running_services,''), COALESCE(open_ports,''), COALESCE(business_application,''),
+			COALESCE(vuln_count,0), COALESCE(critical_count,0), COALESCE(high_count,0), last_scanned_at
 			FROM vm_assets WHERE id=$1 AND tenant_id=$2`, aid, tid).Scan(
 			&a.ID, &a.Hostname, &a.IPAddress, &a.OS, &a.OSVersion, &a.Owner, &a.BusinessUnit, &a.InternetFacing, &a.RiskScore, &a.Criticality, &a.AssetValue, &a.NetworkZone, &a.InstalledSoftware, &a.RunningServices, &a.OpenPorts, &a.BusinessApplication, &a.VulnCount, &a.CriticalCount, &a.HighCount, &a.LastScannedAt)
 	})

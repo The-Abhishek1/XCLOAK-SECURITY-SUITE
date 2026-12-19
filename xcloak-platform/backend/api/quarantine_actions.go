@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"strconv"
 
@@ -21,12 +22,15 @@ func ReleaseQuarantinedFile(c *gin.Context) {
 		return
 	}
 
+	tid := tenantIDFromContext(c)
 	var agentID int
 	var originalPath, quarantinePath string
-	err = database.DB.QueryRow(`
-		SELECT agent_id, original_path, quarantine_path
-		FROM quarantined_files WHERE id=$1 AND tenant_id=$2
-	`, id, tenantIDFromContext(c)).Scan(&agentID, &originalPath, &quarantinePath)
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT agent_id, original_path, quarantine_path
+			FROM quarantined_files WHERE id=$1 AND tenant_id=$2
+		`, id, tid).Scan(&agentID, &originalPath, &quarantinePath)
+	})
 
 	if err != nil {
 		c.JSON(404, gin.H{"error": "quarantine record not found"})
@@ -44,14 +48,17 @@ func ReleaseQuarantinedFile(c *gin.Context) {
 			"quarantine_path": quarantinePath,
 			"restore_path":    originalPath,
 		})
-		repositories.CreateTask(models.AgentTask{
+		_ = repositories.CreateTask(models.AgentTask{
 			AgentID:  agentID,
 			TaskType: "restore_file",
 			Payload:  payload,
-		}, tenantIDFromContext(c))
+		}, tid)
 	}
 
-	_, err = database.DB.Exec(`DELETE FROM quarantined_files WHERE id=$1 AND tenant_id=$2`, id, tenantIDFromContext(c))
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		_, delErr := tx.Exec(`DELETE FROM quarantined_files WHERE id=$1 AND tenant_id=$2`, id, tid)
+		return delErr
+	})
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
@@ -76,10 +83,13 @@ func ReleaseQuarantinedFile(c *gin.Context) {
 
 // GetQuarantineStats — GET /api/quarantine/stats
 func GetQuarantineStats(c *gin.Context) {
+	tid := tenantIDFromContext(c)
 	var total, affectedAgents int
-	database.DB.QueryRow(
-		`SELECT COUNT(*), COUNT(DISTINCT agent_id) FROM quarantined_files WHERE tenant_id=$1`,
-		tenantIDFromContext(c),
-	).Scan(&total, &affectedAgents)
+	_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`SELECT COUNT(*), COUNT(DISTINCT agent_id) FROM quarantined_files WHERE tenant_id=$1`,
+			tid,
+		).Scan(&total, &affectedAgents)
+	})
 	c.JSON(200, gin.H{"total_files": total, "affected_agents": affectedAgents})
 }

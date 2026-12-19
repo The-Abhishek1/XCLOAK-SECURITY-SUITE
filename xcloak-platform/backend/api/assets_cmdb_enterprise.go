@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -182,46 +184,49 @@ func syncEnrolledAgentsToCMDB(tid int) {
 		return
 	}
 	tidStr := fmt.Sprintf("%d", tid)
-	_, _ = database.DB.Exec(`
-		INSERT INTO ace_assets (
-			tenant_id, asset_id, name, hostname, asset_type, category, status,
-			criticality, managed, ip_addresses, os_name, agent_status,
-			discovery_source, last_seen_at, first_seen_at, updated_at
-		)
-		SELECT
-			$1,
-			'agent-' || a.id::text,
-			COALESCE(NULLIF(a.hostname, ''), 'agent-' || a.id::text),
-			COALESCE(a.hostname, ''),
-			'endpoint',
-			CASE
-				WHEN LOWER(COALESCE(a.os, '')) LIKE '%win%' THEN 'windows'
-				WHEN LOWER(COALESCE(a.os, '')) LIKE '%mac%' OR LOWER(COALESCE(a.os, '')) LIKE '%darwin%' THEN 'macos'
-				WHEN LOWER(COALESCE(a.os, '')) LIKE '%android%' THEN 'android'
-				ELSE 'linux'
-			END,
-			CASE WHEN a.last_seen > NOW() - INTERVAL '10 minutes' THEN 'online' ELSE 'offline' END,
-			'medium',
-			TRUE,
-			json_build_array(COALESCE(a.ip, ''))::text,
-			COALESCE(a.os, 'unknown'),
-			'active',
-			'xcloak_agent',
-			a.last_seen,
-			COALESCE(a.created_at, NOW()),
-			NOW()
-		FROM agents a
-		WHERE a.tenant_id = $2
-		ON CONFLICT (tenant_id, asset_id) DO UPDATE SET
-			name         = EXCLUDED.name,
-			hostname     = EXCLUDED.hostname,
-			status       = EXCLUDED.status,
-			ip_addresses = EXCLUDED.ip_addresses,
-			os_name      = EXCLUDED.os_name,
-			agent_status = 'active',
-			last_seen_at = EXCLUDED.last_seen_at,
-			updated_at   = NOW()
-	`, tidStr, tid)
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO ace_assets (
+				tenant_id, asset_id, name, hostname, asset_type, category, status,
+				criticality, managed, ip_addresses, os_name, agent_status,
+				discovery_source, last_seen_at, first_seen_at, updated_at
+			)
+			SELECT
+				$1,
+				'agent-' || a.id::text,
+				COALESCE(NULLIF(a.hostname, ''), 'agent-' || a.id::text),
+				COALESCE(a.hostname, ''),
+				'endpoint',
+				CASE
+					WHEN LOWER(COALESCE(a.os, '')) LIKE '%win%' THEN 'windows'
+					WHEN LOWER(COALESCE(a.os, '')) LIKE '%mac%' OR LOWER(COALESCE(a.os, '')) LIKE '%darwin%' THEN 'macos'
+					WHEN LOWER(COALESCE(a.os, '')) LIKE '%android%' THEN 'android'
+					ELSE 'linux'
+				END,
+				CASE WHEN a.last_seen > NOW() - INTERVAL '10 minutes' THEN 'online' ELSE 'offline' END,
+				'medium',
+				TRUE,
+				json_build_array(COALESCE(a.ip_address, ''))::text,
+				COALESCE(a.os, 'unknown'),
+				'active',
+				'xcloak_agent',
+				a.last_seen,
+				COALESCE(a.created_at, NOW()),
+				NOW()
+			FROM agents a
+			WHERE a.tenant_id = $2
+			ON CONFLICT (tenant_id, asset_id) DO UPDATE SET
+				name         = EXCLUDED.name,
+				hostname     = EXCLUDED.hostname,
+				status       = EXCLUDED.status,
+				ip_addresses = EXCLUDED.ip_addresses,
+				os_name      = EXCLUDED.os_name,
+				agent_status = 'active',
+				last_seen_at = EXCLUDED.last_seen_at,
+				updated_at   = NOW()
+		`, tidStr, tid)
+		return err
+	})
 }
 
 func GetACEDashboard(c *gin.Context) {
@@ -382,11 +387,11 @@ func GetACEAssets(c *gin.Context) {
 	}
 
 	args = append(args, limit)
-	query := fmt.Sprintf(`SELECT a.asset_id,a.name,a.hostname,a.asset_type,a.category,a.status,
-		a.owner,a.business_unit,a.department,a.criticality,a.risk_score,a.location,
-		a.tags,a.ip_addresses,a.internet_facing,a.managed,a.agent_status,
-		a.os_name,a.os_version,a.last_seen_at,a.manufacturer,a.model,
-		a.patch_status,a.antivirus_status,a.discovery_source,a.created_at
+	query := fmt.Sprintf(`SELECT a.asset_id, COALESCE(a.name,''), COALESCE(a.hostname,''), COALESCE(a.asset_type,''), COALESCE(a.category,''), COALESCE(a.status,''),
+		COALESCE(a.owner,''), COALESCE(a.business_unit,''), COALESCE(a.department,''), COALESCE(a.criticality,'medium'), COALESCE(a.risk_score,0), COALESCE(a.location,''),
+		COALESCE(a.tags::text,'[]'), COALESCE(a.ip_addresses::text,'[]'), COALESCE(a.internet_facing,false), COALESCE(a.managed,false), COALESCE(a.agent_status,''),
+		COALESCE(a.os_name,''), COALESCE(a.os_version,''), a.last_seen_at, COALESCE(a.manufacturer,''), COALESCE(a.model,''),
+		COALESCE(a.patch_status,''), COALESCE(a.antivirus_status,''), COALESCE(a.discovery_source,''), a.created_at
 		FROM ace_assets a WHERE %s ORDER BY a.risk_score DESC, a.criticality ASC LIMIT $%d`,
 		strings.Join(where, " AND "), i)
 
@@ -438,14 +443,14 @@ func GetACEAssetDetail(c *gin.Context) {
 	tidStr := fmt.Sprintf("%d", tid)
 	assetID := c.Param("id")
 
-	row := db.QueryRow(`SELECT asset_id,name,hostname,asset_type,category,status,
-		owner,business_unit,department,criticality,risk_score,location,
-		tags,ip_addresses,mac_address,internet_facing,managed,
-		os_name,os_version,domain,serial_number,manufacturer,model,
-		cpu_cores,memory_gb,disk_gb,disk_used_pct,cpu_usage_pct,memory_usage_pct,
-		agent_status,patch_status,antivirus_status,firewall_status,backup_status,
-		cert_expiry_days,open_ports,running_services,installed_software_count,
-		active_users,discovery_source,last_seen_at,first_seen_at,created_at,updated_at
+	row := db.QueryRow(`SELECT asset_id, COALESCE(name,''), COALESCE(hostname,''), COALESCE(asset_type,''), COALESCE(category,''), COALESCE(status,''),
+		COALESCE(owner,''), COALESCE(business_unit,''), COALESCE(department,''), COALESCE(criticality,'medium'), COALESCE(risk_score,0), COALESCE(location,''),
+		COALESCE(tags::text,'[]'), COALESCE(ip_addresses::text,'[]'), COALESCE(mac_address,''), COALESCE(internet_facing,false), COALESCE(managed,false),
+		COALESCE(os_name,''), COALESCE(os_version,''), COALESCE(domain,''), COALESCE(serial_number,''), COALESCE(manufacturer,''), COALESCE(model,''),
+		COALESCE(cpu_cores,0), COALESCE(memory_gb,0), COALESCE(disk_gb,0), COALESCE(disk_used_pct,0), COALESCE(cpu_usage_pct,0), COALESCE(memory_usage_pct,0),
+		COALESCE(agent_status,''), COALESCE(patch_status,''), COALESCE(antivirus_status,''), COALESCE(firewall_status,''), COALESCE(backup_status,''),
+		COALESCE(cert_expiry_days,0), COALESCE(open_ports::text,'[]'), COALESCE(running_services,0), COALESCE(installed_software_count,0),
+		COALESCE(active_users::text,'[]'), COALESCE(discovery_source,''), last_seen_at, first_seen_at, created_at, updated_at
 		FROM ace_assets WHERE tenant_id=$1 AND asset_id=$2`, tidStr, assetID)
 
 	var (

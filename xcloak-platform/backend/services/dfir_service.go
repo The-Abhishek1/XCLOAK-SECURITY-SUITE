@@ -209,36 +209,40 @@ func BuildForensicTimeline(incidentID, tenantID int) ([]models.ForensicTimelineE
 		windowEnd := end.Add(1 * time.Hour)
 
 		// Alerts
-		rows, _ := tx.Query(`
-			SELECT a.id, a.rule_name, a.severity, a.created_at,
+		rows, err := tx.Query(`
+			SELECT a.id, COALESCE(a.rule_name,''), COALESCE(a.severity,''), a.created_at,
 			       COALESCE(ag.hostname,'') AS hostname, COALESCE(a.agent_id,0)
 			FROM alerts a LEFT JOIN agents ag ON ag.id=a.agent_id
 			WHERE a.tenant_id=$1 AND a.created_at BETWEEN $2 AND $3
 			ORDER BY a.created_at LIMIT 200`, tenantID, windowStart, windowEnd)
-		if rows != nil {
-			for rows.Next() {
-				var e models.ForensicTimelineEvent
-				var ruleName string
-				e.Source = "alert"
-				rows.Scan(&e.RawID, &ruleName, &e.Severity, &e.Time, &e.Hostname, &e.AgentID)
+		if err != nil {
+			return fmt.Errorf("timeline alerts query: %w", err)
+		}
+		for rows.Next() {
+			var e models.ForensicTimelineEvent
+			var ruleName string
+			e.Source = "alert"
+			if err := rows.Scan(&e.RawID, &ruleName, &e.Severity, &e.Time, &e.Hostname, &e.AgentID); err == nil {
 				e.EventType = "alert"
 				e.Summary = ruleName
 				events = append(events, e)
 			}
-			rows.Close()
 		}
+		rows.Close()
 
 		// Logs
-		rows2, _ := tx.Query(`
-			SELECT id, log_source, log_message, collected_at, COALESCE(agent_id,0)
+		rows2, err := tx.Query(`
+			SELECT id, COALESCE(log_source,''), COALESCE(log_message,''), collected_at, COALESCE(agent_id,0)
 			FROM endpoint_logs WHERE tenant_id=$1 AND collected_at BETWEEN $2 AND $3
 			ORDER BY collected_at LIMIT 300`, tenantID, windowStart, windowEnd)
-		if rows2 != nil {
-			for rows2.Next() {
-				var e models.ForensicTimelineEvent
-				var src, msg string
-				e.Source = "log"
-				rows2.Scan(&e.RawID, &src, &msg, &e.Time, &e.AgentID)
+		if err != nil {
+			return fmt.Errorf("timeline logs query: %w", err)
+		}
+		for rows2.Next() {
+			var e models.ForensicTimelineEvent
+			var src, msg string
+			e.Source = "log"
+			if err := rows2.Scan(&e.RawID, &src, &msg, &e.Time, &e.AgentID); err == nil {
 				e.EventType = src
 				if len(msg) > 120 {
 					msg = msg[:120] + "…"
@@ -246,29 +250,34 @@ func BuildForensicTimeline(incidentID, tenantID int) ([]models.ForensicTimelineE
 				e.Summary = msg
 				events = append(events, e)
 			}
-			rows2.Close()
 		}
+		rows2.Close()
 
 		// Network connections
-		rows3, _ := tx.Query(`
-			SELECT ec.id, COALESCE(ag.hostname,''), ec.dst_ip, ec.dst_port, ec.event_ts, ec.agent_id
+		rows3, err := tx.Query(`
+			SELECT ec.id, COALESCE(ag.hostname,''), COALESCE(ec.remote_address,''), COALESCE(ec.protocol,''), COALESCE(ec.process_name,''), ec.collected_at, COALESCE(ec.agent_id,0)
 			FROM endpoint_connections ec
 			LEFT JOIN agents ag ON ag.id=ec.agent_id
-			WHERE ec.tenant_id=$1 AND ec.event_ts BETWEEN $2 AND $3
-			ORDER BY ec.event_ts LIMIT 200`, tenantID, windowStart, windowEnd)
-		if rows3 != nil {
-			for rows3.Next() {
-				var e models.ForensicTimelineEvent
-				var dst string
-				var port int
-				e.Source = "connection"
-				e.EventType = "network"
-				rows3.Scan(&e.RawID, &e.Hostname, &dst, &port, &e.Time, &e.AgentID)
-				e.Summary = fmt.Sprintf("Connection → %s:%d", dst, port)
+			WHERE ec.tenant_id=$1 AND ec.collected_at BETWEEN $2 AND $3
+			ORDER BY ec.collected_at LIMIT 200`, tenantID, windowStart, windowEnd)
+		if err != nil {
+			return fmt.Errorf("timeline connections query: %w", err)
+		}
+		for rows3.Next() {
+			var e models.ForensicTimelineEvent
+			var remoteAddr, proto, procName string
+			e.Source = "connection"
+			e.EventType = "network"
+			if err := rows3.Scan(&e.RawID, &e.Hostname, &remoteAddr, &proto, &procName, &e.Time, &e.AgentID); err == nil {
+				if procName != "" {
+					e.Summary = fmt.Sprintf("%s (%s) → %s", procName, proto, remoteAddr)
+				} else {
+					e.Summary = fmt.Sprintf("Connection (%s) → %s", proto, remoteAddr)
+				}
 				events = append(events, e)
 			}
-			rows3.Close()
 		}
+		rows3.Close()
 		return nil
 	})
 	if err != nil {

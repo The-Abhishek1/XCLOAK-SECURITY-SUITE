@@ -1187,7 +1187,7 @@ export default function ThreatIntelPage() {
         <div className="flex items-center gap-2">
           <select value={hours} onChange={e => { setHours(Number(e.target.value)); loaded.current = {}; }}
             className="g-select text-xs py-1">
-            {[6, 12, 24, 48, 168].map(h => <option key={h} value={h}>{h < 24 ? `${h}h` : h === 168 ? '7d' : '24h'}</option>)}
+            {[6, 12, 24, 48, 168].map(h => <option key={h} value={h}>{h === 168 ? '7d' : `${h}h`}</option>)}
           </select>
           <button onClick={() => { loaded.current = {}; loadTab(tab, true); loadFeeds(); loadIOCs(iocPage, debouncedIocSearch, typeFilter); }} className="g-btn g-btn-ghost text-xs">
             <RefreshCw className={`w-3.5 h-3.5 ${loadingTab ? 'animate-spin' : ''}`} />

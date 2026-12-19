@@ -3,6 +3,7 @@ package api
 import (
 	"github.com/gin-gonic/gin"
 
+	"xcloak-platform/middleware"
 	"xcloak-platform/models"
 	"xcloak-platform/services"
 )
@@ -18,6 +19,10 @@ func ReceiveQuarantinedFile(c *gin.Context) {
 		})
 
 		return
+	}
+
+	if agent := middleware.AgentFromContext(c); agent != nil {
+		file.AgentID = agent.ID
 	}
 
 	err := services.SaveQuarantinedFile(

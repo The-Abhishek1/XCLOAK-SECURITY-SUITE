@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useCallback, Suspense } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { SplunkIntegration } from '@/components/settings/SplunkIntegration';
 import { APIKeyManagement } from '@/components/settings/APIKeyManagement';
@@ -125,6 +125,7 @@ export default function SettingsEnterprise() {
 
 function SettingsEnterpriseInner() {
   const { profile: user } = useUser();
+  const router = useRouter();
   const searchParams = useSearchParams();
   const resolveRouteTab = (sp: ReturnType<typeof useSearchParams>): [string, string] => {
     if (sp.get('mfa_setup') === '1') return ['security', 'authentication'];
@@ -132,9 +133,18 @@ function SettingsEnterpriseInner() {
     if (tab === 'profile') return ['general', 'profile'];
     if (tab === 'users') return ['general', 'users'];
     if (tab === 'security' || tab === 'authentication') return ['security', 'authentication'];
+    if (tab === 'agents') return ['security', 'agents'];
+    if (tab === 'integrations') return ['integrations', 'integrations'];
+    if (tab === 'notifications') return ['integrations', 'notifications'];
+    if (tab === 'ai' || tab === 'ai-models') return ['ai', 'ai-models'];
+    if (tab === 'ai-guardrails') return ['ai', 'ai-guardrails'];
+    if (tab === 'ai-usage') return ['ai', 'ai-usage'];
     if (tab === 'billing') return ['system', 'billing'];
     if (tab === 'licensing' || tab === 'license') return ['system', 'licensing'];
-    if (tab === 'integrations') return ['integrations', 'integrations'];
+    if (tab === 'backup') return ['system', 'backup'];
+    if (tab === 'api-management') return ['system', 'api-management'];
+    if (tab === 'updates') return ['system', 'updates'];
+    if (tab === 'audit') return ['system', 'audit'];
     return ['general', 'organization'];
   };
   const [initTop, initSection] = resolveRouteTab(searchParams);
@@ -214,6 +224,8 @@ function SettingsEnterpriseInner() {
     setTimeout(() => setNotice(current => current === currentNotice ? null : current), error ? 7000 : 3000);
   }
 
+  const canManageBackups = user?.is_platform_admin === true;
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
@@ -229,7 +241,7 @@ function SettingsEnterpriseInner() {
         customRolesAPI.getPermissions().catch(() => ({ data: [] })),
         sessionsAPI.getAll().catch(() => ({ data: null })),
         auditAPI.getPaginated(1, 50).catch(() => ({ data: { logs: [] } })),
-        stteAPI.getBackups().catch(() => ({ data: {} })),
+        canManageBackups ? stteAPI.getBackups().catch(() => ({ data: {} })) : Promise.resolve({ data: {} }),
         stteAPI.getUpdates().catch(() => ({ data: null })),
         stteAPI.getAIConfig().catch(() => ({ data: {} })),
         notificationsAPI.getEmailRules().catch(() => ({ data: [] })),
@@ -297,13 +309,20 @@ function SettingsEnterpriseInner() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canManageBackups]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
 
   function switchTop(t: string) {
+    const nextSection = DEFAULT_SECTION[t] ?? t;
     setTopTab(t);
-    setSection(DEFAULT_SECTION[t] ?? t);
+    setSection(nextSection);
+    router.replace(nextSection === 'organization' ? '/settings' : `/settings?tab=${nextSection}`, { scroll: false });
+  }
+
+  function switchSection(s: string) {
+    setSection(s);
+    router.replace(s === 'organization' ? '/settings' : `/settings?tab=${s}`, { scroll: false });
   }
 
   // ── savers ─────────────────────────────────────────────────────────────────
@@ -542,7 +561,7 @@ function SettingsEnterpriseInner() {
 
         {/* Sub-section tabs */}
         {sidebarItems.length > 1 && (
-          <TabBar tabs={sidebarItems} active={section} onChange={setSection} variant="pills" />
+          <TabBar tabs={sidebarItems} active={section} onChange={switchSection} variant="pills" />
         )}
 
         {/* ── content ─────────────────────────────────────────────────── */}
@@ -574,7 +593,7 @@ function SettingsEnterpriseInner() {
                         <input className="g-input" type="email" value={org.support_email ?? ''} onChange={e => setOrg({ ...org, support_email: e.target.value })} style={{ width: 220 }} />
                       </Field>
                       <Field label="Timezone" hint="Default timezone for reports and alerts">
-                        <select className="g-input" value={org.timezone ?? 'UTC'} onChange={e => setOrg({ ...org, timezone: e.target.value })} style={{ width: 200 }}>
+                        <select className="g-select" value={org.timezone ?? 'UTC'} onChange={e => setOrg({ ...org, timezone: e.target.value })} style={{ width: 200 }}>
                           {['UTC','Asia/Kolkata','Asia/Dubai','Asia/Singapore','Asia/Tokyo','Australia/Sydney',
                             'Europe/London','Europe/Paris','Europe/Berlin',
                             'America/New_York','America/Chicago','America/Denver','America/Los_Angeles'].map(tz => (
@@ -583,15 +602,54 @@ function SettingsEnterpriseInner() {
                         </select>
                       </Field>
                       <Field label="Locale" hint="Date/number formatting locale">
-                        <select className="g-input" value={org.locale ?? 'en-US'} onChange={e => setOrg({ ...org, locale: e.target.value })} style={{ width: 200 }}>
+                        <select className="g-select" value={org.locale ?? 'en-US'} onChange={e => setOrg({ ...org, locale: e.target.value })} style={{ width: 200 }}>
                           {['en-US','en-GB','de-DE','fr-FR','ja-JP','zh-CN'].map(l => <option key={l} value={l}>{l}</option>)}
                         </select>
                       </Field>
-                      <Field label="Data Retention" hint="How long raw event data is stored (days)">
-                        <input className="g-input" type="number" min={30} max={3650} value={org.data_retention_days ?? 365} onChange={e => setOrg({ ...org, data_retention_days: parseInt(e.target.value) })} style={{ width: 100 }} />
+                      <Field
+                        label="Data Retention"
+                        hint={org.plan_max_retention_days > 0
+                          ? `How long raw event data is stored (days · plan max ${org.plan_max_retention_days}d)`
+                          : 'How long raw event data is stored (days)'}>
+                        <input
+                          className="g-input"
+                          type="number"
+                          min={7}
+                          max={org.plan_max_retention_days > 0 ? org.plan_max_retention_days : 3650}
+                          value={org.data_retention_days ?? (org.plan_max_retention_days || 365)}
+                          onChange={e => setOrg({ ...org, data_retention_days: parseInt(e.target.value) || 30 })}
+                          style={{ width: 100 }}
+                        />
                       </Field>
-                      <Field label="Max Agents" hint="Maximum enrolled agents for this tenant">
-                        <input className="g-input" type="number" min={1} value={org.max_agents ?? 1000} onChange={e => setOrg({ ...org, max_agents: parseInt(e.target.value) })} style={{ width: 100 }} />
+                      <Field
+                        label="Max Agents"
+                        hint={org.plan_max_agents > 0
+                          ? `Tenant cap — limited to ${org.plan_max_agents} by your active license`
+                          : 'Maximum enrolled agents for this tenant (Unlimited license)'}>
+                        <div className="flex items-center gap-2">
+                          <input
+                            className="g-input"
+                            type="number"
+                            min={1}
+                            max={org.plan_max_agents > 0 ? org.plan_max_agents : undefined}
+                            value={org.max_agents ?? (org.plan_max_agents > 0 ? org.plan_max_agents : 1000)}
+                            onChange={e => {
+                              const raw = parseInt(e.target.value) || 1;
+                              const capped = org.plan_max_agents > 0 ? Math.min(raw, org.plan_max_agents) : raw;
+                              setOrg({ ...org, max_agents: capped });
+                            }}
+                            style={{ width: 96 }}
+                          />
+                          {org.plan_max_agents > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => switchSection('licensing')}
+                              className="text-xs font-medium hover:underline whitespace-nowrap"
+                              style={{ color: 'var(--accent)' }}>
+                              / {org.plan_max_agents} max · Upgrade
+                            </button>
+                          )}
+                        </div>
                       </Field>
                       <div style={{ padding: 'var(--space-3) 0' }}>
                         <Field label="Maintenance Mode" hint="Show maintenance banner to all users">
@@ -646,7 +704,7 @@ function SettingsEnterpriseInner() {
                     <div className="flex gap-2.5 flex-wrap">
                       <input className="g-input" placeholder="Username" value={inviteUser} onChange={e => setInviteUser(e.target.value)} style={{ flex: 1, minWidth: 140 }} />
                       <input className="g-input" type="email" placeholder="Email" value={inviteEmail} onChange={e => setInviteEmail(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
-                      <select className="g-input" aria-label="Invitation role" value={inviteRole} onChange={e => setInviteRole(e.target.value)} style={{ minWidth: 120 }}>
+                      <select className="g-select" aria-label="Invitation role" value={inviteRole} onChange={e => setInviteRole(e.target.value)} style={{ minWidth: 120 }}>
                         {userRoles.map(role => <option key={role} value={role}>{role}</option>)}
                       </select>
                       <ActionButton variant="primary" icon={Send} disabled={inviting || !inviteUser.trim() || !inviteEmail.trim()} onClick={doInvite}>
@@ -684,7 +742,7 @@ function SettingsEnterpriseInner() {
                         { key: 'username', header: 'Username', render: (u: any) => <span style={{ fontWeight: 600 }}>{u.username}</span> },
                         { key: 'email', header: 'Email', render: (u: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{u.email}</span> },
                         { key: 'role', header: 'Role', render: (u: any) => (
-                          <select className="g-input" aria-label={`Role for ${u.username}`} value={u.role} style={{ fontSize: 12, padding: '2px 6px' }}
+                          <select className="g-select" aria-label={`Role for ${u.username}`} value={u.role} style={{ fontSize: 12, padding: '2px 6px' }}
                             onChange={e => usersAPI.updateRole(u.id, e.target.value).then(loadAll).catch((err: any) => fail(err, 'Failed to update role.'))}>
                             {!userRoles.includes(u.role) && <option value={u.role}>{u.role}</option>}
                             {userRoles.map(role => <option key={role} value={role}>{role}</option>)}
@@ -1085,7 +1143,7 @@ function SettingsEnterpriseInner() {
                   <SectionCard title="Create Email Alert Rule">
                     <div className="flex gap-2.5 flex-wrap">
                       <input className="g-input" placeholder="Rule name (e.g. Critical SOC Alerts)" value={ruleName} onChange={e => setRuleName(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
-                      <select className="g-input" aria-label="Minimum severity" value={ruleSeverity} onChange={e => setRuleSeverity(e.target.value)} style={{ minWidth: 120 }}>
+                      <select className="g-select" aria-label="Minimum severity" value={ruleSeverity} onChange={e => setRuleSeverity(e.target.value)} style={{ minWidth: 120 }}>
                         {['critical', 'high', 'medium', 'low', 'info', 'any'].map(s => <option key={s} value={s}>{s}</option>)}
                       </select>
                       <input className="g-input" type="email" placeholder="Recipient email (soc@company.com)" value={ruleRecipient} onChange={e => setRuleRecipient(e.target.value)} style={{ flex: 1, minWidth: 200 }} />
@@ -1314,7 +1372,7 @@ function SettingsEnterpriseInner() {
                           </ActionButton>
                         )}
                         {d.billing?.mode !== 'saas' && (
-                          <ActionButton variant="ghost" onClick={() => setSection('licensing')}>Activate License Key</ActionButton>
+                          <ActionButton variant="ghost" onClick={() => switchSection('licensing')}>Activate License Key</ActionButton>
                         )}
                       </div>
                     </div>
@@ -1342,7 +1400,13 @@ function SettingsEnterpriseInner() {
                   </SectionCard>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                    {(d.plans ?? []).filter((p: any) => p.name !== 'trial').map((p: any) => {
+                    {[...(d.plans ?? [])]
+                      .filter((p: any) => p.name !== 'trial')
+                      .sort((a: any, b: any) => {
+                        const order: Record<string, number> = { community: 0, starter: 1, growth: 2, pro: 3, enterprise: 4 };
+                        return (order[a.name] ?? 99) - (order[b.name] ?? 99);
+                      })
+                      .map((p: any) => {
                       const isCurrent = d.billing?.mode === 'saas'
                         ? d.billing?.subscription?.plan_name === p.name
                         : d.license?.tier === p.name;
@@ -1386,6 +1450,14 @@ function SettingsEnterpriseInner() {
                 <div>
                   <h2 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-1)', marginBottom: 4 }}>Backup & Recovery</h2>
                   <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>Configure automated backups and view restore points.</p>
+                  {!canManageBackups ? (
+                    <SectionCard title="Platform Administrator Required">
+                      <p style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.6 }}>
+                        Encrypted PostgreSQL backups cover the entire XCloak instance and require a <strong>Platform Administrator</strong> account. Sign in with the primary instance administrator account created during first-time setup (or run <code className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-xs">sudo xcloak-setup backup</code> on the server) to manage backups and restore points.
+                      </p>
+                    </SectionCard>
+                  ) : (
+                  <>
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 mb-5">
                     <SectionCard title="Backup Configuration" padded={false}>
                       <div className="px-4">
@@ -1393,7 +1465,7 @@ function SettingsEnterpriseInner() {
                           <Toggle value={backupCfg.enabled ?? true} onChange={v => setBackupCfg({ ...backupCfg, enabled: v })} />
                         </Field>
                         <Field label="Schedule">
-                          <select className="g-input" value={backupCfg.schedule_type ?? 'daily'} onChange={e => setBackupCfg({ ...backupCfg, schedule_type: e.target.value })} style={{ width: 140 }}>
+                          <select className="g-select" value={backupCfg.schedule_type ?? 'daily'} onChange={e => setBackupCfg({ ...backupCfg, schedule_type: e.target.value })} style={{ width: 140 }}>
                             <option value="hourly">Hourly</option>
                             <option value="daily">Daily</option>
                             <option value="weekly">Weekly</option>
@@ -1410,7 +1482,7 @@ function SettingsEnterpriseInner() {
                         </Field>
                         <div style={{ borderBottom: backupCfg.storage && backupCfg.storage !== 'local' ? '1px solid var(--border)' : 'none' }}>
                           <Field label="Storage">
-                            <select className="g-input" value={backupCfg.storage ?? 'local'} onChange={e => setBackupCfg({ ...backupCfg, storage: e.target.value })} style={{ width: 170 }}>
+                            <select className="g-select" value={backupCfg.storage ?? 'local'} onChange={e => setBackupCfg({ ...backupCfg, storage: e.target.value })} style={{ width: 170 }}>
                               <option value="local">Local Server</option>
                               <option value="s3">AWS S3 / R2 / MinIO</option>
                               <option value="gcs">Google Cloud Storage</option>
@@ -1547,6 +1619,8 @@ function SettingsEnterpriseInner() {
                       ]}
                     />
                   </SectionCard>
+                  </>
+                  )}
                 </div>
               )}
 

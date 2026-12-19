@@ -176,6 +176,7 @@
 }
 
 /* ── SURFACE PRIMITIVES ──────────────────────────────────────────────────── */
+@layer components {
 .g-panel {
   background: var(--bg-2);
   border: 1px solid var(--border);
@@ -214,7 +215,8 @@
 }
 .g-input::placeholder { color: var(--text-3); }
 
-.g-select {
+.g-select,
+select.g-input {
   appearance: none;
   background: var(--bg-1);
   border: 1px solid var(--border-md);
@@ -232,11 +234,13 @@
   background-position: right 8px center;
   background-size: 14px;
 }
-.g-select:focus {
+.g-select:focus,
+select.g-input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-glow);
 }
-.g-select option { background: var(--bg-2); color: var(--text-1); }
+.g-select option,
+select.g-input option { background: var(--bg-2); color: var(--text-1); }
 
 /* ── BUTTONS ─────────────────────────────────────────────────────────────── */
 .g-btn {
@@ -471,4 +475,5 @@
     linear-gradient(var(--border) 1px, transparent 1px),
     linear-gradient(90deg, var(--border) 1px, transparent 1px);
   background-size: 32px 32px;
+}
 }

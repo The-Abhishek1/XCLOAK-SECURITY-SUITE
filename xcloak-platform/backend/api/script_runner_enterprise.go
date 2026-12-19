@@ -142,7 +142,11 @@ func GetSRDashboard(c *gin.Context) {
 		result["failed_executions"] = row(`SELECT COUNT(*) FROM sr_executions WHERE tenant_id=$1 AND status='failed'`)
 		result["avg_execution_time"] = avgTime
 		result["pending_approvals"] = row(`SELECT COUNT(*) FROM sr_approvals WHERE tenant_id=$1 AND decision='pending'`)
-		result["managed_endpoints"] = row(`SELECT COUNT(DISTINCT target) FROM sr_executions WHERE tenant_id=$1`)
+		managedEndpoints := row(`SELECT COUNT(DISTINCT target) FROM sr_executions WHERE tenant_id=$1`)
+		if managedEndpoints == 0 {
+			managedEndpoints = row(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1`)
+		}
+		result["managed_endpoints"] = managedEndpoints
 		return nil
 	})
 	c.JSON(http.StatusOK, result)

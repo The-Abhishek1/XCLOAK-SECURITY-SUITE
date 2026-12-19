@@ -284,6 +284,28 @@ func MaxRetentionDays(tenantID int) int {
 	return days
 }
 
+// MaxAgentsLimit returns the maximum enrolled agents permitted by the tenant's
+// active SaaS subscription or self-hosted license (-1 means unlimited).
+func MaxAgentsLimit(tenantID int) int {
+	if SaasModeEnabled() {
+		sub, err := GetSubscription(tenantID)
+		if err != nil {
+			agents, _, _ := TierDefaults("community")
+			return agents
+		}
+		return sub.MaxAgents
+	}
+	_, valid, claim := LicenseStatus()
+	if valid && claim != nil {
+		if claim.AgentLimit <= 0 {
+			return -1
+		}
+		return claim.AgentLimit
+	}
+	agents, _, _ := TierDefaults("community")
+	return agents
+}
+
 // CheckTenantAccess returns true when the tenant is allowed to use the platform.
 // A suspended or cancelled subscription blocks access. Expired trials block access.
 func CheckTenantAccess(tenantID int) bool {

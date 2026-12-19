@@ -49,9 +49,17 @@ func CreateTask(c *gin.Context) {
 		}
 	}
 
-	if task.TaskType == "execute_script" && (userIDFromContext(c) <= 0 || !services.HasPermission(c.GetString("role"), tenantIDFromContext(c), "run_scripts")) {
-		c.JSON(403, gin.H{"error": "script permission required"})
-		return
+	if task.TaskType == "execute_script" {
+		switch services.ClassifyOS(target.OS) {
+		case "linux", "windows":
+		default:
+			c.JSON(422, gin.H{"error": "remote script execution requires a Linux or Windows desktop agent (use Mobile MDM for Android devices)"})
+			return
+		}
+		if userIDFromContext(c) <= 0 || !services.HasPermission(c.GetString("role"), tenantIDFromContext(c), "run_scripts") {
+			c.JSON(403, gin.H{"error": "script permission required"})
+			return
+		}
 	}
 
 	if models.IsInventoryTask(task.TaskType) {

@@ -144,7 +144,12 @@ const incidentAlertLinks = `
 	WHERE c.tenant_id = $1 AND c.auto_incident_id IS NOT NULL
 	UNION
 	SELECT incident_id, trigger_alert_id FROM correlation_matches
-	WHERE tenant_id = $1 AND incident_id IS NOT NULL AND trigger_alert_id IS NOT NULL`
+	WHERE tenant_id = $1 AND incident_id IS NOT NULL AND trigger_alert_id IS NOT NULL
+	UNION
+	SELECT i.id AS incident_id, a.id AS alert_id FROM incidents i
+	JOIN alerts a ON a.tenant_id = i.tenant_id AND a.agent_id = i.agent_id
+	 AND i.fingerprint = ('incident-' || a.agent_id::text || '-' || LOWER(REPLACE(a.rule_name, ' ', '-')))
+	WHERE i.tenant_id = $1`
 
 func readLinkedIncidentAlerts(ctx context.Context, incidentID, tenantID int) ([]linkedIncidentAlert, error) {
 	alerts := []linkedIncidentAlert{}

@@ -1,7 +1,7 @@
 name: xcloak_agent
 description: XCloak Mobile Security Agent
 publish_to: 'none'
-version: 1.0.1+2
+version: 1.0.2+3
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -42,6 +42,9 @@ dependencies:
 
   # UUID for device fingerprint salt
   uuid: ^4.5.1
+
+  # In-app camera QR scanner for quick enrollment
+  mobile_scanner: ^6.0.2
 
   cupertino_icons: ^1.0.8
 

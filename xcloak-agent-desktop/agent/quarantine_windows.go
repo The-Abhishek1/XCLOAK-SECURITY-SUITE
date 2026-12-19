@@ -59,6 +59,8 @@ func QuarantineFile(task models.AgentTask) error {
 		fmt.Printf("[quarantine] ACL lock partial: %s\n", string(out))
 	}
 
+	reportQuarantinedFile(task.AgentID, payload.Path, destPath, fileName, payload.Reason)
+
 	fmt.Printf("[quarantine] %s → %s\n", payload.Path, destPath)
 	return nil
 }

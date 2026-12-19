@@ -308,9 +308,29 @@ export default function HuntWorkbenchPage() {
     setAiResult(null);
     const r = await huntWorkbenchAPI.execute({ kql_query: sess.query, name: sess.name });
     if (r.data) {
-      patchSession(sid, { running: false, run: r.data });
-      setRuns(prev => [r.data, ...prev.filter(x => x.id !== r.data.id)]);
+      let currentRun = r.data;
+      patchSession(sid, { running: currentRun.status === 'running', run: currentRun });
+      setRuns(prev => [currentRun, ...prev.filter(x => x.id !== currentRun.id)]);
       notify(`Hunt "${sess.name}" started`);
+
+      // Poll until the async backend hunt finishes so inline Workspace results update automatically.
+      if (currentRun.id && currentRun.status !== 'completed' && currentRun.status !== 'failed') {
+        for (let attempt = 0; attempt < 20; attempt++) {
+          await new Promise(res => setTimeout(res, 700));
+          try {
+            const detail = await huntWorkbenchAPI.getRunDetail(currentRun.id);
+            if (detail?.data) {
+              currentRun = detail.data;
+              patchSession(sid, { running: currentRun.status === 'running', run: currentRun });
+              setRuns(prev => [currentRun, ...prev.filter(x => x.id !== currentRun.id)]);
+              if (currentRun.status === 'completed' || currentRun.status === 'failed') break;
+            }
+          } catch {
+            break;
+          }
+        }
+        patchSession(sid, { running: false });
+      }
     } else {
       patchSession(sid, { running: false });
     }

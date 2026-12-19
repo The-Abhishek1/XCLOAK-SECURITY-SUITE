@@ -219,9 +219,113 @@ func InitMDMETables() {
 
 // ── Dashboard ─────────────────────────────────────────────────────────────────
 
+// syncEnrolledMDMDevicesToExtended mirrors live enrolled devices from mdm_devices
+// (with dynamically evaluated compliance status) into mdme_devices so the /mdm
+// Fleet Dashboard, Devices, Compliance, and Analytics views reflect real enrolled phones.
+func syncEnrolledMDMDevicesToExtended(ctx context.Context, tenantID int) {
+	if database.DB == nil {
+		return
+	}
+	devices, err := services.ListDevices(ctx, tenantID, "", "", "")
+	if err != nil || len(devices) == 0 {
+		return
+	}
+	tidStr := fmt.Sprint(tenantID)
+	for _, d := range devices {
+		platform := strings.ToLower(strings.TrimSpace(d.Platform))
+		if platform == "" {
+			platform = "android"
+		}
+		devKey := fmt.Sprintf("%s:%d", platform, d.ID)
+		enrollStatus := d.Status
+		if enrollStatus == "" {
+			enrollStatus = "enrolled"
+		}
+		compStatus := d.ComplianceStatus
+		if compStatus == "" {
+			compStatus = "unknown"
+		}
+		encrypted := d.IsEncrypted != nil && *d.IsEncrypted
+		passcode := d.HasPasscode != nil && *d.HasPasscode
+		rooted := d.IsJailbroken != nil && *d.IsJailbroken
+		biometric := d.BiometricEnrolled != nil && *d.BiometricEnrolled
+		battery := 0
+		if d.BatteryLevel != nil {
+			battery = *d.BatteryLevel
+		}
+		storageTotal := 0.0
+		if d.StorageTotalGB != nil {
+			storageTotal = *d.StorageTotalGB
+		}
+		storageUsed := 0.0
+		if d.StorageTotalGB != nil && d.StorageFreeGB != nil && *d.StorageTotalGB >= *d.StorageFreeGB {
+			storageUsed = *d.StorageTotalGB - *d.StorageFreeGB
+		}
+		riskScore := 10
+		if rooted {
+			riskScore += 60
+		}
+		if !encrypted {
+			riskScore += 30
+		}
+		if !passcode {
+			riskScore += 20
+		}
+		if d.DeveloperModeOn != nil && *d.DeveloperModeOn {
+			riskScore += 20
+		}
+		if riskScore > 100 {
+			riskScore = 100
+		}
+		_, _ = database.DB.ExecContext(ctx, `
+			INSERT INTO mdme_devices (
+				tenant_id, device_id, device_name, device_type, platform, manufacturer, model,
+				serial_number, os_version, security_patch, owner, owner_email, department,
+				enrollment_status, compliance_status, risk_score, battery_level,
+				storage_total_gb, storage_used_gb, wifi_ssid,
+				encryption_enabled, rooted, jailbroken, screen_lock_enabled, biometric_enabled,
+				last_checkin_at, enrolled_at, updated_at
+			) VALUES (
+				$1, $2, $3, 'smartphone', $4, $5, $6,
+				$7, $8, $9, $10, $11, $12,
+				$13, $14, $15, $16,
+				$17, $18, $19,
+				$20, $21, $22, $23, $24,
+				$25, $26, NOW()
+			)
+			ON CONFLICT (tenant_id, device_id) DO UPDATE SET
+				device_name         = EXCLUDED.device_name,
+				manufacturer        = COALESCE(NULLIF(EXCLUDED.manufacturer, ''), mdme_devices.manufacturer),
+				model               = COALESCE(NULLIF(EXCLUDED.model, ''), mdme_devices.model),
+				os_version          = COALESCE(NULLIF(EXCLUDED.os_version, ''), mdme_devices.os_version),
+				security_patch      = COALESCE(NULLIF(EXCLUDED.security_patch, ''), mdme_devices.security_patch),
+				enrollment_status   = EXCLUDED.enrollment_status,
+				compliance_status   = EXCLUDED.compliance_status,
+				risk_score          = EXCLUDED.risk_score,
+				battery_level       = EXCLUDED.battery_level,
+				storage_total_gb    = EXCLUDED.storage_total_gb,
+				storage_used_gb     = EXCLUDED.storage_used_gb,
+				wifi_ssid           = COALESCE(NULLIF(EXCLUDED.wifi_ssid, ''), mdme_devices.wifi_ssid),
+				encryption_enabled  = EXCLUDED.encryption_enabled,
+				rooted              = EXCLUDED.rooted,
+				jailbroken          = EXCLUDED.jailbroken,
+				screen_lock_enabled = EXCLUDED.screen_lock_enabled,
+				biometric_enabled   = EXCLUDED.biometric_enabled,
+				last_checkin_at     = EXCLUDED.last_checkin_at,
+				updated_at          = NOW()
+		`, tidStr, devKey, d.DeviceName, platform, d.Manufacturer, d.Model,
+			d.SerialNumber, d.OSVersion, d.SecurityPatchLevel, d.OwnerEmail, d.OwnerEmail, "",
+			enrollStatus, compStatus, riskScore, battery,
+			storageTotal, storageUsed, d.WifiSSID,
+			encrypted, rooted && platform == "android", rooted && platform == "ios", passcode, biometric,
+			d.LastCheckIn, d.EnrolledAt)
+	}
+}
+
 func GetMDMEDashboard(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	tenantID := tenantIDFromContext(c)
+	syncEnrolledMDMDevicesToExtended(c.Request.Context(), tenantID)
 	result, err := readMDMETenantJSON(c.Request.Context(), tenantID, `
 		WITH devices AS (
 			SELECT device_id, device_name, platform, enrollment_status, compliance_status,
@@ -296,6 +400,7 @@ func mdmeInventoryError(c *gin.Context, operation string, err error) {
 func GetMDMEDevices(c *gin.Context) {
 	db := database.DB
 	tid := tenantIDFromContext(c)
+	syncEnrolledMDMDevicesToExtended(c.Request.Context(), tid)
 	tidStr := fmt.Sprintf("%d", tid)
 
 	search := c.Query("search")
@@ -567,6 +672,7 @@ func writeMDMEComplianceError(c *gin.Context, operation string, err error) {
 func GetMDMECompliance(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	ctx := c.Request.Context()
+	syncEnrolledMDMDevicesToExtended(ctx, tenantIDFromContext(c))
 	tenantID := fmt.Sprint(tenantIDFromContext(c))
 	tx, err := database.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {

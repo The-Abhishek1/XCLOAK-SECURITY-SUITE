@@ -195,7 +195,7 @@ function DevicePanel({ deviceId, onClose }: { deviceId: string; onClose: () => v
         <div style={{ padding: '20px 24px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', position: 'sticky', top: 0, background: 'var(--bg-1)', zIndex: 10 }}>
           <div>
             <div style={{ fontWeight: 700, fontSize: 15 }}>{data?.device_name ?? 'Device details'}</div>
-            {data && <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>{data.manufacturer} {data.model} · {data.platform}</div>}
+            {data && <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>{[data.manufacturer, data.model && data.manufacturer && data.model.toLowerCase().startsWith(data.manufacturer.toLowerCase()) ? data.model.slice(data.manufacturer.length).trim() : data.model].filter(Boolean).join(' ')} · {data.platform}</div>}
           </div>
           <ActionButton variant="ghost" icon={X} aria-label="Close device details" onClick={onClose} style={{ padding: '4px 8px' }} />
         </div>
@@ -551,7 +551,7 @@ function InventoryTab({ devices, loading, error, onRetry, onSelect }: {
           { key: 'device_name', header: 'Device', render: (d: any) => (
             <div>
               <ActionButton onClick={event => { event.stopPropagation(); onSelect(d); }}>{d.device_name}</ActionButton>
-              <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{d.manufacturer} {d.model}</div>
+              <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{[d.manufacturer, d.model && d.manufacturer && d.model.toLowerCase().startsWith(d.manufacturer.toLowerCase()) ? d.model.slice(d.manufacturer.length).trim() : d.model].filter(Boolean).join(' ')}</div>
               <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>
                 {d.rooted && pill('Rooted', '#ef4444')}
                 {d.jailbroken && pill('Jailbroken', '#ef4444')}
@@ -825,6 +825,7 @@ function RemoteActionsTab({ refresh }: { refresh: number }) {
   const { profile } = useUser();
   const canManage = profile?.can_manage_agents === true;
   const [liveDevices, setLiveDevices] = useState<EnrolledDevice[]>([]);
+  const [liveDevicesLoading, setLiveDevicesLoading] = useState(true);
   const [selectedDeviceId, setSelectedDeviceId] = useState<number | undefined>();
   const [liveCmds, setLiveCmds] = useState<MDMCommandRecord[]>([]);
   const [liveCmdLoading, setLiveCmdLoading] = useState(false);
@@ -849,6 +850,7 @@ function RemoteActionsTab({ refresh }: { refresh: number }) {
 
   useEffect(() => {
     let active = true;
+    setLiveDevicesLoading(true);
     mdmAPI.getDevices({ platform: 'android', status: 'enrolled' }).then(({ data }) => {
       if (!active) return;
       const list = data.devices ?? [];
@@ -856,7 +858,9 @@ function RemoteActionsTab({ refresh }: { refresh: number }) {
       if (list.length > 0) {
         setSelectedDeviceId(prev => prev ?? list[0].id);
       }
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => {
+      if (active) setLiveDevicesLoading(false);
+    });
     return () => { active = false; };
   }, [refresh, retry]);
 
@@ -922,7 +926,9 @@ function RemoteActionsTab({ refresh }: { refresh: number }) {
           </div>
         )}
       >
-        {liveDevices.length === 0 ? (
+        {liveDevicesLoading ? (
+          <div className="py-6 text-center text-xs" style={{ color: 'var(--text-3)' }}>Loading enrolled Android devices…</div>
+        ) : liveDevices.length === 0 ? (
           <EmptyState title="No active enrolled Android devices" message="Enroll an Android device to dispatch remote posture and app inventory commands." />
         ) : (
           <DataTable

@@ -330,7 +330,7 @@ func GetFirewallStats(tenantID int) (map[string]interface{}, error) {
 		if err != nil {
 			return err
 		}
-		var topRules []map[string]interface{}
+		topRules := []map[string]interface{}{}
 		for rows.Next() {
 			var id int
 			var name, group, action string
@@ -360,7 +360,7 @@ func GetFirewallStats(tenantID int) (map[string]interface{}, error) {
 			GROUP BY h.agent_id, a.hostname ORDER BY 3 DESC LIMIT 10
 		`, tenantID)
 		if err == nil {
-			var perAgent []map[string]interface{}
+			perAgent := []map[string]interface{}{}
 			for rows2.Next() {
 				var agentID int
 				var hostname string
@@ -381,7 +381,7 @@ func GetFirewallStats(tenantID int) (map[string]interface{}, error) {
 			WHERE tenant_id=$1 GROUP BY tag ORDER BY 2 DESC LIMIT 20
 		`, tenantID)
 		if err == nil {
-			var tagDist []map[string]interface{}
+			tagDist := []map[string]interface{}{}
 			for tagRows.Next() {
 				var tag string
 				var cnt int
