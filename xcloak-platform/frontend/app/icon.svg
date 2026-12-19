@@ -1,22 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#0EA5E9"/>
-      <stop offset="1" stop-color="#6366F1"/>
+    <linearGradient id="xc-base" x1="4" y1="3" x2="60" y2="61" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#111C35"/>
+      <stop offset="55%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#060A14"/>
+    </linearGradient>
+    <linearGradient id="xc-shield" x1="14" y1="9" x2="50" y2="55" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="48%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="xc-core" x1="20" y1="15" x2="44" y2="49" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F1B33"/>
+      <stop offset="100%" stop-color="#070D1C"/>
+    </linearGradient>
+    <linearGradient id="xc-rim" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0.4"/>
     </linearGradient>
   </defs>
-
-  <!-- Shield body -->
-  <path d="M32 3 L56 12 V30 C56 46 46 56 32 61 C18 56 8 46 8 30 V12 Z"
-        fill="url(#bg)"/>
-
-  <!-- Inner shield (slightly darker, for depth) -->
-  <path d="M32 8 L51 15.5 V30 C51 43 43 51.5 32 55.5 C21 51.5 13 43 13 30 V15.5 Z"
-        fill="#0F172A" fill-opacity="0.18"/>
-
-  <!-- X mark -->
-  <g stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round">
-    <line x1="23" y1="22" x2="41" y2="40"/>
-    <line x1="41" y1="22" x2="23" y2="40"/>
-  </g>
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="url(#xc-base)" stroke="url(#xc-rim)" stroke-width="1.5"/>
+  <path d="M32 9.5 L49.5 16 V30.8 C49.5 42 42 49.8 32 54.5 C22 49.8 14.5 42 14.5 30.8 V16 Z" fill="url(#xc-shield)"/>
+  <path d="M32 13.5 L46 18.8 V30.8 C46 39.8 40 46 32 50.1 C24 46 18 39.8 18 30.8 V18.8 Z" fill="url(#xc-core)"/>
+  <path d="M39.5 23 L43 26.5 L25.8 41.8 L22 38.2 Z" fill="#67E8F9"/>
+  <path d="M22 26.5 L25.8 23 L43 38.2 L39.5 41.8 Z" fill="#FFFFFF"/>
 </svg>

@@ -35,24 +35,18 @@ function NavBadge({ count }: { count: number }) {
 function BrandMark({ iconOnly = false, workspace }: { iconOnly?: boolean; workspace?: string }) {
   return (
     <div className="flex items-center gap-2.5 min-w-0">
-      <div
-        className="flex h-7 w-7 items-center justify-center rounded-md shrink-0"
-        style={{
-          background: 'var(--accent)',
-          color: '#ffffff',
-        }}
-      >
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
-          <path d="M12 2.5 3 7v5c0 5.5 3.8 9.5 9 10.5 5.2-1 9-5 9-10.5V7Z"
-            fill="currentColor" fillOpacity="0.18" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" />
-          <path d="M9 9l6 6M15 9l-6 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-        </svg>
-      </div>
+      <img
+        src="/xcloak-logo.svg"
+        alt="Xcloak"
+        width={28}
+        height={28}
+        className="h-7 w-7 rounded-md shrink-0 block"
+      />
       {!iconOnly && (
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <p className="text-[13px] font-semibold tracking-tight truncate" style={{ color: 'var(--text-1)' }}>
-              XCloak
+              Xcloak
             </p>
             <span
               className="text-[9px] font-semibold uppercase px-1 py-0.5 rounded leading-none"

@@ -13,39 +13,20 @@ interface AuthShellProps {
 }
 
 export function XCloakBrandMark({ size = 40 }: { size?: number }) {
-  const iconSize = Math.round(size * 0.52);
   return (
-    <div
-      className="flex items-center justify-center rounded-lg shrink-0"
-      style={{
-        width: size,
-        height: size,
-        background: 'var(--accent)',
-        color: '#ffffff',
-      }}
-    >
-      <svg width={iconSize} height={iconSize} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path
-          d="M12 2.5 3 7v5c0 5.5 3.8 9.5 9 10.5 5.2-1 9-5 9-10.5V7Z"
-          fill="currentColor"
-          fillOpacity="0.18"
-          stroke="currentColor"
-          strokeWidth="1.9"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M9 9l6 6M15 9l-6 6"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-        />
-      </svg>
-    </div>
+    <img
+      src="/xcloak-logo.svg"
+      alt="Xcloak"
+      width={size}
+      height={size}
+      className="shrink-0 block"
+      style={{ width: size, height: size, borderRadius: Math.round(size * 0.22) }}
+    />
   );
 }
 
 export function AuthShell({
-  title = 'XCloak',
+  title = 'Xcloak',
   subtitle = 'Enterprise Security Operations',
   maxWidthClass = 'max-w-[400px]',
   footer,

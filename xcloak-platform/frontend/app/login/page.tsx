@@ -87,7 +87,7 @@ function DemoOnlyLanding() {
         <div className="flex items-center gap-2.5">
           <XCloakBrandMark size={32} />
           <span className="text-sm font-bold tracking-tight" style={{ color: 'var(--text-1)' }}>
-            XCloak <span style={{ color: 'var(--accent)' }}>Security Suite</span>
+            Xcloak <span style={{ color: 'var(--accent)' }}>Security Suite</span>
           </span>
         </div>
         <div className="flex items-center gap-2">
