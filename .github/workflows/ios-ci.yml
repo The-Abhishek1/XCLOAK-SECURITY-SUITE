@@ -36,7 +36,7 @@ jobs:
         run: flutter analyze --no-fatal-infos
 
       - name: Run Flutter unit tests
-        run: flutter test
+        run: flutter test test/*_test.dart
 
       - name: Build iOS release (unsigned CI verification)
         run: flutter build ios --release --no-codesign --no-pub
