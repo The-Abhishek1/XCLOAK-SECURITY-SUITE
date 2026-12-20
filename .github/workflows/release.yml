@@ -124,9 +124,11 @@ jobs:
           CGO_ENABLED=0 GOOS=linux  GOARCH=arm64 go build -ldflags "$LDFLAGS" \
             -o xcloak-agent-linux-arm64 ./main.go
 
-          # Windows amd64 (cross-compile — CGO disabled)
+          # Windows amd64 & arm64 (cross-compile — CGO disabled)
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "$LDFLAGS" \
             -o xcloak-agent-windows-amd64.exe ./main.go
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -ldflags "$LDFLAGS" \
+            -o xcloak-agent-windows-arm64.exe ./main.go
 
           # macOS arm64 & amd64 (cross-compile — CGO disabled)
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "$LDFLAGS" \
@@ -134,12 +136,13 @@ jobs:
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "$LDFLAGS" \
             -o xcloak-agent-darwin-amd64 ./main.go
 
-          for file in xcloak-agent-linux-amd64 xcloak-agent-linux-arm64 xcloak-agent-windows-amd64.exe xcloak-agent-darwin-arm64 xcloak-agent-darwin-amd64; do
+          for file in xcloak-agent-linux-amd64 xcloak-agent-linux-arm64 xcloak-agent-windows-amd64.exe xcloak-agent-windows-arm64.exe xcloak-agent-darwin-arm64 xcloak-agent-darwin-amd64; do
             "$RUNNER_TEMP/sign-release" "$file" > "$file.sig"
           done
           sha256sum xcloak-agent-linux-amd64 \
                     xcloak-agent-linux-arm64 \
                     xcloak-agent-windows-amd64.exe \
+                    xcloak-agent-windows-arm64.exe \
                     xcloak-agent-darwin-arm64 \
                     xcloak-agent-darwin-amd64 > SHA256SUMS.txt
 
@@ -219,6 +222,7 @@ jobs:
             xcloak-agent-desktop/xcloak-agent-linux-amd64
             xcloak-agent-desktop/xcloak-agent-linux-arm64
             xcloak-agent-desktop/xcloak-agent-windows-amd64.exe
+            xcloak-agent-desktop/xcloak-agent-windows-arm64.exe
             xcloak-agent-desktop/xcloak-agent-darwin-arm64
             xcloak-agent-desktop/xcloak-agent-darwin-amd64
             xcloak-agent-desktop/*.sig
@@ -262,8 +266,8 @@ jobs:
             curl -fsSL https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/download/${{ github.ref_name }}/xcloak-agent-install-macos.sh -o /tmp/xcloak-agent-install-macos.sh
             sudo bash /tmp/xcloak-agent-install-macos.sh --server https://xcloak.yourdomain.com --mode active
 
-            # Windows (amd64 — PowerShell as Administrator)
-            # Download xcloak-agent-install.ps1 (or xcloak-agent-windows-amd64.exe) from the assets below
+            # Windows (amd64 / arm64 — PowerShell as Administrator)
+            # Download xcloak-agent-install.ps1 (auto-detects x64 vs ARM64) from the assets below
             ```
 
             ---
@@ -329,6 +333,7 @@ jobs:
             --pattern "xcloak-agent-linux-amd64" \
             --pattern "xcloak-agent-linux-arm64" \
             --pattern "xcloak-agent-windows-amd64.exe" \
+            --pattern "xcloak-agent-windows-arm64.exe" \
             --pattern "xcloak-agent-darwin-arm64" \
             --pattern "xcloak-agent-darwin-amd64" \
             --dir /tmp/release-binaries
@@ -392,6 +397,7 @@ jobs:
           publish "linux_amd64"    "xcloak-agent-linux-amd64"
           publish "linux_arm64"    "xcloak-agent-linux-arm64"
           publish "windows_amd64"  "xcloak-agent-windows-amd64.exe"
+          publish "windows_arm64"  "xcloak-agent-windows-arm64.exe"
           publish "darwin_arm64"   "xcloak-agent-darwin-arm64"
           publish "darwin_amd64"   "xcloak-agent-darwin-amd64"
 

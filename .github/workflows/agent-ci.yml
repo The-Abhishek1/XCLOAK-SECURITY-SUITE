@@ -85,6 +85,9 @@ jobs:
           - goos: windows
             goarch: amd64
             cgo: "0"            # CGO disabled for Windows cross-compile
+          - goos: windows
+            goarch: arm64
+            cgo: "0"
           - goos: linux
             goarch: arm64
             cgo: "0"

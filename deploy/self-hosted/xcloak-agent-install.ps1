@@ -73,23 +73,39 @@ if ([string]::IsNullOrWhiteSpace($CaCertPath)) {
 }
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$ExePath = Join-Path $InstallDir 'xcloak-agent-windows-amd64.exe'
-$TmpExe  = Join-Path $InstallDir 'xcloak-agent-windows-amd64.exe.new'
+
+# Detect native OS CPU architecture (handles PowerShell 5.1, PowerShell 7, and WOW64 on ARM64)
+$osArch = ''
+try {
+  $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToUpperInvariant()
+} catch {
+  $osArch = ($env:PROCESSOR_ARCHITEW6432, $env:PROCESSOR_ARCHITECTURE | Where-Object { $_ } | Select-Object -First 1).ToUpperInvariant()
+}
+switch ($osArch) {
+  'ARM64' { $AssetName = 'xcloak-agent-windows-arm64.exe' }
+  'X64'   { $AssetName = 'xcloak-agent-windows-amd64.exe' }
+  'AMD64' { $AssetName = 'xcloak-agent-windows-amd64.exe' }
+  default { throw "Unsupported Windows architecture: $osArch (supported: amd64, arm64)." }
+}
+
+$ExePath = Join-Path $InstallDir $AssetName
+$TmpExe  = Join-Path $InstallDir "$AssetName.new"
 $EnvPath = Join-Path $InstallDir '.env'
 
-Write-Host 'Downloading xcloak-agent-windows-amd64.exe ...'
-Invoke-WebRequest -Uri "$DownloadBase/xcloak-agent-windows-amd64.exe" -OutFile $TmpExe -UseBasicParsing
+Write-Host "Downloading $AssetName ..."
+Invoke-WebRequest -Uri "$DownloadBase/$AssetName" -OutFile $TmpExe -UseBasicParsing
 
 # Verify SHA-256 checksum against published SHA256SUMS.txt when available
 try {
   $sumsText = (Invoke-WebRequest -Uri "$DownloadBase/SHA256SUMS.txt" -UseBasicParsing -TimeoutSec 15).Content
-  $expectedLine = ($sumsText -split "`n") | Where-Object { $_ -match 'xcloak-agent-windows-amd64\.exe\s*$' } | Select-Object -First 1
+  $escapedAsset = [regex]::Escape($AssetName)
+  $expectedLine = ($sumsText -split "`n") | Where-Object { $_ -match "$escapedAsset\s*$" } | Select-Object -First 1
   if ($expectedLine) {
     $expectedHash = ($expectedLine.Trim() -split '\s+')[0].ToLowerInvariant()
     $actualHash = (Get-FileHash -Path $TmpExe -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actualHash -ne $expectedHash) {
       Remove-Item -Force $TmpExe
-      throw "SHA-256 checksum mismatch for xcloak-agent-windows-amd64.exe (expected $expectedHash, got $actualHash)."
+      throw "SHA-256 checksum mismatch for $AssetName (expected $expectedHash, got $actualHash)."
     }
     Write-Host 'SHA-256 checksum verified.'
   }

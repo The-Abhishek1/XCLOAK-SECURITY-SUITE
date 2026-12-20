@@ -43,7 +43,7 @@ Install tokens are single-use and expire after 24 hours.
 | Platform | Architectures / Version | Enrollment Method | Service / Persistence |
 |---|---|---|---|
 | **Linux** | `amd64`, `arm64` | One-line `xcloak-agent-install` (Ed25519 verified) | Hardened `systemd` (`xcloak-agent.service`) |
-| **Windows** | `amd64` (Windows 10/11, Server) | One-line `xcloak-agent-install.ps1` (SHA-256 verified) | Persistent `SYSTEM` Scheduled Task (`XcloakSecurityAgent`) |
+| **Windows** | `amd64`, `arm64` (Windows 10/11, Server) | One-line `xcloak-agent-install.ps1` (auto-detects x64/ARM64, SHA-256 verified) | Persistent `SYSTEM` Scheduled Task (`XcloakSecurityAgent`) |
 | **macOS** | `arm64` (Apple Silicon), `amd64` (Intel) | One-line `xcloak-agent-install-macos.sh` (SHA-256 + Ed25519) | `LaunchDaemon` (`com.xcloak.agent`) |
 | **Android** | Android 10–16 | Signed `app-release.apk` + QR Code scan (`xcloak://enroll`) | Foreground Security Service |
 | **iOS** | — | **Not supported yet** (planned for a future App Store release) | — |
@@ -87,7 +87,7 @@ printf '%s\n' '<64-hex-token>' | sudo bash /tmp/xcloak-agent-install \
 
 ### Windows
 
-**Recommended PowerShell installer** (open **PowerShell as Administrator** — verifies SHA-256 checksum, installs `C:\Program Files\XcloakAgent`, registers a persistent `SYSTEM` Scheduled Task, confirms enrollment, and scrubs the one-time token):
+**Recommended PowerShell installer** (open **PowerShell as Administrator** — auto-detects `amd64` vs `arm64`, verifies SHA-256 checksum, installs `C:\Program Files\XcloakAgent`, registers a persistent `SYSTEM` Scheduled Task, confirms enrollment, and scrubs the one-time token):
 
 ```powershell
 irm https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/latest/download/xcloak-agent-install.ps1 -OutFile $env:TEMP\xcloak-agent-install.ps1

@@ -586,8 +586,8 @@ export default function OnboardPage() {
                 {desktopOS === 'windows' && (
                   <div className="space-y-3 text-xs" style={{ color: 'var(--text-2)' }}>
                     <ol className="list-decimal ml-4 space-y-1">
-                      <li>Open <strong>PowerShell as Administrator</strong> on the target Windows host.</li>
-                      <li>Run the one-line installer below. It downloads <code className="mono">xcloak-agent-windows-amd64.exe</code>, verifies its SHA-256 checksum, registers a persistent <code className="mono">SYSTEM</code> Scheduled Task, enrolls, and removes the one-time token.</li>
+                      <li>Open <strong>PowerShell as Administrator</strong> on the target Windows host (<code className="mono">amd64</code> or <code className="mono">arm64</code>).</li>
+                      <li>Run the one-line installer below. It auto-detects CPU architecture, downloads the matching <code className="mono">windows-amd64.exe</code> or <code className="mono">windows-arm64.exe</code> binary, verifies its SHA-256 checksum, registers a persistent <code className="mono">SYSTEM</code> Scheduled Task, enrolls, and removes the one-time token.</li>
                       <li>Click <strong>Next</strong> below to verify the agent appears online.</li>
                     </ol>
                     <CodeBlock
@@ -599,7 +599,10 @@ export default function OnboardPage() {
                         <Download className="h-3.5 w-3.5" /> Download PowerShell installer
                       </a>
                       <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-windows-amd64.exe`}>
-                        <Download className="h-3.5 w-3.5" /> Download .exe directly
+                        <Download className="h-3.5 w-3.5" /> Windows x64 (.exe)
+                      </a>
+                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-windows-arm64.exe`}>
+                        <Download className="h-3.5 w-3.5" /> Windows ARM64 (.exe)
                       </a>
                     </div>
                     <p className="text-[11px]" style={{ color: 'var(--text-3)' }}>
