@@ -204,8 +204,8 @@ export default function DashboardPage() {
     setRefreshing(true);
     const [activity, endpoints, platform] = await Promise.allSettled([
       dashboardAPI.getSnapshot(range, filters, request.signal),
-      DEMO_ONLY ? Promise.resolve(null) : agentsAPI.getFleetHealth(request.signal),
-      DEMO_ONLY ? Promise.resolve(null) : dashboardAPI.getHealth(request.signal),
+      agentsAPI.getFleetHealth(request.signal),
+      dashboardAPI.getHealth(request.signal),
     ]);
     if (request.signal.aborted) return;
 
@@ -268,7 +268,7 @@ export default function DashboardPage() {
             <Panel title="Alert activity"><p className="text-sm">{pending ? 'Loading alert activity…' : 'Alert activity is unavailable.'}</p></Panel>
           )}
           <Panel title="Endpoint check-ins" href="/agents" link="View agents">
-            {DEMO_ONLY ? <p className="text-sm">Endpoint check-ins require a live backend.</p> : fleet ? (
+            {fleet ? (
               <>
                 <p className="text-xs" style={{ color: 'var(--text-3)' }}>{fleet.total} enrolled endpoints</p>
                 <dl className="grid grid-cols-2 gap-2 text-xs">
@@ -352,7 +352,7 @@ export default function DashboardPage() {
 
         <div className="grid gap-4 lg:grid-cols-2">
           <Panel title="Platform checks">
-            {DEMO_ONLY ? <p className="text-xs">Platform checks require a live backend.</p> : health ? (
+            {health ? (
               <dl className="space-y-2 text-xs">
                 <div className="flex justify-between gap-2"><dt>Backend health</dt><dd className="capitalize">{health.status}</dd></div>
                 <div className="flex justify-between gap-2"><dt>PostgreSQL probe</dt>

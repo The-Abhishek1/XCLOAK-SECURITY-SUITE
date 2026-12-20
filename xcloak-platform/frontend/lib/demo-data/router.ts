@@ -4,6 +4,7 @@
 
 import RAW from './data.json';
 import { demoDashboardSnapshot } from './dashboard';
+import { demoAgentsLive, demoSecurityPosture, recentDate, shiftFields } from './fresh';
 
 const D = RAW as Record<string, any[]>;
 
@@ -1609,10 +1610,49 @@ export function demoRoute(
   if (p === '/dashboard/overview') return ok(dashboardOverview());
   if (p === '/dashboard/metrics')  return ok(dashboardMetrics(sp.get('range') || '24h'));
 
+  // ── Health & Onboarding (always fresh for live suite.xcloak.tech demo) ───
+  if (p === '/health' || p === '/health/deep') {
+    return ok({
+      status: 'healthy',
+      version: 'v1.2.0',
+      primary: { reachable: true, latency_ms: 1.8 },
+    });
+  }
+  if (p === '/settings/onboarding-status') {
+    return ok({
+      agents_count: demoAgentsLive().length,
+      smtp_configured: true,
+      ai_configured: true,
+      starter_loaded: true,
+      counts: {
+        sigma_rules: (D.sigma_rules ?? []).length,
+        yara_rules: (D.yara_rules ?? []).length,
+        correlation_rules: (D.correlation_rules ?? []).length,
+        threat_actors: (D.threat_actors ?? []).length,
+        threat_feeds: (D.threat_feeds ?? []).length,
+        hunt_templates: (D.hunt_templates ?? []).length,
+        playbooks: (D.playbooks ?? []).length,
+        firewall_rules: (D.firewall_rules ?? []).length,
+      },
+    });
+  }
+  if (p === '/agents/fleet-health') {
+    const liveAgents = demoAgentsLive();
+    return ok({
+      total: liveAgents.length,
+      current: liveAgents.length,
+      delayed: 0,
+      offline: 0,
+      low_storage: 1,
+      low_battery: 0,
+    });
+  }
+
   // ── Alerts ────────────────────────────────────────────────────────────────
-  if (p === '/alerts') return ok(D.alerts);
+  if (p === '/alerts') return ok(D.alerts.map((a: any) => shiftFields(a)));
   if (p === '/alerts/paginated') {
-    let arr = [...D.alerts];
+    const liveAgents = demoAgentsLive();
+    let arr = D.alerts.map((a: any) => shiftFields(a));
     const sev  = sp.get('severity');
     const aid  = sp.get('agent_id');
     const stat = sp.get('status') || 'open';
@@ -1629,7 +1669,7 @@ export function demoRoute(
     const pageParams = new URLSearchParams(sp);
     const initial = paginate(arr, pageParams);
     pageParams.set('page', String(Math.min(initial.page, Math.max(initial.pages, 1))));
-    const pg = paginate(arr.map(alert => ({ ...alert, hostname: D.agents.find(agent => agent.id === alert.agent_id)?.hostname })), pageParams);
+    const pg = paginate(arr.map(alert => ({ ...alert, hostname: liveAgents.find(agent => agent.id === alert.agent_id)?.hostname })), pageParams);
     // alerts page reads result?.alerts; cloud/infra pages read r.data?.alerts
     return ok({ alerts: pg.data, page: pg.page, per_page: pg.per_page, total: pg.total, pages: pg.pages });
   }
@@ -1650,7 +1690,7 @@ export function demoRoute(
   }
 
   // ── Incidents ─────────────────────────────────────────────────────────────
-  if (p === '/incidents') return ok(D.incidents);
+  if (p === '/incidents') return ok(D.incidents.map((inc: any) => shiftFields(inc)));
   if (p === '/incidents/counts') {
     return ok((D.incidents ?? []).reduce((counts: Record<string, number>, incident: any) => {
       counts[incident.status] = (counts[incident.status] ?? 0) + 1;
@@ -1676,7 +1716,7 @@ export function demoRoute(
     });
   }
   if (p === '/incidents/paginated') {
-    let arr = [...D.incidents];
+    let arr = D.incidents.map((inc: any) => shiftFields(inc));
     const st = sp.get('status');
     const sev = sp.get('severity');
     const q = (sp.get('q') || '').trim().toLowerCase();
@@ -1689,36 +1729,37 @@ export function demoRoute(
   }
   if (/^\/incidents\/\d+$/.test(p)) {
     const id = parseInt(p.split('/')[2]);
-    return ok(D.incidents.find((i: any) => i.id === id) ?? notFound().data);
+    const inc = D.incidents.find((i: any) => i.id === id);
+    return ok(inc ? shiftFields(inc) : notFound().data);
   }
   if (/^\/incidents\/\d+\/events$/.test(p)) return ok([]);
   if (/^\/incidents\/\d+\/notes$/.test(p))  return ok([]);
 
   // ── Agents ────────────────────────────────────────────────────────────────
-  if (p === '/agents') return ok(D.agents.map((a: any, i: number) => ({
+  if (p === '/agents') return ok(demoAgentsLive().map((a: any, i: number) => ({
     ...a,
     is_isolated:       i === 0,
-    tamper_protection: i === 0 || i === 1,
-    policy_count:      i < 2 ? 3 : 1,
+    tamper_protection: i === 0 || i === 1 || a.os === 'darwin',
+    policy_count:      i < 2 || a.os === 'darwin' ? 3 : 1,
     open_alert_count:  D.alerts.filter((al: any) => al.agent_id === a.id && al.status === 'open').length,
   })));
   if (/^\/agents\/\d+$/.test(p)) {
     const id = parseInt(p.split('/')[2]);
-    return ok(D.agents.find((a: any) => a.id === id) ?? notFound().data);
+    return ok(demoAgentsLive().find((a: any) => a.id === id) ?? notFound().data);
   }
   if (/^\/agents\/\d+\/summary$/.test(p)) {
     const id = parseInt(p.split('/')[2]);
-    const ag = D.agents.find((a: any) => a.id === id);
+    const ag = demoAgentsLive().find((a: any) => a.id === id);
     return ok({
       agent:       ag,
       alert_count: D.alerts.filter((a: any) => a.agent_id === id).length,
       vuln_count:  D.vulnerabilities.filter((v: any) => v.agent_id === id).length,
-      processes:   D.endpoint_processes.filter((e: any) => e.agent_id === id).length,
-      connections: D.endpoint_connections.filter((e: any) => e.agent_id === id).length,
+      processes:   D.endpoint_processes.filter((e: any) => e.agent_id === id).length || (ag?.os === 'darwin' ? 42 : 0),
+      connections: D.endpoint_connections.filter((e: any) => e.agent_id === id).length || (ag?.os === 'darwin' ? 18 : 0),
       fim_alerts:  D.fim_alerts.filter((f: any) => f.agent_id === id).length,
-      services:    0,
-      packages:    0,
-      users:       0,
+      services:    ag?.os === 'darwin' ? 68 : 44,
+      packages:    ag?.os === 'darwin' ? 94 : 162,
+      users:       ag?.os === 'darwin' ? 4 : 18,
     });
   }
   if (/^\/agents\/\d+\/processes$/.test(p)) {
@@ -1755,10 +1796,9 @@ export function demoRoute(
   }
   if (/^\/agents\/\d+\/security-status$/.test(p)) {
     const id = parseInt(p.split('/')[2]);
-    const agent = D.agents.find(a => a.id === id);
+    const agent = demoAgentsLive().find(a => a.id === id);
     if (!agent) return notFound();
-    return ok({ platform: 'other', sensor_health: 'current', last_seen: agent.last_seen,
-      posture_state: 'unavailable', checks: [], isolation_request: null });
+    return ok(demoSecurityPosture(agent));
   }
   if (/^\/agents\/\d+\/vulnerabilities$/.test(p)) {
     const id = parseInt(p.split('/')[2]);
@@ -2338,13 +2378,13 @@ export function demoRoute(
   if (p === '/deception/graph') return ok({ nodes: [{ id: 'atk-185.220.101.47', label: '185.220.101.47', type: 'attacker', hits: 18 }, { id: 'atk-10.0.1.88', label: '10.0.1.88 (Internal)', type: 'attacker', hits: 9 }, { id: 'dec-1', label: 'DECOY-LINUX-01', type: 'decoy', subtype: 'honeypot', trigger_count: 14 }, { id: 'dec-2', label: 'DECOY-WIN-02', type: 'decoy', subtype: 'honeypot', trigger_count: 8 }, { id: 'dec-3', label: 'DECOY-FILESVR', type: 'decoy', subtype: 'honeypot', trigger_count: 12 }, { id: 'dec-4', label: 'DECOY-DC-01', type: 'decoy', subtype: 'ad_object', trigger_count: 6 }, { id: 'tok-1', label: 'svc_backup_cred', type: 'honeytoken', subtype: 'credential' }, { id: 'tok-3', label: 'db_admin_password', type: 'honeytoken', subtype: 'credential' }], edges: [{ source: 'atk-185.220.101.47', target: 'dec-1', label: 'ssh_login_attempt', severity: 'critical' }, { source: 'atk-185.220.101.47', target: 'dec-3', label: 'smb_access', severity: 'high' }, { source: 'atk-10.0.1.88', target: 'dec-4', label: 'ldap_query', severity: 'high' }, { source: 'atk-10.0.1.88', target: 'dec-2', label: 'rdp_connection', severity: 'high' }, { source: 'atk-10.0.1.88', target: 'tok-1', label: 'honeytoken_used', severity: 'critical' }, { source: 'atk-10.0.1.88', target: 'tok-3', label: 'honeytoken_used', severity: 'critical' }] });
   if (p === '/deception/threat-intel') { const qip = sp.get('ip') || '185.220.101.47'; return ok({ ip: qip, ip_reputation: 'malicious', confidence: 94, threat_actor: 'APT29 (Cozy Bear)', campaign: 'Operation Nightfall', malware_families: ['CobaltStrike', 'SUNBURST'], ttps: ['T1110', 'T1046', 'T1021.001', 'T1055', 'T1071.001'], ioc_matches: [{ type: 'ip', value: qip, source: 'AbuseIPDB' }, { type: 'ip', value: qip, source: 'ThreatFox' }], geo_country: 'Russia', geo_city: 'Moscow', asn: 'AS62370', org: 'Frantech Solutions', first_seen: '2025-01-14', last_seen: new Date().toISOString().split('T')[0], risk_score: 97, recommended_actions: ['Block at perimeter firewall immediately', 'Hunt for lateral movement from this source', 'Check all authentication logs for this IP', 'Notify threat intel team'] }); }
   if (p === '/deception/health') return ok({ decoys: [{ id: 1, name: 'DECOY-LINUX-01', type: 'honeypot', status: 'active', health: 'online', trigger_count: 14, last_triggered: new Date(Date.now() - 120000).toISOString(), last_heartbeat: new Date(Date.now() - 60000).toISOString(), version: '2.3.1', integrity_ok: true, location: 'DMZ' }, { id: 2, name: 'DECOY-WIN-02', type: 'honeypot', status: 'active', health: 'online', trigger_count: 8, last_triggered: new Date(Date.now() - 480000).toISOString(), last_heartbeat: new Date(Date.now() - 120000).toISOString(), version: '2.3.1', integrity_ok: true, location: 'Internal LAN' }, { id: 5, name: 'DECOY-DB-01', type: 'database', status: 'active', health: 'degraded', trigger_count: 3, last_triggered: new Date(Date.now() - 7200000).toISOString(), last_heartbeat: new Date(Date.now() - 1200000).toISOString(), version: '2.3.1', integrity_ok: false, location: 'DB Segment' }, { id: 6, name: 'DECOY-K8S-01', type: 'container', status: 'active', health: 'offline', trigger_count: 4, last_triggered: new Date(Date.now() - 14400000).toISOString(), last_heartbeat: new Date(Date.now() - 3600000).toISOString(), version: '2.2.0', integrity_ok: false, location: 'Cloud Segment' }], online: 9, offline: 1, degraded: 2 });
-  if (p === '/deception/analytics') return ok({ top_decoys: [{ name: 'DECOY-LINUX-01', type: 'honeypot', trigger_count: 14 }, { name: 'DECOY-FILESVR', type: 'honeypot', trigger_count: 12 }, { name: 'DECOY-WIN-02', type: 'honeypot', trigger_count: 8 }, { name: 'DECOY-DC-01', type: 'ad_object', trigger_count: 6 }], top_tokens: [{ name: 'svc_backup_cred', type: 'credential', trigger_count: 4 }, { name: 'payroll_spreadsheet', type: 'file', trigger_count: 2 }, { name: 'db_admin_password', type: 'credential', trigger_count: 1 }], top_sources: [{ ip: '185.220.101.47', hits: 18 }, { ip: '10.0.1.88', hits: 9 }], by_event_type: [{ event_type: 'ssh_login_attempt', count: 14 }, { event_type: 'smb_access', count: 12 }, { event_type: 'rdp_connection', count: 8 }, { event_type: 'honeytoken_used', count: 7 }, { event_type: 'ldap_query', count: 6 }], daily: [{ date: '2026-07-09', count: 2 }, { date: '2026-07-10', count: 4 }, { date: '2026-07-11', count: 6 }, { date: '2026-07-12', count: 3 }, { date: '2026-07-13', count: 7 }, { date: '2026-07-14', count: 6 }, { date: '2026-07-15', count: 9 }, { date: '2026-07-16', count: 10 }] });
+  if (p === '/deception/analytics') return ok({ top_decoys: [{ name: 'DECOY-LINUX-01', type: 'honeypot', trigger_count: 14 }, { name: 'DECOY-FILESVR', type: 'honeypot', trigger_count: 12 }, { name: 'DECOY-WIN-02', type: 'honeypot', trigger_count: 8 }, { name: 'DECOY-DC-01', type: 'ad_object', trigger_count: 6 }], top_tokens: [{ name: 'svc_backup_cred', type: 'credential', trigger_count: 4 }, { name: 'payroll_spreadsheet', type: 'file', trigger_count: 2 }, { name: 'db_admin_password', type: 'credential', trigger_count: 1 }], top_sources: [{ ip: '185.220.101.47', hits: 18 }, { ip: '10.0.1.88', hits: 9 }], by_event_type: [{ event_type: 'ssh_login_attempt', count: 14 }, { event_type: 'smb_access', count: 12 }, { event_type: 'rdp_connection', count: 8 }, { event_type: 'honeytoken_used', count: 7 }, { event_type: 'ldap_query', count: 6 }], daily: [2, 4, 6, 3, 7, 6, 9, 10].map((count, i, arr) => ({ date: recentDate(arr.length - 1 - i), count })) });
   if (p === '/deception/watchlists') return ok([{ id: 1, category: 'privileged_accounts', item: 'CORP\\svc_backup', item_type: 'ad_account', priority: 'critical', notes: 'Compromised honeytoken triggered 4 times', created_at: new Date(Date.now() - 900000).toISOString() }, { id: 2, category: 'threat_actors', item: '185.220.101.47', item_type: 'ip', priority: 'critical', notes: 'APT29-linked IP, hit 3 decoys', created_at: new Date(Date.now() - 3600000).toISOString() }, { id: 3, category: 'cloud_credentials', item: 'AKIAIOSFODNN7EXAMPLE', item_type: 'aws_key', priority: 'high', notes: 'Deployed in S3 decoy bucket', created_at: new Date(Date.now() - 86400000).toISOString() }]);
   if (p === '/deception/policies') return ok([{ id: 1, name: 'DMZ Rotation Policy', decoy_types: 'honeypot,ad_object', locations: 'DMZ,External Segment', lifetime_days: 30, rotation_days: 7, alert_threshold: 1, auto_cleanup: true, enabled: true, created_at: new Date(Date.now() - 86400000 * 30).toISOString() }, { id: 2, name: 'Internal Honeypot Policy', decoy_types: 'honeypot,database', locations: 'Internal LAN,DB Segment', lifetime_days: 60, rotation_days: 14, alert_threshold: 1, auto_cleanup: false, enabled: true, created_at: new Date(Date.now() - 86400000 * 14).toISOString() }]);
   if (p === '/deception/templates') return ok([{ id: 'windows-file-server', name: 'Windows File Server', type: 'server', protocol: 'smb', platform: 'windows', description: 'Mimics a Windows file server with enticing shares and documents' }, { id: 'linux-ssh', name: 'Linux SSH Server', type: 'server', protocol: 'ssh', platform: 'linux', description: 'Low-interaction SSH honeypot that logs all authentication attempts' }, { id: 'ad-domain-controller', name: 'Active Directory DC', type: 'ad_object', protocol: 'ldap', platform: 'windows', description: 'Fake Domain Controller with enticing privileged accounts' }, { id: 'sql-database', name: 'SQL Database', type: 'database', protocol: 'sql', platform: 'windows', description: 'Fake SQL server with realistic-looking database credentials' }, { id: 'web-application', name: 'Web Application', type: 'application', protocol: 'http', platform: 'linux', description: 'Fake web application with enticing admin panels and API endpoints' }, { id: 'kubernetes-cluster', name: 'Kubernetes Cluster', type: 'container', protocol: 'kubernetes_api', platform: 'linux', description: 'Fake Kubernetes API server to catch cloud-native attackers' }, { id: 'aws-environment', name: 'AWS Environment', type: 'cloud', protocol: 'api', platform: 'cloud', description: 'Fake AWS environment with enticing S3 buckets and IAM credentials' }, { id: 'azure-environment', name: 'Azure Environment', type: 'cloud', protocol: 'api', platform: 'cloud', description: 'Fake Azure environment with enticing storage accounts and secrets' }]);
 
   // ── Suppression Enterprise ───────────────────────────────────────────────
-  if (p === '/sup/dashboard')   return ok({ active_rules: 12, suppressed_today: 1940, expiring_rules: 3, analyst_time_saved_h: 97, top_suppressed: [{ detection: 'Backup Process — PowerShell Execution', count: 4200, rule: 'Backup Window Suppression' }, { detection: 'Scheduled Task Created — SYSTEM', count: 1840, rule: 'Sysadmin Scheduled Tasks' }, { detection: 'LSASS Memory Access — Defender AV', count: 972, rule: 'AV Scanner False Positive' }, { detection: 'Network Scan — Vulnerability Scanner', count: 718, rule: 'Vuln Scanner Suppression' }, { detection: 'DNS Query — Windows Update', count: 612, rule: 'Windows Update Noise' }], suppression_trend: [{ date: '2026-07-11', suppressed: 1240, active_rules: 8 }, { date: '2026-07-12', suppressed: 1820, active_rules: 9 }, { date: '2026-07-13', suppressed: 980, active_rules: 9 }, { date: '2026-07-14', suppressed: 2140, active_rules: 11 }, { date: '2026-07-15', suppressed: 1760, active_rules: 11 }, { date: '2026-07-16', suppressed: 2080, active_rules: 12 }, { date: '2026-07-17', suppressed: 1940, active_rules: 12 }], analysts_creating_rules: [{ analyst: 'alice@corp.com', rules_created: 6, suppressed: 7200 }, { analyst: 'bob@corp.com', rules_created: 3, suppressed: 2840 }, { analyst: 'carol@corp.com', rules_created: 2, suppressed: 1920 }] });
+  if (p === '/sup/dashboard')   return ok({ active_rules: 12, suppressed_today: 1940, expiring_rules: 3, analyst_time_saved_h: 97, top_suppressed: [{ detection: 'Backup Process — PowerShell Execution', count: 4200, rule: 'Backup Window Suppression' }, { detection: 'Scheduled Task Created — SYSTEM', count: 1840, rule: 'Sysadmin Scheduled Tasks' }, { detection: 'LSASS Memory Access — Defender AV', count: 972, rule: 'AV Scanner False Positive' }, { detection: 'Network Scan — Vulnerability Scanner', count: 718, rule: 'Vuln Scanner Suppression' }, { detection: 'DNS Query — Windows Update', count: 612, rule: 'Windows Update Noise' }], suppression_trend: [[1240,8],[1820,9],[980,9],[2140,11],[1760,11],[2080,12],[1940,12]].map(([suppressed, active_rules], i, arr) => ({ date: recentDate(arr.length - 1 - i), suppressed, active_rules })), analysts_creating_rules: [{ analyst: 'alice@corp.com', rules_created: 6, suppressed: 7200 }, { analyst: 'bob@corp.com', rules_created: 3, suppressed: 2840 }, { analyst: 'carol@corp.com', rules_created: 2, suppressed: 1920 }] });
   if (p === '/sup/rules')       return ok([
     { id: 1, rule_name: 'Backup Window Suppression', description: 'Suppress PowerShell execution alerts from backup servers during nightly backup window 02:00–06:00 UTC', status: 'active', owner: 'alice@corp.com', priority: 'medium', suppression_type: 'full_suppress', scope: 'asset_group', scope_value: 'Backup Servers', time_type: 'recurring_schedule', expires_at: null, conditions: JSON.stringify([{ field: 'process_name', op: 'matches', value: 'veeam*' }, { field: 'hostname', op: 'in_group', value: 'Backup Servers' }]), exceptions: JSON.stringify(['domain_controllers', 'critical_assets']), approval_status: 'not_required', approved_by: null, total_suppressed: 4200, last_triggered_at: new Date(Date.now() - 3600000).toISOString(), created_by: 'alice@corp.com', created_at: new Date(Date.now() - 30 * 86400000).toISOString(), updated_at: new Date(Date.now() - 2 * 86400000).toISOString() },
     { id: 2, rule_name: 'Sysadmin Scheduled Tasks', description: 'Suppress scheduled task creation alerts from known sysadmin accounts', status: 'active', owner: 'bob@corp.com', priority: 'medium', suppression_type: 'lower_severity', scope: 'department', scope_value: 'IT Operations', time_type: 'business_hours', expires_at: null, conditions: JSON.stringify([{ field: 'username', op: 'in', value: 'svc-deploy,svc-patch,svc-backup' }, { field: 'detection_name', op: 'equals', value: 'Scheduled Task Created — SYSTEM' }]), exceptions: JSON.stringify(['domain_controllers']), approval_status: 'not_required', approved_by: null, total_suppressed: 1840, last_triggered_at: new Date(Date.now() - 7200000).toISOString(), created_by: 'bob@corp.com', created_at: new Date(Date.now() - 45 * 86400000).toISOString(), updated_at: new Date(Date.now() - 5 * 86400000).toISOString() },
