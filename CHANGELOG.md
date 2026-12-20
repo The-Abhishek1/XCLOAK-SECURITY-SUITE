@@ -14,6 +14,16 @@ Nothing pending — see [roadmap.md](roadmap.md) for planned work.
 
 ---
 
+## [1.1.0] — 2026-12-20
+
+### Added
+- **Native macOS Desktop Agent (`darwin/arm64` & `darwin/amd64`):** Full single-binary macOS endpoint support with native collectors for processes (`ps`), TCP/UDP sockets (`lsof -F`), services & persistence (`launchctl`, `LaunchDaemons`, `LaunchAgents`, crontabs), local accounts (`dscl` / `dseditgroup`), software inventory (`/Applications/*.app` Info.plist, Homebrew formulae & casks, `pkgutil`, `pip`), Unified Auth Logs (`log show --style ndjson`), security posture (FileVault, Gatekeeper, SIP, macOS Application Firewall, Stealth Mode), disk usage, kernel extensions (`kmutil`/`kextstat`), USB inventory (`system_profiler`), and reversible `pfctl` firewall & host isolation anchors (`com.xcloak`).
+- **One-Line macOS & Windows Service Installers:** Added signed `xcloak-agent-install-macos.sh` (LaunchDaemon, SHA-256 + Ed25519 verification, `--ca`, `--replace-token`, `--uninstall`) and upgraded `xcloak-agent-install.ps1` (persistent `SYSTEM` Scheduled Task, SHA-256 verification, `-CaCertPath`, enrollment confirmation, token scrubbing, `-Uninstall`) alongside Linux `xcloak-agent-install`.
+- **Guided Multi-OS Onboarding Wizard (`/agents/onwards`):** Replaced stacked desktop commands with clean **Linux | Windows | macOS** OS selector tabs with numbered 1-2-3 setup steps, 1-click copy-paste commands, private CA hints, and log verification tips.
+- **Unified Brand Logo & iOS Groundwork:** Rolled out the unified Xcloak shield logo across the SOC console, added `ios-v1:<64 hex>` identity support in backend MDM self-enrollment, and added Xcode/Swift CI build verification (iOS App Store release remains marked *Not supported yet*).
+
+---
+
 ## [1.0.3] — 2026-12-19
 
 ### Added

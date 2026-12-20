@@ -251,18 +251,19 @@ jobs:
 
             ---
 
-            ### Go agent — binary install
+            ### Go agent — one-line installers & binaries
 
             ```bash
-            # Linux (amd64)
-            curl -Lo xcloak-agent-desktop https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/download/${{ github.ref_name }}/xcloak-agent-linux-amd64
-            chmod +x xcloak-agent-desktop && sudo ./xcloak-agent-desktop
+            # Linux (amd64 / arm64 — systemd)
+            curl -fsSL https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/download/${{ github.ref_name }}/xcloak-agent-install -o /tmp/xcloak-agent-install
+            sudo bash /tmp/xcloak-agent-install --server https://xcloak.yourdomain.com --mode active
 
-            # Linux (arm64)
-            curl -Lo xcloak-agent-desktop https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/download/${{ github.ref_name }}/xcloak-agent-linux-arm64
-            chmod +x xcloak-agent-desktop && sudo ./xcloak-agent-desktop
+            # macOS (Apple Silicon arm64 / Intel amd64 — LaunchDaemon)
+            curl -fsSL https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/download/${{ github.ref_name }}/xcloak-agent-install-macos.sh -o /tmp/xcloak-agent-install-macos.sh
+            sudo bash /tmp/xcloak-agent-install-macos.sh --server https://xcloak.yourdomain.com --mode active
 
-            # Windows (amd64) — download xcloak-agent-windows-amd64.exe and run as Administrator
+            # Windows (amd64 — PowerShell as Administrator)
+            # Download xcloak-agent-install.ps1 (or xcloak-agent-windows-amd64.exe) from the assets below
             ```
 
             ---
