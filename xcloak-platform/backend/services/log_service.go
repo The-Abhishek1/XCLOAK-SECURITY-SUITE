@@ -56,7 +56,10 @@ func saveNormalizedLogs(logs []models.Log, recordReceipts bool, save func([]mode
 		return 0, err
 	}
 
-	if len(saved) > 0 {
+	const syncDetectBatchLimit = 250
+	if len(saved) > syncDetectBatchLimit {
+		// Offload detection for very large raw bulk backfills so the HTTP
+		// response cannot trip client upload timeouts once rows are committed.
 		detectBatch := make([]models.Log, len(saved))
 		copy(detectBatch, saved)
 		go func() {
@@ -64,6 +67,10 @@ func saveNormalizedLogs(logs []models.Log, recordReceipts bool, save func([]mode
 				DetectThreats(log)
 			}
 		}()
+	} else {
+		for _, log := range saved {
+			DetectThreats(log)
+		}
 	}
 
 	return len(saved), nil
