@@ -1,13 +1,16 @@
 name: agent-ci
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - 'xcloak-agent-desktop/**'
+      - 'deploy/self-hosted/xcloak-agent-install*'
       - '.github/workflows/agent-ci.yml'
   pull_request:
     paths:
       - 'xcloak-agent-desktop/**'
+      - 'deploy/self-hosted/xcloak-agent-install*'
       - '.github/workflows/agent-ci.yml'
 
 defaults:
@@ -52,7 +55,9 @@ jobs:
           go-version-file: xcloak-agent-desktop/go.mod
           cache-dependency-path: xcloak-agent-desktop/go.sum
       - run: go test -count=1 -timeout 60s ./agent -run 'Test(RemovableDiskPolicy|WindowsPolicyRegistry|WindowsSecurity|WindowsEventLog)'
-      - run: go build ./...
+      - run: go build -o $env:TEMP\xcloak-agent-windows-amd64.exe .
+      - name: Live Windows installer & collector E2E
+        run: go run ./cmd/e2e-installer-verify -installer ..\deploy\self-hosted\xcloak-agent-install.ps1 -binary $env:TEMP\xcloak-agent-windows-amd64.exe -wait 60
 
   macos-tests:
     name: Native macOS agent tests
@@ -67,7 +72,9 @@ jobs:
           cache-dependency-path: xcloak-agent-desktop/go.sum
       - run: go vet ./...
       - run: go test -count=1 -timeout 60s ./agent -run 'Test(ParseMacOS|BuildMacOS|MacOSNative)'
-      - run: go build ./...
+      - run: go build -o /tmp/xcloak-agent-darwin .
+      - name: Live macOS installer & collector E2E
+        run: go run ./cmd/e2e-installer-verify -installer ../deploy/self-hosted/xcloak-agent-install-macos.in -binary /tmp/xcloak-agent-darwin -wait 60
 
   # ── Cross-compile check ────────────────────────────────────────────────────
   # Validates that the agent compiles for every supported platform without

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 	"time"
@@ -19,6 +20,12 @@ func readServiceInventory(agentID int) ([]models.Service, error) {
 	cmd := exec.CommandContext(ctx, "systemctl", "list-units", "--type=service", "--all", "--plain", "--full", "--no-pager", "--no-legend")
 	output, err := cmd.Output()
 	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if msg := strings.TrimSpace(string(exitErr.Stderr)); msg != "" {
+				return nil, fmt.Errorf("%w: %s", err, msg)
+			}
+		}
 		return nil, err
 	}
 	return parseSystemdServices(agentID, string(output))

@@ -7,12 +7,13 @@ public_key='@SIGNING_PUBLIC_KEY@'
 config=/etc/xcloak-agent
 unit=/etc/systemd/system/xcloak-agent.service
 binary=/usr/local/bin/xcloak-agent
-token_file=/var/lib/xcloak-agent/xcloak-agent-desktop/token
+state_dir=/var/lib/xcloak-agent
+token_file=$state_dir/xcloak-agent-desktop/token
 server='' ca='' assets='' auth_source='' agent_mode=''
 install_token=''
 replacement_id=''
 
-fail() { printf 'XCloak agent: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'Xcloak agent: %s\n' "$*" >&2; exit 1; }
 usage() {
   printf '%s\n' 'Usage: sudo bash xcloak-agent-install [--server https://HOST] [--ca PEM] [--assets DIRECTORY] [--auth-log-source auto|file|journal] [--mode active|monitor-only]' \
     'Paste the one-time enrollment token when prompted, or provide it on standard input.' \
@@ -60,7 +61,7 @@ if [[ -n "$replacement_id" ]]; then
   input_mode=--pipe
   if [[ -t 0 && -t 1 ]]; then input_mode=--pty; fi
   systemd-run --unit=xcloak-agent-token-replacement --wait --collect "$input_mode" \
-    --property=DynamicUser=yes --property=User=xcloak-agent --property=StateDirectory=xcloak-agent \
+    --property=User=xcloak-agent --property=Group=xcloak-agent --property=StateDirectory=xcloak-agent \
     --property=NoNewPrivileges=yes --property=ProtectHome=read-only --property=ProtectSystem=strict \
     --property=PrivateTmp=yes --property=UMask=0077 --property=WorkingDirectory=/var/lib/xcloak-agent --property=RuntimeMaxSec=180s \
     --property="EnvironmentFile=$config/agent.env" --setenv=XDG_CONFIG_HOME=/var/lib/xcloak-agent \
@@ -110,7 +111,7 @@ case "$auth_source" in
   *) fail "Authentication log source must be auto, file, or journal." ;;
 esac
 if [[ -z "$server" ]]; then
-  read -r -p 'XCloak server URL: ' server
+  read -r -p 'Xcloak server URL: ' server
 fi
 server=${server%/}
 [[ "$server" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "Enter the HTTPS server URL from the dashboard."
@@ -156,6 +157,30 @@ openssl pkeyutl -verify -pubin -keyform DER -inkey "$temp/public.der" -rawin \
   -in "$temp/digest" -sigfile "$temp/signature" >/dev/null ||
   fail "Release signature verification failed."
 
+if ! getent passwd xcloak-agent >/dev/null 2>&1; then
+  if command -v useradd >/dev/null 2>&1; then
+    useradd --system --no-create-home --home-dir /var/lib/xcloak-agent --shell /usr/sbin/nologin xcloak-agent
+  elif command -v adduser >/dev/null 2>&1; then
+    adduser --system --group --no-create-home --home /var/lib/xcloak-agent --shell /usr/sbin/nologin xcloak-agent
+  else
+    fail "Install useradd or adduser to create the xcloak-agent system user."
+  fi
+fi
+
+# Migrate any prior DynamicUser=yes state symlink into a static-user directory
+# so systemd can start cleanly with User=xcloak-agent and talk to system D-Bus.
+if [[ -L "$state_dir" ]]; then
+  systemctl stop xcloak-agent.service >/dev/null 2>&1 || true
+  old_state=$(readlink -f -- "$state_dir" 2>/dev/null || true)
+  rm -f -- "$state_dir"
+  install -d -m 700 -o xcloak-agent -g xcloak-agent "$state_dir"
+  if [[ -n "$old_state" && -d "$old_state" ]]; then
+    cp -a -- "$old_state/." "$state_dir/" 2>/dev/null || true
+    chown -R xcloak-agent:xcloak-agent "$state_dir"
+    rm -rf -- "$old_state"
+  fi
+fi
+
 install -d -m 755 "$config"
 if [[ -n "$ca" && "$ca" != "$config/ca.crt" ]]; then
   install -m 644 -- "$ca" "$config/ca.crt"
@@ -174,7 +199,7 @@ mv -f -- "$binary.new" "$binary"
 {
 cat <<'UNIT'
 [Unit]
-Description=XCloak Security Agent
+Description=Xcloak Security Agent
 Wants=network-online.target
 After=network-online.target
 
@@ -185,7 +210,8 @@ EnvironmentFile=/etc/xcloak-agent/agent.env
 Environment=XDG_CONFIG_HOME=/var/lib/xcloak-agent
 WorkingDirectory=/var/lib/xcloak-agent
 StateDirectory=xcloak-agent
-DynamicUser=yes
+User=xcloak-agent
+Group=xcloak-agent
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

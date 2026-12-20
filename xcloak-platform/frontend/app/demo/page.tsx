@@ -25,7 +25,7 @@ export default function DemoPage() {
   }, [router]);
 
   return (
-    <AuthShell title="XCloak Security Suite" subtitle="Interactive Live Demo">
+    <AuthShell title="Xcloak Security Suite" subtitle="Interactive Live Demo">
       <div className="flex flex-col items-center gap-3 text-center">
         {error ? (
           <div className="space-y-4 w-full">

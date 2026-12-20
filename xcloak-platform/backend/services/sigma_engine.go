@@ -23,9 +23,13 @@ import (
 // ─────────────────────────────────────────────────────────────────────────────
 
 func EvaluateRules(log models.Log) {
-	tenantID, err := repositories.GetTenantIDByAgentID(log.AgentID)
-	if err != nil {
-		return
+	tenantID := log.TenantID
+	if tenantID <= 0 {
+		var err error
+		tenantID, err = repositories.GetTenantIDByAgentID(log.AgentID)
+		if err != nil {
+			return
+		}
 	}
 
 	entry, err := getSigmaCacheEntry(tenantID)

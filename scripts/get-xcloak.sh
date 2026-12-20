@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# XCloak Security Suite — Official One-Line Self-Hosted Installer
+# Xcloak Security Suite — Official One-Line Self-Hosted Installer
 #
 # Usage:
 #   Production (automatic HTTPS):
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 REPO="${XCLOAK_REPO:-The-Abhishek1/XCLOAK-SECURITY-SUITE}"
-DEFAULT_VERSION="v1.0.0"
+DEFAULT_VERSION="v1.1.0"
 VERSION="${XCLOAK_VERSION:-}"
 HOST=""
 TLS=""
@@ -33,7 +33,7 @@ fail()  { printf '\033[1;31m[xcloak]\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
-XCloak Security Suite — Self-Hosted Installer
+Xcloak Security Suite — Self-Hosted Installer
 
 Options:
   --host HOST        Public DNS hostname for automatic Let's Encrypt HTTPS (e.g. xcloak.company.com)
@@ -87,7 +87,7 @@ if [[ "$LOCAL_MODE" == "true" ]]; then
 elif [[ -z "$HOST" ]]; then
   if [[ -r /dev/tty ]]; then
     printf '\n'
-    info "XCloak Security Suite — Self-Hosted Setup"
+    info "Xcloak Security Suite — Self-Hosted Setup"
     printf 'Enter your DNS hostname for automatic HTTPS (e.g. xcloak.company.com),\n'
     printf 'or press Enter for an instant local evaluation on https://localhost:8443: '
     read -r HOST </dev/tty || HOST=""
@@ -108,7 +108,7 @@ else
 fi
 
 if [[ -z "$VERSION" ]]; then
-  info "Resolving latest XCloak release..."
+  info "Resolving latest Xcloak release..."
   VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=20" 2>/dev/null \
     | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' | head -n 1 || true)"
   if [[ -z "$VERSION" ]]; then
@@ -124,7 +124,7 @@ SUMFILE="${ARCHIVE}.sha256"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$TMP_DIR"' EXIT
 
-info "Downloading XCloak Security Suite ${VERSION}..."
+info "Downloading Xcloak Security Suite ${VERSION}..."
 curl -fL --progress-bar "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}" || \
   fail "Failed to download ${BASE_URL}/${ARCHIVE}. Check https://github.com/${REPO}/releases"
 curl -fsSL "${BASE_URL}/${SUMFILE}" -o "${TMP_DIR}/${SUMFILE}" || \
@@ -144,18 +144,37 @@ STATE_DIR="${XCLOAK_STATE_DIR:-/opt/xcloak}"
 if [[ -f "${STATE_DIR}/settings.env" ]]; then
   INSTALLED_VER="$(sed -n 's/^XCLOAK_RELEASE_VERSION=//p' "${STATE_DIR}/current/release.env" 2>/dev/null || true)"
   if [[ "$INSTALLED_VER" == "$VERSION" ]]; then
-    info "XCloak ${VERSION} is already installed — ensuring services are running..."
+    info "Xcloak ${VERSION} is already installed — ensuring services are running..."
     "${BUNDLE_DIR}/xcloak-setup" start
   else
-    info "Existing XCloak installation detected (${INSTALLED_VER:-unknown}) — backing up and upgrading to ${VERSION}..."
+    info "Existing Xcloak installation detected (${INSTALLED_VER:-unknown}) — backing up and upgrading to ${VERSION}..."
     "${BUNDLE_DIR}/xcloak-setup" upgrade
   fi
   DASH_URL="$(sed -n 's/^XCLOAK_URL=//p' "${STATE_DIR}/settings.env" 2>/dev/null || printf 'https://%s' "$HOST")"
+  SETUP_PENDING="false"
+  if curl -sk --max-time 3 "${DASH_URL}/api/auth/setup" 2>/dev/null | grep -q '"enabled"[[:space:]]*:[[:space:]]*true'; then
+    SETUP_PENDING="true"
+  fi
   printf '\n'
   printf '================================================================================\n'
-  printf '  XCloak Security Suite %s is LIVE!\n' "$VERSION"
+  printf '  Xcloak Security Suite %s is LIVE!\n' "$VERSION"
   printf '================================================================================\n'
-  printf '  Console URL: %s\n' "$DASH_URL"
+  if [[ "$SETUP_PENDING" == "true" ]]; then
+    SETUP_CODE="$(/usr/local/bin/xcloak-setup setup-code 2>/dev/null || true)"
+    printf '  Setup URL:   %s/setup\n' "$DASH_URL"
+    if [[ -n "$SETUP_CODE" ]]; then
+      printf '  Setup Code:  %s\n' "$SETUP_CODE"
+    else
+      printf '  Setup Code:  run "sudo xcloak-setup setup-code"\n'
+    fi
+  else
+    printf '  Console URL: %s\n' "$DASH_URL"
+  fi
+  if [[ -f "${STATE_DIR}/ca.crt" ]]; then
+    printf '  Local CA:    %s/ca.crt\n' "$STATE_DIR"
+    printf '  Browser TLS: Local trial uses a private self-signed CA. Click "Advanced -> Proceed"\n'
+    printf '               in your browser, or use --host your.domain.com for automatic Let'\''s Encrypt.\n'
+  fi
   printf '  Backups:     %s/backups/\n' "$STATE_DIR"
   printf '  Manage:      sudo xcloak-setup status | backup | logs | upgrade | auto-update\n'
   printf '================================================================================\n'
@@ -175,20 +194,37 @@ if [[ -n "$LICENSE_KEY" ]]; then
   INSTALL_ARGS+=(--license "$LICENSE_KEY")
 fi
 
-info "Starting XCloak Security Suite (${HOST}, TLS: ${TLS})..."
+info "Starting Xcloak Security Suite (${HOST}, TLS: ${TLS})..."
 "${BUNDLE_DIR}/xcloak-setup" "${INSTALL_ARGS[@]}"
 
-if [[ "$TLS" == "internal" && -f /opt/xcloak/ca.crt ]]; then
+if [[ "$TLS" == "internal" && -f "${STATE_DIR}/ca.crt" ]]; then
   if command -v update-ca-certificates >/dev/null 2>&1; then
-    install -m 644 /opt/xcloak/ca.crt /usr/local/share/ca-certificates/xcloak-local.crt
-    update-ca-certificates >/dev/null 2>&1 && info "Installed local CA certificate into system trust store."
+    install -m 644 "${STATE_DIR}/ca.crt" /usr/local/share/ca-certificates/xcloak-local.crt || true
+    if update-ca-certificates >/dev/null 2>&1; then
+      info "Installed local CA certificate into system trust store."
+    else
+      warn "Could not refresh system CA store automatically (agents can still pass --ca ${STATE_DIR}/ca.crt)."
+    fi
   elif command -v update-ca-trust >/dev/null 2>&1; then
-    install -m 644 /opt/xcloak/ca.crt /etc/pki/ca-trust/source/anchors/xcloak-local.crt
-    update-ca-trust extract >/dev/null 2>&1 && info "Installed local CA certificate into system trust store."
+    install -m 644 "${STATE_DIR}/ca.crt" /etc/pki/ca-trust/source/anchors/xcloak-local.crt || true
+    if update-ca-trust extract >/dev/null 2>&1; then
+      info "Installed local CA certificate into system trust store."
+    else
+      warn "Could not refresh system CA store automatically (agents can still pass --ca ${STATE_DIR}/ca.crt)."
+    fi
+  fi
+  # Also trust the local CA in the invoking user's Chrome/Brave/Chromium NSS database if certutil is available.
+  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]] && command -v certutil >/dev/null 2>&1; then
+    USER_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
+    if [[ -n "$USER_HOME" && -d "${USER_HOME}/.pki/nssdb" ]]; then
+      if su -s /bin/sh "$SUDO_USER" -c "certutil -d sql:\"${USER_HOME}/.pki/nssdb\" -D -n 'Xcloak Local CA' >/dev/null 2>&1 || true; certutil -d sql:\"${USER_HOME}/.pki/nssdb\" -A -t 'CT,C,C' -n 'Xcloak Local CA' -i /dev/stdin" < "${STATE_DIR}/ca.crt" >/dev/null 2>&1; then
+        info "Installed local CA certificate into ${SUDO_USER}'s browser trust store (NSS)."
+      fi
+    fi
   fi
 fi
 
-SETUP_CODE="$(/usr/local/bin/xcloak-setup setup-code)"
+SETUP_CODE="$(/usr/local/bin/xcloak-setup setup-code 2>/dev/null || true)"
 if [[ "$HTTPS_PORT" == "443" ]]; then
   DASH_URL="https://${HOST}"
 else
@@ -197,10 +233,20 @@ fi
 
 printf '\n'
 printf '================================================================================\n'
-printf '  XCloak Security Suite %s is LIVE!\n' "$VERSION"
+printf '  Xcloak Security Suite %s is LIVE!\n' "$VERSION"
 printf '================================================================================\n'
 printf '  Setup URL:   %s/setup\n' "$DASH_URL"
-printf '  Setup Code:  %s\n' "$SETUP_CODE"
+if [[ -n "$SETUP_CODE" ]]; then
+  printf '  Setup Code:  %s\n' "$SETUP_CODE"
+else
+  printf '  Setup Code:  run "sudo xcloak-setup setup-code"\n'
+fi
+if [[ "$TLS" == "internal" ]]; then
+  printf '  Local CA:    %s/ca.crt\n' "$STATE_DIR"
+  printf '  Browser TLS: Local trial uses a private self-signed CA. If your browser warns\n'
+  printf '               "Your connection is not private", click Advanced -> Proceed to %s\n' "$HOST"
+  printf '               (or import %s/ca.crt). Production --host installs use Let'\''s Encrypt.\n' "$STATE_DIR"
+fi
 if [[ -n "$LICENSE_KEY" ]]; then
   printf '  Edition:     Commercial License configured (offline Ed25519 verified)\n'
 else
@@ -210,7 +256,7 @@ fi
 printf '\n'
 printf '  Next 3 Steps:\n'
 printf '    1. Open %s/setup and create your first admin account using the Setup Code.\n' "$DASH_URL"
-printf '    2. Open Deploy Agent (/agents/onboard) to enroll Linux, Windows, or Android endpoints.\n'
+printf '    2. Open Deploy Agent (/agents/onboard) to enroll Linux, Windows, macOS, or Android endpoints.\n'
 printf '    3. Manage your server anytime with: sudo xcloak-setup status | backup | logs | upgrade\n'
 printf '\n'
 printf '  Docs: https://docs.xcloak.tech/security-suite/  |  Support: support@xcloak.tech\n'

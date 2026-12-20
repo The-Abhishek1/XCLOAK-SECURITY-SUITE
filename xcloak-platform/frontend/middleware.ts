@@ -3,13 +3,27 @@ import type { NextRequest } from 'next/server';
 
 // Exact paths that do NOT require authentication.
 // Everything else is protected by default — new pages need no changes here.
-const PUBLIC_PATHS = new Set(['/login', '/signup', '/setup', '/reset-password', '/demo']);
+const PUBLIC_PATHS = new Set([
+  '/login',
+  '/signup',
+  '/setup',
+  '/reset-password',
+  '/demo',
+  '/xcloak-logo.svg',
+  '/icon.svg',
+  '/favicon.ico',
+  '/robots.txt',
+  '/sitemap.xml',
+]);
 // Path prefixes that are always public.
 // /api/ routes are proxied by app/api/[...path]/route.ts and carry their own auth.
 const PUBLIC_PREFIXES = ['/auth/oidc/', '/api/'];
+// Static public assets (logos, favicons, manifests) served from /public.
+const PUBLIC_ASSET_RE = /\.(?:svg|png|jpe?g|gif|webp|ico|txt|xml|webmanifest)$/i;
 
 function isPublic(pathname: string): boolean {
   if (PUBLIC_PATHS.has(pathname)) return true;
+  if (PUBLIC_ASSET_RE.test(pathname)) return true;
   return PUBLIC_PREFIXES.some((p) => pathname.startsWith(p));
 }
 
@@ -43,5 +57,5 @@ export function middleware(request: NextRequest) {
 // _next internals and static assets are skipped by the negative lookahead.
 // Previously this was an explicit list of 10 routes — 48 pages were unprotected.
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon\\.ico).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon\\.ico|xcloak-logo\\.svg|icon\\.svg|robots\\.txt|sitemap\\.xml|.*\\.(?:svg|png|jpe?g|gif|webp|ico|webmanifest)$).*)'],
 };

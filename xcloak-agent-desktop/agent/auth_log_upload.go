@@ -12,7 +12,22 @@ import (
 	"xcloak-agent-desktop/models"
 )
 
+const maxAuthLogUploadBatch = 250
+
 func uploadAuthLogs(logs []models.Log) error {
+	for start := 0; start < len(logs); start += maxAuthLogUploadBatch {
+		end := start + maxAuthLogUploadBatch
+		if end > len(logs) {
+			end = len(logs)
+		}
+		if err := uploadAuthLogChunk(logs[start:end]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func uploadAuthLogChunk(logs []models.Log) error {
 	body, err := json.Marshal(logs)
 	if err != nil {
 		return err

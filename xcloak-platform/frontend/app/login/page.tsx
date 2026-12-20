@@ -193,7 +193,7 @@ function DemoOnlyLanding() {
           <a href="https://xcloak.tech" className="underline" style={{ color: 'var(--accent)' }}>
             Visit xcloak.tech
           </a>
-          {' '}· XCloak Security Suite · Enterprise Edition
+          {' '}· Xcloak Security Suite · Enterprise Edition
         </p>
       </div>
     </div>
@@ -426,10 +426,10 @@ function LoginContent() {
 
   return (
     <AuthShell
-      title="XCloak Security Suite"
+      title="Xcloak Security Suite"
       subtitle="Enterprise Security Operations"
       maxWidthClass="max-w-[420px]"
-      footer="XCloak Security Suite · Enterprise Edition"
+      footer="Xcloak Security Suite · Enterprise Edition"
     >
       {/* ── 2FA step ── */}
           {recovery?.stage === 'complete' ? (

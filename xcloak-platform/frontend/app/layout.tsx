@@ -6,7 +6,7 @@ import { UserProvider } from '@/context/UserContext';
 import Tour from '@/components/Tour';
 
 export const metadata: Metadata = {
-  title: 'XCloak Security Suite',
+  title: 'Xcloak Security Suite',
   description: 'Enterprise Security Operations Platform',
 };
 

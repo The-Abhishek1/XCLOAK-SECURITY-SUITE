@@ -101,10 +101,10 @@ export default function SignupPage() {
 
   return (
     <AuthShell
-      title="XCloak Security Suite"
+      title="Xcloak Security Suite"
       subtitle="Create your organization"
       maxWidthClass="max-w-[440px]"
-      footer="XCloak Security Suite · Enterprise Edition"
+      footer="Xcloak Security Suite · Enterprise Edition"
     >
       {/* Step indicator */}
       <div className="flex items-center gap-2 mb-6">

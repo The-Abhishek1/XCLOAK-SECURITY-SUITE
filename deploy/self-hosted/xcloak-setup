@@ -5,7 +5,7 @@ umask 077
 bundle=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 state=${XCLOAK_STATE_DIR:-/opt/xcloak}
 
-fail() { printf 'XCloak: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'Xcloak: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'HELP'
 Usage: xcloak-setup install --host HOST [--tls public|internal] [--license xlk_v1...]
@@ -129,7 +129,7 @@ start() {
   check_https
   local url
   url=$(value XCLOAK_URL "$state/settings.env")
-  printf 'XCloak is ready at %s\nFor first-time setup, open %s/setup (run "sudo xcloak-setup setup-code" to retrieve the code anytime).\n' "$url" "$url"
+  printf 'Xcloak is ready at %s\nFor first-time setup, open %s/setup (run "sudo xcloak-setup setup-code" to retrieve the code anytime).\n' "$url" "$url"
   if [[ -f "$state/ca.crt" ]]; then
     printf 'Import %s/ca.crt into the trust stores of browsers and endpoints before connecting.\n' "$state"
   fi
@@ -209,6 +209,7 @@ SETTINGS
   select_release "$bundle"
   mv -- "$state/.settings.tmp" "$state/settings.env"
   start
+  printf 'One-time setup code: %s\n' "$code"
 }
 
 backup() {
@@ -324,20 +325,20 @@ upgrade_server() {
   fi
 
   if [[ -z "$target_ver" ]]; then
-    printf 'XCloak: Checking for latest release (%s)...\n' "$repo"
+    printf 'Xcloak: Checking for latest release (%s)...\n' "$repo"
     target_ver=$(resolve_latest_version "$repo")
   fi
 
   if [[ "$target_ver" == "$current_ver" ]]; then
     if (( if_available )); then
-      printf 'XCloak: Already up to date (%s).\n' "$current_ver"
+      printf 'Xcloak: Already up to date (%s).\n' "$current_ver"
     else
-      printf 'XCloak: Already running %s. Run "xcloak-setup start" to restart.\n' "$current_ver"
+      printf 'Xcloak: Already running %s. Run "xcloak-setup start" to restart.\n' "$current_ver"
     fi
     return 0
   fi
 
-  printf 'XCloak: Upgrading %s -> %s...\n' "${current_ver:-unknown}" "$target_ver"
+  printf 'Xcloak: Upgrading %s -> %s...\n' "${current_ver:-unknown}" "$target_ver"
   tmp_dir=$(mktemp -d)
   # shellcheck disable=SC2064
   trap "rm -rf -- '$tmp_dir'" RETURN
@@ -366,7 +367,7 @@ upgrade_server() {
     install -m 755 -- "$extracted/xcloak-setup" /usr/local/bin/xcloak-setup
   fi
   start
-  printf 'XCloak: Upgraded successfully to %s.\n' "$target_ver"
+  printf 'Xcloak: Upgraded successfully to %s.\n' "$target_ver"
 }
 
 auto_update() {
@@ -410,7 +411,7 @@ UNIT
         systemctl daemon-reload
         systemctl enable --now xcloak-auto-update.timer
       fi
-      printf 'XCloak: Automatic weekly upgrades enabled (Sundays ~03:00 with automatic pre-upgrade backup).\n'
+      printf 'Xcloak: Automatic weekly upgrades enabled (Sundays ~03:00 with automatic pre-upgrade backup).\n'
       ;;
     disable)
       if (( manage_systemctl )) && command -v systemctl >/dev/null; then
@@ -420,16 +421,16 @@ UNIT
       if (( manage_systemctl )) && command -v systemctl >/dev/null; then
         systemctl daemon-reload
       fi
-      printf 'XCloak: Automatic weekly upgrades disabled.\n'
+      printf 'Xcloak: Automatic weekly upgrades disabled.\n'
       ;;
     status)
       if [[ -f "$tmr" ]]; then
-        printf 'XCloak auto-update: enabled (%s)\n' "$tmr"
+        printf 'Xcloak auto-update: enabled (%s)\n' "$tmr"
         if (( manage_systemctl )) && command -v systemctl >/dev/null; then
           systemctl list-timers --no-pager xcloak-auto-update.timer 2>/dev/null || true
         fi
       else
-        printf 'XCloak auto-update: disabled\n'
+        printf 'Xcloak auto-update: disabled\n'
       fi
       ;;
     *) fail "Usage: xcloak-setup auto-update enable | disable | status" ;;
@@ -484,12 +485,12 @@ case "$action" in
       -v target_user="$1" -c "UPDATE users SET role='admin', is_platform_admin=true WHERE username=:'target_user';"
     printf 'Promoted %s to platform administrator.\n' "$1" ;;
   uninstall)
-    [[ "${1:-}" == --confirm ]] || fail "Pass --confirm to stop and remove XCloak containers (data volumes preserved unless --purge is also passed)."
+    [[ "${1:-}" == --confirm ]] || fail "Pass --confirm to stop and remove Xcloak containers (data volumes preserved unless --purge is also passed)."
     if [[ "${2:-}" == --purge ]]; then
       compose down --volumes --remove-orphans
     else
       compose down --remove-orphans
     fi
-    printf 'XCloak containers removed.\n' ;;
+    printf 'Xcloak containers removed.\n' ;;
   upgrade) upgrade_server "$@" ;;
 esac

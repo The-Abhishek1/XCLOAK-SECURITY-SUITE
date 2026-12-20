@@ -258,7 +258,7 @@ export default function OnboardPage() {
                   className="g-input w-full" />
               </div>
               <div>
-                <label className="text-xs mb-1 block" style={{ color: 'var(--text-3)' }}>XCloak server URL</label>
+                <label className="text-xs mb-1 block" style={{ color: 'var(--text-3)' }}>Xcloak server URL</label>
                 <input value={serverURL} onChange={e => setServerURL(e.target.value)}
                   className="g-input w-full mono" />
                 {platform === 'mobile' && (
@@ -285,10 +285,10 @@ export default function OnboardPage() {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <p className="text-sm font-semibold mb-1" style={{ color: 'var(--text-1)' }}>
-                      Scan QR code from the XCloak Android app
+                      Scan QR code from the Xcloak Android app
                     </p>
                     <p className="text-xs" style={{ color: 'var(--text-3)' }}>
-                      Open XCloak on the phone, tap <strong>Scan QR Code</strong> on the Setup screen, and point at the QR below.
+                      Open Xcloak on the phone, tap <strong>Scan QR Code</strong> on the Setup screen, and point at the QR below.
                       Server URL and enrollment token fill automatically.
                     </p>
                   </div>
@@ -322,7 +322,7 @@ export default function OnboardPage() {
                         <QrCode className="h-10 w-10" style={{ color: 'var(--text-3)' }} />
                       </div>
                     )}
-                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-2)' }}>Scan with XCloak Agent</span>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-2)' }}>Scan with Xcloak Agent</span>
                     <span className="text-[10px]" style={{ color: 'var(--text-3)' }}>One-time · expires in 24h</span>
                   </div>
 
@@ -331,7 +331,7 @@ export default function OnboardPage() {
                       <li className="flex items-start gap-2">
                         <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold mt-0.5"
                           style={{ background: 'var(--accent-glow)', color: 'var(--accent)', border: '1px solid var(--accent-border)' }}>1</span>
-                        <span>Install <strong>XCloak Agent</strong> (<code className="mono">app-release.apk</code>) on the Android device.</span>
+                        <span>Install <strong>Xcloak Agent</strong> (<code className="mono">app-release.apk</code>) on the Android device.</span>
                       </li>
                       <li className="flex items-start gap-2">
                         <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold mt-0.5"

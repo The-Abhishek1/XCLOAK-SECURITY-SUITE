@@ -53,7 +53,7 @@ function ResetPasswordContent() {
   };
 
   return (
-    <AuthShell title="Set New Password" subtitle="XCloak Security Suite">
+    <AuthShell title="Set New Password" subtitle="Xcloak Security Suite">
       {success ? (
             <div className="text-center space-y-3">
               <CheckCircle className="h-12 w-12 mx-auto" style={{ color: 'var(--green)' }} />

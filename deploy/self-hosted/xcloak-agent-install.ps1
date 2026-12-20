@@ -36,6 +36,8 @@ if ($Uninstall) {
       Unregister-ScheduledTask -TaskName $name -Confirm:$false
     }
   }
+  Get-Process -Name 'xcloak-agent-windows-*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 1
   if (Test-Path $InstallDir) {
     Remove-Item -Recurse -Force $InstallDir
   }
@@ -144,6 +146,8 @@ foreach ($name in @($TaskName, 'XCloakSecurityAgent')) {
     Unregister-ScheduledTask -TaskName $name -Confirm:$false
   }
 }
+Get-Process -Name 'xcloak-agent-windows-*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 500
 
 Move-Item -Path $TmpExe -Destination $ExePath -Force
 Write-AgentEnv -OneTimeToken $InstallToken

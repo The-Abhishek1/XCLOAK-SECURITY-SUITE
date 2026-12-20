@@ -68,7 +68,7 @@ export default function ServerSetupPage() {
   return (
     <AuthShell
       title="Set up your server"
-      subtitle={`XCloak Security Suite${release ? ` ${release}` : ''}`}
+      subtitle={`Xcloak Security Suite${release ? ` ${release}` : ''}`}
       maxWidthClass="max-w-lg"
     >
       <div className="space-y-5">

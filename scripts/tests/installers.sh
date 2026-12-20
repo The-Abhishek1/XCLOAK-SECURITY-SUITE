@@ -167,19 +167,26 @@ sed -e "s|@SIGNING_PUBLIC_KEY@|$key|g" \
     -e "s|/etc/systemd/system|$scratch/systemd|g" \
     -e "s|/run/systemd/system|$scratch/systemd|g" \
     -e "s|/usr/local/bin/xcloak-agent|$scratch/agent-binary|g" \
-    -e "s|/var/lib/xcloak-agent/xcloak-agent-desktop/token|$scratch/agent-state/token|g" \
+    -e "s|state_dir=/var/lib/xcloak-agent|state_dir=$scratch/agent-state|g" \
     "$bundle_docs/xcloak-agent-install" > "$scratch/agent-install"
-printf 'synthetic-enrolled-token\n' > "$scratch/agent-state/token"
+mkdir -p "$scratch/agent-state/xcloak-agent-desktop"
+printf 'synthetic-enrolled-token\n' > "$scratch/agent-state/xcloak-agent-desktop/token"
 printf '#!/bin/sh\nprintf "0\\n"\n' > "$scratch/bin/id"
 printf '#!/bin/sh\n[ "$1" != cat ]\n' > "$scratch/bin/systemctl"
 printf '#!/bin/sh\nexit 0\n' > "$scratch/bin/curl"
 printf '#!/bin/sh\nexit 0\n' > "$scratch/bin/journalctl"
-printf '#!/bin/sh\n[ "$*" = "group systemd-journal" ]\n' > "$scratch/bin/getent"
+printf '#!/bin/sh\n[ "$*" = "group systemd-journal" ] || [ "$*" = "passwd xcloak-agent" ]\n' > "$scratch/bin/getent"
 chmod +x "$scratch/bin/"{id,systemctl,curl,journalctl,getent}
 agent_env="$scratch/agent-config/agent.env"
 agent_unit="$scratch/systemd/xcloak-agent.service"
 bash "$scratch/agent-install" --server https://qa.example.test --assets "$scratch/agent-assets" >/dev/null
 grep -Fqx 'XCLOAK_AUTH_LOG_SOURCE=auto' "$agent_env"
+grep -Fqx 'User=xcloak-agent' "$agent_unit"
+grep -Fqx 'Group=xcloak-agent' "$agent_unit"
+if grep -Fq 'DynamicUser=' "$agent_unit"; then
+  printf '%s\n' 'DynamicUser should not be set (breaks systemd D-Bus queries on dbus-daemon).' >&2
+  exit 1
+fi
 if grep -Fq 'SupplementaryGroups=' "$agent_unit"; then
   printf '%s\n' 'The default installer granted journal access.' >&2
   exit 1

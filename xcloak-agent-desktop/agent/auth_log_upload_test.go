@@ -69,3 +69,36 @@ func TestAuthLogUploadUsesAgentCredentialAndReceipt(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthLogUploadChunksLargeBatches(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if err := SaveToken("chunk-test-token"); err != nil {
+		t.Fatal(err)
+	}
+	var chunkSizes []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var logs []models.Log
+		if err := json.NewDecoder(r.Body).Decode(&logs); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		chunkSizes = append(chunkSizes, len(logs))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"message": "Logs Received", "received": len(logs), "stored": len(logs), "duplicates": 0,
+		})
+	}))
+	defer server.Close()
+	t.Setenv("SERVER_URL", server.URL)
+
+	total := maxAuthLogUploadBatch*2 + 17
+	batch := make([]models.Log, total)
+	for i := range batch {
+		batch[i] = models.Log{AgentID: 1, LogSource: "journal.auth", LogMessage: "ok"}
+	}
+	if err := uploadAuthLogs(batch); err != nil {
+		t.Fatalf("chunked upload failed: %v", err)
+	}
+	if len(chunkSizes) != 3 || chunkSizes[0] != maxAuthLogUploadBatch || chunkSizes[1] != maxAuthLogUploadBatch || chunkSizes[2] != 17 {
+		t.Fatalf("unexpected chunk sizes: %v", chunkSizes)
+	}
+}

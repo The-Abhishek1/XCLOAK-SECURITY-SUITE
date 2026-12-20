@@ -56,8 +56,14 @@ func saveNormalizedLogs(logs []models.Log, recordReceipts bool, save func([]mode
 		return 0, err
 	}
 
-	for _, log := range saved {
-		DetectThreats(log)
+	if len(saved) > 0 {
+		detectBatch := make([]models.Log, len(saved))
+		copy(detectBatch, saved)
+		go func() {
+			for _, log := range detectBatch {
+				DetectThreats(log)
+			}
+		}()
 	}
 
 	return len(saved), nil

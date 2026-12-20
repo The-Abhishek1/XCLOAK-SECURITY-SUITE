@@ -197,9 +197,9 @@ fi
 
 write_env() {
   {
-    printf 'SERVER_URL=%s\nXCLOAK_MONITOR_ONLY=%s\nXDG_CONFIG_HOME=%s\n' "$server" "$monitor_only" "$config_dir"
-    if [[ -f "$config_dir/ca.crt" ]]; then printf 'XCLOAK_CA_CERT_PATH=%s/ca.crt\n' "$config_dir"; fi
-    if [[ -n "$install_token" ]]; then printf 'XCLOAK_INSTALL_TOKEN=%s\n' "$install_token"; fi
+    printf "SERVER_URL='%s'\nXCLOAK_MONITOR_ONLY='%s'\nXDG_CONFIG_HOME='%s'\n" "$server" "$monitor_only" "$config_dir"
+    if [[ -f "$config_dir/ca.crt" ]]; then printf "XCLOAK_CA_CERT_PATH='%s/ca.crt'\n" "$config_dir"; fi
+    if [[ -n "$install_token" ]]; then printf "XCLOAK_INSTALL_TOKEN='%s'\n" "$install_token"; fi
   } > "$config_dir/.agent.env"
   chmod 600 "$config_dir/.agent.env"
   mv -f -- "$config_dir/.agent.env" "$config_dir/agent.env"
