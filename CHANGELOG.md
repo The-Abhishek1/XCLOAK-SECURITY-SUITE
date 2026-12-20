@@ -14,6 +14,22 @@ Nothing pending — see [roadmap.md](roadmap.md) for planned work.
 
 ---
 
+## [1.2.0] — 2026-12-20
+
+### Added
+- **First-Run Interactive Onboarding Guide & Getting Started Checklist:** New self-hosted installs now land on the Dashboard with a replayable **6-step spotlight onboarding tour** (`Tour.tsx`) and a live-tracked **Getting Started** checklist (`GET /api/settings/onboarding-status`) that auto-checks milestones as endpoints enroll, starter packs load, and SMTP/AI are configured.
+- **Built-in Production Starter Security Packs (~215+ Items Out of the Box):** Automatically seeded on `/setup` (and idempotently re-syncable anytime via **Settings → Load / Sync Starter Packs** / `POST /api/settings/load-starter-pack`):
+  - **25** cross-platform pure-Go YARA rules (Linux ELF/LD_PRELOAD/BPFDoor, macOS AppleScript/LaunchDaemon, Windows Mimikatz/LSASS/AMSI, Sliver/Havoc/Cobalt Strike/Meterpreter C2, LockBit/Akira/WannaCry ransomware, PHP/ASPX/JSP webshells, Chisel/Ligolo-ng, Cloud/SSH stealers, Log4Shell).
+  - **15** multi-stage Correlation rules, **18** MITRE ATT&CK Threat Actor profiles, **8** zero-API-key Public Threat Feeds (honest `ioc_count=0` until synced), and **16** cross-platform Threat Hunting templates (alongside **94+** Sigma rules and **10+** JA3 fingerprints).
+  - **12** SOAR Playbook templates and **16** cloud/VPS Firewall hardening baselines seeded **disabled by default** (`enabled=false`) so nothing blocks traffic or isolates hosts until explicitly enabled.
+- **56-Page `?` Help Menu & Actionable Empty States:** Added a central `pageGuide.ts` covering all 56 console routes with a top-bar **`?`** popover explaining what each module does, where its data comes from, and direct links to docs and setup steps; upgraded `EmptyState`, `DataTable`, `MetricCard`, and date/time utilities to eliminate `null`, `NaN`, and zero-timestamp renders.
+- **Offline Self-Hosted Password Reset CLI:** Added `sudo xcloak-setup reset-password <username>` to mint a one-time 1-hour reset link directly in the server terminal when SMTP is not configured.
+
+### Fixed
+- **SMTP `From:` Header Double-Wrapping & Email Branding:** Fixed `sendMultipart` in `email_service.go` to preserve named `From` addresses without double-wrapping angle brackets and standardized `Xcloak` casing across email subjects, templates, and headers.
+
+---
+
 ## [1.1.1] — 2026-12-20
 
 ### Added
