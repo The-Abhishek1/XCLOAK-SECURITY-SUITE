@@ -15,9 +15,11 @@ const STEPS = [
 ];
 
 type Platform = 'desktop' | 'mobile';
+type DesktopOS = 'linux' | 'windows' | 'macos';
 
 export default function OnboardPage() {
   const [platform, setPlatform]     = useState<Platform>('desktop');
+  const [desktopOS, setDesktopOS]   = useState<DesktopOS>('linux');
   const [step, setStep]             = useState(1);
   const [token, setToken]           = useState('');
   const [label, setLabel]           = useState('');
@@ -178,7 +180,7 @@ export default function OnboardPage() {
   }
 
   return (
-    <RootLayout title="Agent Onboarding" subtitle="Deploy a new XCloak agent"
+    <RootLayout title="Agent Onboarding" subtitle="Deploy a new Xcloak agent"
       actions={
         <Link href="/agents" className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
           <ArrowLeft className="h-3.5 w-3.5" /> Back to Agents
@@ -190,7 +192,7 @@ export default function OnboardPage() {
         <div className="xc-tabs" role="tablist" aria-label="Agent platform">
           <button aria-pressed={platform === 'desktop'} disabled={generating || checking} onClick={() => switchPlatform('desktop')}
             className={`xc-tab ${platform === 'desktop' ? 'xc-tab-active' : ''}`}>
-            <Cpu className="h-3.5 w-3.5" /> Desktop (Linux / Windows)
+            <Cpu className="h-3.5 w-3.5" /> Desktop (Linux / Windows / macOS)
           </button>
           <button aria-pressed={platform === 'mobile'} disabled={generating || checking} onClick={() => switchPlatform('mobile')}
             className={`xc-tab ${platform === 'mobile' ? 'xc-tab-active' : ''}`}>
@@ -469,7 +471,7 @@ export default function OnboardPage() {
                           style={{ width: 148, height: 148, display: 'block' }} />
                       </div>
                     )}
-                    <span className="text-[10px]" style={{ color: 'var(--text-3)' }}>Scan in XCloak app</span>
+                    <span className="text-[10px]" style={{ color: 'var(--text-3)' }}>Scan in Xcloak app</span>
                   </div>
                   <div className="space-y-3 text-xs">
                     <div>
@@ -481,7 +483,7 @@ export default function OnboardPage() {
                     <div>
                       <p className="font-semibold mb-1" style={{ color: 'var(--text-1)' }}>2. Enroll in the app</p>
                       <ol className="list-decimal ml-4 space-y-1" style={{ color: 'var(--text-2)' }}>
-                        <li>Open XCloak and tap <strong>Scan QR Code</strong> (or tap <strong>Paste</strong> if you copied the link)</li>
+                        <li>Open Xcloak and tap <strong>Scan QR Code</strong> (or tap <strong>Paste</strong> if you copied the link)</li>
                         <li>Optionally enter the device owner&apos;s email</li>
                         <li>Tap <strong>Enroll Device</strong> and grant notification permission when prompted</li>
                       </ol>
@@ -500,6 +502,14 @@ export default function OnboardPage() {
 
                 <div className="rounded-lg p-3 text-xs space-y-1"
                   style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
+                  <p className="font-semibold" style={{ color: 'var(--text-1)' }}>Looking for iOS?</p>
+                  <p style={{ color: 'var(--text-3)' }}>
+                    iOS enrollment is not supported yet and is planned for a future App Store release. Android 10–16 is supported today.
+                  </p>
+                </div>
+
+                <div className="rounded-lg p-3 text-xs space-y-1"
+                  style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
                   <p className="font-semibold" style={{ color: 'var(--text-1)' }}>Expected result</p>
                   <p style={{ color: 'var(--text-3)' }}>
                     The app switches to <strong>Agent Mode / Admin Console</strong> selection and the phone appears immediately under <strong>Mobile (MDM)</strong>.
@@ -508,44 +518,123 @@ export default function OnboardPage() {
               </>
             ) : (
               <>
-                <p className="text-sm font-semibold">Install the desktop agent</p>
-                <div className="space-y-3 text-xs" style={{ color: 'var(--text-2)' }}>
-                  <p>
-                    <strong>Linux (one-line systemd install):</strong> Run this on the target host. It downloads the
-                    signed release binary, verifies its Ed25519 signature, enrolls using your one-time token, and starts{' '}
-                    <code className="mono">xcloak-agent.service</code>.
-                  </p>
-                  <CodeBlock
-                    code={`curl -fsSL ${downloadBase}/xcloak-agent-install -o /tmp/xcloak-agent-install && printf '%s\\n' '${token}' | sudo bash /tmp/xcloak-agent-install --server ${serverURL}${serverURL.includes('localhost') ? ' --ca /opt/xcloak/ca.crt' : ''} --mode active --auth-log-source journal`}
-                    copyKey="linux-install"
-                  />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-install`}>Download Linux installer script</a>
-                    <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>
-                      For an internal CA on a remote host, pass <code className="mono">--ca /path/to/ca.crt</code>.
-                    </span>
-                  </div>
-                  <p className="pt-1">
-                    <strong>macOS (Apple Silicon &amp; Intel LaunchDaemon install):</strong> Run this in Terminal on the target Mac. It downloads the
-                    matching <code className="mono">darwin-arm64</code> or <code className="mono">darwin-amd64</code> binary, verifies its checksum, enrolls with your token, and starts{' '}
-                    <code className="mono">com.xcloak.agent</code>.
-                  </p>
-                  <CodeBlock
-                    code={`curl -fsSL ${downloadBase}/xcloak-agent-install-macos.sh -o /tmp/xcloak-agent-install-macos.sh && printf '%s\\n' '${token}' | sudo bash /tmp/xcloak-agent-install-macos.sh --server ${serverURL}${serverURL.includes('localhost') ? ' --ca /opt/xcloak/ca.crt' : ''} --mode active`}
-                    copyKey="macos-install"
-                  />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-darwin-arm64`}>Download macOS (Apple Silicon)</a>
-                    <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-darwin-amd64`}>Download macOS (Intel)</a>
-                  </div>
-                  <p className="pt-1">
-                    <strong>Windows (PowerShell as Administrator):</strong> Download the signed executable, write{' '}
-                    <code className="mono">.env</code>, and run it:
-                  </p>
-                  <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-windows-amd64.exe`}>Download the Windows agent</a>
-                  <CodeBlock code={`SERVER_URL=${serverURL}\nXCLOAK_INSTALL_TOKEN=${token}\nXCLOAK_MONITOR_ONLY=false`} copyKey="windows-env" />
-                  <CodeBlock code={'.\\xcloak-agent-windows-amd64.exe'} copyKey="windows-run" />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>Choose your endpoint OS &amp; install</p>
+                  <a
+                    href="https://docs.xcloak.tech/security-suite/agent/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-xs underline"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    Full enrollment guide →
+                  </a>
                 </div>
+
+                <div className="xc-tabs" role="tablist" aria-label="Desktop operating system">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={desktopOS === 'linux'}
+                    onClick={() => setDesktopOS('linux')}
+                    className={`xc-tab ${desktopOS === 'linux' ? 'xc-tab-active' : ''}`}
+                  >
+                    Linux (systemd)
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={desktopOS === 'windows'}
+                    onClick={() => setDesktopOS('windows')}
+                    className={`xc-tab ${desktopOS === 'windows' ? 'xc-tab-active' : ''}`}
+                  >
+                    Windows (PowerShell)
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={desktopOS === 'macos'}
+                    onClick={() => setDesktopOS('macos')}
+                    className={`xc-tab ${desktopOS === 'macos' ? 'xc-tab-active' : ''}`}
+                  >
+                    macOS (Apple Silicon / Intel)
+                  </button>
+                </div>
+
+                {desktopOS === 'linux' && (
+                  <div className="space-y-3 text-xs" style={{ color: 'var(--text-2)' }}>
+                    <ol className="list-decimal ml-4 space-y-1">
+                      <li>SSH into your Linux host (<code className="mono">x86_64</code> or <code className="mono">arm64</code>).</li>
+                      <li>Run the one-line installer below. It verifies the Ed25519 signature, enrolls with your one-time token, scrubs the token from disk, and starts <code className="mono">xcloak-agent.service</code>.</li>
+                      <li>Click <strong>Next</strong> below to verify the agent appears online.</li>
+                    </ol>
+                    <CodeBlock
+                      code={`curl -fsSL ${downloadBase}/xcloak-agent-install -o /tmp/xcloak-agent-install && printf '%s\\n' '${token}' | sudo bash /tmp/xcloak-agent-install --server ${serverURL}${serverURL.includes('localhost') ? ' --ca /opt/xcloak/ca.crt' : ''} --mode active --auth-log-source journal`}
+                      copyKey="linux-install"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-install`}>
+                        <Download className="h-3.5 w-3.5" /> Download installer script
+                      </a>
+                      <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>
+                        Private CA? Add <code className="mono">--ca /path/to/ca.crt</code>. Check logs: <code className="mono">sudo journalctl -u xcloak-agent -n 50</code>.
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {desktopOS === 'windows' && (
+                  <div className="space-y-3 text-xs" style={{ color: 'var(--text-2)' }}>
+                    <ol className="list-decimal ml-4 space-y-1">
+                      <li>Open <strong>PowerShell as Administrator</strong> on the target Windows host.</li>
+                      <li>Run the one-line installer below. It downloads <code className="mono">xcloak-agent-windows-amd64.exe</code>, verifies its SHA-256 checksum, registers a persistent <code className="mono">SYSTEM</code> Scheduled Task, enrolls, and removes the one-time token.</li>
+                      <li>Click <strong>Next</strong> below to verify the agent appears online.</li>
+                    </ol>
+                    <CodeBlock
+                      code={`irm ${downloadBase}/xcloak-agent-install.ps1 -OutFile $env:TEMP\\xcloak-agent-install.ps1; & $env:TEMP\\xcloak-agent-install.ps1 -ServerUrl '${serverURL}' -InstallToken '${token}' -Mode active`}
+                      copyKey="windows-ps1-install"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-install.ps1`}>
+                        <Download className="h-3.5 w-3.5" /> Download PowerShell installer
+                      </a>
+                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-windows-amd64.exe`}>
+                        <Download className="h-3.5 w-3.5" /> Download .exe directly
+                      </a>
+                    </div>
+                    <p className="text-[11px]" style={{ color: 'var(--text-3)' }}>
+                      Private CA? Append <code className="mono">-CaCertPath C:\path\to\ca.crt</code>. Verify task: <code className="mono">Get-ScheduledTask XcloakSecurityAgent</code>.
+                    </p>
+                  </div>
+                )}
+
+                {desktopOS === 'macos' && (
+                  <div className="space-y-3 text-xs" style={{ color: 'var(--text-2)' }}>
+                    <ol className="list-decimal ml-4 space-y-1">
+                      <li>Open <strong>Terminal</strong> on the target Mac (Apple Silicon <code className="mono">arm64</code> or Intel <code className="mono">x86_64</code>).</li>
+                      <li>Run the one-line installer below. It downloads the matching Darwin binary, verifies SHA-256 (plus Ed25519 when OpenSSL 3 is present), installs <code className="mono">com.xcloak.agent</code> LaunchDaemon, enrolls, and scrubs the one-time token.</li>
+                      <li>Click <strong>Next</strong> below to verify the agent appears online.</li>
+                    </ol>
+                    <CodeBlock
+                      code={`curl -fsSL ${downloadBase}/xcloak-agent-install-macos.sh -o /tmp/xcloak-agent-install-macos.sh && printf '%s\\n' '${token}' | sudo bash /tmp/xcloak-agent-install-macos.sh --server ${serverURL}${serverURL.includes('localhost') ? ' --ca /opt/xcloak/ca.crt' : ''} --mode active`}
+                      copyKey="macos-install"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-install-macos.sh`}>
+                        <Download className="h-3.5 w-3.5" /> Download macOS installer
+                      </a>
+                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-darwin-arm64`}>
+                        <Download className="h-3.5 w-3.5" /> Apple Silicon
+                      </a>
+                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-darwin-amd64`}>
+                        <Download className="h-3.5 w-3.5" /> Intel
+                      </a>
+                    </div>
+                    <p className="text-[11px]" style={{ color: 'var(--text-3)' }}>
+                      Private CA? Add <code className="mono">--ca /path/to/ca.crt</code>. Check logs: <code className="mono">tail -f /Library/Logs/Xcloak/agent.log</code>.
+                    </p>
+                  </div>
+                )}
               </>
             )}
 

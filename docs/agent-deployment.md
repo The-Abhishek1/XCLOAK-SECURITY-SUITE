@@ -1,6 +1,6 @@
-# XCloak Agent Deployment Guide
+# Xcloak Agent Deployment & Enrollment Guide
 
-For sysadmins installing and managing the XCloak agent on endpoints.
+Step-by-step instructions for installing, enrolling, and managing Xcloak endpoint agents across **Linux, Windows, macOS, and Android**.
 
 ---
 
@@ -8,10 +8,13 @@ For sysadmins installing and managing the XCloak agent on endpoints.
 
 1. [Overview](#overview)
 2. [Supported Platforms](#supported-platforms)
-3. [Generating an Install Token](#generating-an-install-token)
-4. [Installation](#installation)
-   - [Linux](#linux)
-   - [Windows](#windows)
+3. [Step 1 — Generate an Enrollment Token](#generating-an-install-token)
+4. [Step 2 — Install & Enroll by OS](#installation)
+   - [Linux (systemd one-liner)](#linux)
+   - [Windows (PowerShell one-liner)](#windows)
+   - [macOS (LaunchDaemon one-liner)](#macos)
+   - [Android (QR Code / APK)](#android)
+   - [iOS Status](#ios)
 5. [Configuration](#configuration)
 6. [What the Agent Collects](#what-the-agent-collects)
 7. [File Integrity Monitoring](#file-integrity-monitoring)
@@ -26,31 +29,37 @@ For sysadmins installing and managing the XCloak agent on endpoints.
 
 ## Overview
 
-The desktop agent sends heartbeat and endpoint telemetry to the XCloak backend. The Linux bundle installer creates an unprivileged, monitor-only systemd service. For Windows, enrollment runs the agent in the foreground. Optional task and collector capabilities depend on the operating system, access to local data, and deployment profile.
+Every Xcloak endpoint agent follows the same simple 3-step lifecycle:
+1. Generate a single-use token in the Xcloak Web Console (**Agents → Enroll Agent**).
+2. Run the platform installer on the target endpoint (or scan the QR code on Android).
+3. The installer verifies integrity, exchanges the one-time token for a per-device Bearer credential (stored with `0600` / SYSTEM-only permissions), scrubs the one-time token from disk, and starts the background service.
 
-The agent authenticates to the backend using a per-device token stored locally after registration. Install tokens are single-use and expire after 24 hours.
+Install tokens are single-use and expire after 24 hours.
 
 ---
 
 ## Supported Platforms
 
-| Platform | Published artifact | Enrollment |
-|---|---|---|
-| Linux | amd64 and arm64 | Desktop token. The bundled service installer installs the matching binary when the release provides it. |
-| Windows | amd64 | Desktop token. Validate collection and permissions on the target Windows version. |
-| Android | APK | Mobile token. Some controls require Device Owner enrollment. |
+| Platform | Architectures / Version | Enrollment Method | Service / Persistence |
+|---|---|---|---|
+| **Linux** | `amd64`, `arm64` | One-line `xcloak-agent-install` (Ed25519 verified) | Hardened `systemd` (`xcloak-agent.service`) |
+| **Windows** | `amd64` (Windows 10/11, Server) | One-line `xcloak-agent-install.ps1` (SHA-256 verified) | Persistent `SYSTEM` Scheduled Task (`XcloakSecurityAgent`) |
+| **macOS** | `arm64` (Apple Silicon), `amd64` (Intel) | One-line `xcloak-agent-install-macos.sh` (SHA-256 + Ed25519) | `LaunchDaemon` (`com.xcloak.agent`) |
+| **Android** | Android 10–16 | Signed `app-release.apk` + QR Code scan (`xcloak://enroll`) | Foreground Security Service |
+| **iOS** | — | **Not supported yet** (planned for a future App Store release) | — |
 
-Real-time eBPF TCP connection events are available on Linux amd64 with the required kernel support and privileges. Linux arm64 supports periodic connection snapshots.
+Real-time eBPF TCP connection events are available on Linux `amd64` with kernel 5.8+ and elevated privileges. Linux `arm64`, macOS, and Windows collect periodic connection snapshots.
 
 ---
 
 ## Generating an Install Token
 
-Before installing the agent on any endpoint, generate a single-use install token from the XCloak UI.
+Before installing on any endpoint, generate a fresh token in the Xcloak Web Console:
 
-1. Sign in as an administrator and open **Agents → Add Agent**.
-2. Choose the desktop or mobile enrollment workflow.
-3. Copy the token and use it for the selected endpoint. Generate a separate token for each enrollment.
+1. Sign in as an administrator and open **Agents → Enroll Agent** (`/agents/onwards`).
+2. Select **Desktop (Linux / Windows / macOS)** or **Mobile (Android)**.
+3. Enter a label (e.g. `prod-web-01`) and click **Generate Install Token**.
+4. In Step 3, pick your endpoint OS tab and click **Copy** — the command already includes your server URL and token.
 
 ---
 
@@ -58,71 +67,67 @@ Before installing the agent on any endpoint, generate a single-use install token
 
 ### Linux
 
-**Preferred path when available.** Use the [versioned Linux installer](self-hosted.md#enroll-endpoints), which verifies the binary and configures the monitor-only service.
-
-**Manual installation.** Download `xcloak-agent-linux-amd64` or `xcloak-agent-linux-arm64` from the [matching GitHub release](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases), verify its published checksum, and install it as `/usr/local/bin/xcloak-agent-desktop`.
-
-**Register (first run)**
+**Recommended one-line `systemd` installer** (automatically selects `amd64` or `arm64`, verifies the Ed25519 release signature, registers the agent, confirms `GET /api/agents/me`, and scrubs the one-time token):
 
 ```bash
-export SERVER_URL=https://xcloak.yourdomain.com
-export XCLOAK_INSTALL_TOKEN=<token-from-ui>
-sudo -E xcloak-agent-desktop
+curl -fsSL https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/latest/download/xcloak-agent-install -o /tmp/xcloak-agent-install && \
+printf '%s\n' '<64-hex-token>' | sudo bash /tmp/xcloak-agent-install \
+  --server https://xcloak.yourdomain.com \
+  --mode active \
+  --auth-log-source journal
 ```
 
-The agent registers, saves its device token to its local configuration directory, and begins sending telemetry. Press Ctrl+C after confirming it is online in the UI.
-
-**Install as a systemd service**
-
-Create `/etc/systemd/system/xcloak-agent-desktop.service`:
-
-```ini
-[Unit]
-Description=XCloak Security Agent
-After=network.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/xcloak-agent-desktop
-Restart=always
-RestartSec=10
-Environment=SERVER_URL=https://xcloak.yourdomain.com
-EnvironmentFile=-/etc/xcloak/agent.env
-# Run as root to access system logs, process list, network stats, and FIM paths
-User=root
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Enable and start:
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now xcloak-agent-desktop
-sudo systemctl status xcloak-agent-desktop
-```
-
-View logs:
-
-```bash
-journalctl -u xcloak-agent-desktop -f
-```
+- Using a private / self-signed CA? Add `--ca /path/to/ca.crt` (on the server itself: `--ca /opt/xcloak/ca.crt`).
+- Prefer telemetry-only without remote response tasks? Use `--mode monitor-only`.
+- Check status & logs:
+  ```bash
+  sudo systemctl status xcloak-agent
+  sudo journalctl -u xcloak-agent -n 50 --no-pager
+  ```
 
 ### Windows
 
-Download `xcloak-agent-windows-amd64.exe` from the matching release and verify its published checksum. In PowerShell, enter the server URL and a fresh desktop token from Agent Onboarding.
+**Recommended PowerShell installer** (open **PowerShell as Administrator** — verifies SHA-256 checksum, installs `C:\Program Files\XcloakAgent`, registers a persistent `SYSTEM` Scheduled Task, confirms enrollment, and scrubs the one-time token):
 
 ```powershell
-$env:SERVER_URL = "https://xcloak.yourdomain.com"
-$env:XCLOAK_INSTALL_TOKEN = "<token-from-ui>"
-.\xcloak-agent-windows-amd64.exe
+irm https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/latest/download/xcloak-agent-install.ps1 -OutFile $env:TEMP\xcloak-agent-install.ps1
+& $env:TEMP\xcloak-agent-install.ps1 -ServerUrl 'https://xcloak.yourdomain.com' -InstallToken '<64-hex-token>' -Mode active
 ```
 
-Keep the process running while you verify heartbeat and inventory in **Agents**. Confirm access to the Windows Security log on the pilot machine if you need authentication events.
+- Using a private / self-signed CA? Append `-CaCertPath C:\path\to\ca.crt`.
+- Verify status: `Get-ScheduledTask XcloakSecurityAgent`
+- Uninstall: `& $env:TEMP\xcloak-agent-install.ps1 -Uninstall`
+
+### macOS
+
+**Recommended Terminal installer** (Apple Silicon `arm64` & Intel `x86_64` — verifies SHA-256 plus Ed25519 when OpenSSL 3 is installed, installs `/Library/LaunchDaemons/com.xcloak.agent.plist`, confirms enrollment, and scrubs the one-time token):
+
+```bash
+curl -fsSL https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/latest/download/xcloak-agent-install-macos.sh -o /tmp/xcloak-agent-install-macos.sh && \
+printf '%s\n' '<64-hex-token>' | sudo bash /tmp/xcloak-agent-install-macos.sh \
+  --server https://xcloak.yourdomain.com \
+  --mode active
+```
+
+- Using a private / self-signed CA? Add `--ca /path/to/ca.crt`.
+- Check status & logs:
+  ```bash
+  sudo launchctl print system/com.xcloak.agent
+  tail -f /Library/Logs/Xcloak/agent.log
+  ```
+- Uninstall: `sudo bash /tmp/xcloak-agent-install-macos.sh --uninstall`
+
+### Android
+
+1. In the Web Console, open **Agents → Enroll Agent → Mobile (Android)** and generate an enrollment token (a live QR code appears).
+2. Download and install the signed **`app-release.apk`** from the matching GitHub Release (or tap the download button in the console).
+3. *(Private/self-signed CA only)* Install `/opt/xcloak/ca.crt` once under **Settings → Security → Encryption & credentials → Install a certificate → CA certificate**.
+4. Open the **Xcloak** app, tap **Scan QR Code**, point the camera at the console QR code, and tap **Enroll Device**.
+5. Grant notification permission when prompted. The device appears immediately under **Mobile (MDM)** and lets you switch between **Agent Mode** and the **Mobile SOC Admin Console**.
+
+### iOS
+
+iOS is **not supported yet** and is planned for a future App Store release. Android 10–16 and desktop endpoints (Linux, Windows, macOS) are supported today.
 
 ---
 

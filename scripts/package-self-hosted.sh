@@ -48,6 +48,8 @@ sed -e "s|@RELEASE_DOWNLOAD@|https://github.com/$repository/releases/download/$v
     -e "s|@SIGNING_PUBLIC_KEY@|$key|g" "$root/deploy/self-hosted/xcloak-agent-install-macos.in" > "$package/xcloak-agent-install-macos.sh"
 chmod 755 "$package/xcloak-agent-install-macos.sh"
 install -m 755 "$package/xcloak-agent-install-macos.sh" "$output/"
+install -m 644 "$root/deploy/self-hosted/xcloak-agent-install.ps1" "$package/xcloak-agent-install.ps1"
+install -m 644 "$root/deploy/self-hosted/xcloak-agent-install.ps1" "$output/"
 tar -C "$temp" -czf "$output/$name.tar.gz" "$name"
 (cd "$output" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 printf 'Packaged %s/%s.tar.gz\n' "$output" "$name"

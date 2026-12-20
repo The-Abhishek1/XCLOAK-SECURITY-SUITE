@@ -159,7 +159,7 @@ jobs:
             --output="dist/self-hosted/xcloak-source-$GITHUB_REF_NAME.tar.gz" "$GITHUB_SHA"
           (
             cd dist/self-hosted
-            for file in xcloak-selfhost-*.tar.gz xcloak-source-*.tar.gz xcloak-agent-install xcloak-agent-install-macos.sh; do
+            for file in xcloak-selfhost-*.tar.gz xcloak-source-*.tar.gz xcloak-agent-install xcloak-agent-install-macos.sh xcloak-agent-install.ps1; do
               "$RUNNER_TEMP/sign-release" "$file" > "$file.sig"
             done
           )
