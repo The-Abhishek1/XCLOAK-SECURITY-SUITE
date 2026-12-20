@@ -127,7 +127,7 @@ printf '%s\n' '<64-hex-token>' | sudo bash /tmp/xcloak-agent-install-macos.sh \
 
 ### iOS
 
-iOS is **not supported yet** and is planned for a future App Store release. Android 10–16 and desktop endpoints (Linux, Windows, macOS) are supported today.
+**Not supported yet.** Desktop endpoints (Linux, Windows, macOS) and Android (10–16) are supported today.
 
 ---
 

@@ -238,11 +238,11 @@ Click any agent to open its detail view.
 | File Monitoring | Linux scan receipt and coverage, trusted baseline, change review, and separately collected file hashes. |
 | Processes, Network | The stored process and connection snapshots, including socket owners when reported. |
 | User Activity | Collected local accounts and the latest 100 stored authentication receipts. The table shows when the server received each record. |
-| Device Control | USB storage attachments observed by Linux and Windows agents, with the time of the latest successful scan. |
+| Device Control | USB storage attachments observed by Linux, Windows, and macOS agents, with the time of the latest successful scan. |
 | Performance | The latest reported metrics and mobile storage readings. |
 | Software, Registry | Search desktop packages, services, startup programs, drivers and endpoint scheduled tasks. Review receipt times and source coverage. Registry records come from Windows agents. |
 | Security Status | Check-in time, available platform security measurements, and the latest network isolation request. |
-| Compliance | Selected Linux and Windows control checks, their supporting evidence, and verified coverage. |
+| Compliance | Selected Linux, Windows, and macOS control checks, their supporting evidence, and verified coverage. |
 | Remote Actions, Task History, Audit History | Request a fresh inventory snapshot, then track the exact task and its result. Audit History records registrations and attributed collection requests. |
 | Policies | Requested desktop policy revision, who changed it, and the endpoint’s latest report. Windows supports removable-disk write protection. |
 
@@ -268,7 +268,7 @@ In **Scheduled Tasks → Reports**, generate a current schedule inventory or sel
 
 ### Remote actions
 
-The **Remote Actions** tab offers process, connection, user, authentication-log, package, and service collection for Linux and Windows endpoints. Requesting collection requires `manage_agents`. **Task History** shows the assigned task ID and the server-recorded outcome.
+The **Remote Actions** tab offers process, connection, user, authentication-log, package, and service collection for Linux, Windows, and macOS endpoints. Requesting collection requires `manage_agents`. **Task History** shows the assigned task ID and the server-recorded outcome.
 
 ### Security Status
 
@@ -278,7 +278,7 @@ Open **Security Status** to see the check-in time, measurement time, and platfor
 
 On a Windows endpoint, go to **Policies**, select **Deny removable disk writes**, then save. The Windows agent applies only this built-in removable disk setting and reports what it can read back. Local opt-in requires setting `XCLOAK_MANAGE_REMOVABLE_DISKS=true` in the Windows agent service environment and connecting over verified HTTPS. Keep the same setting under one policy authority per endpoint. Test the policy using a disposable removable disk before rolling it out. To withdraw the setting, save **Monitor only** and wait for the endpoint report before disabling the local opt-in. Existing Windows policy remains under its own administrator. [Microsoft removable disk policy](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-storage)
 
-Linux and Windows agents report USB storage snapshots every minute. **Device Control** shows when storage first appears or disappears from those snapshots. Plug and unplug activity between snapshots may be missed. Linux supports monitoring in this release.
+Linux, Windows, and macOS agents report USB storage snapshots every minute. **Device Control** shows when storage first appears or disappears from those snapshots. Plug and unplug activity between snapshots may be missed. Linux and macOS support monitoring in this release.
 
 **Live Response** requests require both agent management and script permissions. A different signed-in operator with approval permission must review the request before delivery.
 

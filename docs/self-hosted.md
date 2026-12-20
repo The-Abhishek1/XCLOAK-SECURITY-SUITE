@@ -69,7 +69,7 @@ To verify authentication collection, generate a test sign-in on a pilot desktop.
 
 For Linux hosts that keep authentication records in the systemd journal, upgrade the server first. Run the matching release's `sudo bash xcloak-agent-install --auth-log-source journal`. The installer remembers that choice on later upgrades and grants journal read access through the `systemd-journal` group. In Log Search, use `log_source:journal.auth` while checking the pilot event. To remove the bundled service's journal group grant, rerun the installer with `--auth-log-source file` or `--auth-log-source auto`.
 
-For an installed Linux endpoint, use the matching bundle's `sudo bash xcloak-agent-install --replace-token AGENT_ID` after rotating in Agent Details. The helper prompts for the replacement and restarts the service after validation. Check for a fresh heartbeat. [Standalone Linux and Windows instructions](agent-deployment.md#replace-a-desktop-agent-credential)
+For an installed Linux or macOS endpoint, use `sudo bash xcloak-agent-install --replace-token AGENT_ID` (Linux) or `sudo bash xcloak-agent-install-macos.sh --replace-token AGENT_ID` (macOS) after rotating in Agent Details. The helper prompts for the replacement and restarts the service after validation. Check for a fresh heartbeat. [Standalone Linux, Windows, and macOS instructions](agent-deployment.md#replace-a-desktop-agent-credential)
 
 For a Security Status pilot, upgrade the API and dashboard first. Install the matching desktop agent, then compare its measurements with the endpoint's settings. After an isolated restore, wait for a fresh check-in and new security measurements before relying on restored posture. [Endpoint posture and evidence](agent-deployment.md#check-endpoint-security-status)
 

@@ -30,7 +30,7 @@ curl -fsSL https://xcloak.tech/install.sh | sudo bash -s -- --local
 ### Next 3 steps after install
 
 1. **Create your administrator account** — Open the Setup URL printed by the installer (`/setup`) and enter the private 48-character Setup Code (`sudo xcloak-setup setup-code`).
-2. **Enroll your first endpoint** — Open **Deploy Agent** (`/agents/onwards`) in the console, mint a single-use 24-hour token, and enroll a Linux (`amd64`/`arm64`), Windows (`amd64`), or Android device (via in-app QR camera scan).
+2. **Enroll your first endpoint** — Open **Deploy Agent** (`/agents/onwards`) in the console, mint a single-use 24-hour token, and enroll a **Linux** (`amd64`/`arm64`), **Windows** (`amd64`), **macOS** (`arm64`/`amd64`), or **Android** device (via in-app QR camera scan). *(iOS: Not supported yet.)*
 3. **Manage your server anytime** — Run `sudo xcloak-setup status`, `logs`, `backup`, `restore`, `upgrade`, or `auto-update`.
 
 > Prefer to inspect the release bundle manually? Download `xcloak-selfhost-v1.0.3.tar.gz` and its `.sha256` checksum from [GitHub Releases](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/tag/v1.0.3) and follow the [Self-Hosted Bundle Guide](docs/self-hosted.md).
@@ -90,12 +90,12 @@ Keys verify locally inside your server with zero external phone-home.
 
 ## What's Inside
 
-- **SIEM & Log Search** — Centralize Linux/Windows authentication, process, socket, and application logs with 102+ seeded Sigma rules and MITRE ATT&CK mapping.
-- **EDR & File Integrity Monitoring** — Single compiled Go agent for Linux (`amd64`/`arm64`) and Windows (`amd64`) (~2 MB memory footprint) tracking processes, sockets, software inventory, persistence, FIM baselines, file quarantine, and pure-Go YARA scans (zero CGO/libyara dependency).
-- **Live Vulnerability Management** — Correlates installed endpoint packages against **OSV** (Ubuntu LTS/non-LTS, Debian, and upstream ecosystems) and **CISA KEV** active exploitation catalogs.
-- **Host Firewall & Network Visibility** — Enforce endpoint firewall rules, visualize fleet connections on an interactive Network Map, and detect known malicious TLS/JA3 fingerprints.
+- **SIEM & Log Search** — Centralize Linux, Windows, and macOS authentication, process, socket, and application logs with 102+ seeded Sigma rules and MITRE ATT&CK mapping.
+- **EDR & File Integrity Monitoring** — Single compiled Go agent for Linux (`amd64`/`arm64`), Windows (`amd64`), and macOS (`arm64`/`amd64`) (~2 MB memory footprint) tracking processes, sockets, software inventory, persistence, FIM baselines, file quarantine, and pure-Go YARA scans (zero CGO/libyara dependency).
+- **Live Vulnerability Management** — Correlates installed endpoint packages against **OSV** (Ubuntu LTS/non-LTS, Debian, Homebrew, and upstream ecosystems) and **CISA KEV** active exploitation catalogs.
+- **Host Firewall & Network Visibility** — Enforce endpoint firewall rules (`iptables`, Windows Firewall, macOS `pfctl` anchor), visualize fleet connections on an interactive Network Map, and detect known malicious TLS/JA3 fingerprints.
 - **SOAR Playbooks & Four-Eyes Approvals** — Isolate hosts, kill processes, quarantine files, collect DFIR forensic timelines, and gate destructive actions behind human approval (with automatic four-eyes dual control for multi-admin teams).
-- **Android MDM & Mobile SOC Console** — Unified Flutter Android app (signed `app-release.apk` on GitHub Releases) with in-app camera QR enrollment, Android 16 support, app inventory, posture policies, and remote actions.
+- **Android MDM & Mobile SOC Console** — Unified Flutter Android app (signed `app-release.apk` on GitHub Releases) with in-app camera QR enrollment, Android 10–16 support, app inventory, posture policies, and remote actions. **iOS: Not supported yet.**
 - **Compliance GRC & Observability** — Risk posture heatmaps, CIS/SOC 2/HIPAA/PCI-DSS/ISO 27001 controls, executive reporting, and authenticated Prometheus metrics with pre-built Grafana dashboards.
 
 ---

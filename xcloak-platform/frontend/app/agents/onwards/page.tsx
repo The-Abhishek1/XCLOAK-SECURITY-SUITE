@@ -502,9 +502,9 @@ export default function OnboardPage() {
 
                 <div className="rounded-lg p-3 text-xs space-y-1"
                   style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
-                  <p className="font-semibold" style={{ color: 'var(--text-1)' }}>Looking for iOS?</p>
+                  <p className="font-semibold" style={{ color: 'var(--text-1)' }}>iOS</p>
                   <p style={{ color: 'var(--text-3)' }}>
-                    iOS enrollment is not supported yet and is planned for a future App Store release. Android 10–16 is supported today.
+                    Not supported yet. Android 10–16 is supported today.
                   </p>
                 </div>
 
