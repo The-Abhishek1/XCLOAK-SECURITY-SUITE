@@ -14,6 +14,20 @@ Nothing pending — see [roadmap.md](roadmap.md) for planned work.
 
 ---
 
+## [1.1.1] — 2026-12-20
+
+### Added
+- **Native Windows ARM64 Agent (`windows/arm64`):** Built, signed, and published `xcloak-agent-windows-arm64.exe` alongside `windows/amd64` with automatic architecture detection in `xcloak-agent-install.ps1` (including WOW64 detection on Windows ARM64).
+- **Live Windows & macOS E2E Installer CI:** Added automated end-to-end installer, enrollment, private CA TLS, token scrubbing, live OS collector telemetry, and uninstall verification on GitHub `windows-latest` and `macos-latest` runners.
+
+### Fixed
+- **Broken Logo on `/setup` & `/login`:** Excluded static public assets (`/xcloak-logo.svg`, `/icon.svg`, and image/icon files) from Next.js auth redirects in `middleware.ts` and standardized `Xcloak` brand casing across setup, auth, and onboarding pages.
+- **Linux `services` & `startup` Collectors under systemd:** Switched `xcloak-agent-install` from ephemeral `DynamicUser=yes` (which failed D-Bus peer auth with `Transport endpoint is not connected` on `dbus-daemon`) to a dedicated static unprivileged `xcloak-agent` system user while preserving full unit hardening and automatic state migration.
+- **First-Boot `auth_logs` Upload Timeout:** Chunked agent auth-log uploads into 250-event batches, eliminated redundant per-log `GetTenantIDByAgentID` queries in the Sigma engine, and moved post-commit `DetectThreats` evaluation out of the HTTP ingest response path.
+- **Installer Setup Code & Local TLS UX:** Always print the one-time setup code on fresh installs and pending-setup re-runs, guard `update-ca-certificates`/`update-ca-trust` against `set -e` exits, trust the local CA in Chromium/Brave NSS stores when `certutil` is present, quote paths containing spaces in macOS `agent.env`, and cleanly stop running Windows agent processes before `-Uninstall`/upgrade.
+
+---
+
 ## [1.1.0] — 2026-12-20
 
 ### Added
