@@ -87,7 +87,7 @@ class CommandService {
       case 'sync':
         // Trigger posture refresh and (on Android) push current app inventory.
         await _execute('collect_posture', cmd, client, deviceId);
-        if (Platform.isAndroid) {
+        if (!Platform.isIOS) {
           await _execute('collect_apps', cmd, client, deviceId);
         }
         return 'full sync completed';

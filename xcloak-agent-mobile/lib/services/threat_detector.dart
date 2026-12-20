@@ -10,7 +10,7 @@ import 'secure_storage.dart';
 /// Uploads the installed packages that Android makes visible to the agent.
 class ThreatDetector {
   static Future<int> runInventoryScan() async {
-    if (!Platform.isAndroid) {
+    if (Platform.isIOS) {
       // Apple's iOS sandbox restricts enumerating third-party installed apps.
       return 0;
     }

@@ -113,7 +113,7 @@ void onServiceStart(ServiceInstance service) async {
   activeTimers.add(Timer.periodic(_checkinInterval, (_) => _checkIn(service, appVersion, stopServiceCleanly)));
   activeTimers.add(Timer.periodic(_cmdPollInterval, (_) => _pollCommands()));
   _schedulePeriodic(activeTimers, _logInterval,       LogForwarder.forwardBatch);
-  if (Platform.isAndroid) {
+  if (!Platform.isIOS) {
     _schedulePeriodic(activeTimers, _inventoryInterval, _runInventory);
   }
 }
