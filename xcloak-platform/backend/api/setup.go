@@ -152,6 +152,12 @@ func CompleteSetup(c *gin.Context) {
 					masked, claim.Tier, claim.UserLimit, claim.AgentLimit, claim.IssuedAt, claim.ExpiresAt, claim.CustomerName)
 			}
 		}
+		// Seed safe built-in starter libraries (YARA, Correlation, Threat Actors,
+		// public Threat Feeds, Hunt Templates, and disabled draft Playbooks &
+		// Firewall templates) so first-run operators immediately see useful content.
+		if _, serr := services.SeedStarterPack(ctx, setupTenant); serr != nil {
+			slog.Warn("starter pack auto-seed skipped during setup", "err", serr)
+		}
 		c.JSON(http.StatusCreated, gin.H{"ok": true})
 	}
 }

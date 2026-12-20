@@ -20,8 +20,20 @@ interface MetricCardProps {
   layout?: 'inline' | 'icon-chip';
 }
 
+function safeMetricValue(value: string | number | null | undefined): string | number {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : '—';
+  }
+  const trimmed = String(value).trim();
+  if (!trimmed || trimmed === 'null' || trimmed === 'undefined' || /\bNaN\b/.test(trimmed)) {
+    return '—';
+  }
+  return value;
+}
+
 function DeltaTag({ delta, pct }: { delta: number; pct: number }) {
-  if (delta === 0) {
+  if (!Number.isFinite(delta) || !Number.isFinite(pct) || delta === 0) {
     return (
       <span className="text-[10.5px] inline-flex items-center gap-0.5 tabular-nums" style={{ color: 'var(--text-3)' }}>
         <Minus className="h-2.5 w-2.5" /> 0%
@@ -39,6 +51,7 @@ function DeltaTag({ delta, pct }: { delta: number; pct: number }) {
 
 export function MetricCard({ label, value, sub, color, icon: Icon, pulse, delta, deltaPct, href, variant = 'default', layout = 'inline' }: MetricCardProps) {
   const compact = variant === 'compact';
+  const displayValue = safeMetricValue(value);
 
   if (layout === 'icon-chip') {
     const chipContent = (
@@ -54,7 +67,7 @@ export function MetricCard({ label, value, sub, color, icon: Icon, pulse, delta,
         <div className="min-w-0">
           <p className="text-[11px] font-medium truncate" style={{ color: 'var(--text-3)' }}>{label}</p>
           <p className="text-xl font-semibold tabular-nums tracking-tight leading-snug mt-0.5" style={{ color: color || 'var(--text-1)' }}>
-            {value ?? '—'}
+            {displayValue}
           </p>
           {sub && <p className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-3)' }}>{sub}</p>}
         </div>
@@ -86,7 +99,7 @@ export function MetricCard({ label, value, sub, color, icon: Icon, pulse, delta,
         className={`font-semibold tabular-nums tracking-tight leading-none mt-1 ${compact ? 'text-xl' : 'text-[22px]'}`}
         style={{ color: color || 'var(--text-1)' }}
       >
-        {value ?? '—'}
+        {displayValue}
       </p>
 
       {sub && <p className="text-[11px] truncate" style={{ color: 'var(--text-3)' }}>{sub}</p>}

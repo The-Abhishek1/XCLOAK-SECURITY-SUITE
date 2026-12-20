@@ -82,8 +82,8 @@ export default function ServerSetupPage() {
         {state === 'disabled' && <Link className="g-btn g-btn-ghost w-full justify-center" href="/login">Go to sign in</Link>}
         {state === 'complete' && (
           <>
-            <p role="status" className="text-sm" style={{ color: 'var(--text-2)' }}>Server setup is complete. Sign in to enroll your first endpoint.</p>
-            <Link className="g-btn g-btn-primary w-full justify-center py-2.5" href="/login?next=%2Fagents%2Fonboard">Sign in</Link>
+            <p role="status" className="text-sm" style={{ color: 'var(--text-2)' }}>Server setup is complete and starter security packs are loaded. Sign in to start the 1-minute onboarding guide.</p>
+            <Link className="g-btn g-btn-primary w-full justify-center py-2.5" href="/login?next=%2Fdashboard%3Fwelcome%3D1">Sign in</Link>
           </>
         )}
         {state === 'ready' && (

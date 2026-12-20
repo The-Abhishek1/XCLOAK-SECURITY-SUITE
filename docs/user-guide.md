@@ -1,6 +1,6 @@
-# XCloak User Guide
+# Xcloak User Guide
 
-For SOC analysts and security engineers using the XCloak platform day-to-day.
+For SOC analysts and security engineers using the Xcloak platform day-to-day.
 
 ---
 
@@ -35,7 +35,16 @@ Navigate to your XCloak URL (e.g. `https://xcloak.yourdomain.com`).
 
 **SSO login** — if your tenant is configured for single sign-on, click **Sign in with SSO**. You will be redirected to your identity provider (Okta, Azure AD, Google Workspace, etc.) and returned to XCloak after authentication. If your organization requires MFA, XCloak also asks for the code from the authenticator you enrolled in XCloak.
 
-**Forgot password** — click **Forgot password** on the login page and enter your email. The server needs outgoing email configured to deliver a password-reset link. The link expires after one hour. A password reset preserves your authenticator requirement.
+**Forgot password** — click **Forgot password** on the login page and enter your email. When SMTP is configured (**Settings → Notifications**), Xcloak delivers a one-hour password-reset link. If your self-hosted server does not have SMTP configured yet, run `sudo xcloak-setup reset-password <username>` on the server to generate a one-time reset link directly in the terminal. A password reset preserves your authenticator requirement.
+
+### First-Run Onboarding, Starter Packs & Page Help (`?`)
+
+After completing `/setup`, sign in to land on the **Dashboard** with:
+
+- **1-Minute Onboarding Tour** — highlights **Deploy Agent**, preloaded detection libraries, **Alerts / Approval Queue**, **Settings (SMTP & AI)**, and the **`?` Page Help** button. Replay anytime from the **`?`** header button or **Settings → Organization → Built-in Starter Security Packs**.
+- **Getting Started Checklist** — tracks live setup progress (first endpoint enrolled, starter packs loaded, SMTP relay configured, optional AI Copilot / Log Sources).
+- **Preloaded Safe Starter Packs** — new installs automatically seed Sigma rules, YARA malware signatures, Correlation rules, MITRE Threat Actors, public Threat Feeds, and Threat Hunting templates, plus **disabled** draft SOAR Playbooks and Firewall baseline templates (never blocking traffic or isolating hosts until explicitly enabled). Existing installs can load or sync them anytime via **Settings → Load / Sync Starter Packs**.
+- **`?` Page Guide on every screen** — click **`?`** in the top header of any console page to see what the page does, where its data comes from (agents, starter libraries, optional sensors, or operator actions), and jump straight to the matching setup step.
 
 ### Setting up TOTP 2FA
 

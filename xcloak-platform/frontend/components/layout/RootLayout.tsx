@@ -1,16 +1,18 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Sidebar } from './Sidebar';
 import { findNavContext } from './nav';
+import { getPageGuide, categoryBadgeLabel } from '@/lib/pageGuide';
 import { useNotifications } from '@/context/NotificationContext';
 import { useTheme } from '@/context/ThemeContext';
 import { useUser } from '@/context/UserContext';
 import {
   RefreshCw, Bell, X, Sun, Moon, Check, AlertTriangle, Zap, Settings,
-  Clock, FlaskConical, Menu, ChevronRight,
+  Clock, FlaskConical, Menu, ChevronRight, HelpCircle, Compass, ListChecks,
+  ExternalLink, Database, ArrowRight,
 } from 'lucide-react';
 import { GlobalSearch } from '@/components/GlobalSearch';
 import { timeAgo } from '@/lib/utils';
@@ -84,15 +86,19 @@ function AppHeader({
   title, subtitle, onRefresh, refreshing, actions, onToggleMenu,
 }: Omit<RootLayoutProps, 'children'> & { onToggleMenu?: () => void }) {
   const pathname = usePathname();
+  const router = useRouter();
   const navCtx = findNavContext(pathname);
+  const pageGuide = getPageGuide(pathname);
   const { notifications, unread, markRead, markAllRead, dismiss } = useNotifications();
   const { theme, toggle } = useTheme();
   const { profile } = useUser();
   const [bellOpen, setBellOpen]   = useState(false);
+  const [helpOpen, setHelpOpen]   = useState(false);
   const [useUTC, setUseUTC]       = useState(false);
   const [time, setTime]           = useState('');
   const [tzLabel, setTzLabel]     = useState('');
   const bellRef = useRef<HTMLDivElement>(null);
+  const helpRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const update = () => {
@@ -117,6 +123,7 @@ function AppHeader({
   useEffect(() => {
     const handler = (e: MouseEvent) => {
       if (bellRef.current && !bellRef.current.contains(e.target as Node)) setBellOpen(false);
+      if (helpRef.current && !helpRef.current.contains(e.target as Node)) setHelpOpen(false);
     };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
@@ -220,6 +227,124 @@ function AppHeader({
         >
           {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
         </button>
+
+        {/* Page Guide & Onboarding Help popover */}
+        <div className="relative" ref={helpRef} data-tour="page-help">
+          <button
+            type="button"
+            onClick={() => setHelpOpen(p => !p)}
+            aria-label="Page guide and onboarding help"
+            aria-expanded={helpOpen}
+            title="What is this page? / Onboarding tour"
+            className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-3)] hover:text-[var(--text-1)]"
+            style={{
+              background: helpOpen ? 'var(--bg-3)' : 'var(--bg-2)',
+              border: `1px solid ${helpOpen ? 'var(--accent-border)' : 'var(--border)'}`,
+              color: helpOpen ? 'var(--accent)' : 'var(--text-2)',
+            }}
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+          </button>
+
+          {helpOpen && (
+            <div
+              className="absolute right-0 top-9 w-80 rounded-lg overflow-hidden"
+              style={{
+                background: 'var(--bg-2)',
+                border: '1px solid var(--border-md)',
+                boxShadow: 'var(--shadow-modal)',
+                zIndex: 200,
+                maxWidth: 'calc(100vw - 16px)',
+              }}
+            >
+              <div className="px-3.5 py-2.5 flex items-center justify-between" style={{ borderBottom: '1px solid var(--border)' }}>
+                <span className="text-xs font-semibold" style={{ color: 'var(--text-1)' }}>
+                  {pageGuide?.title || title || 'About this page'}
+                </span>
+                {pageGuide && (
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide"
+                    style={{ background: 'var(--accent-glow)', color: 'var(--accent)', border: '1px solid var(--accent-border)' }}
+                  >
+                    {categoryBadgeLabel(pageGuide.category)}
+                  </span>
+                )}
+              </div>
+
+              <div className="p-3.5 space-y-3 text-xs">
+                {pageGuide ? (
+                  <>
+                    <p className="leading-relaxed" style={{ color: 'var(--text-2)' }}>
+                      {pageGuide.summary}
+                    </p>
+                    <div
+                      className="rounded-md p-2.5 flex items-start gap-2 text-[11px]"
+                      style={{ background: 'var(--bg-1)', border: '1px solid var(--border)', color: 'var(--text-3)' }}
+                    >
+                      <Database className="h-3.5 w-3.5 shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
+                      <div>
+                        <span className="font-semibold block mb-0.5" style={{ color: 'var(--text-2)' }}>Where data comes from</span>
+                        <span>{pageGuide.dataSource}</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {pageGuide.ctaHref && pageGuide.ctaLabel && pageGuide.ctaHref !== pathname && (
+                        <Link
+                          href={pageGuide.ctaHref}
+                          onClick={() => setHelpOpen(false)}
+                          className="g-btn g-btn-primary text-[11px] py-1 px-2.5"
+                        >
+                          {pageGuide.ctaLabel} <ArrowRight className="h-3 w-3" />
+                        </Link>
+                      )}
+                      <a
+                        href={pageGuide.docsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="g-btn g-btn-ghost text-[11px] py-1 px-2.5"
+                      >
+                        Docs <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                  </>
+                ) : (
+                  <p style={{ color: 'var(--text-3)' }}>
+                    Use ⌘K to search any module or replay the onboarding walkthrough below.
+                  </p>
+                )}
+
+                <div className="pt-2.5 space-y-1.5" style={{ borderTop: '1px solid var(--border)' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHelpOpen(false);
+                      window.dispatchEvent(new CustomEvent('xcloak:start-onboarding-tour'));
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--bg-3)] text-left"
+                    style={{ color: 'var(--text-1)' }}
+                  >
+                    <Compass className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                    Take 1-Minute Onboarding Tour
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHelpOpen(false);
+                      localStorage.removeItem('xcloak-getting-started-dismissed');
+                      window.dispatchEvent(new CustomEvent('xcloak:show-getting-started'));
+                      if (pathname !== '/dashboard') router.push('/dashboard');
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--bg-3)] text-left"
+                    style={{ color: 'var(--text-1)' }}
+                  >
+                    <ListChecks className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--green)' }} />
+                    Show Getting Started Checklist
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Notifications popover */}
         <div className="relative" ref={bellRef}>

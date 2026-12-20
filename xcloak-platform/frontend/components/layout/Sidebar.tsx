@@ -98,6 +98,7 @@ function CollapsedNav({
       <nav className="flex-1 overflow-y-auto py-2.5 flex flex-col items-center gap-1 px-1.5">
         <button
           type="button"
+          data-tour="command-palette"
           onClick={triggerCommandPalette}
           title="Quick jump (⌘K)"
           className="flex h-8 w-8 items-center justify-center rounded-md mb-1 transition-colors hover:bg-[var(--bg-3)]"
@@ -248,6 +249,7 @@ function NavContent({
       <div className="px-2.5 pt-2.5 pb-1.5">
         <button
           type="button"
+          data-tour="command-palette"
           onClick={triggerCommandPalette}
           className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-[12px] transition-colors hover:border-[var(--border-md)]"
           style={{
@@ -338,6 +340,11 @@ function NavContent({
                 </span>
                 <span className="flex items-center gap-1.5 shrink-0">
                   {!isOpen && groupBadgeCount > 0 && <NavBadge count={groupBadgeCount} />}
+                  {!isOpen && groupBadgeCount === 0 && (
+                    <span className="text-[10px] tabular-nums opacity-60" style={{ color: 'var(--text-3)' }}>
+                      {section.items.length}
+                    </span>
+                  )}
                   {!isOpen && hasActiveItem && (
                     <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent)' }} />
                   )}

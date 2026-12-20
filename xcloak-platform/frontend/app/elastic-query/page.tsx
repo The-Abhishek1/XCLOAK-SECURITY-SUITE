@@ -186,7 +186,7 @@ function flatSrc(src: Record<string, unknown>, prefix = ''): [string, string][] 
   for (const [k, v] of Object.entries(src)) {
     const key = prefix ? `${prefix}.${k}` : k;
     if (v && typeof v === 'object' && !Array.isArray(v)) out.push(...flatSrc(v as Record<string, unknown>, key));
-    else out.push([key, v === null ? 'null' : Array.isArray(v) ? JSON.stringify(v) : String(v)]);
+    else out.push([key, v === null ? '—' : Array.isArray(v) ? JSON.stringify(v) : String(v)]);
   }
   return out;
 }

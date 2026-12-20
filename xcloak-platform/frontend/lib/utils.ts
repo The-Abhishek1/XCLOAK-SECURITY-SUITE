@@ -8,13 +8,15 @@ export function cn(...inputs: ClassValue[]) {
 export function formatDate(d: string | null | undefined): string {
   if (!d) return '—';
   const dt = new Date(d);
-  if (isNaN(dt.getTime())) return '—';
+  if (isNaN(dt.getTime()) || dt.getUTCFullYear() < 1971) return '—';
   return dt.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
 export function timeAgo(d: string | null | undefined): string {
   if (!d) return '—';
-  const s = Math.floor((Date.now() - new Date(d).getTime()) / 1000);
+  const dt = new Date(d);
+  if (isNaN(dt.getTime()) || dt.getUTCFullYear() < 1971) return '—';
+  const s = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000));
   if (s < 60)    return `${s}s ago`;
   if (s < 3600)  return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
@@ -56,8 +58,8 @@ export function getRiskLevel(risk: number): string {
 }
 
 export function formatUptime(seconds: number | undefined | null): string {
-  if (seconds == null) return '—';
-  if (seconds < 60)   return `${seconds}s`;
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '—';
+  if (seconds < 60)   return `${Math.floor(seconds)}s`;
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
   const d = Math.floor(seconds / 86400);

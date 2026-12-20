@@ -187,6 +187,28 @@ export const notificationsAPI = {
   saveSMTPConfig:   (data: any)     => api.put('/settings/smtp', data),
 };
 
+export interface OnboardingChecklistStatus {
+  agents_count: number;
+  smtp_configured: boolean;
+  ai_configured: boolean;
+  starter_loaded: boolean;
+  counts: {
+    sigma_rules: number;
+    yara_rules: number;
+    correlation_rules: number;
+    threat_actors: number;
+    threat_feeds: number;
+    hunt_templates: number;
+    playbooks: number;
+    firewall_rules: number;
+  };
+}
+
+export const onboardingAPI = {
+  getStatus:       () => api.get<OnboardingChecklistStatus>('/settings/onboarding-status'),
+  loadStarterPack: () => api.post<{ message: string; status: OnboardingChecklistStatus }>('/settings/load-starter-pack'),
+};
+
 export const agentsAPI = {
   getAll:             ()           => api.get('/agents'),
   getEnrolled:        ()           => api.get<Agent[]>('/agents', { params: { scope: 'endpoints' }, timeout: 15000 }),

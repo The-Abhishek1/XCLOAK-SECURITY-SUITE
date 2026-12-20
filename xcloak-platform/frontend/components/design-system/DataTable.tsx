@@ -33,7 +33,9 @@ export function DataTable<T>({ columns, rows, rowKey, onRowClick, rowStyle, load
     );
   }
 
-  if (rows.length === 0) {
+  const safeRows = Array.isArray(rows) ? rows : [];
+
+  if (safeRows.length === 0) {
     return (
       <div className={`g-table ${className}`}>
         {emptyState ?? <EmptyState title="No records" />}
@@ -65,22 +67,34 @@ export function DataTable<T>({ columns, rows, rowKey, onRowClick, rowStyle, load
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, index) => (
+          {safeRows.map((row, index) => (
             <tr
               key={rowKey(row, index)}
               onClick={() => onRowClick?.(row)}
               className="transition-colors border-b last:border-b-0 [border-color:var(--border)] hover:bg-[var(--row-hover)]"
               style={{ cursor: onRowClick ? 'pointer' : undefined, ...rowStyle?.(row) }}
             >
-              {columns.map(col => (
-                <td
-                  key={col.key}
-                  className="text-[12.5px]"
-                  style={{ padding: '10px 14px', color: 'var(--text-1)', textAlign: col.align ?? 'left' }}
-                >
-                  {col.render ? col.render(row) : String((row as Record<string, unknown>)[col.key] ?? '—')}
-                </td>
-              ))}
+              {columns.map(col => {
+                const raw = col.render ? null : (row as Record<string, unknown>)[col.key];
+                const fallback =
+                  raw === null ||
+                  raw === undefined ||
+                  raw === '' ||
+                  raw === 'null' ||
+                  raw === 'undefined' ||
+                  (typeof raw === 'number' && !Number.isFinite(raw))
+                    ? '—'
+                    : String(raw);
+                return (
+                  <td
+                    key={col.key}
+                    className="text-[12.5px]"
+                    style={{ padding: '10px 14px', color: 'var(--text-1)', textAlign: col.align ?? 'left' }}
+                  >
+                    {col.render ? col.render(row) : fallback}
+                  </td>
+                );
+              })}
             </tr>
           ))}
         </tbody>

@@ -600,6 +600,8 @@ func SetupRoutes(router *gin.Engine) {
 	router.DELETE("/api/notifications/email/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.DeleteEmailRule)
 	router.GET("/api/settings/smtp", middleware.RequireAuth(), api.GetTenantSMTPConfig)
 	router.PUT("/api/settings/smtp", middleware.RequireAuth(), middleware.RequirePermission("manage_notifications"), api.SaveTenantSMTPConfig)
+	router.GET("/api/settings/onboarding-status", middleware.RequireAuth(), api.GetOnboardingStatus)
+	router.POST("/api/settings/load-starter-pack", middleware.RequireAuth(), middleware.RequireRole("admin"), api.LoadStarterPack)
 	router.POST("/api/auth/2fa/setup", middleware.RequireEnrollmentAuth(), api.Setup2FA)
 	router.POST("/api/auth/2fa/verify", middleware.RequireEnrollmentAuth(), middleware.RateLimitAuth(), api.Verify2FA)
 	router.DELETE("/api/auth/2fa", middleware.RequireAuth(), middleware.RateLimitAuth(), api.Disable2FA)

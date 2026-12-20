@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Activity, AlertTriangle, Bell, BookOpen, Cpu, Shield } from 'lucide-react';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { GettingStartedCard } from '@/components/GettingStartedCard';
 import { MetricCard, SectionCard, StatusBadge } from '@/components/design-system';
 import { agentsAPI, dashboardAPI } from '@/lib/api';
 import type { DashboardFilters, DashboardHealth, DashboardRange, DashboardSnapshot, FleetHealthSnapshot } from '@/types';
@@ -237,6 +238,7 @@ export default function DashboardPage() {
   return (
     <RootLayout title="Dashboard" subtitle={DEMO_ONLY ? 'Demo sample data' : undefined} onRefresh={load} refreshing={refreshing}>
       <div className="space-y-4">
+        <GettingStartedCard />
         <div className="xc-toolbar">
           <div role="group" aria-label="Activity time range" className="flex flex-wrap gap-1">
             {(Object.keys(RANGES) as DashboardRange[]).map(value => (

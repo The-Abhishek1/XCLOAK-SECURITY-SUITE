@@ -8,6 +8,7 @@ import { RecoveryCodes } from '@/components/auth/RecoveryCodes';
 import {
   stteAPI, usersAPI, auditAPI, customRolesAPI, type SplunkSettings,
   sessionsAPI, securityPolicyAPI, integrationsAPI, notificationsAPI, authAPI, billingAPI,
+  onboardingAPI, type OnboardingChecklistStatus,
 } from '@/lib/api';
 import { MFAEnrollment } from '@/components/auth/MFAEnrollment';
 import { useUser } from '@/context/UserContext';
@@ -659,6 +660,8 @@ function SettingsEnterpriseInner() {
                     </div>
                   </SectionCard>
                   <SaveBar onSave={saveOrg} saving={saving} />
+
+                  <StarterPackCard flash={flash} fail={fail} />
                 </div>
               )}
 
@@ -1828,5 +1831,92 @@ function SettingsEnterpriseInner() {
         </Modal>
       )}
     </RootLayout>
+  );
+}
+
+function StarterPackCard({
+  flash,
+  fail,
+}: {
+  flash: (msg: string) => void;
+  fail: (err: any, fallback: string) => void;
+}) {
+  const [status, setStatus] = useState<OnboardingChecklistStatus | null>(null);
+  const [loadingPack, setLoadingPack] = useState(false);
+
+  const loadStatus = useCallback(() => {
+    onboardingAPI.getStatus().then(r => setStatus(r.data)).catch(() => null);
+  }, []);
+
+  useEffect(() => { loadStatus(); }, [loadStatus]);
+
+  const handleLoad = async () => {
+    setLoadingPack(true);
+    try {
+      const r = await onboardingAPI.loadStarterPack();
+      if (r.data?.status) setStatus(r.data.status);
+      else loadStatus();
+      flash(r.data?.message || 'Built-in starter security packs loaded.');
+    } catch (e) {
+      fail(e, 'Failed to load starter packs.');
+    } finally {
+      setLoadingPack(false);
+    }
+  };
+
+  const c = status?.counts;
+  return (
+    <div style={{ marginTop: 24 }}>
+      <SectionCard
+        title="Built-in Starter Security Packs"
+        subtitle="Safe starter rules, threat intelligence feeds, hunting queries, and disabled draft playbooks & firewall templates."
+      >
+        <p style={{ fontSize: 12.5, color: 'var(--text-2)', marginBottom: 14, lineHeight: 1.55 }}>
+          New installations load these automatically on first setup. Re-running is idempotent and safe —
+          SOAR playbooks and firewall baselines are always added <strong>disabled</strong> so no traffic is blocked and no host is isolated until you review and enable them.
+        </p>
+        {c && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+            {[
+              ['Sigma Rules', c.sigma_rules],
+              ['YARA Rules', c.yara_rules],
+              ['Correlation', c.correlation_rules],
+              ['Threat Actors', c.threat_actors],
+              ['Threat Feeds', c.threat_feeds],
+              ['Hunt Templates', c.hunt_templates],
+              ['Playbooks', c.playbooks],
+              ['Firewall Rules', c.firewall_rules],
+            ].map(([label, val]) => (
+              <div
+                key={String(label)}
+                className="rounded-lg px-3 py-2"
+                style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}
+              >
+                <div style={{ fontSize: 10.5, color: 'var(--text-3)' }}>{label}</div>
+                <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-1)' }} className="tabular-nums">
+                  {val}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <ActionButton variant="primary" icon={Sparkles} onClick={handleLoad} loading={loadingPack}>
+            Load / Sync Starter Packs
+          </ActionButton>
+          <ActionButton
+            variant="ghost"
+            icon={RotateCcw}
+            onClick={() => {
+              localStorage.removeItem('xcloak-onboarding-tour-done');
+              localStorage.removeItem('xcloak-getting-started-dismissed');
+              window.dispatchEvent(new CustomEvent('xcloak:start-onboarding-tour'));
+            }}
+          >
+            Replay Onboarding Tour
+          </ActionButton>
+        </div>
+      </SectionCard>
+    </div>
   );
 }
