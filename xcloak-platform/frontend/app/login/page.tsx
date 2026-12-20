@@ -510,6 +510,13 @@ function LoginContent() {
               {error   && <ErrMsg msg={error} />}
               {success && <SuccessMsg msg={success} />}
               <SubmitBtn loading={loading} label="Send Reset Link" />
+              <p className="text-[11px] leading-relaxed text-center" style={{ color: 'var(--text-3)' }}>
+                No SMTP configured? Ask an administrator, or run{' '}
+                <code className="mono px-1 py-0.5 rounded" style={{ background: 'var(--bg-2)', color: 'var(--text-2)' }}>
+                  sudo xcloak-setup reset-password &lt;username&gt;
+                </code>{' '}
+                on your server to generate a one-time reset link.
+              </p>
               <button type="button" onClick={() => { setTab('login'); setError(''); setSuccess(''); }}
                 className="w-full text-xs flex items-center justify-center gap-1"
                 style={{ color: 'var(--text-3)' }}>

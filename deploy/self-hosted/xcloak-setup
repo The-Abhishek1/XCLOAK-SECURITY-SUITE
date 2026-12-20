@@ -10,6 +10,7 @@ usage() {
   cat <<'HELP'
 Usage: xcloak-setup install --host HOST [--tls public|internal] [--license xlk_v1...]
        xcloak-setup status | start | stop | setup-code | ca-cert | backup | logs
+       xcloak-setup reset-password <username> | promote-admin <username>
        xcloak-setup upgrade [--version vX.Y.Z] [--if-available]
        xcloak-setup auto-update enable | disable | status
        xcloak-setup restore BACKUP_DIRECTORY [--project NAME]
@@ -442,7 +443,7 @@ caller_argc=$#
 case "$action" in -h|--help|help) usage; exit ;; esac
 shift
 case "$action" in
-  install|status|start|stop|setup-code|ca-cert|backup|upgrade|auto-update|restore|logs|promote-admin|uninstall) ;;
+  install|status|start|stop|setup-code|ca-cert|backup|upgrade|auto-update|restore|logs|promote-admin|reset-password|uninstall) ;;
   *) usage >&2; fail "Unknown command: $action." ;;
 esac
 case "$action" in
@@ -484,6 +485,16 @@ case "$action" in
     compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U xcloak -d ngfw \
       -v target_user="$1" -c "UPDATE users SET role='admin', is_platform_admin=true WHERE username=:'target_user';"
     printf 'Promoted %s to platform administrator.\n' "$1" ;;
+  reset-password)
+    (( $# == 1 )) || fail "Usage: xcloak-setup reset-password <username>"
+    [[ "$1" =~ ^[A-Za-z0-9._-]{3,50}$ ]] || fail "Invalid username."
+    reset_token=$(openssl rand -hex 32)
+    updated_id=$(compose exec -T postgres psql -X -t -A -v ON_ERROR_STOP=1 -U xcloak -d ngfw \
+      -v target_user="$1" -v reset_token="$reset_token" \
+      -c "UPDATE users SET password_reset_token=:'reset_token', password_reset_expiry=NOW() + INTERVAL '1 hour' WHERE username=:'target_user' AND is_active=TRUE RETURNING id;")
+    [[ -n "$updated_id" ]] || fail "Active user '$1' not found."
+    url=$(value XCLOAK_URL "$state/settings.env")
+    printf 'One-time password reset link for %s (valid for 1 hour):\n%s/reset-password?token=%s\n' "$1" "$url" "$reset_token" ;;
   uninstall)
     [[ "${1:-}" == --confirm ]] || fail "Pass --confirm to stop and remove Xcloak containers (data volumes preserved unless --purge is also passed)."
     if [[ "${2:-}" == --purge ]]; then
