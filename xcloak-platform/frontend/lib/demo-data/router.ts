@@ -4,7 +4,7 @@
 
 import RAW from './data.json';
 import { demoDashboardSnapshot } from './dashboard';
-import { demoAgentsLive, demoSecurityPosture, recentDate, shiftFields } from './fresh';
+import { demoAgentsLive, demoSecurityPosture, freshenDemoPayload, recentDate, shiftFields } from './fresh';
 
 const D = RAW as Record<string, any[]>;
 
@@ -937,43 +937,43 @@ const ATTACK_PATH = (() => {
   return { nodes, edges, top_paths, has_entry_point: true };
 })();
 
-// Fake MDM devices (mdm_devices table is empty in seed data)
+// Demo MDM devices (Android & macOS — iOS is not supported yet)
 const MDM_DEVICES = [
   {
     id: 1, tenant_id: 9999,
-    device_name: 'iPhone-CEO', serial: 'F2LX8Q3MNPQ1',
-    platform: 'ios', os_version: '17.4.1', model: 'iPhone 15 Pro',
+    device_name: 'Pixel-9-Pro-Exec', serial: 'G9PX8Q3MNPQ1',
+    platform: 'android', os_version: '15.0', model: 'Google Pixel 9 Pro',
     enrollment_status: 'enrolled', compliance_status: 'compliant',
-    last_checkin: new Date(Date.now() - 3600000).toISOString(),
+    last_checkin: new Date(Date.now() - 1200000).toISOString(),
     owner_email: 'ceo@xcloak.tech', owner_name: 'John Smith',
     is_supervised: true, is_encrypted: true, is_jailbroken: false,
     mdm_profile_installed: true, passcode_compliant: true,
     storage_used_gb: 45, storage_total_gb: 256,
-    battery_level: 82, created_at: '2026-01-15T10:00:00Z',
+    battery_level: 86, created_at: '2026-06-15T10:00:00Z',
   },
   {
     id: 2, tenant_id: 9999,
     device_name: 'android-mobile-01', serial: 'R3CX9S4KPQT2',
     platform: 'android', os_version: '14.0', model: 'Pixel 8 Pro',
     enrollment_status: 'enrolled', compliance_status: 'non_compliant',
-    last_checkin: new Date(Date.now() - 7200000).toISOString(),
+    last_checkin: new Date(Date.now() - 2400000).toISOString(),
     owner_email: 'analyst@xcloak.tech', owner_name: 'Jane Doe',
     is_supervised: false, is_encrypted: true, is_jailbroken: false,
     mdm_profile_installed: true, passcode_compliant: false,
     storage_used_gb: 28, storage_total_gb: 128,
-    battery_level: 61, created_at: '2026-02-01T08:30:00Z',
+    battery_level: 61, created_at: '2026-06-21T08:30:00Z',
   },
   {
     id: 3, tenant_id: 9999,
     device_name: 'MacBook-SOC', serial: 'C02XN5QXJHD3',
-    platform: 'macos', os_version: '14.4.1', model: 'MacBook Pro 16',
+    platform: 'macos', os_version: '15.3', model: 'MacBook Pro 16 (M3 Pro)',
     enrollment_status: 'enrolled', compliance_status: 'compliant',
-    last_checkin: new Date(Date.now() - 1800000).toISOString(),
+    last_checkin: new Date(Date.now() - 900000).toISOString(),
     owner_email: 'soc@xcloak.tech', owner_name: 'SOC Analyst',
     is_supervised: true, is_encrypted: true, is_jailbroken: false,
     mdm_profile_installed: true, passcode_compliant: true,
     storage_used_gb: 120, storage_total_gb: 512,
-    battery_level: 95, created_at: '2026-01-20T09:00:00Z',
+    battery_level: 95, created_at: '2026-06-20T09:00:00Z',
   },
 ];
 
@@ -1383,10 +1383,23 @@ export function demoRoute(
   sp:     URLSearchParams,
   body?:  string,
 ): { data: unknown; status: number } {
+  const res = demoRouteRaw(path, method, sp, body);
+  return { data: freshenDemoPayload(res.data), status: res.status };
+}
+
+function demoRouteRaw(
+  path:   string,
+  method: string,
+  sp:     URLSearchParams,
+  body?:  string,
+): { data: unknown; status: number } {
   const p = path.replace(/^\/api/, '');
 
   // WebSocket ticket — fake it so the WS flow doesn't show a 403 toast
   if (p === '/ws/ticket') return ok({ ticket: 'demo-ws-ticket-noop' });
+
+  // Endpoint approval task actions in demo mode
+  if (method === 'POST' && /^\/tasks\/\d+\/(approve|reject)$/.test(p)) return ok({ ok: true });
 
   // ── Threat Hunt Enterprise POST stubs ────────────────────────────────────────
   if (method === 'POST' && p === '/threat-hunt')            return ok({ id: Date.now() % 1000 + 100 });
@@ -2125,7 +2138,12 @@ export function demoRoute(
   if (p === '/firewall/stats')     return ok({ total: D.firewall_rules.length, enabled: D.firewall_rules.filter((r: any) => r.enabled).length, total_hits_24h: D.firewall_rules.reduce((s: number, r: any) => s + (r.hit_count || 0), 0), total_hits: D.firewall_rules.reduce((s: number, r: any) => s + (r.hit_count || 0), 0) });
   if (p === '/firewall/groups')    return ok([...new Set(D.firewall_rules.map((r: any) => r.group_name).filter(Boolean))]);
   if (p === '/firewall/conflicts') return ok([]);
-  if (p === '/firewall/sync/log')  return ok([]);
+  if (p === '/firewall/sync/log')  return ok([
+    { id: 1, agent_id: 1, hostname: 'web-prod-01',        platform: 'linux',   engine: 'nftables', rules_applied: 14, status: 'synced', duration_ms: 142, synced_at: new Date(Date.now() - 180000).toISOString(), created_at: new Date(Date.now() - 180000).toISOString() },
+    { id: 2, agent_id: 2, hostname: 'db-server-02',       platform: 'linux',   engine: 'iptables', rules_applied: 11, status: 'synced', duration_ms: 198, synced_at: new Date(Date.now() - 240000).toISOString(), created_at: new Date(Date.now() - 240000).toISOString() },
+    { id: 3, agent_id: 3, hostname: 'win-workstation-05', platform: 'windows', engine: 'netsh',    rules_applied: 9,  status: 'synced', duration_ms: 310, synced_at: new Date(Date.now() - 300000).toISOString(), created_at: new Date(Date.now() - 300000).toISOString() },
+    { id: 4, agent_id: 5, hostname: 'mac-eng-01',         platform: 'darwin',  engine: 'pfctl',    rules_applied: 8,  status: 'synced', duration_ms: 164, synced_at: new Date(Date.now() - 360000).toISOString(), created_at: new Date(Date.now() - 360000).toISOString() },
+  ]);
 
   // ── Vulnerabilities ───────────────────────────────────────────────────────
   if (p === '/vulns/priority-queue') {
@@ -2259,7 +2277,11 @@ export function demoRoute(
   if (p === '/ja3/relationships')  return ok(JA3_RELATIONSHIPS);
   if (p === '/ja3/threat-intel')   return ok(JA3_THREAT_INTEL);
   if (p === '/ja3/timeline')       return ok(JA3_TIMELINE);
-  if (p === '/ja3/watchlist')      return ok([]);
+  if (p === '/ja3/watchlist')      return ok([
+    { id: 1, hash: 'a0e9f5d64349fb13191bc781f81f42e1', label: 'Cobalt Strike Default Malleable C2', watch_type: 'c2',      created_at: new Date(Date.now() - 86400000 * 5).toISOString() },
+    { id: 2, hash: '473cd7cb9faa642487833865d516e578', label: 'Sliver C2 HTTPS Implant',            watch_type: 'c2',      created_at: new Date(Date.now() - 86400000 * 3).toISOString() },
+    { id: 3, hash: '0bab3f08a8a8a8f1815a42a1f4ff2a1a', label: 'RedLine Stealer WinHTTP',            watch_type: 'malware', created_at: new Date(Date.now() - 86400000 * 1).toISOString() },
+  ]);
   if (/^\/ja3\/fingerprints\/[a-f0-9]{32}\/detail$/.test(p)) {
     const hash = p.split('/')[3];
     const fp   = JA3_NORMALIZED.find((j: any) => j.hash === hash);
@@ -2271,7 +2293,16 @@ export function demoRoute(
 
   // ── Canary / Deception ────────────────────────────────────────────────────
   if (p === '/canary/tokens') return ok(D.canary_tokens);
-  if (p === '/canary/trips')  return ok([]);
+  if (p === '/canary/trips') {
+    const tokenIdParam = sp.get('token_id');
+    const tokenIds = (D.canary_tokens ?? []).map((t: any) => t.id);
+    const allTrips = [
+      { id: 1, token_id: tokenIds[0] ?? 1, source_ip: '185.220.101.47', method: 'GET',  user_agent: 'python-requests/2.31.0',               tripped_at: new Date(Date.now() - 1400000).toISOString() },
+      { id: 2, token_id: tokenIds[0] ?? 1, source_ip: '10.10.1.24',     method: 'POST', user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64)', tripped_at: new Date(Date.now() - 5400000).toISOString() },
+      { id: 3, token_id: tokenIds[1] ?? 2, source_ip: '45.33.32.156',   method: 'GET',  user_agent: 'curl/8.5.0',                           tripped_at: new Date(Date.now() - 9600000).toISOString() },
+    ];
+    return ok(tokenIdParam ? allTrips.filter(t => String(t.token_id) === tokenIdParam) : allTrips);
+  }
   if (p === '/honeyports')    return ok(D.honeyports);
 
   // ── Cloud Security Enterprise ─────────────────────────────────────────────
@@ -2458,7 +2489,23 @@ export function demoRoute(
   if (p === '/vm/exceptions')     return ok([{ id: 1, cve_id: 'CVE-2021-44228', exception_type: 'temporary', reason: 'Application compatibility testing required before Log4j upgrade. Expected patch date: 2026-07-31.', compensating_control: 'Network-level WAF rule blocking Log4j JNDI lookups. Enhanced monitoring on WEB-APP-01.', approved_by: 'm.kumar', status: 'approved', expires_at: '2026-07-31T00:00:00Z', created_by: 'devops@corp.com', created_at: new Date(Date.now() - 180 * 86400000).toISOString() }, { id: 2, cve_id: 'CVE-2024-26198', exception_type: 'risk_acceptance', reason: 'Vulnerability requires local access — user laptops not in scope for this risk acceptance period.', compensating_control: 'EDR agent blocking known exploit patterns. Phishing training reinforced.', approved_by: null, status: 'pending', expires_at: '2026-10-01T00:00:00Z', created_by: 'a.chen', created_at: new Date(Date.now() - 3 * 86400000).toISOString() }]);
 
   // ── Approval Queue Enterprise ─────────────────────────────────────────────
-  if (p === '/aq/dashboard')    return ok({ pending: 4, approved: 118, rejected: 12, expired: 2, high_risk: 6, emergency: 1, avg_approval_time_min: 12.4, sla_compliance: 91.2, total_requests: 132, auto_approved: 87 });
+  if (p === '/aq/dashboard')    return ok({
+    pending: 4, approved: 118, rejected: 12, expired: 2, high_risk: 6, emergency: 1,
+    avg_approval_time_min: 12.4, sla_compliance: 91.2, total_requests: 132, auto_approved: 87,
+    by_policy: [
+      { policy: 'automatic', count: 87 },
+      { policy: 'soc_lead', count: 16 },
+      { policy: 'manager_approval', count: 11 },
+      { policy: 'dual_approval', count: 4 },
+    ],
+    by_category: [
+      { category: 'endpoint', count: 42 },
+      { category: 'identity', count: 31 },
+      { category: 'network', count: 28 },
+      { category: 'email', count: 19 },
+      { category: 'cloud', count: 12 },
+    ],
+  });
   if (p === '/aq/analytics')    return ok({ avg_approval_time_min: 12.4, total: 132, pending: 4, approved: 118, rejected: 12, sla_violations: 2, emergency_requests: 1, auto_approved: 87, by_category: [{ category: 'endpoint', count: 42, auto: 18, approved: 20, rejected: 4 }, { category: 'identity', count: 31, auto: 8, approved: 19, rejected: 4 }, { category: 'network', count: 28, auto: 25, approved: 3, rejected: 0 }, { category: 'email', count: 19, auto: 2, approved: 14, rejected: 3 }, { category: 'cloud', count: 12, auto: 3, approved: 8, rejected: 1 }], by_team: [{ team: 'SOC Tier 2', approved: 31, avg_time_min: 8.2 }, { team: 'SOC Tier 3', approved: 24, avg_time_min: 14.1 }, { team: 'Identity Team', approved: 19, avg_time_min: 22.6 }, { team: 'Cloud Security', approved: 8, avg_time_min: 31.4 }], trend: [{ date: '07-10', requests: 8, approved: 7, rejected: 1 }, { date: '07-11', requests: 14, approved: 12, rejected: 2 }, { date: '07-12', requests: 6, approved: 5, rejected: 1 }, { date: '07-13', requests: 18, approved: 16, rejected: 2 }, { date: '07-14', requests: 22, approved: 19, rejected: 3 }, { date: '07-15', requests: 11, approved: 10, rejected: 1 }, { date: '07-16', requests: 15, approved: 13, rejected: 2 }, { date: '07-17', requests: 7, approved: 5, rejected: 0 }] });
   if (p === '/aq/queue')        return ok([
     { id: 1, approval_id: 'AQ-2026-000047', request_type: 'endpoint', action_category: 'endpoint', severity: 'critical', risk_score: 96, requested_action: 'Isolate endpoint WS-ANALYST-01 (Cobalt Strike beacon detected)', target_asset: 'WS-ANALYST-01', target_user: 'j.wilson', requester: 'SOAR-Automation', current_approver: 'j.smith', status: 'pending', incident_id: 'INC-2026-0714-001', case_id: 'CASE-2026-0142', alert_id: 'ALT-0001', mitre_technique: 'T1055.012', business_impact: 'User loses network access for ~2-4 hours', risk_level: 'critical', policy: 'manager_approval', is_emergency: false, due_at: new Date(Date.now() + 900000).toISOString(), created_at: new Date(Date.now() - 600000).toISOString(), updated_at: new Date(Date.now() - 600000).toISOString() },
@@ -3027,7 +3074,36 @@ export function demoRoute(
   if (/^\/playbooks\/\d+\/actions$/.test(p))          return ok([]);
   if (p === '/playbook-executions')                    return ok(D.playbook_executions);
   if (/^\/playbook-executions\/\d+\/steps$/.test(p))  return ok([]);
-  if (p === '/tasks/pending-approval')                 return ok([]);
+  if (p === '/tasks/pending-approval') return ok([
+    {
+      id: 401, agent_id: 1, hostname: 'web-prod-01',
+      task_type: 'isolate_host', type: 'isolate_host', status: 'pending_approval',
+      requested_by: 'SOAR-Automation (Cobalt Strike Containment)',
+      reason: 'Isolate web-prod-01 after confirmed C2 beacon to 185.220.101.47',
+      created_at: new Date(Date.now() - 480000).toISOString(),
+    },
+    {
+      id: 402, agent_id: 1, hostname: 'web-prod-01',
+      task_type: 'block_ip', type: 'block_ip', status: 'pending_approval',
+      requested_by: 'SOAR-Automation (C2 Egress Block)',
+      reason: 'Block attacker C2 IP 185.220.101.47 at host firewall (nftables)',
+      created_at: new Date(Date.now() - 240000).toISOString(),
+    },
+  ]);
+  if (p === '/playbooks/approvals') return ok([
+    {
+      id: 1, execution_id: 101, playbook_name: 'Cobalt Strike C2 Containment',
+      action_type: 'isolate_host', target: 'web-prod-01', severity: 'critical',
+      status: 'pending', requested_by: 'SOAR-Automation',
+      created_at: new Date(Date.now() - 480000).toISOString(),
+    },
+    {
+      id: 2, execution_id: 102, playbook_name: 'Perimeter & Host C2 IP Block',
+      action_type: 'block_ip', target: '185.220.101.47', severity: 'high',
+      status: 'pending', requested_by: 'SOAR-Automation',
+      created_at: new Date(Date.now() - 240000).toISOString(),
+    },
+  ]);
 
   // ── Compliance ────────────────────────────────────────────────────────────
   if (p === '/compliance/reports') return ok(D.compliance_reports);
@@ -3113,20 +3189,79 @@ export function demoRoute(
   // ── MITRE ─────────────────────────────────────────────────────────────────
   if (p === '/mitre/mappings') return ok([]);
 
-  // ── Settings / Integrations (read-only stubs) ─────────────────────────────
-  if (p === '/integrations')              return ok([]);
-  if (p === '/integrations/deliveries')   return ok([]);
+  // ── Settings / Integrations (read-only demo data) ─────────────────────────
+  if (p === '/integrations') return ok([
+    { name: 'splunk',    description: 'Splunk HTTP Event Collector (HEC) SIEM forwarding', integration_type: 'siem',      enabled: true,  url: 'https://splunk-hec.demo.xcloak.tech:8088', last_tested_at: new Date(Date.now() - 1800000).toISOString(), last_test_success: true },
+    { name: 'slack',     description: 'Real-time SOC alert and approval notifications',    integration_type: 'messaging', enabled: true,  url: 'https://hooks.slack.com/services/DEMO/XCLOAK/SOC', last_tested_at: new Date(Date.now() - 3600000).toISOString(), last_test_success: true },
+    { name: 'pagerduty', description: 'Critical incident paging and on-call escalation',   integration_type: 'oncall',    enabled: true,  url: 'https://events.pagerduty.com/v2/enqueue', last_tested_at: new Date(Date.now() - 7200000).toISOString(), last_test_success: true },
+    { name: 'jira',      description: 'Automated security case ticket creation',           integration_type: 'ticketing', enabled: false, url: '', last_tested_at: null },
+    { name: 'webhook',   description: 'Generic outbound JSON webhook for custom pipelines', integration_type: 'webhook',   enabled: true,  url: 'https://soar-bridge.demo.xcloak.tech/hooks/xcloak', last_tested_at: new Date(Date.now() - 5400000).toISOString(), last_test_success: true },
+  ]);
+  if (p === '/integrations/deliveries')   return ok([
+    { id: 1, integration: 'splunk', event_type: 'alert.created', status: 'delivered', status_code: 200, latency_ms: 48, created_at: new Date(Date.now() - 300000).toISOString() },
+    { id: 2, integration: 'slack',  event_type: 'incident.opened', status: 'delivered', status_code: 200, latency_ms: 112, created_at: new Date(Date.now() - 900000).toISOString() },
+  ]);
   if (p === '/integrations/install-tokens') return ok([]);
-  if (p === '/custom-roles')              return ok([]);
-  if (p === '/permissions')               return ok([]);
-  if (p === '/api-keys')                  return ok([]);
-  if (p === '/users')                     return ok([{ id: 1, username: 'demo-viewer', email: 'demo@xcloak.tech', role: 'viewer', is_active: true }]);
-  if (p === '/audit/logs')                return ok([]);
-  if (p === '/audit/logs/paginated')      return ok({ logs: [], total: 0, page: 1, per_page: 50, pages: 0 });
+  if (p === '/custom-roles') return ok([
+    { id: 1, name: 'Tier 1 SOC Triage',   permissions: ['alerts:read', 'alerts:ack', 'cases:read', 'logs:read'] },
+    { id: 2, name: 'Threat Hunter',       permissions: ['alerts:read', 'logs:read', 'hunt:execute', 'yara:read', 'sigma:read'] },
+    { id: 3, name: 'Compliance Auditor',  permissions: ['compliance:read', 'reports:read', 'audit:read', 'assets:read'] },
+  ]);
+  if (p === '/permissions') return ok([
+    'alerts:read', 'alerts:ack', 'alerts:resolve', 'incidents:write', 'agents:manage',
+    'firewall:write', 'playbooks:execute', 'approvals:decide', 'hunt:execute',
+    'compliance:read', 'reports:read', 'audit:read', 'settings:admin',
+  ]);
+  if (p === '/api-keys') return ok([
+    { id: 1, label: 'SIEM Log Forwarder', prefix: 'xlk_live_8f3a', role: 'analyst', created_at: new Date(Date.now() - 86400000 * 18).toISOString(), last_used_at: new Date(Date.now() - 420000).toISOString(), expires_at: null },
+    { id: 2, label: 'CI/CD Vulnerability Scanner', prefix: 'xlk_live_2c9d', role: 'viewer', created_at: new Date(Date.now() - 86400000 * 7).toISOString(), last_used_at: new Date(Date.now() - 3600000).toISOString(), expires_at: null },
+  ]);
+  if (p === '/users') return ok([
+    { id: 1, username: 'demo-viewer', email: 'demo@xcloak.tech',    role: 'viewer',  is_active: true },
+    { id: 2, username: 'j.smith',     email: 'j.smith@xcloak.tech', role: 'admin',   is_active: true },
+    { id: 3, username: 'a.chen',      email: 'a.chen@xcloak.tech',  role: 'analyst', is_active: true },
+  ]);
+  const DEMO_AUDIT_LOGS = [
+    { id: 108, action: 'agent.enrolled',           username: 'j.smith', actor: 'j.smith', target: 'mac-eng-01 (darwin/arm64)',        ip_address: '10.10.2.41',  created_at: new Date(Date.now() - 1200000).toISOString() },
+    { id: 107, action: 'playbook.approval_queued', username: 'SOAR-Automation', actor: 'SOAR-Automation', target: 'isolate_host → web-prod-01', ip_address: '10.10.0.10', created_at: new Date(Date.now() - 1800000).toISOString() },
+    { id: 106, action: 'firewall_rule.created',    username: 'a.chen',  actor: 'a.chen',  target: 'Block C2 185.220.101.47/32',       ip_address: '10.10.5.18',  created_at: new Date(Date.now() - 3600000).toISOString() },
+    { id: 105, action: 'sigma_rule.enabled',       username: 'j.smith', actor: 'j.smith', target: 'Suspicious PowerShell EncodedCmd', ip_address: '10.10.5.12',  created_at: new Date(Date.now() - 7200000).toISOString() },
+    { id: 104, action: 'case.escalated',           username: 'a.chen',  actor: 'a.chen',  target: 'CASE-2026-0142 (Tier 3 DFIR)',     ip_address: '10.10.5.18',  created_at: new Date(Date.now() - 10800000).toISOString() },
+    { id: 103, action: 'starter_pack.loaded',      username: 'j.smith', actor: 'j.smith', target: '215+ Detection & Response Items',  ip_address: '10.10.5.12',  created_at: new Date(Date.now() - 28800000).toISOString() },
+    { id: 102, action: 'compliance.scan_completed',username: 'scheduler', actor: 'scheduler', target: 'CIS Benchmark v8 / SOC 2',     ip_address: '127.0.0.1',   created_at: new Date(Date.now() - 43200000).toISOString() },
+    { id: 101, action: 'auth.login',               username: 'demo-viewer', actor: 'demo-viewer', target: 'Web Console (Demo)',       ip_address: '198.51.100.7', created_at: new Date(Date.now() - 60000).toISOString() },
+  ];
+  if (p === '/audit/logs')                return ok(DEMO_AUDIT_LOGS);
+  if (p === '/audit/logs/paginated')      return ok({ logs: DEMO_AUDIT_LOGS, total: DEMO_AUDIT_LOGS.length, page: 1, per_page: 50, pages: 1 });
   if (p === '/security-policy')           return ok({ mfa_required: false, session_timeout_minutes: 60, password_min_length: 12 });
   if (p === '/auth/sessions')             return ok([]);
   if (p === '/sessions')                  return ok([]);
-  if (p === '/scheduled-reports') return ok([]);
+  if (p === '/scheduled-reports') return ok([
+    {
+      id: 1, name: 'Weekly Executive Security Brief', schedule: '0 8 * * 1',
+      recipients: ['ciso@xcloak.tech', 'soc-leads@xcloak.tech'], enabled: true,
+      next_run_at: new Date(Date.now() + 86400000 * 3).toISOString(),
+      last_sent_at: new Date(Date.now() - 86400000 * 4).toISOString(),
+      last_delivery_status: 'smtp_accepted',
+      last_delivery_finished_at: new Date(Date.now() - 86400000 * 4).toISOString(),
+    },
+    {
+      id: 2, name: 'Daily Critical Incident Digest', schedule: '0 7 * * *',
+      recipients: ['soc-oncall@xcloak.tech'], enabled: true,
+      next_run_at: new Date(Date.now() + 3600000 * 12).toISOString(),
+      last_sent_at: new Date(Date.now() - 3600000 * 12).toISOString(),
+      last_delivery_status: 'smtp_accepted',
+      last_delivery_finished_at: new Date(Date.now() - 3600000 * 12).toISOString(),
+    },
+    {
+      id: 3, name: 'Monthly Board Compliance Summary', schedule: '0 9 1 * *',
+      recipients: ['board-audit@xcloak.tech'], enabled: false,
+      next_run_at: new Date(Date.now() + 86400000 * 11).toISOString(),
+      last_sent_at: new Date(Date.now() - 86400000 * 19).toISOString(),
+      last_delivery_status: 'smtp_accepted',
+      last_delivery_finished_at: new Date(Date.now() - 86400000 * 19).toISOString(),
+    },
+  ]);
   if (p === '/scheduler/tasks') {
     return ok([
       { id: 1, name: 'Auth Log Collection',    task_type: 'collect_auth_logs',    cron_expr: '*/15 * * * *', enabled: true,  agent_id: D.agents[0]?.id, last_run: new Date(Date.now() - 900000).toISOString(),    last_status: 'success' },

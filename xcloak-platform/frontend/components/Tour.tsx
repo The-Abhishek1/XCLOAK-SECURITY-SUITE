@@ -15,6 +15,14 @@ interface Step {
 type TourMode = 'demo' | 'onboarding';
 
 const ONBOARDING_DONE_KEY = 'xcloak-onboarding-tour-done';
+const DEMO_DONE_KEY = 'xcloak-demo-tour-done';
+const DEMO_ONLY = process.env.NEXT_PUBLIC_DEMO_ONLY === 'true';
+
+function isDemoSession(): boolean {
+  if (DEMO_ONLY) return true;
+  if (typeof document === 'undefined') return false;
+  return document.cookie.split(';').some(c => c.trim().startsWith('demo_mode='));
+}
 
 const ONBOARDING_STEPS: Step[] = [
   {
@@ -59,18 +67,18 @@ const DEMO_STEPS: Step[] = [
     path: '/dashboard', selector: '[data-tour="dashboard"]', side: 'right',
   },
   {
-    title: 'SIEM Alerts — 25 Active',
-    body: 'Every security event is processed through a Sigma-compatible rule engine, MITRE ATT&CK mapped, and AI-triaged. Critical alerts like C2 beaconing and credential dumps are at the top.',
+    title: 'SIEM Alerts — Live Triage',
+    body: 'Every security event is processed through a Sigma-compatible rule engine, MITRE ATT&CK mapped, and AI-triaged. Critical alerts like C2 beaconing and credential dumps are prioritized at the top.',
     path: '/alerts', selector: '[data-tour="alerts"]', side: 'right',
   },
   {
     title: 'Active Incidents',
-    body: 'Three incidents are in progress — a Cobalt Strike C2 implant, an active credential dump + lateral movement chain, and a contained ransomware attack. Click any to see the full timeline.',
+    body: 'Multi-stage incidents are in progress — including a Cobalt Strike C2 implant, a credential dump + lateral movement chain, and a contained ransomware attack. Click any to see the full timeline.',
     path: '/incidents', selector: '[data-tour="incidents"]', side: 'right',
   },
   {
     title: 'Enrolled Endpoints',
-    body: 'Demo endpoints report real-time processes, network connections, packages, and user activity across Linux, Windows, macOS, and Android.',
+    body: '5 live demo endpoints report real-time processes, network connections, packages, and security posture across Linux, Windows, macOS (Apple Silicon), and Android.',
     path: '/agents', selector: '[data-tour="agents"]', side: 'right',
   },
   {
@@ -161,15 +169,20 @@ export default function Tour() {
 
   const steps = mode === 'demo' ? DEMO_STEPS : ONBOARDING_STEPS;
 
-  // Trigger demo tour in demo_mode, or self-hosted onboarding tour once on
-  // first arrival at /dashboard?welcome=1 (including client-side navigation from /login).
+  // Trigger demo tour in demo_mode (either via /demo redirect OR first visit to /dashboard),
+  // or self-hosted onboarding tour once on first arrival at /dashboard?welcome=1.
   useEffect(() => {
-    const isDemo = document.cookie.split(';').some(c => c.trim().startsWith('demo_mode='));
-    if (isDemo && sessionStorage.getItem('xcloak-tour-pending') === '1') {
-      sessionStorage.removeItem('xcloak-tour-pending');
-      setMode('demo');
-      setStep(0);
-      setTimeout(() => setActive(true), 900);
+    const isDemo = isDemoSession();
+    if (isDemo && !active) {
+      const pending = sessionStorage.getItem('xcloak-tour-pending') === '1';
+      const firstDashboardVisit = pathname === '/dashboard' && localStorage.getItem(DEMO_DONE_KEY) !== '1';
+      if (pending || firstDashboardVisit) {
+        if (pending) sessionStorage.removeItem('xcloak-tour-pending');
+        setMode('demo');
+        setStep(0);
+        const t = setTimeout(() => setActive(true), 700);
+        return () => clearTimeout(t);
+      }
       return;
     }
     if (!isDemo && pathname === '/dashboard' && !active) {
@@ -177,19 +190,29 @@ export default function Tour() {
       if (params.get('welcome') === '1' && localStorage.getItem(ONBOARDING_DONE_KEY) !== '1') {
         setMode('onboarding');
         setStep(0);
-        setTimeout(() => setActive(true), 600);
+        const t = setTimeout(() => setActive(true), 600);
+        return () => clearTimeout(t);
       }
     }
   }, [pathname, active]);
 
   useEffect(() => {
     const onStartOnboarding = () => {
-      setMode('onboarding');
+      setMode(isDemoSession() ? 'demo' : 'onboarding');
+      setStep(0);
+      setActive(true);
+    };
+    const onStartDemo = () => {
+      setMode('demo');
       setStep(0);
       setActive(true);
     };
     window.addEventListener('xcloak:start-onboarding-tour', onStartOnboarding);
-    return () => window.removeEventListener('xcloak:start-onboarding-tour', onStartOnboarding);
+    window.addEventListener('xcloak:start-demo-tour', onStartDemo);
+    return () => {
+      window.removeEventListener('xcloak:start-onboarding-tour', onStartOnboarding);
+      window.removeEventListener('xcloak:start-demo-tour', onStartDemo);
+    };
   }, []);
 
   // Measure target element + compute clamped tooltip position
@@ -240,6 +263,8 @@ export default function Tour() {
   const close = useCallback(() => {
     if (mode === 'onboarding') {
       localStorage.setItem(ONBOARDING_DONE_KEY, '1');
+    } else if (mode === 'demo') {
+      localStorage.setItem(DEMO_DONE_KEY, '1');
     }
     setActive(false);
     setSpotRect(null);

@@ -94,11 +94,19 @@ function AppHeader({
   const { profile } = useUser();
   const [bellOpen, setBellOpen]   = useState(false);
   const [helpOpen, setHelpOpen]   = useState(false);
+  const [isDemo, setIsDemo]       = useState(false);
   const [useUTC, setUseUTC]       = useState(false);
   const [time, setTime]           = useState('');
   const [tzLabel, setTzLabel]     = useState('');
   const bellRef = useRef<HTMLDivElement>(null);
   const helpRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setIsDemo(
+      process.env.NEXT_PUBLIC_DEMO_ONLY === 'true' ||
+      document.cookie.split(';').some(c => c.trim().startsWith('demo_mode=')),
+    );
+  }, []);
 
   useEffect(() => {
     const update = () => {
@@ -318,28 +326,30 @@ function AppHeader({
                     type="button"
                     onClick={() => {
                       setHelpOpen(false);
-                      window.dispatchEvent(new CustomEvent('xcloak:start-onboarding-tour'));
+                      window.dispatchEvent(new CustomEvent(isDemo ? 'xcloak:start-demo-tour' : 'xcloak:start-onboarding-tour'));
                     }}
                     className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--bg-3)] text-left"
                     style={{ color: 'var(--text-1)' }}
                   >
                     <Compass className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                    Take 1-Minute Onboarding Tour
+                    {isDemo ? 'Replay Demo Tour (2 min)' : 'Take 1-Minute Onboarding Tour'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHelpOpen(false);
-                      localStorage.removeItem('xcloak-getting-started-dismissed');
-                      window.dispatchEvent(new CustomEvent('xcloak:show-getting-started'));
-                      if (pathname !== '/dashboard') router.push('/dashboard');
-                    }}
-                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--bg-3)] text-left"
-                    style={{ color: 'var(--text-1)' }}
-                  >
-                    <ListChecks className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--green)' }} />
-                    Show Getting Started Checklist
-                  </button>
+                  {!isDemo && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHelpOpen(false);
+                        localStorage.removeItem('xcloak-getting-started-dismissed');
+                        window.dispatchEvent(new CustomEvent('xcloak:show-getting-started'));
+                        if (pathname !== '/dashboard') router.push('/dashboard');
+                      }}
+                      className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--bg-3)] text-left"
+                      style={{ color: 'var(--text-1)' }}
+                    >
+                      <ListChecks className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--green)' }} />
+                      Show Getting Started Checklist
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -455,20 +465,35 @@ function AppHeader({
 function DemoBadge() {
   const [show, setShow] = useState(false);
   useEffect(() => {
-    setShow(document.cookie.split(';').some(c => c.trim().startsWith('demo_mode=')));
+    setShow(
+      process.env.NEXT_PUBLIC_DEMO_ONLY === 'true' ||
+      document.cookie.split(';').some(c => c.trim().startsWith('demo_mode=')),
+    );
   }, []);
   if (!show) return null;
   return (
-    <a
-      href="https://xcloak.tech"
-      target="_blank"
-      rel="noopener noreferrer"
-      title="Demo mode — visit xcloak.tech for full access"
-      className="flex items-center gap-1 rounded px-2 py-0.5 shrink-0 transition-opacity hover:opacity-80"
-      style={{ background: 'var(--yellow-bg)', border: '1px solid var(--yellow-border)', color: 'var(--yellow)' }}
-    >
-      <FlaskConical className="h-3 w-3" />
-      <span className="hidden md:inline text-[10px] font-semibold uppercase tracking-wide whitespace-nowrap">Demo</span>
-    </a>
+    <div className="flex items-center gap-1.5 shrink-0">
+      <button
+        type="button"
+        onClick={() => window.dispatchEvent(new CustomEvent('xcloak:start-demo-tour'))}
+        title="Start interactive guided tour of Xcloak"
+        className="flex items-center gap-1 rounded px-2 py-0.5 shrink-0 transition-opacity hover:opacity-85 cursor-pointer"
+        style={{ background: 'var(--accent-glow)', border: '1px solid var(--accent-border)', color: 'var(--accent)' }}
+      >
+        <Compass className="h-3 w-3" />
+        <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wide whitespace-nowrap">Take Tour</span>
+      </button>
+      <a
+        href="https://xcloak.tech"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Demo mode — visit xcloak.tech for full access"
+        className="flex items-center gap-1 rounded px-2 py-0.5 shrink-0 transition-opacity hover:opacity-80"
+        style={{ background: 'var(--yellow-bg)', border: '1px solid var(--yellow-border)', color: 'var(--yellow)' }}
+      >
+        <FlaskConical className="h-3 w-3" />
+        <span className="hidden md:inline text-[10px] font-semibold uppercase tracking-wide whitespace-nowrap">Demo</span>
+      </a>
+    </div>
   );
 }

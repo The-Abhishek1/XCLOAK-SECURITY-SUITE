@@ -1,10 +1,74 @@
 import RAW from './data.json';
 
 const SAMPLE_ANCHOR_MS = Date.parse('2026-07-09T08:05:00Z');
+const DATE_ANCHOR_MS = Date.parse('2026-07-17T00:00:00Z');
 const TIME_KEYS = [
   'created_at', 'updated_at', 'last_seen', 'last_sync', 'detected_at',
   'executed_at', 'timestamp', 'reported_at', 'first_seen', 'started_at', 'finished_at',
 ] as const;
+
+const ISO_STALE_RE = /^2026-0[1-9]-\d{2}T\d{2}:\d{2}/;
+const DATE_ONLY_STALE_RE = /^2026-0[1-9]-\d{2}$/;
+const INLINE_JULY_DATE_RE = /\b2026-07-(\d{2})\b/g;
+const SHORT_JULY_MD_RE = /^07-(0\d|1\d|2\d)$/;
+
+function shiftDateOnly(yyyyMmDd: string, nowMs: number): string {
+  const parsed = Date.parse(yyyyMmDd + 'T00:00:00Z');
+  if (Number.isNaN(parsed)) return yyyyMmDd;
+  const shifted = Math.min(parsed + (nowMs - DATE_ANCHOR_MS), nowMs);
+  return new Date(shifted).toISOString().slice(0, 10);
+}
+
+function formatMonthYear(nowMs: number): string {
+  return new Date(nowMs).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+function formatYearDotMonth(nowMs: number): string {
+  const d = new Date(nowMs);
+  return `${d.getUTCFullYear()}.${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * Recursively refreshes stale Jan–Jul 2026 demo timestamps, chart dates, and
+ * report month labels while leaving historical OS EOL (2020) and CVE IDs intact.
+ */
+export function freshenDemoPayload<T>(value: T, nowMs = Date.now(), key?: string): T {
+  if (typeof value === 'string') {
+    if (ISO_STALE_RE.test(value)) {
+      return (shiftISO(value, nowMs) ?? value) as unknown as T;
+    }
+    if (DATE_ONLY_STALE_RE.test(value)) {
+      return shiftDateOnly(value, nowMs) as unknown as T;
+    }
+    if (key === 'date' && SHORT_JULY_MD_RE.test(value)) {
+      const shifted = shiftDateOnly(`2026-${value}`, nowMs);
+      return shifted.slice(5) as unknown as T;
+    }
+    let out: string = value;
+    if (out.includes('July 2026')) {
+      out = out.replaceAll('July 2026', formatMonthYear(nowMs));
+    }
+    if (out.includes('2026.07')) {
+      out = out.replaceAll('2026.07', formatYearDotMonth(nowMs));
+    }
+    if (out.includes('2026-07-')) {
+      out = out.replace(INLINE_JULY_DATE_RE, (m) => shiftDateOnly(m, nowMs));
+    }
+    return out as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => freshenDemoPayload(item, nowMs)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const src = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(src)) {
+      out[k] = freshenDemoPayload(src[k], nowMs, k);
+    }
+    return out as T;
+  }
+  return value;
+}
 
 function parseUTC(value: string): number {
   return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? value : value + 'Z');
