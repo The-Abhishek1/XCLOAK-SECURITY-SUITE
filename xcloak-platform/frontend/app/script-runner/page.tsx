@@ -332,7 +332,7 @@ function EditorTab({ editScript, onSaved }: { editScript: any; onSaved: () => vo
               onChange={e => updateContent(e.target.value)}
               spellCheck={false}
               style={{ flex: 1, background: 'transparent', border: 'none', outline: 'none', padding: '10px 12px', fontFamily: 'monospace', fontSize: 12, lineHeight: '21px', color: 'var(--code-text)', resize: 'none', minHeight: 320 }}
-              placeholder={lang === 'powershell' ? '# PowerShell script\nParam([string]$Target)\n\nWrite-Host "XCloak Script Runner"\n' : lang === 'python' ? '#!/usr/bin/env python3\nimport sys\n\ndef main():\n    print("XCloak Script Runner")\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n' : '#!/bin/bash\nset -euo pipefail\n\necho "XCloak Script Runner"\nexit 0\n'}
+              placeholder={lang === 'powershell' ? '# PowerShell script\nParam([string]$Target)\n\nWrite-Host "Xcloak Script Runner"\n' : lang === 'python' ? '#!/usr/bin/env python3\nimport sys\n\ndef main():\n    print("Xcloak Script Runner")\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n' : '#!/bin/bash\nset -euo pipefail\n\necho "Xcloak Script Runner"\nexit 0\n'}
             />
           </div>
         </div>

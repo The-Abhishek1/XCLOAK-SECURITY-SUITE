@@ -67,7 +67,7 @@ const emptyRule = {
 {
     meta:
         description = "Detects suspicious activity"
-        author      = "XCloak"
+        author      = "Xcloak"
         severity    = "high"
 
     strings:

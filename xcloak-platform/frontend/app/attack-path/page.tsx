@@ -1152,7 +1152,7 @@ export default function AttackPathPage() {
                   <div className="rounded-xl p-3 mb-1" style={{ background: 'var(--accent-glow)', border: '1px solid var(--accent-border)' }}>
                     <div className="flex items-center gap-2 mb-1">
                       <Flame className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                      <span className="text-[11px] font-bold" style={{ color: 'var(--accent)' }}>XCloak AI Attack Analysis</span>
+                      <span className="text-[11px] font-bold" style={{ color: 'var(--accent)' }}>Xcloak AI Attack Analysis</span>
                     </div>
                     <p className="text-[11px]" style={{ color: 'var(--text-2)' }}>
                       {graph.top_paths.length} path(s) · {graph.nodes.length} node(s) · {graph.edges.length} edge(s) analyzed.

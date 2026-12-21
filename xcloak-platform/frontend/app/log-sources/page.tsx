@@ -227,7 +227,7 @@ function SourceSetup({ preset, origin, onClose, onCreated }: {
   if (secret) {
     return <Dialog title="Save your source key">
       <div className="space-y-3 p-4 text-sm">
-        <p>Store the key securely before closing this dialog. XCloak displays it once.</p>
+        <p>Store the key securely before closing this dialog. Xcloak displays it once.</p>
         <code aria-label="Source key" className="block break-all rounded-lg bg-[var(--bg-0)] p-3">{showKey ? secret : '•'.repeat(32)}</code>
         <div className="flex items-center gap-2">
           <button className="g-btn g-btn-ghost" onClick={() => setShowKey(!showKey)}>{showKey ? 'Hide key' : 'Show key'}</button>

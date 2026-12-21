@@ -592,7 +592,7 @@ function VisualBuilderPanel({ onCreateRule }: { onCreateRule: (form: typeof EMPT
 
       {/* Architecture diagram */}
       <div className="g-card p-4">
-        <p className="text-xs font-semibold mb-4" style={{ color: 'var(--text-1)' }}>How Correlation Fits in XCloak</p>
+        <p className="text-xs font-semibold mb-4" style={{ color: 'var(--text-1)' }}>How Correlation Fits in Xcloak</p>
         <div className="flex flex-col gap-0 max-w-xs mx-auto">
           {[
             { label: 'Log Sources', sub: 'EDR · Firewall · DPI · Cloud · UEBA · MDM', icon: Database, color: '#60a5fa' },

@@ -161,7 +161,7 @@ export default function AgentsPage() {
   const isolateAgent = (agent: Agent) => {
     setConfirmAction({
       title: `Isolate ${agent.hostname}?`,
-      body: 'This will block all network traffic on the endpoint except communication with the XCloak server.',
+      body: 'This will block all network traffic on the endpoint except communication with the Xcloak server.',
       cta: 'Isolate Endpoint',
       run: () => { void executeIsolateAgent(agent); },
     });

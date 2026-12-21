@@ -406,7 +406,7 @@ function DashboardTab({ d, liveDevices, liveCompliance }: {
 
   return (
     <div className="space-y-4">
-      <SectionCard title="Enrolled Android & Mobile Fleet" subtitle="Live telemetry from mobile agents enrolled directly with this XCloak server.">
+      <SectionCard title="Enrolled Android & Mobile Fleet" subtitle="Live telemetry from mobile agents enrolled directly with this Xcloak server.">
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
           <MetricCard label="Registered" value={liveDevices.length} color="var(--accent)" />
           <MetricCard label="Active Enrolled" value={liveEnrolled} color="#22c55e" />

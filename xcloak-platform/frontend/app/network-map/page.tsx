@@ -979,7 +979,7 @@ function AITab({ node, alerts, vulns, edges }: { node: NetworkMapNode; alerts: a
       <div className="rounded-xl p-3 mb-3" style={{ background: 'var(--accent-glow)', border: '1px solid var(--accent-border)' }}>
         <div className="flex items-center gap-2 mb-1">
           <Flame className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-          <span className="text-[11px] font-bold" style={{ color: 'var(--accent)' }}>XCloak AI Analysis</span>
+          <span className="text-[11px] font-bold" style={{ color: 'var(--accent)' }}>Xcloak AI Analysis</span>
         </div>
         <p className="text-[11px]" style={{ color: 'var(--text-2)' }}>
           Behavioral analysis based on {nodeAlerts.length} alerts, {vulns.length} CVEs, {edges.length} connections.

@@ -45,7 +45,7 @@ function OIDCCompleteContent() {
   }, [code]);
 
   return (
-    <AuthShell title="XCloak Security Suite" subtitle="Single Sign-On">
+    <AuthShell title="Xcloak Security Suite" subtitle="Single Sign-On">
       {error || !code ? (
         <div className="space-y-3 text-center">
           <div className="flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm text-left"

@@ -426,7 +426,7 @@ export default function JA3FingerprintsPage() {
 
           {/* How JA3 works */}
           <div className="g-card p-4">
-            <p className="text-xs font-semibold mb-2" style={{ color: 'var(--text-2)' }}>How JA3 fits into XCloak</p>
+            <p className="text-xs font-semibold mb-2" style={{ color: 'var(--text-2)' }}>How JA3 fits into Xcloak</p>
             <div className="flex items-start gap-6">
               <div className="text-[10px] font-mono space-y-0.5" style={{ color: 'var(--text-3)' }}>
                 {['TLS Traffic', '│', '▼', 'DPI (Extract TLS metadata)', '│', '▼', 'JA3 Fingerprint Engine', '│', '├──► Threat Intelligence', '├──► Network Behavior', '├──► Correlation Engine', '├──► Alerts', '└──► Threat Hunting'].map((l, i) => (
@@ -434,7 +434,7 @@ export default function JA3FingerprintsPage() {
                 ))}
               </div>
               <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-3)' }}>
-                XCloak extracts JA3 hashes from Zeek (<code className="mono px-1 rounded" style={{ background: 'var(--glass-bg)' }}>ja3=</code>),
+                Xcloak extracts JA3 hashes from Zeek (<code className="mono px-1 rounded" style={{ background: 'var(--glass-bg)' }}>ja3=</code>),
                 Suricata (<code className="mono px-1 rounded" style={{ background: 'var(--glass-bg)' }}>ja3.hash</code>),
                 CEF (<code className="mono px-1 rounded" style={{ background: 'var(--glass-bg)' }}>ja3hash=</code>), and
                 Palo Alto NGFW logs. Matches fire MITRE T1071.001 alerts. Platform hashes cover known C2 frameworks and cannot be deleted.

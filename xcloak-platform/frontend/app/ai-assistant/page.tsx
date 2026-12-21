@@ -164,7 +164,7 @@ const MODE_OPTIONS = [
 const TEMPLATE_PROMPTS: Record<string, string[]> = {
   chat:         ['Show current workspace threat summary', 'What alerts and incidents are currently open?', 'Summarize our enrolled endpoint coverage'],
   investigate:  ['Summarize the highest-severity open alerts from the last 24 hours', 'Correlate recent authentication failures across enrolled endpoints', 'Suggest immediate containment steps for our open incidents'],
-  copilot:      ['Explain how Sigma detection rules work in XCloak', 'Describe the MITRE T1566.001 spearphishing technique', 'Walk through PICERL incident containment best practices'],
+  copilot:      ['Explain how Sigma detection rules work in Xcloak', 'Describe the MITRE T1566.001 spearphishing technique', 'Walk through PICERL incident containment best practices'],
   automation:   ['Generate a Sigma rule for suspicious PowerShell encoded commands', 'Write a YARA rule to detect reverse shell ELF binaries', 'Create a SOAR playbook for ransomware endpoint containment'],
   executive:    ['Write a board-ready executive security summary from current workspace metrics', 'What is our current security risk exposure?', 'Prioritize our top 3 security improvements this quarter'],
   threat_intel: ['Map our recent open alerts to MITRE ATT&CK tactics', 'Outline hunting hypotheses for credential access (TA0006)', 'Summarize common indicators of lateral movement over SSH and SMB'],

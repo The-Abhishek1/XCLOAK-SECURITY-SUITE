@@ -819,7 +819,7 @@ export default function ScheduledTasksPage() {
   return (
     <RootLayout
       title="Scheduled Tasks"
-      subtitle="Manage automation schedules configured in XCloak"
+      subtitle="Manage automation schedules configured in Xcloak"
       onRefresh={refreshActive}
       refreshing={!!section?.loading}
       actions={

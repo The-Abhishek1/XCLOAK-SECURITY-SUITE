@@ -24,19 +24,19 @@ function isActiveRefresh(record: MDMCommandRecord) {
 const enrollmentActions = {
   block: {
     label: 'Block access',
-    prompt: 'Pause this device’s access to XCloak and cancel its pending and sent commands?',
+    prompt: 'Pause this device’s access to Xcloak and cancel its pending and sent commands?',
     request: mdmAPI.blockDevice,
     variant: 'ghost' as const,
   },
   unblock: {
     label: 'Unblock access',
-    prompt: 'Restore this device’s access to XCloak using its existing credential?',
+    prompt: 'Restore this device’s access to Xcloak using its existing credential?',
     request: mdmAPI.unblockDevice,
     variant: 'primary' as const,
   },
   unenroll: {
     label: 'Unenroll',
-    prompt: 'Revoke this device’s XCloak credential and cancel its pending and sent commands? Reconnecting requires a new enrollment grant.',
+    prompt: 'Revoke this device’s Xcloak credential and cancel its pending and sent commands? Reconnecting requires a new enrollment grant.',
     request: mdmAPI.unenrollDevice,
     variant: 'danger' as const,
   },
@@ -452,7 +452,7 @@ export function EnrollmentInventory({ refresh }: { refresh: number }) {
 
       <SectionCard
         title="Device enrollment"
-        subtitle="Mobile devices enrolled directly with this XCloak server."
+        subtitle="Mobile devices enrolled directly with this Xcloak server."
         actions={canManage && (
           <div className="flex flex-wrap gap-2">
             <ActionButton variant="ghost" icon={KeyRound} onClick={() => setTokensModalOpen(true)}>

@@ -401,11 +401,11 @@ function SettingsEnterpriseInner() {
     // customers cleanly to xcloak.tech pricing or sales rather than throwing a 501.
     if (d.billing?.mode !== 'saas' && !d.billing?.checkout_enabled) {
       if (planName === 'enterprise') {
-        window.open('mailto:sales@xcloak.tech?subject=XCloak%20Enterprise%20Self-Hosted%20License', '_blank', 'noopener');
+        window.open('mailto:sales@xcloak.tech?subject=Xcloak%20Enterprise%20Self-Hosted%20License', '_blank', 'noopener');
       } else {
         window.open('https://xcloak.tech/security-suite/#pricing', '_blank', 'noopener');
       }
-      flash(`Opened XCloak licensing for ${planName}. Once you receive your xlk_v1.* key, paste it under the Licensing tab.`);
+      flash(`Opened Xcloak licensing for ${planName}. Once you receive your xlk_v1.* key, paste it under the Licensing tab.`);
       return;
     }
     setBillingBusy(planName);
@@ -1456,7 +1456,7 @@ function SettingsEnterpriseInner() {
                   {!canManageBackups ? (
                     <SectionCard title="Platform Administrator Required">
                       <p style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.6 }}>
-                        Encrypted PostgreSQL backups cover the entire XCloak instance and require a <strong>Platform Administrator</strong> account. Sign in with the primary instance administrator account created during first-time setup (or run <code className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-xs">sudo xcloak-setup backup</code> on the server) to manage backups and restore points.
+                        Encrypted PostgreSQL backups cover the entire Xcloak instance and require a <strong>Platform Administrator</strong> account. Sign in with the primary instance administrator account created during first-time setup (or run <code className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-xs">sudo xcloak-setup backup</code> on the server) to manage backups and restore points.
                       </p>
                     </SectionCard>
                   ) : (
@@ -1666,7 +1666,7 @@ function SettingsEnterpriseInner() {
 
                   <SectionCard title="Upgrade Server (Host CLI)" className="mb-5">
                     <p style={{ fontSize: 12, color: 'var(--text-2)', marginBottom: 12 }}>
-                      For security, XCloak containers never mount the host Docker socket. Upgrades run safely from the host with SHA-256 verification and an automatic pre-upgrade backup.
+                      For security, Xcloak containers never mount the host Docker socket. Upgrades run safely from the host with SHA-256 verification and an automatic pre-upgrade backup.
                     </p>
                     <div className="space-y-3">
                       <div>
@@ -1717,7 +1717,7 @@ function SettingsEnterpriseInner() {
               {section === 'licensing' && (
                 <div style={{ maxWidth: 700 }}>
                   <h2 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-1)', marginBottom: 4 }}>Licensing</h2>
-                  <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>Manage your XCloak license, tier, and seat usage.</p>
+                  <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>Manage your Xcloak license, tier, and seat usage.</p>
 
                   <SectionCard className="mb-5">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
