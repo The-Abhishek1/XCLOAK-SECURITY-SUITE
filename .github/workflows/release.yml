@@ -7,6 +7,8 @@ on:
 permissions:
   contents: write
   packages: write
+  id-token: write
+  attestations: write
 
 jobs:
   verify-backend:
@@ -139,12 +141,6 @@ jobs:
           for file in xcloak-agent-linux-amd64 xcloak-agent-linux-arm64 xcloak-agent-windows-amd64.exe xcloak-agent-windows-arm64.exe xcloak-agent-darwin-arm64 xcloak-agent-darwin-amd64; do
             "$RUNNER_TEMP/sign-release" "$file" > "$file.sig"
           done
-          sha256sum xcloak-agent-linux-amd64 \
-                    xcloak-agent-linux-arm64 \
-                    xcloak-agent-windows-amd64.exe \
-                    xcloak-agent-windows-arm64.exe \
-                    xcloak-agent-darwin-arm64 \
-                    xcloak-agent-darwin-amd64 > SHA256SUMS.txt
 
       - name: Assemble the self-hosted distribution
         env:
@@ -212,6 +208,89 @@ jobs:
           helm dependency update charts/xcloak
           helm package charts/xcloak --version "${CHART_VERSION}" --app-version "${GITHUB_REF_NAME}" --destination .
 
+      - name: Generate CycloneDX 1.5 SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: dist/sbom/xcloak-${{ github.ref_name }}-sbom.cdx.json
+          upload-artifact: false
+
+      - name: Generate SPDX 2.3 SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/sbom/xcloak-${{ github.ref_name }}-sbom.spdx.json
+          upload-artifact: false
+
+      - name: Sign remaining artifacts & generate signed unified SHA256SUMS.txt
+        env:
+          AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
+        run: |
+          mkdir -p dist/checksums
+          CHART_FILE=$(ls xcloak-*.tgz | head -n 1)
+          APK_FILE="xcloak-agent-mobile/build/app/outputs/flutter-apk/app-release.apk"
+
+          # Sign APK, Helm chart, and SBOMs with the Ed25519 release key
+          for file in "$APK_FILE" "$CHART_FILE" dist/sbom/xcloak-*.cdx.json dist/sbom/xcloak-*.spdx.json; do
+            "$RUNNER_TEMP/sign-release" "$file" > "${file}.sig"
+          done
+
+          # Export PEM public key alongside release artifacts
+          "$RUNNER_TEMP/sign-release" --public-key-pem > dist/checksums/release-signing.pub
+
+          # Build unified SHA256SUMS.txt covering every published artifact (basenames)
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          cp \
+            xcloak-agent-desktop/xcloak-agent-linux-amd64 \
+            xcloak-agent-desktop/xcloak-agent-linux-arm64 \
+            xcloak-agent-desktop/xcloak-agent-windows-amd64.exe \
+            xcloak-agent-desktop/xcloak-agent-windows-arm64.exe \
+            xcloak-agent-desktop/xcloak-agent-darwin-arm64 \
+            xcloak-agent-desktop/xcloak-agent-darwin-amd64 \
+            dist/self-hosted/xcloak-selfhost-*.tar.gz \
+            dist/self-hosted/xcloak-source-*.tar.gz \
+            dist/self-hosted/xcloak-agent-install \
+            dist/self-hosted/xcloak-agent-install-macos.sh \
+            dist/self-hosted/xcloak-agent-install.ps1 \
+            "$APK_FILE" \
+            "$CHART_FILE" \
+            dist/sbom/xcloak-*.cdx.json \
+            dist/sbom/xcloak-*.spdx.json \
+            "$stage/"
+
+          (cd "$stage" && LC_ALL=C sha256sum * > "$GITHUB_WORKSPACE/dist/checksums/SHA256SUMS.txt")
+          "$RUNNER_TEMP/sign-release" dist/checksums/SHA256SUMS.txt > dist/checksums/SHA256SUMS.txt.sig
+
+          # Self-verify signature on SHA256SUMS.txt before publishing
+          "$RUNNER_TEMP/sign-release" --verify \
+            dist/checksums/SHA256SUMS.txt \
+            dist/checksums/SHA256SUMS.txt.sig \
+            --pub dist/checksums/release-signing.pub
+
+      - name: Attest SLSA build provenance (Sigstore)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            xcloak-agent-desktop/xcloak-agent-*
+            !xcloak-agent-desktop/*.sig
+            dist/self-hosted/xcloak-selfhost-*.tar.gz
+            dist/self-hosted/xcloak-source-*.tar.gz
+            dist/self-hosted/xcloak-agent-install
+            dist/self-hosted/xcloak-agent-install-macos.sh
+            dist/self-hosted/xcloak-agent-install.ps1
+            xcloak-agent-mobile/build/app/outputs/flutter-apk/app-release.apk
+            xcloak-*.tgz
+            dist/checksums/SHA256SUMS.txt
+
+      - name: Attest CycloneDX SBOM (Sigstore)
+        uses: actions/attest-sbom@v2
+        with:
+          subject-path: dist/checksums/SHA256SUMS.txt
+          sbom-path: dist/sbom/xcloak-${{ github.ref_name }}-sbom.cdx.json
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -219,6 +298,10 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/self-hosted/*
+            dist/sbom/*
+            dist/checksums/SHA256SUMS.txt
+            dist/checksums/SHA256SUMS.txt.sig
+            dist/checksums/release-signing.pub
             xcloak-agent-desktop/xcloak-agent-linux-amd64
             xcloak-agent-desktop/xcloak-agent-linux-arm64
             xcloak-agent-desktop/xcloak-agent-windows-amd64.exe
@@ -226,11 +309,12 @@ jobs:
             xcloak-agent-desktop/xcloak-agent-darwin-arm64
             xcloak-agent-desktop/xcloak-agent-darwin-amd64
             xcloak-agent-desktop/*.sig
-            xcloak-agent-desktop/SHA256SUMS.txt
             xcloak-agent-mobile/build/app/outputs/flutter-apk/app-release.apk
+            xcloak-agent-mobile/build/app/outputs/flutter-apk/app-release.apk.sig
             xcloak-*.tgz
+            xcloak-*.tgz.sig
           body: |
-            ## XCloak ${{ github.ref_name }}
+            ## Xcloak ${{ github.ref_name }}
 
             See [CHANGELOG.md](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/blob/main/CHANGELOG.md) for full details.
 
@@ -275,7 +359,7 @@ jobs:
             ### Mobile agent (Android)
 
             Download `app-release.apk` from the assets below and sideload it, or distribute via MDM.
-            The APK is signed with the XCloak Android release key.
+            The APK is signed with the Xcloak Android release key (and detached Ed25519 `.sig`). *(iOS: Not supported yet.)*
 
             ---
 
@@ -289,11 +373,19 @@ jobs:
 
             ---
 
-            ### Verify checksums
+            ### Verify Checksums, Ed25519 Signatures, SBOM & SLSA Provenance
+
+            Every release artifact is covered by a signed `SHA256SUMS.txt` (`SHA256SUMS.txt.sig`), per-artifact Ed25519 `.sig` files, CycloneDX 1.5 & SPDX 2.3 SBOMs (`xcloak-${{ github.ref_name }}-sbom.{cdx,spdx}.json`), and GitHub Sigstore SLSA build provenance attestations.
 
             ```bash
-            sha256sum -c SHA256SUMS.txt
+            # 1. Verify signed SHA256SUMS.txt and downloaded artifacts with OpenSSL + sha256sum
+            ./scripts/verify-release.sh --dir ./downloaded-assets
+
+            # 2. Verify GitHub Sigstore SLSA build provenance & SBOM attestation
+            gh attestation verify SHA256SUMS.txt --repo The-Abhishek1/XCLOAK-SECURITY-SUITE
             ```
+
+            See [docs/supply-chain.md](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/blob/main/docs/supply-chain.md) for full offline verification instructions.
 
   # ── Publish signed agent releases to the backend ───────────────────────────
   # After the GitHub release is created, sign each binary and tell the backend

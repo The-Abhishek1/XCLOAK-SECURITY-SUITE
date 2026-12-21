@@ -460,7 +460,7 @@ SELECT
   '["attack.lateral_movement","attack.t1550.002"]','["Legitimate NTLM authentication in enterprise environments"]',
   '["https://attack.mitre.org/techniques/T1550/002/"]',
   '["sekurlsa::pth","pth-winexe","Invoke-TheHash","pth-net","Overpass-the-Hash","EventID|exact:4624","LogonType|exact:9"]',
-  '{}'::jsonb,'',true,v_t
+  '{"tools":["sekurlsa::pth","pth-winexe","Invoke-TheHash","pth-net","Overpass-the-Hash"],"logon":["EventID|exact:4624"],"new_creds":["LogonType|exact:9"]}','tools or (logon and new_creds)',true,v_t
 WHERE NOT EXISTS (SELECT 1 FROM sigma_rules WHERE title='Pass-the-Hash Attack' AND tenant_id=v_t);
 
 INSERT INTO sigma_rules

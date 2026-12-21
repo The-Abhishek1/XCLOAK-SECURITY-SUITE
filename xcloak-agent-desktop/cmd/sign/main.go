@@ -1,59 +1,163 @@
-// sign is a minimal release-signing helper used exclusively by the CI/CD
-// pipeline. It reads AGENT_SIGNING_KEY from the environment (base64url-encoded
-// 32-byte ed25519 seed, same value as the backend's AGENT_RELEASE_SIGNING_KEY),
-// computes SHA-256 of the binary at the path given as argv[1], and prints the
-// base64url-encoded ed25519 signature to stdout.
+// sign is Xcloak's release-signing and verification helper.
 //
-// The agent's self_update.go verifies this signature before replacing itself:
+// Signing (CI/CD):
 //
-//	digest := sha256.Sum256(binaryContent)
-//	ed25519.Verify(embeddedPublicKey, digest[:], signature)
+//	Reads AGENT_SIGNING_KEY from the environment (base64url-encoded 32-byte
+//	Ed25519 seed, no padding), computes SHA-256 of the artifact at argv[1], and
+//	prints the base64url-encoded Ed25519 signature to stdout.
 //
-// Usage (in release.yml):
+//	  SIG=$(AGENT_SIGNING_KEY="$SECRET" sign path/to/artifact)
+//	  PUB=$(AGENT_SIGNING_KEY="$SECRET" sign --public-key)
+//	  PEM=$(AGENT_SIGNING_KEY="$SECRET" sign --public-key-pem)
 //
-//	SIG=$(AGENT_SIGNING_KEY="$SECRET" ./sign path/to/binary)
+// Verification (operators & CI):
+//
+//	Verifies a detached base64url Ed25519 .sig file over SHA-256(artifact)
+//	against either a PEM public key file (e.g., release-signing.pub) or a raw
+//	base64url-encoded 32-byte Ed25519 public key:
+//
+//	  sign --verify <artifact> <artifact.sig> --pub release-signing.pub
+//	  sign --verify <artifact> <artifact.sig> --pub w1NeO95MlptoW6eCHteySWZ755_nMb6EEk2c_jAEO5s
 package main
 
 import (
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 )
 
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: sign <binary-path> | --public-key")
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
 
-	seedB64 := os.Getenv("AGENT_SIGNING_KEY")
+func run(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: sign <file> | --public-key | --public-key-pem | --verify <file> <sig-file> --pub <pubkey-or-pem-path>")
+	}
+
+	if args[0] == "--verify" {
+		return runVerify(args[1:])
+	}
+
+	if len(args) != 1 {
+		return errors.New("usage: sign <file> | --public-key | --public-key-pem | --verify <file> <sig-file> --pub <pubkey-or-pem-path>")
+	}
+
+	privKey, err := loadPrivateKeyFromEnv()
+	if err != nil {
+		return err
+	}
+	pub := privKey.Public().(ed25519.PublicKey)
+
+	switch args[0] {
+	case "--public-key":
+		fmt.Println(base64.RawURLEncoding.EncodeToString(pub))
+		return nil
+	case "--public-key-pem":
+		der, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			return fmt.Errorf("marshal public key: %w", err)
+		}
+		block := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+		fmt.Print(string(block))
+		return nil
+	default:
+		content, err := os.ReadFile(args[0])
+		if err != nil {
+			return fmt.Errorf("read artifact: %w", err)
+		}
+		fmt.Print(signBytes(privKey, content))
+		return nil
+	}
+}
+
+func runVerify(args []string) error {
+	if len(args) != 4 || args[2] != "--pub" {
+		return errors.New("usage: sign --verify <file> <sig-file> --pub <pubkey-or-pem-path>")
+	}
+	artifactPath, sigPath, pubSpec := args[0], args[1], args[3]
+
+	pub, err := parsePublicKey(pubSpec)
+	if err != nil {
+		return fmt.Errorf("load public key: %w", err)
+	}
+	content, err := os.ReadFile(artifactPath)
+	if err != nil {
+		return fmt.Errorf("read artifact: %w", err)
+	}
+	sigRaw, err := os.ReadFile(sigPath)
+	if err != nil {
+		return fmt.Errorf("read signature: %w", err)
+	}
+
+	if err := verifyBytes(pub, content, strings.TrimSpace(string(sigRaw))); err != nil {
+		return err
+	}
+	fmt.Printf("OK: %s (Ed25519 signature verified)\n", artifactPath)
+	return nil
+}
+
+func loadPrivateKeyFromEnv() (ed25519.PrivateKey, error) {
+	seedB64 := strings.TrimSpace(os.Getenv("AGENT_SIGNING_KEY"))
 	if seedB64 == "" {
-		fmt.Fprintln(os.Stderr, "AGENT_SIGNING_KEY is not set")
-		os.Exit(1)
+		return nil, errors.New("AGENT_SIGNING_KEY is not set")
 	}
-
 	seed, err := base64.RawURLEncoding.DecodeString(seedB64)
 	if err != nil || len(seed) != ed25519.SeedSize {
-		fmt.Fprintln(os.Stderr, "AGENT_SIGNING_KEY must be a 32-byte ed25519 seed encoded as base64url (no padding)")
-		os.Exit(1)
+		return nil, errors.New("AGENT_SIGNING_KEY must be a 32-byte ed25519 seed encoded as base64url (no padding)")
 	}
+	return ed25519.NewKeyFromSeed(seed), nil
+}
 
-	privKey := ed25519.NewKeyFromSeed(seed)
-	if os.Args[1] == "--public-key" {
-		fmt.Println(base64.RawURLEncoding.EncodeToString(privKey.Public().(ed25519.PublicKey)))
-		return
-	}
-
-	content, err := os.ReadFile(os.Args[1])
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "read binary:", err)
-		os.Exit(1)
-	}
-
+func signBytes(priv ed25519.PrivateKey, content []byte) string {
 	digest := sha256.Sum256(content)
-	sig := ed25519.Sign(privKey, digest[:])
+	sig := ed25519.Sign(priv, digest[:])
+	return base64.RawURLEncoding.EncodeToString(sig)
+}
 
-	fmt.Print(base64.RawURLEncoding.EncodeToString(sig))
+func verifyBytes(pub ed25519.PublicKey, content []byte, sigB64 string) error {
+	sig, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(sigB64))
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return errors.New("invalid signature encoding (expected 64-byte base64url without padding)")
+	}
+	digest := sha256.Sum256(content)
+	if !ed25519.Verify(pub, digest[:], sig) {
+		return errors.New("signature verification failed: digest or key mismatch")
+	}
+	return nil
+}
+
+func parsePublicKey(spec string) (ed25519.PublicKey, error) {
+	if raw, err := os.ReadFile(spec); err == nil {
+		spec = strings.TrimSpace(string(raw))
+	}
+	if strings.Contains(spec, "BEGIN PUBLIC KEY") {
+		block, _ := pem.Decode([]byte(spec))
+		if block == nil {
+			return nil, errors.New("invalid PEM block")
+		}
+		parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		pub, ok := parsed.(ed25519.PublicKey)
+		if !ok {
+			return nil, errors.New("PEM key is not an Ed25519 public key")
+		}
+		return pub, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(spec))
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return nil, errors.New("expected PEM file or 32-byte base64url Ed25519 public key")
+	}
+	return ed25519.PublicKey(raw), nil
 }

@@ -6,8 +6,17 @@
 
 | Version | Supported |
 |---------|-----------|
-| v0.4.0 | Current published release |
+| v1.2.x | Current published release (active security updates) |
 | Earlier releases | Upgrade to the current release for fixes |
+
+---
+
+## Release Integrity, Signed Checksums & SBOM
+
+- **Ed25519 Release Signing Key:** Published in [release-signing.pub](release-signing.pub) (`w1NeO95MlptoW6eCHteySWZ755_nMb6EEk2c_jAEO5s`). Every agent binary, installer, self-hosted bundle, APK, Helm chart, SBOM, and `SHA256SUMS.txt` is signed with Ed25519.
+- **Verification Script:** Run `./scripts/verify-release.sh --tag v1.2.0 --file <asset>` (pure OpenSSL + `sha256sum`) or `gh attestation verify` for GitHub Sigstore SLSA build provenance.
+- **SBOMs:** CycloneDX 1.5 (`*.cdx.json`) and SPDX 2.3 (`*.spdx.json`) SBOMs are generated in CI and published on GitHub Releases alongside OCI container SBOMs.
+- **Full Guide:** See [docs/supply-chain.md](docs/supply-chain.md).
 
 ---
 
@@ -15,8 +24,8 @@
 
 **Do not open a public GitHub issue for security vulnerabilities.**
 
-Email: **abhishekn1003@gmail.com**  
-Subject line: `[XCloak Security] <brief description>`
+Email: **security@xcloak.tech**
+Subject line: `[Xcloak Security] <brief description>`
 
 Include:
 - Component affected (backend, Go agent, mobile agent, Helm chart)
@@ -114,7 +123,7 @@ We credit reporters in the release notes unless you prefer to remain anonymous.
 
 Full security documentation is available at [docs.xcloak.tech](https://docs.xcloak.tech).
 
-XCloak follows **coordinated disclosure**:
+Xcloak follows **coordinated disclosure**:
 
 1. Reporter contacts us privately
 2. We confirm the vulnerability and agree on a timeline

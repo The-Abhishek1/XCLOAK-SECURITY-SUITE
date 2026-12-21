@@ -128,7 +128,15 @@ func NormalizeLog(source, message string) ParsedFields {
 		return ParsedFields{Format: "raw"}
 	}
 
-	// ── 1. Windows Event Log text (wevtutil /f:Text output) ──────
+	// ── 1. JSON (must run before flat-text Windows Event parser so
+	//    JSON-encoded Windows Event logs with "EventID" parse cleanly) ──
+	if len(message) > 0 && message[0] == '{' {
+		if f := parseJSON(message); f != nil {
+			return *f
+		}
+	}
+
+	// ── 2. Windows Event Log text (wevtutil /f:Text output) ──────
 	if source == "Security" || source == "Security-PS" ||
 		source == "System" || source == "Application" ||
 		strings.Contains(message, "EventID") || strings.Contains(message, "Event ID") {
@@ -137,23 +145,16 @@ func NormalizeLog(source, message string) ParsedFields {
 		}
 	}
 
-	// ── 2. CEF (ArcSight Common Event Format) ────────────────────
+	// ── 3. CEF (ArcSight Common Event Format) ────────────────────
 	if strings.HasPrefix(message, "CEF:") {
 		if f := parseCEF(message); f != nil {
 			return *f
 		}
 	}
 
-	// ── 2b. LEEF (IBM QRadar Log Event Extended Format) ──────────
+	// ── 3b. LEEF (IBM QRadar Log Event Extended Format) ──────────
 	if strings.HasPrefix(message, "LEEF:") {
 		if f := parseLEEF(message); f != nil {
-			return *f
-		}
-	}
-
-	// ── 3. JSON ──────────────────────────────────────────────────
-	if len(message) > 0 && message[0] == '{' {
-		if f := parseJSON(message); f != nil {
 			return *f
 		}
 	}
@@ -590,6 +591,13 @@ func parseJSON(message string) *ParsedFields {
 	f.SrcPort          = str("src_port", "source_port", "SourcePort")
 	f.DstPort          = str("dst_port", "dest_port", "port", "DestinationPort")
 	f.EventID          = str("event_id", "EventID", "eventId", "EventId")
+	f.LogonType        = str("logon_type", "LogonType", "logonType")
+	f.TargetUser       = str("target_user", "TargetUserName", "TargetUser")
+	f.SubjectUser      = str("subject_user", "SubjectUserName", "SubjectUser")
+	f.WorkstationName  = str("workstation_name", "WorkstationName", "Workstation")
+	if f.User == "" {
+		f.User = firstNonEmpty(f.TargetUser, f.SubjectUser)
+	}
 	f.Severity         = str("level", "severity", "log_level", "loglevel")
 	f.AuthResult       = str("auth_result", "result", "outcome")
 	f.Image            = str("Image", "image", "exe", "process_path")

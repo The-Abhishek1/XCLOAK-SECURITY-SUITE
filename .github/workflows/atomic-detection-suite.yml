@@ -1,0 +1,61 @@
+name: Atomic Red Team Detection Suite
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  atomic-sigma-and-edr:
+    name: Atomic Red Team — Sigma (102 Rules) & EDR Heuristics
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: xcloak-platform/backend/go.mod
+          cache-dependency-path: xcloak-platform/backend/go.sum
+
+      - name: Run Atomic Red Team Sigma & EDR Detection Suite
+        working-directory: xcloak-platform/backend
+        env:
+          ATOMIC_REPORT_OUT: ${{ runner.temp }}/atomic-red-team-results.md
+        run: |
+          go test -race -v -count=1 ./services -run TestAtomicRedTeam
+
+      - name: Publish MITRE ATT&CK Coverage Matrix to Job Summary
+        if: always()
+        run: |
+          if [ -f "${{ runner.temp }}/atomic-red-team-results.md" ]; then
+            cat "${{ runner.temp }}/atomic-red-team-results.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  atomic-yara-and-signing:
+    name: Atomic Red Team — Pure-Go YARA & Release Signing Verifier
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: xcloak-agent-desktop/go.mod
+          cache-dependency-path: xcloak-agent-desktop/go.sum
+
+      - name: Run Pure-Go YARA Atomic Suite
+        working-directory: xcloak-agent-desktop
+        run: go test -race -v -count=1 ./agent -run TestAtomicYara
+
+      - name: Run Ed25519 Release Signer & Verifier Tests
+        working-directory: xcloak-agent-desktop
+        run: go test -race -v -count=1 ./cmd/sign
+
+      - name: Lint Release Verification & SBOM Scripts
+        run: |
+          bash -n scripts/verify-release.sh
+          bash -n scripts/generate-sbom.sh
+          openssl pkey -pubin -in release-signing.pub -noout

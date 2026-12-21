@@ -1,5 +1,10 @@
 # Xcloak Security Suite
 
+[![Atomic Red Team Detection Suite](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/actions/workflows/atomic-detection-suite.yml/badge.svg)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/actions/workflows/atomic-detection-suite.yml)
+[![Backend CI](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/actions/workflows/backend-ci.yml)
+[![Security & SBOM Scan](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/actions/workflows/security-scan.yml/badge.svg)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/actions/workflows/security-scan.yml)
+[![Latest Release](https://img.shields.io/github/v/release/The-Abhishek1/XCLOAK-SECURITY-SUITE)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/tag/v1.2.0)
+
 **Unified, self-hosted SIEM, EDR, OSV/KEV Vulnerability Scanner, Host Firewall, SOAR, Compliance GRC, and Android MDM — in one Go + Next.js + Flutter platform.**
 
 Deploy on your own Linux server or Kubernetes cluster in 60 seconds. No mandatory Elasticsearch or Kafka cluster. Zero phone-home telemetry. Offline-verifiable commercial licensing.
@@ -100,12 +105,27 @@ Keys verify locally inside your server with zero external phone-home.
 
 ---
 
+## Supply Chain Security & Atomic Red Team Validation
+
+Security tools should prove their integrity and detections in CI — not just in marketing slides:
+
+- **Signed Checksums & Ed25519 Release Verification** — Every release artifact (`xcloak-agent-*`, installers, self-hosted bundle, Android APK, Helm chart, SBOMs, and unified `SHA256SUMS.txt`) is signed with Ed25519 ([release-signing.pub](release-signing.pub)) and attested with GitHub Sigstore SLSA build provenance. Verify offline with `./scripts/verify-release.sh --tag v1.2.0 --file xcloak-agent-linux-amd64` — full guide in [docs/supply-chain.md](docs/supply-chain.md).
+- **CycloneDX 1.5 & SPDX 2.3 SBOMs** — Generated continuously in `.github/workflows/security-scan.yml` (scanned with Grype), attached to GitHub Releases with Sigstore SBOM attestations, and embedded in GHCR multi-arch container images. Reproduce locally with `./scripts/generate-sbom.sh`.
+- **Atomic Red Team (MITRE ATT&CK) Detection Suite** — Runs in CI on every push against all **102 production Sigma rules**, EDR kill-chain/LOLBin heuristics, and the pure-Go endpoint YARA engine (**43/43 attack scenarios detected across all 13 MITRE ATT&CK tactics, 0% false positives across 10 benign controls**). Inspect [tests/atomic-red-team/](tests/atomic-red-team/) and the auto-generated [ATT&CK Coverage Matrix](docs/atomic-red-team-results.md), or reproduce locally in 2 seconds:
+
+```bash
+cd xcloak-platform/backend && go test -v ./services -run TestAtomicRedTeam
+cd ../../xcloak-agent-desktop && go test -v ./agent -run TestAtomicYara
+```
+
+---
+
 ## Other Deployment Options
 
 ### Kubernetes (Helm OCI)
 
 ```bash
-helm install xcloak oci://ghcr.io/the-abhishek1/charts/xcloak --version 1.1.0 \
+helm install xcloak oci://ghcr.io/the-abhishek1/charts/xcloak --version 1.2.0 \
   --namespace xcloak --create-namespace
 ```
 

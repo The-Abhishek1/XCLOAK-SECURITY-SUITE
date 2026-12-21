@@ -124,3 +124,52 @@ jobs:
         with:
           sarif_file: xcloak-agent-desktop/gosec-agent.sarif
           category: gosec-agent
+
+# ── Software Bill of Materials (SBOM) & Dependency Scan ───────────────────────
+
+  sbom-and-grype:
+    name: SBOM (CycloneDX + SPDX) & Grype Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate CycloneDX 1.5 SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: xcloak-sbom.cdx.json
+          upload-artifact: false
+
+      - name: Generate SPDX 2.3 SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: xcloak-sbom.spdx.json
+          upload-artifact: false
+
+      - name: Upload SBOM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcloak-sbom
+          path: |
+            xcloak-sbom.cdx.json
+            xcloak-sbom.spdx.json
+          retention-days: 30
+
+      - name: Scan CycloneDX SBOM with Grype
+        continue-on-error: true
+        uses: anchore/scan-action@v5
+        with:
+          sbom: xcloak-sbom.cdx.json
+          output-format: sarif
+          output-file: grype-sbom.sarif
+          fail-build: false
+
+      - name: Upload Grype SARIF to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: grype-sbom.sarif
+          category: grype-sbom

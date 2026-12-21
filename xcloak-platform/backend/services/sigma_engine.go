@@ -106,17 +106,19 @@ func ruleMatchesLogsource(rule models.SigmaRule, pf ParsedFields) bool {
 	svc := strings.ToLower(rule.LogsourceService)
 	format := strings.ToLower(pf.Format)
 
+	// Generic JSON logs (e.g. Windows Event JSON, CloudTrail, Kubernetes audit)
+	// can originate from any product, matching getRulesForFormat's default case.
 	switch prod {
 	case "windows":
-		if format != "" && format != "winevent" {
+		if format != "" && format != "winevent" && format != "json" {
 			return false
 		}
 	case "linux", "unix":
-		if format != "" && format != "syslog3164" && format != "syslog5424" && format != "raw" {
+		if format != "" && format != "syslog3164" && format != "syslog5424" && format != "raw" && format != "json" {
 			return false
 		}
 	case "network":
-		if format != "" && format != "cef" && format != "raw" {
+		if format != "" && format != "cef" && format != "raw" && format != "json" {
 			return false
 		}
 	}
@@ -256,20 +258,46 @@ func evalSelection(keywords []string, messageLower string, pf ParsedFields) bool
 //   (default)     — exact match (case-insensitive)
 // ─────────────────────────────────────────────────────────────────────────────
 
+func matchPlainKeyword(keyword, messageLower string, pf ParsedFields) bool {
+	kwLower := strings.ToLower(keyword)
+	if strings.Contains(messageLower, kwLower) {
+		return true
+	}
+	// JSON-encoded logs escape backslashes (e.g. "HKLM\\SAM"), while the
+	// normalized CommandLine/Image/RegistryKey fields contain unescaped paths.
+	if pf.CommandLine != "" && strings.Contains(strings.ToLower(pf.CommandLine), kwLower) {
+		return true
+	}
+	if pf.Image != "" && strings.Contains(strings.ToLower(pf.Image), kwLower) {
+		return true
+	}
+	if pf.RegistryKey != "" && strings.Contains(strings.ToLower(pf.RegistryKey), kwLower) {
+		return true
+	}
+	return false
+}
+
 func matchKeyword(keyword, messageLower string, pf ParsedFields) bool {
 	colonIdx := strings.Index(keyword, ":")
 	if colonIdx <= 0 {
-		// Plain keyword → substring match against full message.
-		return strings.Contains(messageLower, strings.ToLower(keyword))
+		// Plain keyword → substring match against full message (and unescaped parsed fields).
+		return matchPlainKeyword(keyword, messageLower, pf)
 	}
 
 	lhs := keyword[:colonIdx]
 	rhsRaw := keyword[colonIdx+1:]
 
-	// Split lhs into field name and modifier chain.
+	// Plain keywords frequently contain colons (e.g. "${jndi:ldap",
+	// "sekurlsa::logonpasswords", "http://...", "mshta vbscript:", "wmic /node:").
+	// Only treat `lhs:rhs` as a structured Sigma field expression when `lhs` is
+	// a valid field[|modifier...] identifier and `rhs` is not a `::` C++/Mimikatz
+	// namespace or `://` URL scheme.
 	parts := strings.Split(lhs, "|")
 	fieldName := parts[0]
 	modifiers := parts[1:]
+	if !isSigmaFieldSelector(fieldName, modifiers, rhsRaw) {
+		return matchPlainKeyword(keyword, messageLower, pf)
+	}
 
 	// Separate transform modifiers from the comparison modifier.
 	transforms := []string{}
@@ -281,18 +309,13 @@ func matchKeyword(keyword, messageLower string, pf ParsedFields) bool {
 		case "contains", "startswith", "endswith", "re", "cidr",
 			"lt", "lte", "gt", "gte":
 			comparison = strings.ToLower(mod)
-		case "all":
-			// handled by __ALL__ prefix at import time
+		case "all", "exact":
+			// "all" handled by __ALL__ prefix at import time; "exact" is default
 		}
 	}
 
 	fieldVal, exists := GetFieldValue(pf, strings.ToLower(fieldName))
 	if !exists {
-		// Field not in parsed fields — fall back to message-level match
-		// only if the field name looks non-standard (contains spaces or is long).
-		if strings.Contains(fieldName, " ") || len(fieldName) > 30 {
-			return strings.Contains(messageLower, strings.ToLower(keyword))
-		}
 		return false
 	}
 
@@ -423,6 +446,31 @@ func encodeUTF16(s string, order binary.ByteOrder) string {
 		order.PutUint16(buf[i*2:], r)
 	}
 	return string(buf)
+}
+
+var sigmaFieldNameRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.]*$`)
+
+// isSigmaFieldSelector reports whether `fieldName|modifiers:rhsRaw` is a
+// structured Sigma field expression rather than a plain keyword that happens
+// to contain a colon (such as `${jndi:ldap`, `sekurlsa::logonpasswords`, or
+// `http://...`).
+func isSigmaFieldSelector(fieldName string, modifiers []string, rhsRaw string) bool {
+	if !sigmaFieldNameRE.MatchString(fieldName) {
+		return false
+	}
+	if strings.HasPrefix(rhsRaw, ":") || strings.HasPrefix(rhsRaw, "//") {
+		return false
+	}
+	for _, mod := range modifiers {
+		switch strings.ToLower(mod) {
+		case "exact", "contains", "startswith", "endswith", "re", "cidr",
+			"lt", "lte", "gt", "gte", "all",
+			"base64", "base64offset", "windash", "utf16le", "utf16be":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 var sigmaRegexCache sync.Map
