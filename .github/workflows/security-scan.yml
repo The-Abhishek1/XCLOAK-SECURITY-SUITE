@@ -93,7 +93,7 @@ jobs:
         run: gosec -conf ../../.gosec.json -no-fail -fmt sarif -out gosec-backend.sarif -stdout -verbose=text ./...
 
       - name: Upload SARIF to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: xcloak-platform/backend/gosec-backend.sarif
@@ -119,7 +119,7 @@ jobs:
         run: gosec -conf ../.gosec.json -no-fail -fmt sarif -out gosec-agent.sarif -stdout -verbose=text ./...
 
       - name: Upload SARIF to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: xcloak-agent-desktop/gosec-agent.sarif
@@ -159,17 +159,17 @@ jobs:
           retention-days: 30
 
       - name: Scan CycloneDX SBOM with Grype
+        id: grype
         continue-on-error: true
         uses: anchore/scan-action@v5
         with:
           sbom: xcloak-sbom.cdx.json
           output-format: sarif
-          output-file: grype-sbom.sarif
           fail-build: false
 
       - name: Upload Grype SARIF to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v3
-        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && steps.grype.outputs.sarif != ''
         with:
-          sarif_file: grype-sbom.sarif
+          sarif_file: ${{ steps.grype.outputs.sarif }}
           category: grype-sbom
