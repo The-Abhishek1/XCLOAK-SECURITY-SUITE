@@ -4,7 +4,7 @@
 
 Deploy on your own Linux server or Kubernetes cluster in 60 seconds. No mandatory Elasticsearch or Kafka cluster. Zero phone-home telemetry. Offline-verifiable commercial licensing.
 
-[Watch 2-Min Demo Video](https://xcloak.tech/security-suite/#demo) · [Website & Pricing](https://xcloak.tech/security-suite/) · [Documentation](https://docs.xcloak.tech/security-suite/) · [Releases (v1.1.0)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/tag/v1.1.0) · [Security Policy](SECURITY.md)
+[Watch 2-Min Demo Video](https://xcloak.tech/security-suite/#demo) · [Website & Pricing](https://xcloak.tech/security-suite/) · [Documentation](https://docs.xcloak.tech/security-suite/) · [Releases (v1.2.0)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/tag/v1.2.0) · [Security Policy](SECURITY.md)
 
 [![Watch Xcloak Security Suite Demo Video](docs/dashboard.png)](https://xcloak.tech/security-suite/#demo)
 *Click the dashboard above to watch the [2m 19s live walkthrough video](https://xcloak.tech/security-suite/#demo) (1080p, narrated).*
@@ -33,7 +33,7 @@ curl -fsSL https://xcloak.tech/install.sh | sudo bash -s -- --local
 2. **Enroll your first endpoint** — Open **Deploy Agent** (`/agents/onwards`) in the console, mint a single-use 24-hour token, and enroll a **Linux** (`amd64`/`arm64`), **Windows** (`amd64`/`arm64`), **macOS** (`arm64`/`amd64`), or **Android** device (via in-app QR camera scan). *(iOS: Not supported yet.)*
 3. **Manage your server anytime** — Run `sudo xcloak-setup status`, `logs`, `backup`, `restore`, `upgrade`, or `auto-update`.
 
-> Prefer to inspect the release bundle manually? Download `xcloak-selfhost-v1.1.0.tar.gz` and its `.sha256` checksum from [GitHub Releases](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/tag/v1.1.0) and follow the [Self-Hosted Bundle Guide](docs/self-hosted.md).
+> Prefer to inspect the release bundle manually? Download `xcloak-selfhost-v1.2.0.tar.gz` and its `.sha256` checksum from [GitHub Releases](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/tag/v1.2.0) and follow the [Self-Hosted Bundle Guide](docs/self-hosted.md).
 
 ---
 

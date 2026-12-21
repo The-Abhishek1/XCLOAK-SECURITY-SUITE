@@ -1,27 +1,102 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
-    <linearGradient id="xc-base" x1="4" y1="3" x2="60" y2="61" gradientUnits="userSpaceOnUse">
+    <!-- Deep obsidian squircle base -->
+    <linearGradient id="xc-base" x1="32" y1="24" x2="480" y2="488" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#111C35"/>
       <stop offset="55%" stop-color="#0B1120"/>
       <stop offset="100%" stop-color="#060A14"/>
     </linearGradient>
-    <linearGradient id="xc-shield" x1="14" y1="9" x2="50" y2="55" gradientUnits="userSpaceOnUse">
+
+    <!-- Subtle top-edge ambient glow -->
+    <radialGradient id="xc-glow" cx="50%" cy="22%" r="62%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#3B82F6" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0B1120" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Signature Xcloak Cyan -> Cobalt -> Indigo shield gradient -->
+    <linearGradient id="xc-shield" x1="112" y1="76" x2="400" y2="436" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#38BDF8"/>
       <stop offset="48%" stop-color="#2563EB"/>
       <stop offset="100%" stop-color="#6366F1"/>
     </linearGradient>
-    <linearGradient id="xc-core" x1="20" y1="15" x2="44" y2="49" gradientUnits="userSpaceOnUse">
+
+    <!-- Inner dark facet for architectural depth -->
+    <linearGradient id="xc-core" x1="160" y1="120" x2="352" y2="392" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#0F1B33"/>
       <stop offset="100%" stop-color="#070D1C"/>
     </linearGradient>
-    <linearGradient id="xc-rim" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.6"/>
-      <stop offset="100%" stop-color="#6366F1" stop-opacity="0.4"/>
+
+    <!-- Luminous diagonal X cloak blade -->
+    <linearGradient id="xc-x-light" x1="176" y1="172" x2="336" y2="332" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+
+    <!-- Secondary cloak blade with subtle cyan tint -->
+    <linearGradient id="xc-x-cyan" x1="336" y1="172" x2="176" y2="332" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9"/>
+      <stop offset="55%" stop-color="#E0F2FE"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+
+    <!-- Outer rim border -->
+    <linearGradient id="xc-rim" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#6366F1" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.35"/>
     </linearGradient>
   </defs>
-  <rect x="1" y="1" width="62" height="62" rx="14" fill="url(#xc-base)" stroke="url(#xc-rim)" stroke-width="1.5"/>
-  <path d="M32 9.5 L49.5 16 V30.8 C49.5 42 42 49.8 32 54.5 C22 49.8 14.5 42 14.5 30.8 V16 Z" fill="url(#xc-shield)"/>
-  <path d="M32 13.5 L46 18.8 V30.8 C46 39.8 40 46 32 50.1 C24 46 18 39.8 18 30.8 V18.8 Z" fill="url(#xc-core)"/>
-  <path d="M39.5 23 L43 26.5 L25.8 41.8 L22 38.2 Z" fill="#67E8F9"/>
-  <path d="M22 26.5 L25.8 23 L43 38.2 L39.5 41.8 Z" fill="#FFFFFF"/>
+
+  <!-- Rounded squircle tile -->
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#xc-base)"/>
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#xc-glow)"/>
+  <rect x="11" y="11" width="490" height="490" rx="109" stroke="url(#xc-rim)" stroke-width="6"/>
+
+  <!-- Precision architectural hexagonal shield -->
+  <path
+    d="M256 76 L396 128 V246 C396 336 336 398 256 436 C176 398 116 336 116 246 V128 Z"
+    fill="url(#xc-shield)"
+  />
+
+  <!-- Left/right light-catch bevel along top ridge -->
+  <path
+    d="M256 76 L396 128 L374 148 L256 104 L138 148 L116 128 Z"
+    fill="#FFFFFF"
+    fill-opacity="0.20"
+  />
+
+  <!-- Recessed dark inner shield core -->
+  <path
+    d="M256 108 L368 150 V246 C368 318 320 368 256 401 C192 368 144 318 144 246 V150 Z"
+    fill="url(#xc-core)"
+  />
+
+  <!-- Subtle inner shield hairline -->
+  <path
+    d="M256 108 L368 150 V246 C368 318 320 368 256 401 C192 368 144 318 144 246 V150 Z"
+    stroke="#38BDF8"
+    stroke-opacity="0.25"
+    stroke-width="3"
+  />
+
+  <!-- Geometric interlocking X-Cloak monogram -->
+  <!-- Slash 1 (top-right to bottom-left) -->
+  <path
+    d="M316 184 L344 212 L206 334 L176 306 Z"
+    fill="url(#xc-x-cyan)"
+  />
+  <!-- Subtle depth notch where blades cross -->
+  <path
+    d="M228 228 L284 284"
+    stroke="#070D1C"
+    stroke-width="18"
+    stroke-linecap="butt"
+    stroke-opacity="0.45"
+  />
+  <!-- Slash 2 (top-left to bottom-right, elevated foreground) -->
+  <path
+    d="M176 212 L206 184 L344 306 L316 334 Z"
+    fill="url(#xc-x-light)"
+  />
 </svg>

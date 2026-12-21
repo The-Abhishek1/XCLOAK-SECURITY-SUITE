@@ -7,7 +7,15 @@ import Tour from '@/components/Tour';
 
 export const metadata: Metadata = {
   title: 'Xcloak Security Suite',
-  description: 'Enterprise Security Operations Platform',
+  description: 'Self-Hosted Open-Source SOC — SIEM, EDR, SOAR & Android MDM',
+  icons: {
+    icon: [
+      { url: '/xcloak-logo.svg', type: 'image/svg+xml' },
+      { url: '/favicon.ico', sizes: '32x32' },
+    ],
+    shortcut: '/favicon.ico',
+    apple: '/apple-touch-icon.png',
+  },
 };
 
 // Runs before React hydrates / before first paint, so the correct theme
