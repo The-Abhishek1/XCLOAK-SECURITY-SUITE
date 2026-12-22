@@ -5,6 +5,7 @@ import '../admin/api.dart';
 import '../admin/shell.dart';
 import '../services/api_client.dart';
 import '../services/secure_storage.dart';
+import '../services/url_validator.dart';
 import '../theme/xcloak_theme.dart';
 import '../widgets/xcloak_brand_hero.dart';
 import 'mode_select.dart';
@@ -77,25 +78,11 @@ class _AdminLoginScreenState extends State<AdminLoginScreen>
     super.dispose();
   }
 
-  String _normalizeUrl(String raw) {
-    var url = raw.trim();
-    if (url.isEmpty) return url;
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      url = 'https://$url';
-    }
-    return url.endsWith('/') ? url.substring(0, url.length - 1) : url;
-  }
+  String _normalizeUrl(String raw) => normalizeServerUrl(raw);
 
   String? _validateUrl(String? v) {
     if (v == null || v.trim().isEmpty) return 'Required';
-    final uri = Uri.tryParse(_normalizeUrl(v));
-    if (uri == null || !uri.hasAuthority) return 'Enter a valid server URL';
-    final host = uri.host.toLowerCase();
-    final isLocal = host == 'localhost' || host == '127.0.0.1' || host == '10.0.2.2';
-    if (uri.scheme != 'https' && !(uri.scheme == 'http' && isLocal)) {
-      return 'Use an https:// URL';
-    }
-    return null;
+    return validateServerUrl(_normalizeUrl(v));
   }
 
   static const _tlsErrorMessage =

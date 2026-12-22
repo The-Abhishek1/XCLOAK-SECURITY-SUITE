@@ -180,9 +180,9 @@ func hasAuthorizedKeys(homeDir string) bool {
 	return err == nil && info.Size() > 0
 }
 
-// getLastLogin runs `last -n 1 <username>` to find the most recent login.
+// getLastLogin runs `last -n 1 -- <username>` to find the most recent login.
 func getLastLogin(username string) string {
-	out, err := exec.Command("last", "-n", "1", username).Output()
+	out, err := exec.Command("last", "-n", "1", "--", username).Output()
 	if err != nil {
 		return ""
 	}

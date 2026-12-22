@@ -1549,7 +1549,8 @@ func PostDFIRResponse(c *gin.Context) {
 	dispatchAgentTask := func(agentID int, taskType string, payload map[string]any) error {
 		payloadJSON, _ := json.Marshal(payload)
 		task := models.AgentTask{AgentID: agentID, TaskType: taskType, Payload: payloadJSON}
-		return repositories.CreateTaskPendingApproval(task, tid)
+		_, err := repositories.QueueTaskForApproval(c.Request.Context(), task, tid, user, uid)
+		return err
 	}
 
 	var result string

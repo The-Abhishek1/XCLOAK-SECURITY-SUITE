@@ -2,8 +2,11 @@ package middleware
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -19,6 +22,17 @@ import (
 // Auth endpoints get a tighter limit (10 req/min) to slow brute force.
 
 var ctx = context.Background()
+var rlMemberSeq atomic.Uint64
+
+// newRateLimitMember creates a collision-resistant ZSET member combining the
+// nanosecond timestamp with a random nonce + monotonic sequence so concurrent
+// requests arriving within the same nanosecond never overwrite each other.
+func newRateLimitMember(nowNS int64) string {
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:])
+	seq := rlMemberSeq.Add(1)
+	return fmt.Sprintf("%d:%d:%s", nowNS, seq, hex.EncodeToString(nonce[:]))
+}
 
 // rlScript atomically removes stale entries, checks the window count, and
 // adds the new member in a single round-trip. The two-pipeline approach had
@@ -50,7 +64,7 @@ func isAllowed(key string, limit int, window time.Duration) bool {
 	now := time.Now()
 	nowNS := now.UnixNano()
 	cutoff := now.Add(-window).UnixNano()
-	member := fmt.Sprintf("%d", nowNS)
+	member := newRateLimitMember(nowNS)
 	ttlMS := window.Milliseconds()
 
 	result, err := rlScript.Run(ctx, services.RDB,

@@ -8,19 +8,22 @@ import (
 	"math/rand"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"xcloak-agent-desktop/agent"
 	"xcloak-agent-desktop/config"
+	"xcloak-agent-desktop/models"
 
 	"golang.org/x/term"
 )
 
 const (
-	heartbeatInterval = 30 * time.Second
-	pollInterval      = 15 * time.Second
-	registerMaxRetry  = 10
-	registerRetryWait = 5 * time.Second
+	heartbeatInterval  = 30 * time.Second
+	pollInterval       = 15 * time.Second
+	registerMaxRetry   = 10
+	registerRetryWait  = 5 * time.Second
+	maxConcurrentTasks = 4
 )
 
 // Version is set at build time via -ldflags "-X main.Version=1.2.3"
@@ -107,6 +110,10 @@ startLoops:
 	}
 	agent.StartSelfUpdateChecker()
 
+	taskSem := make(chan struct{}, maxConcurrentTasks)
+	var inFlightMu sync.Mutex
+	inFlight := make(map[int]struct{})
+
 	consecutiveErrors := 0
 
 	for {
@@ -123,7 +130,32 @@ startLoops:
 		}
 		consecutiveErrors = 0
 		for _, task := range tasks {
-			go agent.ExecuteTask(task)
+			inFlightMu.Lock()
+			if _, running := inFlight[task.ID]; running {
+				inFlightMu.Unlock()
+				continue
+			}
+			inFlight[task.ID] = struct{}{}
+			inFlightMu.Unlock()
+
+			select {
+			case taskSem <- struct{}{}:
+				go func(t models.AgentTask) {
+					defer func() {
+						<-taskSem
+						inFlightMu.Lock()
+						delete(inFlight, t.ID)
+						inFlightMu.Unlock()
+					}()
+					agent.ExecuteTask(t)
+				}(task)
+			default:
+				// Concurrency cap reached; release dedup entry so the next poll picks it up.
+				inFlightMu.Lock()
+				delete(inFlight, task.ID)
+				inFlightMu.Unlock()
+				slog.Warn("task concurrency limit reached — deferring task", "task_id", task.ID, "limit", maxConcurrentTasks)
+			}
 		}
 		time.Sleep(pollInterval)
 	}

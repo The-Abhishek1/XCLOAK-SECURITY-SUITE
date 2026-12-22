@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/lib/pq"
@@ -14,6 +16,10 @@ import (
 	"xcloak-platform/database"
 	"xcloak-platform/models"
 )
+
+// ErrInvalidArtifactType is returned when a caller requests a forensic
+// artifact type outside the strict read-only collection allowlist.
+var ErrInvalidArtifactType = errors.New("unsupported or disallowed forensic artifact type")
 
 // defaultArtifactTypes is the standard forensic collection suite.
 //
@@ -34,6 +40,43 @@ var defaultArtifactTypes = []string{
 	"collect_file_hashes",
 }
 
+// allowedForensicArtifactTypes strictly allowlists read-only forensic
+// collection tasks so DFIR collection endpoints can never dispatch arbitrary
+// or destructive agent task types (e.g. execute_script, isolate_host).
+var allowedForensicArtifactTypes = map[string]bool{
+	"collect_processes":   true,
+	"collect_connections": true,
+	"collect_services":    true,
+	"collect_packages":    true,
+	"collect_users":       true,
+	"collect_auth_logs":   true,
+	"collect_file_hashes": true,
+}
+
+// ValidateForensicArtifactTypes validates and deduplicates requested artifact
+// types against the read-only forensic collection allowlist. Empty input falls
+// back to defaultArtifactTypes.
+func ValidateForensicArtifactTypes(artifactTypes []string) ([]string, error) {
+	if len(artifactTypes) == 0 {
+		out := make([]string, len(defaultArtifactTypes))
+		copy(out, defaultArtifactTypes)
+		return out, nil
+	}
+	seen := make(map[string]bool, len(artifactTypes))
+	validated := make([]string, 0, len(artifactTypes))
+	for _, raw := range artifactTypes {
+		t := strings.TrimSpace(raw)
+		if !allowedForensicArtifactTypes[t] {
+			return nil, fmt.Errorf("%w: %q", ErrInvalidArtifactType, raw)
+		}
+		if !seen[t] {
+			seen[t] = true
+			validated = append(validated, t)
+		}
+	}
+	return validated, nil
+}
+
 // quickArtifactTypes is a faster subset for high-urgency collections.
 var quickArtifactTypes = []string{
 	"collect_processes",
@@ -44,12 +87,14 @@ var quickArtifactTypes = []string{
 // TriggerForensicCollection creates a collection record and queues artifact
 // collection tasks for the given agent. Returns the new collection ID.
 func TriggerForensicCollection(agentID, tenantID int, incidentID *int, label, username string, artifactTypes []string) (int, error) {
-	if len(artifactTypes) == 0 {
-		artifactTypes = defaultArtifactTypes
+	validated, err := ValidateForensicArtifactTypes(artifactTypes)
+	if err != nil {
+		return 0, err
 	}
+	artifactTypes = validated
 
 	var collID int
-	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	err = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 		return tx.QueryRow(`
 			INSERT INTO forensic_collections
 			  (tenant_id, incident_id, agent_id, label, status, artifact_types, triggered_by, started_at)

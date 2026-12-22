@@ -4,15 +4,27 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"xcloak-agent-desktop/models"
 )
+
+const (
+	yaraMaxFilesPerScan = 10000
+	yaraMaxTotalBytes   = 512 * 1024 * 1024 // 512 MiB total read budget per scan
+	yaraMaxScanDuration = 2 * time.Minute
+	yaraMaxRuleFileSize = 10 * 1024 * 1024
+)
+
+var yaraPureGoMu sync.Mutex
 
 type pureYaraString struct {
 	ID     string
@@ -175,6 +187,17 @@ func unescapeYaraQuoted(s string) string {
 	return s
 }
 
+func rulesNeedNoCase(rules []pureYaraRule) bool {
+	for _, r := range rules {
+		for _, s := range r.Strings {
+			if s.NoCase {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func evalPureYaraRule(r pureYaraRule, data, lower []byte) ([]models.YaraMatchedString, bool) {
 	matchedByID := make(map[string]bool, len(r.Strings))
 	var hits []models.YaraMatchedString
@@ -245,10 +268,40 @@ func evalPureYaraRule(r pureYaraRule, data, lower []byte) ([]models.YaraMatchedS
 	}
 }
 
+// readRegularFileBounded opens path with O_NOFOLLOW|O_NONBLOCK (Unix) and
+// verifies it is a regular file whose size is in (0, maxBytes] BEFORE reading,
+// enforcing an io.LimitReader cap so concurrent growth or special files cannot
+// trigger OOM or hangs.
+func readRegularFileBounded(path string, maxBytes int64) ([]byte, error) {
+	if isScanSkipFSPath(path) {
+		return nil, fmt.Errorf("skipping pseudo-filesystem path: %s", path)
+	}
+	f, fi, err := openRegularFileNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	if fi.Size() <= 0 || fi.Size() > maxBytes {
+		return nil, fmt.Errorf("file size %d out of bounds (1..%d)", fi.Size(), maxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes || len(data) == 0 {
+		return nil, fmt.Errorf("file read size %d out of bounds", len(data))
+	}
+	return data, nil
+}
+
 func runYaraPureGo(agentID int, ruleFiles []string, target string, recursive bool) []models.YaraMatch {
+	yaraPureGoMu.Lock()
+	defer yaraPureGoMu.Unlock()
+
 	var rules []pureYaraRule
 	for _, rf := range ruleFiles {
-		b, err := os.ReadFile(rf)
+		b, err := readRegularFileBounded(rf, yaraMaxRuleFileSize)
 		if err != nil {
 			continue
 		}
@@ -257,17 +310,42 @@ func runYaraPureGo(agentID int, ruleFiles []string, target string, recursive boo
 	if len(rules) == 0 {
 		return nil
 	}
+	if isScanSkipFSPath(target) {
+		return nil
+	}
 
-	var files []string
-	info, err := os.Stat(target)
+	// Use Lstat so a symlink target is rejected rather than followed.
+	info, err := os.Lstat(target)
 	if err != nil {
 		return nil
 	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+
+	deadline := time.Now().Add(yaraMaxScanDuration)
+	needLower := rulesNeedNoCase(rules)
+
+	var files []string
 	if !info.IsDir() {
-		files = append(files, target)
+		if info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= int64(MaxFileSize) {
+			files = append(files, target)
+		}
 	} else if recursive {
 		_ = filepath.WalkDir(target, func(p string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil || d == nil {
+				return nil
+			}
+			if time.Now().After(deadline) || len(files) >= yaraMaxFilesPerScan {
+				return fs.SkipAll
+			}
+			if isScanSkipFSPath(p) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
 				return nil
 			}
 			if d.IsDir() {
@@ -281,7 +359,10 @@ func runYaraPureGo(agentID int, ruleFiles []string, target string, recursive boo
 	} else {
 		entries, _ := os.ReadDir(target)
 		for _, e := range entries {
-			if e.IsDir() {
+			if len(files) >= yaraMaxFilesPerScan || time.Now().After(deadline) {
+				break
+			}
+			if e.IsDir() || e.Type()&fs.ModeSymlink != 0 {
 				continue
 			}
 			if fi, statErr := e.Info(); statErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 && fi.Size() <= int64(MaxFileSize) {
@@ -291,12 +372,26 @@ func runYaraPureGo(agentID int, ruleFiles []string, target string, recursive boo
 	}
 
 	var matches []models.YaraMatch
+	var totalBytesRead int64
 	for _, path := range files {
-		data, readErr := os.ReadFile(path)
-		if readErr != nil || len(data) == 0 || len(data) > MaxFileSize {
+		if time.Now().After(deadline) || totalBytesRead >= yaraMaxTotalBytes {
+			break
+		}
+		remaining := yaraMaxTotalBytes - totalBytesRead
+		limit := int64(MaxFileSize)
+		if remaining < limit {
+			limit = remaining
+		}
+		data, readErr := readRegularFileBounded(path, limit)
+		if readErr != nil {
 			continue
 		}
-		lower := bytes.ToLower(data)
+		totalBytesRead += int64(len(data))
+
+		var lower []byte
+		if needLower {
+			lower = bytes.ToLower(data)
+		}
 		for _, r := range rules {
 			if hits, ok := evalPureYaraRule(r, data, lower); ok {
 				matches = append(matches, buildYaraMatch(agentID, yaraParsedMatch{

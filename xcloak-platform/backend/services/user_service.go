@@ -87,14 +87,38 @@ func ChangePassword(userID int, currentPassword, newPassword string) error {
 		return err
 	}
 
+	var revoked []repositories.RevokedSession
 	err = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		_, err := tx.Exec(
-			`UPDATE users SET password_hash=$1, password_changed_at=NOW() WHERE id=$2`, newHash, userID,
+		if _, err := tx.Exec(
+			`UPDATE users SET password_hash=$1, password_changed_at=NOW(), session_version=session_version+1 WHERE id=$2 AND tenant_id=$3`,
+			newHash, userID, tenantID,
+		); err != nil {
+			return err
+		}
+		rows, err := tx.Query(
+			`UPDATE sessions SET revoked=true, refresh_token_hash=NULL WHERE tenant_id=$1 AND user_id=$2 AND NOT revoked RETURNING token_hash, expires_at`,
+			tenantID, userID,
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s repositories.RevokedSession
+			if err := rows.Scan(&s.Hash, &s.ExpiresAt); err == nil {
+				revoked = append(revoked, s)
+			}
+		}
+		return rows.Err()
 	})
+	if err != nil {
+		return err
+	}
+	for _, s := range revoked {
+		RevokeTokenHash(s.Hash, s.ExpiresAt)
+	}
 	LogEvent("PASSWORD_CHANGE", "User changed password", fmt.Sprintf("user_id:%d", userID))
-	return err
+	return nil
 }
 
 type UserInvitation struct {
@@ -154,24 +178,44 @@ func InviteUser(ctx context.Context, username, email, role string, tenantID int)
 
 // InviteUserDirectly creates a user account without sending an email — used
 // by OIDC JIT provisioning where the user authenticates via IdP and doesn't
-// need a password-reset link to claim their account.
+// need a password-reset link to claim their account. On username collision,
+// it generates a unique username and inserts a new row rather than modifying
+// or renaming any existing user.
 func InviteUserDirectly(username, email, role string, tenantID int) error {
 	if !CheckUserLimit(tenantID) {
 		return errors.New("user seat limit reached for your active plan or license")
 	}
 	placeholder := make([]byte, 32)
-	rand.Read(placeholder)
+	if _, err := rand.Read(placeholder); err != nil {
+		return err
+	}
 	hash, err := auth.HashPassword(hex.EncodeToString(placeholder))
 	if err != nil {
 		return err
 	}
 	err = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`
-			INSERT INTO users (username, email, password_hash, role, tenant_id, is_active)
-			VALUES ($1, $2, $3, $4, $5, TRUE)
-			ON CONFLICT (username) DO UPDATE SET username = EXCLUDED.username || '_' || floor(random()*9000+1000)::text
-		`, username, email, hash, role, tenantID)
-		return err
+		candidate := username
+		for attempt := 0; attempt < 8; attempt++ {
+			var id int
+			insErr := tx.QueryRow(`
+				INSERT INTO users (username, email, password_hash, role, tenant_id, is_active)
+				VALUES ($1, $2, $3, $4, $5, TRUE)
+				ON CONFLICT (username) DO NOTHING
+				RETURNING id
+			`, candidate, email, hash, role, tenantID).Scan(&id)
+			if insErr == nil {
+				return nil
+			}
+			if !errors.Is(insErr, sql.ErrNoRows) {
+				return insErr
+			}
+			var suffix [4]byte
+			if _, rerr := rand.Read(suffix[:]); rerr != nil {
+				return rerr
+			}
+			candidate = fmt.Sprintf("%s_%s", username, hex.EncodeToString(suffix[:]))
+		}
+		return errors.New("unable to allocate unique username for JIT user")
 	})
 	if err != nil {
 		return err
@@ -255,10 +299,12 @@ func ResetPassword(ctx context.Context, token, newPassword string) error {
 	if err != nil {
 		return err
 	}
+	var revoked []repositories.RevokedSession
 	err = database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `
 			UPDATE users
-			SET password_hash=$1, password_reset_token=NULL, password_reset_expiry=NULL, password_changed_at=NOW(), invitation_pending=FALSE
+			SET password_hash=$1, password_reset_token=NULL, password_reset_expiry=NULL,
+			    password_changed_at=NOW(), invitation_pending=FALSE, session_version=session_version+1
 			WHERE id=$2 AND tenant_id=$3 AND password_reset_token=$4 AND password_reset_expiry > NOW() AND is_active
 		`, newHash, userID, tenantID, token)
 		if err != nil {
@@ -271,10 +317,28 @@ func ResetPassword(ctx context.Context, token, newPassword string) error {
 		if changed != 1 {
 			return errors.New("invalid or expired reset token")
 		}
-		return nil
+		rows, err := tx.QueryContext(ctx, `
+			UPDATE sessions SET revoked=true, refresh_token_hash=NULL
+			WHERE tenant_id=$1 AND user_id=$2 AND NOT revoked
+			RETURNING token_hash, expires_at
+		`, tenantID, userID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s repositories.RevokedSession
+			if err := rows.Scan(&s.Hash, &s.ExpiresAt); err == nil {
+				revoked = append(revoked, s)
+			}
+		}
+		return rows.Err()
 	})
 	if err != nil {
 		return err
+	}
+	for _, s := range revoked {
+		RevokeTokenHash(s.Hash, s.ExpiresAt)
 	}
 	LogTenantEvent(tenantID, "PASSWORD_RESET", "Password set via one-use link", fmt.Sprintf("user_id:%d", userID))
 	return nil

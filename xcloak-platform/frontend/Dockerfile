@@ -1,9 +1,9 @@
-FROM --platform=$BUILDPLATFORM node:20-alpine AS deps
+FROM --platform=$BUILDPLATFORM node:20.19-alpine3.21 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 
-FROM --platform=$BUILDPLATFORM node:20-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:20.19-alpine3.21 AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
@@ -14,7 +14,7 @@ RUN mkdir -p /app/public && npm run build
 
 # next.config.js sets output: 'standalone' — only .next/standalone +
 # .next/static + public/ are needed at runtime, not the full node_modules.
-FROM node:20-alpine AS runner
+FROM node:20.19-alpine3.21 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 RUN addgroup -g 1001 -S nodejs && adduser -S nextjs -u 1001 -G nodejs

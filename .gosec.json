@@ -4,7 +4,7 @@
     "nosec": true,
     "nosec-tag": "gosec"
   },
-  "exclude": ["G104", "G115"],
+  "exclude": ["G104"],
   "severity": "medium",
   "confidence": "medium"
 }

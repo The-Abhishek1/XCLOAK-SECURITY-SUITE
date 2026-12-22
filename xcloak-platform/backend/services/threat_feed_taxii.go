@@ -50,7 +50,7 @@ func syncTAXIIFeed(feed models.ThreatFeed) (int, error) {
 
 	const taxiiMaxPages = 50
 	url := feed.Source
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := NewSafeHTTPClient(60 * time.Second)
 	imported := 0
 
 	// Record progress even if a later page errors out — see syncOTXFeed for
@@ -58,6 +58,9 @@ func syncTAXIIFeed(feed models.ThreatFeed) (int, error) {
 	defer repositories.UpdateThreatFeedLastSync(feed.ID, time.Now())
 
 	for page := 0; page < taxiiMaxPages && url != ""; page++ {
+		if err := CheckURL(url); err != nil {
+			return imported, err
+		}
 
 		req, err := http.NewRequest("GET", url, nil)
 		if err != nil {

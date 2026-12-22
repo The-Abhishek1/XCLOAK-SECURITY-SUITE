@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -29,6 +30,26 @@ func ApplyFirewallRules(task models.AgentTask) (string, error) {
 		return "no rules in payload — nothing applied", nil
 	}
 
+	if _, err := validateDefaultAction(payload.DefaultAction); err != nil {
+		return "", err
+	}
+
+	var allowManage string
+	if payload.AllowManage != "" {
+		var err error
+		allowManage, err = validateFirewallAddress(payload.AllowManage)
+		if err != nil {
+			return "", fmt.Errorf("invalid allow_manage: %w", err)
+		}
+	}
+
+	// Validate all rules up front before modifying Windows Firewall state.
+	for _, rule := range payload.Rules {
+		if err := validateWDFRule(rule); err != nil {
+			return "", fmt.Errorf("rule %d (%s): %w", rule.ID, sanitizeRuleName(rule.Name), err)
+		}
+	}
+
 	var applied, skipped int
 	var log []string
 
@@ -37,16 +58,16 @@ func ApplyFirewallRules(task models.AgentTask) (string, error) {
 		log = append(log, fmt.Sprintf("[replace] flushed XCloak rules (sync_id=%d)", payload.SyncID))
 	}
 
-	if payload.AllowManage != "" {
+	if allowManage != "" {
 		addAllowRule(
-			fmt.Sprintf("XCloak-manage-in-%s", sanitizeRuleName(payload.AllowManage)),
-			"in", payload.AllowManage, "", "", "",
+			fmt.Sprintf("XCloak-manage-in-%s", sanitizeRuleName(allowManage)),
+			"in", allowManage, "", "", "",
 		)
 		addAllowRule(
-			fmt.Sprintf("XCloak-manage-out-%s", sanitizeRuleName(payload.AllowManage)),
-			"out", "", payload.AllowManage, "", "",
+			fmt.Sprintf("XCloak-manage-out-%s", sanitizeRuleName(allowManage)),
+			"out", "", allowManage, "", "",
 		)
-		log = append(log, fmt.Sprintf("allowed manage IP %s (in+out)", payload.AllowManage))
+		log = append(log, fmt.Sprintf("allowed manage IP %s (in+out)", allowManage))
 	}
 
 	for _, rule := range payload.Rules {
@@ -64,27 +85,58 @@ func ApplyFirewallRules(task models.AgentTask) (string, error) {
 		applied, skipped, payload.SyncID, strings.Join(log, "\n")), nil
 }
 
+func validateWDFRule(r SyncRule) error {
+	if _, err := validateFirewallAction(r.Action); err != nil {
+		return err
+	}
+	if _, err := validateFirewallDirection(r.Direction); err != nil {
+		return err
+	}
+	if _, err := validateFirewallProtocol(r.Protocol); err != nil {
+		return err
+	}
+	if _, err := validatedPortSpec(r); err != nil {
+		return err
+	}
+	if r.SourceIP != "" && !isWildcardWin(r.SourceIP) {
+		if _, err := validateFirewallAddress(r.SourceIP); err != nil {
+			return fmt.Errorf("source_ip: %w", err)
+		}
+	}
+	if r.DestinationIP != "" && !isWildcardWin(r.DestinationIP) {
+		if _, err := validateFirewallAddress(r.DestinationIP); err != nil {
+			return fmt.Errorf("destination_ip: %w", err)
+		}
+	}
+	return nil
+}
+
 // applyWDFRule creates one or two netsh rules for a SyncRule based on direction.
 func applyWDFRule(r SyncRule) error {
+	normAction, err := validateFirewallAction(r.Action)
+	if err != nil {
+		return err
+	}
 	action := "allow"
-	if r.Action == "deny" || r.Action == "drop" || r.Action == "reject" {
+	if normAction == "drop" || normAction == "reject" {
 		action = "block"
 	}
 
 	ruleName := fmt.Sprintf("XCloak-%d-%s", r.ID, sanitizeRuleName(r.Name))
 
-	proto := strings.ToLower(r.Protocol)
-	if proto == "" || proto == "any" {
-		proto = "any"
+	proto, err := validateFirewallProtocol(r.Protocol)
+	if err != nil {
+		return err
 	}
 
-	portSpec := effectivePortSpec(r)
-	// netsh uses comma-separated ports; ranges use "-" (same format)
-	portStr := portSpec
+	portStr, err := validatedPortSpec(r)
+	if err != nil {
+		return err
+	}
 
-	dir := strings.ToLower(r.Direction)
-	if dir == "" {
-		dir = "both"
+	dir, err := validateFirewallDirection(r.Direction)
+	if err != nil {
+		return err
 	}
 
 	base := []string{
@@ -95,7 +147,7 @@ func applyWDFRule(r SyncRule) error {
 		"profile=any",
 	}
 
-	if proto != "any" && portStr != "" {
+	if (proto == "tcp" || proto == "udp") && portStr != "" {
 		base = append(base, "localport="+portStr)
 	}
 
@@ -104,7 +156,7 @@ func applyWDFRule(r SyncRule) error {
 		if dir == "both" {
 			inName = ruleName + "-in"
 		}
-		inArgs := append([]string{"netsh"}, base...)
+		inArgs := append([]string{}, base...)
 		inArgs = append(inArgs, "name="+inName, "dir=in")
 		if r.SourceIP != "" && !isWildcardWin(r.SourceIP) {
 			inArgs = append(inArgs, "remoteip="+r.SourceIP)
@@ -112,7 +164,7 @@ func applyWDFRule(r SyncRule) error {
 		if r.DestinationIP != "" && !isWildcardWin(r.DestinationIP) {
 			inArgs = append(inArgs, "localip="+r.DestinationIP)
 		}
-		if out, err := exec.Command(inArgs[0], inArgs[1:]...).CombinedOutput(); err != nil {
+		if out, err := exec.Command("netsh", inArgs...).CombinedOutput(); err != nil {
 			return fmt.Errorf("netsh in: %s — %s", err, strings.TrimSpace(string(out)))
 		}
 	}
@@ -122,7 +174,7 @@ func applyWDFRule(r SyncRule) error {
 		if dir == "both" {
 			outName = ruleName + "-out"
 		}
-		outArgs := append([]string{"netsh"}, base...)
+		outArgs := append([]string{}, base...)
 		outArgs = append(outArgs, "name="+outName, "dir=out")
 		if r.DestinationIP != "" && !isWildcardWin(r.DestinationIP) {
 			outArgs = append(outArgs, "remoteip="+r.DestinationIP)
@@ -130,7 +182,7 @@ func applyWDFRule(r SyncRule) error {
 		if r.SourceIP != "" && !isWildcardWin(r.SourceIP) {
 			outArgs = append(outArgs, "localip="+r.SourceIP)
 		}
-		if out, err := exec.Command(outArgs[0], outArgs[1:]...).CombinedOutput(); err != nil {
+		if out, err := exec.Command("netsh", outArgs...).CombinedOutput(); err != nil {
 			return fmt.Errorf("netsh out: %s — %s", err, strings.TrimSpace(string(out)))
 		}
 	}
@@ -145,7 +197,7 @@ func isWildcardWin(ip string) bool {
 // addAllowRule creates a single named allow rule for the management IP.
 func addAllowRule(name, dir, remoteIP, localIP, proto, port string) {
 	args := []string{
-		"netsh", "advfirewall", "firewall", "add", "rule",
+		"advfirewall", "firewall", "add", "rule",
 		"name=" + name,
 		"dir=" + dir,
 		"action=allow",
@@ -165,12 +217,43 @@ func addAllowRule(name, dir, remoteIP, localIP, proto, port string) {
 	if port != "" {
 		args = append(args, "localport="+port)
 	}
-	exec.Command(args[0], args[1:]...).Run()
+	exec.Command("netsh", args...).Run()
 }
 
-// deleteXCloakRules removes all rules whose name starts with "XCloak-".
+// deleteXCloakRules removes all Windows Defender Firewall rules whose display
+// name starts with "XCloak-". Uses PowerShell Remove-NetFirewallRule (which
+// supports wildcard prefixes natively), with a netsh enumeration fallback.
 func deleteXCloakRules() {
-	exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name=XCloak-").Run()
+	psCmd := exec.Command(
+		"powershell", "-NoProfile", "-NonInteractive",
+		"-Command", "Remove-NetFirewallRule -DisplayName 'XCloak-*' -ErrorAction SilentlyContinue",
+	)
+	if err := psCmd.Run(); err == nil {
+		return
+	}
+
+	// Fallback: enumerate all rules via netsh and delete exact matches by prefix.
+	out, err := exec.Command("netsh", "advfirewall", "firewall", "show", "rule", "name=all").Output()
+	if err != nil {
+		return
+	}
+	seen := make(map[string]struct{})
+	scanner := bufio.NewScanner(strings.NewReader(string(out)))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "Rule Name:") {
+			continue
+		}
+		name := strings.TrimSpace(strings.TrimPrefix(line, "Rule Name:"))
+		if !strings.HasPrefix(name, "XCloak-") {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		_ = exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name="+name).Run()
+	}
 }
 
 // sanitizeRuleName removes characters invalid in netsh rule names.

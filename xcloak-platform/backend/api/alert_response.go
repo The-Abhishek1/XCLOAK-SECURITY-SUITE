@@ -100,7 +100,7 @@ func DispatchAlertResponse(c *gin.Context) {
 	user := fmt.Sprintf("%v", username)
 	requiresApproval := services.IsDestructiveTask(body.ActionType)
 	if requiresApproval {
-		err = repositories.CreateTaskPendingApproval(task, tenantIDFromContext(c))
+		_, err = repositories.QueueTaskForApproval(c.Request.Context(), task, tenantIDFromContext(c), user, userIDFromContext(c))
 	} else {
 		err = repositories.CreateTask(task, tenantIDFromContext(c))
 	}

@@ -40,10 +40,23 @@ func ApplyFirewallRules(task models.AgentTask) (string, error) {
 // Atomic path: build a full iptables-restore script and pipe it in one shot.
 // ─────────────────────────────────────────────────────────────────────────────
 
-func applyAtomicLinux(payload FirewallSyncPayload) (string, error) {
+func buildAtomicLinuxScript(payload FirewallSyncPayload) (string, int, []string, error) {
+	defaultAction, err := validateDefaultAction(payload.DefaultAction)
+	if err != nil {
+		return "", 0, nil, err
+	}
+
+	var allowManage string
+	if payload.AllowManage != "" {
+		allowManage, err = validateFirewallAddress(payload.AllowManage)
+		if err != nil {
+			return "", 0, nil, fmt.Errorf("invalid allow_manage: %w", err)
+		}
+	}
+
 	var buf bytes.Buffer
-	var log []string
-	var applied, skipped int
+	var logLines []string
+	var applied int
 
 	buf.WriteString("*filter\n")
 
@@ -51,38 +64,50 @@ func applyAtomicLinux(payload FirewallSyncPayload) (string, error) {
 	if payload.Mode == "replace" {
 		buf.WriteString(":XCLOAK - [0:0]\n")
 		buf.WriteString("-F XCLOAK\n")
-		log = append(log, fmt.Sprintf("[replace] flushed XCLOAK chain (sync_id=%d)", payload.SyncID))
+		logLines = append(logLines, fmt.Sprintf("[replace] flushed XCLOAK chain (sync_id=%d)", payload.SyncID))
 	} else {
 		buf.WriteString(":XCLOAK - [0:0]\n")
-		log = append(log, fmt.Sprintf("[append] adding to XCLOAK chain (sync_id=%d)", payload.SyncID))
+		logLines = append(logLines, fmt.Sprintf("[append] adding to XCLOAK chain (sync_id=%d)", payload.SyncID))
 	}
 
-	// Default policy tail rule.
-	if payload.DefaultAction == "deny" {
-		buf.WriteString("-A XCLOAK -j DROP\n")
-	}
-
-	// Management IP whitelist.
-	if payload.AllowManage != "" {
-		buf.WriteString(fmt.Sprintf("-A XCLOAK -s %s -j ACCEPT\n", payload.AllowManage))
-		buf.WriteString(fmt.Sprintf("-A XCLOAK -d %s -j ACCEPT\n", payload.AllowManage))
-		log = append(log, fmt.Sprintf("whitelist manage IP %s", payload.AllowManage))
+	// Management IP whitelist MUST precede user rules and default-deny.
+	if allowManage != "" {
+		buf.WriteString(fmt.Sprintf("-A XCLOAK -s %s -j ACCEPT\n", allowManage))
+		buf.WriteString(fmt.Sprintf("-A XCLOAK -d %s -j ACCEPT\n", allowManage))
+		logLines = append(logLines, fmt.Sprintf("whitelist manage IP %s", allowManage))
 	}
 
 	for _, rule := range payload.Rules {
-		lines, err := ruleToIPTablesLines(rule)
-		if err != nil {
-			log = append(log, fmt.Sprintf("SKIP rule %d (%s): %v", rule.ID, rule.Name, err))
-			skipped++
-			continue
+		argSlices, ruleErr := ruleToIPTablesArgs(rule)
+		if ruleErr != nil {
+			return "", 0, nil, fmt.Errorf("rule %d (%s): %w", rule.ID, sanitizeComment(rule.Name), ruleErr)
 		}
-		for _, l := range lines {
-			buf.WriteString(l + "\n")
+		for _, args := range argSlices {
+			line, fmtErr := formatIPTablesRestoreLine(args)
+			if fmtErr != nil {
+				return "", 0, nil, fmt.Errorf("rule %d (%s): %w", rule.ID, sanitizeComment(rule.Name), fmtErr)
+			}
+			buf.WriteString(line + "\n")
 		}
-		log = append(log, fmt.Sprintf("OK  rule %d (%s) → %s", rule.ID, rule.Name, describeRule(rule)))
+		logLines = append(logLines, fmt.Sprintf("OK  rule %d (%s) → %s", rule.ID, rule.Name, describeRule(rule)))
 		applied++
 	}
+
+	// Default policy tail rule MUST come AFTER AllowManage and all payload.Rules.
+	if defaultAction == "deny" {
+		buf.WriteString("-A XCLOAK -j DROP\n")
+	}
+
 	buf.WriteString("COMMIT\n")
+
+	return buf.String(), applied, logLines, nil
+}
+
+func applyAtomicLinux(payload FirewallSyncPayload) (string, error) {
+	script, applied, logLines, err := buildAtomicLinuxScript(payload)
+	if err != nil {
+		return "", err
+	}
 
 	// Ensure the chain exists and is hooked before restore.
 	exec.Command("iptables", "-N", "XCLOAK").Run()
@@ -91,13 +116,13 @@ func applyAtomicLinux(payload FirewallSyncPayload) (string, error) {
 	hookChain("FORWARD")
 
 	cmd := exec.Command("iptables-restore", "--noflush")
-	cmd.Stdin = &buf
+	cmd.Stdin = strings.NewReader(script)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("iptables-restore failed: %s — %s", err, strings.TrimSpace(string(out)))
 	}
 
-	return fmt.Sprintf("applied=%d skipped=%d sync_id=%d (atomic)\n%s",
-		applied, skipped, payload.SyncID, strings.Join(log, "\n")), nil
+	return fmt.Sprintf("applied=%d skipped=0 sync_id=%d (atomic)\n%s",
+		applied, payload.SyncID, strings.Join(logLines, "\n")), nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -105,8 +130,35 @@ func applyAtomicLinux(payload FirewallSyncPayload) (string, error) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 func applyIncrementalLinux(payload FirewallSyncPayload) (string, error) {
+	defaultAction, err := validateDefaultAction(payload.DefaultAction)
+	if err != nil {
+		return "", err
+	}
+
+	var allowManage string
+	if payload.AllowManage != "" {
+		allowManage, err = validateFirewallAddress(payload.AllowManage)
+		if err != nil {
+			return "", fmt.Errorf("invalid allow_manage: %w", err)
+		}
+	}
+
+	// Validate every rule up front before touching the live chain.
+	type preparedRule struct {
+		rule      SyncRule
+		argSlices [][]string
+	}
+	prepared := make([]preparedRule, 0, len(payload.Rules))
+	for _, rule := range payload.Rules {
+		argSlices, ruleErr := ruleToIPTablesArgs(rule)
+		if ruleErr != nil {
+			return "", fmt.Errorf("rule %d (%s): %w", rule.ID, sanitizeComment(rule.Name), ruleErr)
+		}
+		prepared = append(prepared, preparedRule{rule: rule, argSlices: argSlices})
+	}
+
 	var applied, skipped int
-	var log []string
+	var logLines []string
 
 	exec.Command("iptables", "-N", "XCLOAK").Run()
 	hookChain("INPUT")
@@ -115,36 +167,27 @@ func applyIncrementalLinux(payload FirewallSyncPayload) (string, error) {
 
 	if payload.Mode == "replace" {
 		exec.Command("iptables", "-F", "XCLOAK").Run()
-		log = append(log, fmt.Sprintf("[replace] flushed XCLOAK chain (sync_id=%d)", payload.SyncID))
+		logLines = append(logLines, fmt.Sprintf("[replace] flushed XCLOAK chain (sync_id=%d)", payload.SyncID))
 	} else {
-		log = append(log, fmt.Sprintf("[append] adding to XCLOAK chain (sync_id=%d)", payload.SyncID))
+		logLines = append(logLines, fmt.Sprintf("[append] adding to XCLOAK chain (sync_id=%d)", payload.SyncID))
 	}
 
-	if payload.AllowManage != "" {
-		runIPT("-A", "XCLOAK", "-s", payload.AllowManage, "-j", "ACCEPT")
-		runIPT("-A", "XCLOAK", "-d", payload.AllowManage, "-j", "ACCEPT")
-		log = append(log, fmt.Sprintf("whitelist manage IP %s", payload.AllowManage))
+	if allowManage != "" {
+		runIPT("-A", "XCLOAK", "-s", allowManage, "-j", "ACCEPT")
+		runIPT("-A", "XCLOAK", "-d", allowManage, "-j", "ACCEPT")
+		logLines = append(logLines, fmt.Sprintf("whitelist manage IP %s", allowManage))
 	}
 
-	for _, rule := range payload.Rules {
-		lines, err := ruleToIPTablesLines(rule)
-		if err != nil {
-			log = append(log, fmt.Sprintf("SKIP rule %d (%s): %v", rule.ID, rule.Name, err))
-			skipped++
-			continue
-		}
+	for _, pr := range prepared {
 		var ruleFailed bool
-		for _, l := range lines {
-			// Strip leading "-A XCLOAK " prefix and split into args for exec.
-			args := strings.Fields(l)
+		for _, args := range pr.argSlices {
 			if len(args) < 2 {
 				continue
 			}
-			// l is like "-A XCLOAK -p tcp ..." — prepend iptables.
-			fullArgs := append([]string{"iptables"}, args...)
-			out, execErr := exec.Command(fullArgs[0], fullArgs[1:]...).CombinedOutput()
+			// Pass validated []string args directly — never join & split with strings.Fields.
+			out, execErr := exec.Command("iptables", args...).CombinedOutput()
 			if execErr != nil {
-				log = append(log, fmt.Sprintf("ERR rule %d (%s): %s %s", rule.ID, rule.Name, execErr, string(out)))
+				logLines = append(logLines, fmt.Sprintf("ERR rule %d (%s): %s %s", pr.rule.ID, pr.rule.Name, execErr, string(out)))
 				ruleFailed = true
 				break
 			}
@@ -152,77 +195,88 @@ func applyIncrementalLinux(payload FirewallSyncPayload) (string, error) {
 		if ruleFailed {
 			skipped++
 		} else {
-			log = append(log, fmt.Sprintf("OK  rule %d (%s) → %s", rule.ID, rule.Name, describeRule(rule)))
+			logLines = append(logLines, fmt.Sprintf("OK  rule %d (%s) → %s", pr.rule.ID, pr.rule.Name, describeRule(pr.rule)))
 			applied++
 		}
 	}
 
-	if payload.DefaultAction == "deny" {
+	if defaultAction == "deny" {
 		runIPT("-A", "XCLOAK", "-j", "DROP")
 	}
 
 	return fmt.Sprintf("applied=%d skipped=%d sync_id=%d\n%s",
-		applied, skipped, payload.SyncID, strings.Join(log, "\n")), nil
+		applied, skipped, payload.SyncID, strings.Join(logLines, "\n")), nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Rule translation
 // ─────────────────────────────────────────────────────────────────────────────
 
-// ruleToIPTablesLines returns one or two iptables rule strings (without the
-// "iptables" binary prefix) for a SyncRule. Two lines are generated when
-// direction == "both" (one for INPUT chain hint via -A XCLOAK, which is
-// already hooked into INPUT and OUTPUT).
-//
-// For direction-aware routing:
-//   - "in"  → only hook via INPUT (we just use -A XCLOAK with comment)
-//   - "out" → only hook via OUTPUT
-//   - "both"→ one rule covers both directions via XCLOAK chain
-func ruleToIPTablesLines(r SyncRule) ([]string, error) {
-	target := actionToTarget(r.Action)
+// ruleToIPTablesArgs returns one or two validated iptables argument slices
+// (without the "iptables" binary prefix) for a SyncRule.
+func ruleToIPTablesArgs(r SyncRule) ([][]string, error) {
+	action, err := validateFirewallAction(r.Action)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := validateFirewallDirection(r.Direction); err != nil {
+		return nil, err
+	}
+	target := actionToTarget(action)
 
-	// Build common args (without chain and without the binary).
 	common, err := buildCommonArgs(r)
 	if err != nil {
 		return nil, err
 	}
 
-	if r.LogEnabled && r.Action != "log" {
-		// Prepend a LOG rule before the terminal action.
-		logPrefix := r.LogPrefix
+	if r.LogEnabled && action != "log" {
+		logPrefix := sanitizeLogPrefix(r.LogPrefix)
 		if logPrefix == "" {
-			logPrefix = fmt.Sprintf("xcloak:%d: ", r.ID)
+			logPrefix = sanitizeLogPrefix(fmt.Sprintf("xcloak:%d:", r.ID))
 		}
 		logArgs := append([]string{"-A", "XCLOAK"}, common...)
 		logArgs = append(logArgs, "-j", "LOG", "--log-prefix", logPrefix, "--log-level", "4")
 		termArgs := append([]string{"-A", "XCLOAK"}, common...)
 		termArgs = append(termArgs, "-j", target)
-		return []string{
-			strings.Join(logArgs, " "),
-			strings.Join(termArgs, " "),
-		}, nil
+		return [][]string{logArgs, termArgs}, nil
 	}
 
 	args := append([]string{"-A", "XCLOAK"}, common...)
 	args = append(args, "-j", target)
-	return []string{strings.Join(args, " ")}, nil
+	return [][]string{args}, nil
 }
 
 func buildCommonArgs(r SyncRule) ([]string, error) {
 	var args []string
 
 	if r.SourceIP != "" && !isWildcardIP(r.SourceIP) {
-		args = append(args, "-s", r.SourceIP)
+		src, err := validateFirewallAddress(r.SourceIP)
+		if err != nil {
+			return nil, fmt.Errorf("source_ip: %w", err)
+		}
+		args = append(args, "-s", src)
 	}
 	if r.DestinationIP != "" && !isWildcardIP(r.DestinationIP) {
-		args = append(args, "-d", r.DestinationIP)
+		dst, err := validateFirewallAddress(r.DestinationIP)
+		if err != nil {
+			return nil, fmt.Errorf("destination_ip: %w", err)
+		}
+		args = append(args, "-d", dst)
 	}
 
-	proto := strings.ToLower(r.Protocol)
-	if proto != "" && proto != "any" {
+	proto, err := validateFirewallProtocol(r.Protocol)
+	if err != nil {
+		return nil, err
+	}
+
+	portSpec, err := validatedPortSpec(r)
+	if err != nil {
+		return nil, err
+	}
+
+	if proto != "any" {
 		args = append(args, "-p", proto)
 
-		portSpec := effectivePortSpec(r)
 		if portSpec != "" && (proto == "tcp" || proto == "udp") {
 			if strings.ContainsAny(portSpec, ",-") {
 				// Multi-port or range — use -m multiport.
@@ -241,6 +295,31 @@ func buildCommonArgs(r SyncRule) ([]string, error) {
 	}
 
 	return args, nil
+}
+
+// formatIPTablesRestoreLine converts a validated argv slice into a single
+// iptables-restore rule line, quoting free-text flag values safely and
+// rejecting any control characters or newlines.
+func formatIPTablesRestoreLine(args []string) (string, error) {
+	tokens := make([]string, 0, len(args))
+	for i, arg := range args {
+		if strings.ContainsAny(arg, "\r\n\x00") {
+			return "", fmt.Errorf("disallowed control character in iptables argument")
+		}
+		needsQuote := i > 0 && (args[i-1] == "--log-prefix" || args[i-1] == "--comment")
+		if needsQuote {
+			if strings.ContainsAny(arg, "\"\\") {
+				return "", fmt.Errorf("disallowed quote/escape in iptables argument")
+			}
+			tokens = append(tokens, `"`+arg+`"`)
+		} else {
+			if strings.ContainsAny(arg, " \t\"'\\") {
+				return "", fmt.Errorf("unexpected whitespace or quote in iptables argument %q", arg)
+			}
+			tokens = append(tokens, arg)
+		}
+	}
+	return strings.Join(tokens, " "), nil
 }
 
 func actionToTarget(action string) string {

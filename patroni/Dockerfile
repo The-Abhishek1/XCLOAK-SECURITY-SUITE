@@ -1,11 +1,11 @@
-FROM timescale/timescaledb:latest-pg16
+FROM timescale/timescaledb:2.17.2-pg16
 
 RUN apt-get update -qq \
  && apt-get install -y --no-install-recommends \
       python3 python3-pip python3-psycopg2 \
       curl wget gosu \
  && pip3 install --no-cache-dir --break-system-packages \
-      "patroni[etcd3]" \
+      "patroni[etcd3]==4.0.4" \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 

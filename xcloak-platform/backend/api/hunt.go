@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"net/http"
 
 	"github.com/gin-gonic/gin"
 
@@ -9,7 +10,7 @@ import (
 	"xcloak-platform/services"
 )
 
-// RunHunt — POST /api/hunt/run
+// RunHunt — POST /api/hunt/run (and read-only GET /api/hunt/run)
 // Body: { "query_type": "process", "query_text": "nmap", "save": true, "name": "Nmap scan" }
 func RunHunt(c *gin.Context) {
 
@@ -21,15 +22,30 @@ func RunHunt(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&body); err != nil || body.QueryType == "" || body.QueryText == "" {
-		c.JSON(400, gin.H{"error": "query_type and query_text are required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "query_type and query_text are required"})
 		return
+	}
+
+	roleVal, _ := c.Get("role")
+	role, _ := roleVal.(string)
+	isDemoVal, _ := c.Get("is_demo")
+	isDemo, _ := isDemoVal.(bool)
+
+	if body.Save {
+		if c.Request.Method == http.MethodGet {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "saving hunt queries is not allowed on GET requests"})
+			return
+		}
+		if isDemo || role == "" || role == "viewer" {
+			c.JSON(http.StatusForbidden, gin.H{"error": "write access required to save hunt queries"})
+			return
+		}
 	}
 
 	queryID := 0
 	tenantID := tenantIDFromContext(c)
 
 	if body.Save {
-		username, _ := c.Get("username")
 		name := body.Name
 		if name == "" {
 			name = body.QueryType + ": " + body.QueryText
@@ -38,20 +54,20 @@ func RunHunt(c *gin.Context) {
 			Name:      name,
 			QueryType: body.QueryType,
 			QueryText: body.QueryText,
-			CreatedBy: username.(string),
+			CreatedBy: usernameFromContext(c),
 		}, tenantID)
 		if err == nil {
 			queryID = saved.ID
 		}
 	}
 
-	result, err := services.RunHuntQuery(queryID, body.QueryType, body.QueryText, tenantID)
+	result, err := services.RunHuntQueryForRole(queryID, body.QueryType, body.QueryText, tenantID, role)
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
-	c.JSON(200, result)
+	c.JSON(http.StatusOK, result)
 }
 
 // GetHuntQueries — GET /api/hunt/queries
@@ -71,6 +87,8 @@ func GetHuntQueries(c *gin.Context) {
 func RerunHuntQuery(c *gin.Context) {
 	id := c.Param("id")
 	tenantID := tenantIDFromContext(c)
+	roleVal, _ := c.Get("role")
+	role, _ := roleVal.(string)
 
 	q, err := services.GetHuntQueryByID(id, tenantID)
 	if err != nil {
@@ -78,7 +96,7 @@ func RerunHuntQuery(c *gin.Context) {
 		return
 	}
 
-	result, err := services.RunHuntQuery(q.ID, q.QueryType, q.QueryText, tenantID)
+	result, err := services.RunHuntQueryForRole(q.ID, q.QueryType, q.QueryText, tenantID, role)
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return

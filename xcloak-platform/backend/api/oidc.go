@@ -12,6 +12,8 @@ import (
 	"xcloak-platform/services"
 )
 
+const oidcStateCookieName = "oidc_state"
+
 // StartOIDCLoginHandler — GET /api/auth/oidc/start?tenant=<slug>
 // Unauthenticated: this IS the login entry point. Redirects the browser to
 // the tenant's configured IdP, or back to the frontend login page with an
@@ -24,13 +26,22 @@ func StartOIDCLoginHandler(c *gin.Context) {
 		return
 	}
 
-	authURL, err := services.StartOIDCLogin(c.Request.Context(), slug)
+	res, err := services.StartOIDCLogin(c.Request.Context(), slug)
 	if err != nil {
 		c.Redirect(302, services.FrontendLoginErrorURL(err.Error()))
 		return
 	}
 
-	c.Redirect(302, authURL)
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     oidcStateCookieName,
+		Value:    res.BindingCookie,
+		Path:     "/api/auth/oidc",
+		MaxAge:   10 * 60,
+		HttpOnly: true,
+		Secure:   authCookieSecure(),
+		SameSite: http.SameSiteLaxMode,
+	})
+	c.Redirect(302, res.AuthURL)
 }
 
 // OIDCCallbackHandler — GET /api/auth/oidc/callback?code&state
@@ -45,8 +56,22 @@ func StartOIDCLoginHandler(c *gin.Context) {
 func OIDCCallbackHandler(c *gin.Context) {
 	code := c.Query("code")
 	state := c.Query("state")
+	bindingCookie := ""
+	if ck, err := c.Request.Cookie(oidcStateCookieName); err == nil {
+		bindingCookie = ck.Value
+	}
+	// Always clear the transient state-binding cookie on callback.
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     oidcStateCookieName,
+		Value:    "",
+		Path:     "/api/auth/oidc",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   authCookieSecure(),
+		SameSite: http.SameSiteLaxMode,
+	})
 
-	token, err := services.CompleteOIDCLogin(c.Request.Context(), code, state)
+	token, err := services.CompleteOIDCLogin(c.Request.Context(), code, state, bindingCookie)
 	if err != nil {
 		c.Redirect(302, services.FrontendLoginErrorURL(err.Error()))
 		return
@@ -91,7 +116,9 @@ func OIDCTokenExchange(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "account unavailable — sign in again"})
 		return
 	}
-	if user.MFARequired && user.TotpEnabled {
+	// Enforce local TOTP challenge whenever the user has TOTP enabled, unless
+	// the IdP explicitly attested MFA via its amr claim.
+	if user.TotpEnabled && !claims.MFAVerified {
 		challenge, err := auth.GenerateOIDCChallenge(claims)
 		if err != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "failed to start authenticator challenge"})
@@ -102,14 +129,15 @@ func OIDCTokenExchange(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"needs_2fa": true})
 		return
 	}
-	if _, err := beginUserSession(c, user, false, false); err != nil {
+	if _, err := beginUserSession(c, user, claims.MFAVerified, false); err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "failed to start session"})
 		return
 	}
-	if user.MFARequired {
+	needsEnroll := user.MFARequired && !user.TotpEnabled && !claims.MFAVerified
+	if needsEnroll {
 		services.LogEvent("LOGIN_MFA_ENROLLMENT_REQUIRED", "SSO sign-in requires authenticator enrollment", user.Username)
 	} else {
 		services.LogEvent("LOGIN_SSO", "SSO session started", user.Username)
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "mfa_setup_required": user.MFARequired})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "mfa_setup_required": needsEnroll})
 }

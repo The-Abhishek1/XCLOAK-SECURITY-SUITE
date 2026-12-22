@@ -24,7 +24,7 @@
 
 **Do not open a public GitHub issue for security vulnerabilities.**
 
-Email: **security@xcloak.tech**
+Email: **security@xcloak.tech** · RFC 9116: [xcloak.tech/.well-known/security.txt](https://xcloak.tech/.well-known/security.txt) · Trust Center: [xcloak.tech/security](https://xcloak.tech/security/)
 Subject line: `[Xcloak Security] <brief description>`
 
 Include:
@@ -115,6 +115,7 @@ We credit reporters in the release notes unless you prefer to remain anonymous.
 | Internal — Agent security | 2026-07-04 | Go agent token handling, FIM auto-quarantine, task approval flow | All critical issues resolved |
 | Internal — Backend hardening | 2026-07-07 | Kafka consumer panics, webhook retry, Prometheus metrics, slog migration | All issues resolved |
 | Internal — Mobile agent | 2026-07-07 | Android posture collection, MDM commands, retry backoff, credential storage | All issues resolved |
+| **Internal — Full-Stack v1.2.0 Audit** | **2026-12-22** | Backend API/RBAC/SSRF/OIDC/RLS, Go Desktop Agent, Flutter Android Agent, Next.js Frontend (`16.5.3`), Docker/Helm/Installers, License Worker | **66/66 findings remediated & regression-tested** ([Full Report](docs/security-audit-2026-12.md)) |
 | **Third-party pentest** | Planned | Full platform | Not yet scheduled — see `docs/security-audit-prep.md` for scope |
 
 ---

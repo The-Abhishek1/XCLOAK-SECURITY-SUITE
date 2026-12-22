@@ -39,10 +39,12 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER:     ${DB_USER:-xcloak}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-xcloak_demo}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       POSTGRES_DB:       ${DB_NAME:-xcloak_demo}
     volumes:
       - demo_postgres_data:/var/lib/postgresql/data
+    networks:
+      - demo_data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-xcloak} -d ${DB_NAME:-xcloak_demo}"]
       interval: 5s
@@ -57,6 +59,11 @@ services:
     image: redis:7-alpine
     container_name: xcloak-demo-redis
     restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    networks:
+      - demo_data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -85,10 +92,10 @@ services:
       DB_HOST:     postgres
       DB_PORT:     "5432"
       DB_USER:     ${DB_USER:-xcloak}
-      DB_PASSWORD: ${DB_PASSWORD:-xcloak_demo}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       DB_NAME:     ${DB_NAME:-xcloak_demo}
       # Auth
-      JWT_SECRET:  ${JWT_SECRET}
+      JWT_SECRET:  ${JWT_SECRET:?JWT_SECRET is required}
       # Demo mode — blocks real login/register, serves only demo JWTs
       DEMO_ONLY:   "true"
       # Services disabled in demo
@@ -97,11 +104,15 @@ services:
       # CORS: allow the demo frontend domain
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://suite.xcloak.tech,http://localhost:3000}
       # Redis
-      REDIS_ADDR: redis:6379
+      REDIS_ADDR:     redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
       # Metrics scrape token (Prometheus)
-      METRICS_TOKEN: ${METRICS_TOKEN:-demo-metrics-token}
+      METRICS_TOKEN: ${METRICS_TOKEN:?METRICS_TOKEN is required}
+    networks:
+      - demo_web
+      - demo_data
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/api/health || exit 1"]
       interval: 10s
@@ -126,8 +137,10 @@ services:
       DB_HOST:     postgres
       DB_PORT:     "5432"
       DB_USER:     ${DB_USER:-xcloak}
-      DB_PASSWORD: ${DB_PASSWORD:-xcloak_demo}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       DB_NAME:     ${DB_NAME:-xcloak_demo}
+    networks:
+      - demo_data
     deploy:
       resources:
         limits:
@@ -147,8 +160,10 @@ services:
         condition: service_healthy
     environment:
       BACKEND_INTERNAL_URL: http://backend:8080
+    networks:
+      - demo_web
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     deploy:
       resources:
         limits:
@@ -160,8 +175,6 @@ services:
     image: prom/prometheus:v2.52.0
     container_name: xcloak-demo-prometheus
     restart: unless-stopped
-    ports:
-      - "9090:9090"
     volumes:
       - ./prometheus/prometheus.demo.yml:/etc/prometheus/prometheus.yml:ro
       - demo_prometheus_data:/prometheus
@@ -169,7 +182,8 @@ services:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
       - '--storage.tsdb.retention.time=7d'
-      - '--web.enable-lifecycle'
+    networks:
+      - demo_web
     depends_on:
       backend:
         condition: service_healthy
@@ -184,11 +198,13 @@ services:
     restart: unless-stopped
     depends_on:
       - prometheus
+    networks:
+      - demo_web
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     environment:
       GF_SECURITY_ADMIN_USER:     admin
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-xcloak-demo}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?GRAFANA_PASSWORD is required}
       GF_USERS_ALLOW_SIGN_UP:     "false"
       GF_AUTH_ANONYMOUS_ENABLED:  "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
@@ -201,6 +217,11 @@ services:
       resources:
         limits:
           memory: 192m
+
+networks:
+  demo_web:
+  demo_data:
+    internal: true
 
 volumes:
   demo_postgres_data:

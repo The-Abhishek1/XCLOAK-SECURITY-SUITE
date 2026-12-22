@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"syscall"
 	"time"
 
 	"xcloak-agent-desktop/models"
@@ -14,7 +16,30 @@ import (
 
 const scriptTimeout = 120 * time.Second
 
+func resolveUnixShell(shell string) (string, error) {
+	preferred := map[string][]string{
+		"bash":    {"/bin/bash", "/usr/bin/bash"},
+		"sh":      {"/bin/sh", "/usr/bin/sh"},
+		"python3": {"/usr/bin/python3", "/bin/python3"},
+		"python":  {"/usr/bin/python3", "/usr/bin/python"},
+	}
+	candidates, ok := preferred[shell]
+	if !ok {
+		return "", fmt.Errorf("shell %q not permitted (allowed: bash, sh, python3)", shell)
+	}
+	for _, p := range candidates {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p, nil
+		}
+	}
+	return exec.LookPath(shell)
+}
+
 func ExecuteScript(task models.AgentTask) (string, error) {
+	return executeScriptWithLimits(task, scriptTimeout, maxScriptOutputBytes)
+}
+
+func executeScriptWithLimits(task models.AgentTask, timeout time.Duration, outputLimit int) (string, error) {
 	var payload ExecuteScriptPayload
 	if err := json.Unmarshal(task.Payload, &payload); err != nil {
 		return "", fmt.Errorf("invalid payload: %w", err)
@@ -25,27 +50,46 @@ func ExecuteScript(task models.AgentTask) (string, error) {
 		shell = "bash"
 	}
 
-	// Validate shell to prevent abuse.
-	allowed := map[string]bool{"bash": true, "sh": true, "python3": true, "python": true}
-	if !allowed[shell] {
-		return "", fmt.Errorf("shell %q not permitted (allowed: bash, sh, python3)", shell)
+	shellPath, err := resolveUnixShell(shell)
+	if err != nil {
+		return "", err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), scriptTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, shell, "-c", payload.Script)
+	cmd := exec.Command(shellPath, "-c", payload.Script)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	output, err := cmd.CombinedOutput()
+	outBuf := newLimitedOutputBuffer(outputLimit)
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
 
-	if ctx.Err() == context.DeadlineExceeded {
-		return string(output) + "\n[TIMEOUT after 120s]", fmt.Errorf("script timed out")
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("start script: %w", err)
 	}
 
-	if err != nil {
-		// Return output alongside the error — partial output is still useful.
-		return string(output), fmt.Errorf("exit %w", err)
-	}
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
 
-	return string(output), nil
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			return outBuf.String(), fmt.Errorf("exit %w", err)
+		}
+		return outBuf.String(), nil
+
+	case <-ctx.Done():
+		if cmd.Process != nil {
+			// Kill the entire process group so background/child processes cannot survive timeout.
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		select {
+		case <-waitCh:
+		case <-time.After(2 * time.Second):
+		}
+		return outBuf.String() + fmt.Sprintf("\n[TIMEOUT after %s]", timeout), fmt.Errorf("script timed out")
+	}
 }

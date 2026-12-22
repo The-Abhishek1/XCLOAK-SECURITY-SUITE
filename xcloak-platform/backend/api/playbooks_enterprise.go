@@ -591,18 +591,54 @@ func GetPBApprovals(c *gin.Context) {
 func PostPBApprovalDecision(c *gin.Context) {
 	createPBTables()
 	tid := tenantIDFromContext(c)
-	aid, _ := strconv.Atoi(c.Param("aid"))
+	aid, err := strconv.Atoi(c.Param("aid"))
+	if err != nil || aid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid approval id"})
+		return
+	}
 	var body struct {
 		Decision string `json:"decision"`
 		Notes    string `json:"notes"`
 	}
-	c.ShouldBindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	decision := body.Decision
+	if decision == "approve" {
+		decision = "approved"
+	} else if decision == "reject" {
+		decision = "rejected"
+	}
+	if decision != "approved" && decision != "rejected" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "decision must be approved or rejected"})
+		return
+	}
 	approver := usernameFromContext(c)
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE pb_approvals SET status=$1, approver=$2, notes=$3, decided_at=NOW() WHERE id=$4 AND tenant_id=$5`,
-			body.Decision, approver, body.Notes, aid, tid)
-		return err
+	var affected int64
+	err = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		res, execErr := tx.Exec(
+			`UPDATE pb_approvals
+			 SET status=$1, approver=$2, notes=$3, decided_at=NOW()
+			 WHERE id=$4 AND tenant_id=$5
+			   AND status='pending'
+			   AND COALESCE(requestor, '') <> $2`,
+			decision, approver, body.Notes, aid, tid,
+		)
+		if execErr != nil {
+			return execErr
+		}
+		affected, execErr = res.RowsAffected()
+		return execErr
 	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to decide playbook approval"})
+		return
+	}
+	if affected == 0 {
+		c.JSON(http.StatusConflict, gin.H{"error": "Four-eyes policy: another approver must decide this pending playbook approval"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 

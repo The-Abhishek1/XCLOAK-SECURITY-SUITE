@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,12 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"time"
 
 	"xcloak-agent-desktop/config"
 	"xcloak-agent-desktop/models"
 )
+
+const yaraCLITimeout = 2 * time.Minute
 
 // remoteYaraRule mirrors the backend's YaraRule JSON shape — only the
 // fields the agent needs to write a .yar file.
@@ -28,7 +31,6 @@ type remoteYaraRule struct {
 // (offline, route missing, etc.) it falls back to the bundled local rule
 // file (agent/yara/suspicious_shell.yar) so scanning still works.
 func fetchYaraRules() []remoteYaraRule {
-
 	req, err := http.NewRequest(
 		"GET",
 		config.ServerURL()+"/api/yara/rules/enabled",
@@ -50,7 +52,7 @@ func fetchYaraRules() []remoteYaraRule {
 		return nil
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
 	if err != nil {
 		return nil
 	}
@@ -67,16 +69,15 @@ func fetchYaraRules() []remoteYaraRule {
 // temp directory and returns the directory path plus the list of written
 // file paths. Caller is responsible for cleanup (os.RemoveAll).
 func writeTempRuleFiles(rules []remoteYaraRule) (string, []string) {
-
 	dir, err := os.MkdirTemp("", "xcloak-yara-")
 	if err != nil {
 		return "", nil
 	}
+	_ = os.Chmod(dir, 0700)
 
 	var paths []string
 
 	for i, rule := range rules {
-
 		if strings.TrimSpace(rule.RuleContent) == "" {
 			continue
 		}
@@ -95,7 +96,7 @@ func writeTempRuleFiles(rules []remoteYaraRule) (string, []string) {
 
 		path := filepath.Join(dir, fmt.Sprintf("%d_%s.yar", rule.ID, safeName))
 
-		if err := os.WriteFile(path, []byte(rule.RuleContent), 0644); err != nil {
+		if err := os.WriteFile(path, []byte(rule.RuleContent), 0600); err != nil {
 			continue
 		}
 
@@ -117,7 +118,6 @@ var defaultScanTargets = ScanTargets
 // falls back to the bundled rule at agent/yara/suspicious_shell.yar so the
 // agent remains useful offline / before any rules are added via the UI.
 func ScanWithYara(agentID int, target string) []models.YaraMatch {
-
 	remoteRules := fetchYaraRules()
 
 	var ruleFiles []string
@@ -160,38 +160,47 @@ func ScanWithYara(agentID int, target string) []models.YaraMatch {
 	return allMatches
 }
 
+// buildYaraCLIArgs builds the yara CLI invocation arguments cleanly, without
+// the inverted `-z` (--min-size) flag and with a `--` option terminator so
+// filenames starting with `-` cannot inject CLI flags.
+func buildYaraCLIArgs(ruleFiles []string, target string, recursive bool) []string {
+	args := []string{"-s", "-m", "-w"}
+	if recursive {
+		args = append(args, "-r")
+	}
+	args = append(args, "--")
+	args = append(args, ruleFiles...)
+	args = append(args, target)
+	return args
+}
+
 // runYara invokes the yara CLI once across every rule file at once (the CLI
-// accepts multiple RULES_FILE arguments) rather than once per rule file —
-// fewer process spawns and matches the agent's own bundled-rule fallback
-// path, which already only ever had one rule file anyway. recursive scans
-// a directory (-r) instead of a single file.
+// accepts multiple RULES_FILE arguments) with a bounded timeout and `--`
+// option terminator, falling back to the pure-Go matcher when `yara` is absent.
 func runYara(agentID int, ruleFiles []string, target string, recursive bool) []models.YaraMatch {
+	if isScanSkipFSPath(target) {
+		return nil
+	}
 	if _, err := exec.LookPath("yara"); err != nil {
 		// Native `yara` binary is not installed on this endpoint — fall back
 		// to the built-in pure-Go YARA matcher so scanning works out of the box.
 		return runYaraPureGo(agentID, ruleFiles, target, recursive)
 	}
 
-	args := []string{"-s", "-m", "-w", "-z", strconv.Itoa(MaxFileSize)}
-	if recursive {
-		args = append(args, "-r")
-	}
-	args = append(args, ruleFiles...)
-	args = append(args, target)
+	ctx, cancel := context.WithTimeout(context.Background(), yaraCLITimeout)
+	defer cancel()
 
-	cmd := exec.Command("yara", args...)
+	args := buildYaraCLIArgs(ruleFiles, target, recursive)
+	cmd := exec.CommandContext(ctx, "yara", args...)
 
 	// Separate stdout/stderr — CombinedOutput would interleave yara's
 	// warnings (e.g. deprecated syntax notices) into the match output,
-	// corrupting the line-oriented parser below. -w already suppresses
-	// most warnings, but errors (bad rule file, missing target) still need
-	// to not contaminate stdout.
+	// corrupting the line-oriented parser below.
 	stdout, err := cmd.Output()
 	if err != nil {
-		// yara exits 1 on "no match" — that's not a real error, but a
-		// nonzero exit with empty stdout and something on stderr (rule
-		// compile error, bad path) is worth a log line for diagnosis.
-		if len(stdout) == 0 {
+		if ctx.Err() == context.DeadlineExceeded {
+			fmt.Printf("YARA: scan of %q timed out after %s\n", target, yaraCLITimeout)
+		} else if len(stdout) == 0 {
 			if exitErr, ok := err.(*exec.ExitError); ok && len(exitErr.Stderr) > 0 {
 				fmt.Printf("YARA: scan of %q produced no output, stderr: %s\n", target, strings.TrimSpace(string(exitErr.Stderr)))
 			}
@@ -209,20 +218,7 @@ type yaraParsedMatch struct {
 }
 
 // parseYaraOutput parses `yara -s -m` output into structured matches.
-// Format (verified empirically against a real yara 4.5.0 binary):
-//
-//	RuleName [key="val",key2=val2,...] /path/to/file
-//	0xOFFSET:$identifier: matched data
-//	0xOFFSET:$identifier: matched data
-//	NextRule [] /path/to/file
-//	...
-//
-// A line is a new match header unless it starts with "0x" (a matched
-// string belonging to the most recent header). The meta bracket can
-// contain commas inside quoted string values, so it can't be split
-// naively — parseMetaBlock below scans char-by-char tracking quote state.
 func parseYaraOutput(agentID int, output string) []models.YaraMatch {
-
 	var matches []models.YaraMatch
 	var current *yaraParsedMatch
 
@@ -241,7 +237,7 @@ func parseYaraOutput(agentID int, output string) []models.YaraMatch {
 
 		if strings.HasPrefix(line, "0x") {
 			if current == nil {
-				continue // a string line with no header seen yet — malformed/unexpected, skip
+				continue
 			}
 			if ms, ok := parseMatchedStringLine(line); ok {
 				current.strings = append(current.strings, ms)
@@ -249,7 +245,6 @@ func parseYaraOutput(agentID int, output string) []models.YaraMatch {
 			continue
 		}
 
-		// New header line — flush whatever match we were building.
 		flush()
 		parsed, ok := parseHeaderLine(line)
 		if !ok {
@@ -309,10 +304,7 @@ func findMetaBlockEnd(s string) int {
 }
 
 // parseMetaBlock splits "key=\"val\",key2=val2,key3 =5" into a map, only
-// splitting on commas outside quoted values (a string meta value could
-// itself contain a comma). Non-string values (bools/ints) keep whatever
-// literal text yara printed — only "severity"/"description" are read by
-// callers and both are always declared as YARA string meta in practice.
+// splitting on commas outside quoted values.
 func parseMetaBlock(s string) map[string]string {
 	out := map[string]string{}
 	if strings.TrimSpace(s) == "" {
@@ -376,10 +368,9 @@ func parseMatchedStringLine(line string) (models.YaraMatchedString, bool) {
 }
 
 func buildYaraMatch(agentID int, p yaraParsedMatch) models.YaraMatch {
-
 	severity := p.meta["severity"]
 	if severity == "" {
-		severity = "high" // preserves pre-meta-parsing behavior for rules without one
+		severity = "high"
 	}
 
 	description := p.meta["description"]

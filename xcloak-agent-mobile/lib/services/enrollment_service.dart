@@ -6,6 +6,7 @@ import 'package:flutter_background_service/flutter_background_service.dart';
 import 'api_client.dart';
 import 'posture_collector.dart';
 import 'secure_storage.dart';
+import 'url_validator.dart';
 
 class EnrollmentService {
   // Enrolls this device against the Xcloak backend. The enriched metadata
@@ -18,7 +19,7 @@ class EnrollmentService {
     String? fcmToken,
     String? apiKey,
   }) async {
-    final baseUrl = serverUrl.replaceAll(RegExp(r'/+$'), '');
+    final baseUrl = normalizeAndValidateServerUrl(serverUrl);
     final client  = ApiClient(baseUrl: baseUrl);
 
     final identity = await PostureCollector.deviceIdentity();

@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"os"
@@ -14,6 +15,11 @@ import (
 	"xcloak-platform/repositories"
 	"xcloak-platform/services"
 )
+
+// DemoModeEnabled reports whether anonymous demo sessions are explicitly enabled.
+func DemoModeEnabled() bool {
+	return os.Getenv("DEMO_MODE") == "true" || os.Getenv("DEMO_ONLY") == "true"
+}
 
 func RequireAuth() gin.HandlerFunc {
 	return requireAuth(repositories.GetActiveAccessSession)
@@ -70,6 +76,9 @@ func requireAuthWithEnrollment(getSession userSessionLookup, allowEnrollment boo
 			c.Set("role", key.Role)
 			c.Set("tenant_id", key.TenantID)
 			c.Set("is_platform_admin", false)
+			if !CheckSaasAccessInMiddleware(c, key.TenantID) {
+				return
+			}
 			c.Next()
 			return
 		}
@@ -90,7 +99,11 @@ func requireAuthWithEnrollment(getSession userSessionLookup, allowEnrollment boo
 		}
 
 		var user models.User
-		if claims.Demo && claims.UserID == auth.DemoUserID && claims.TenantID == auth.DemoTenantID {
+		if claims.Demo {
+			if !DemoModeEnabled() || claims.UserID != auth.DemoUserID || claims.TenantID != auth.DemoTenantID {
+				rejectAccessToken(c, "demo sessions are disabled")
+				return
+			}
 			user = models.User{ID: auth.DemoUserID, Username: "demo-viewer", Role: "viewer", TenantID: auth.DemoTenantID}
 		} else {
 			user, err = getSession(c.Request.Context(), claims.UserID, claims.TenantID, claims.SessionVersion, claims.SessionKey, legacyHash)
@@ -150,7 +163,8 @@ func rejectAccessToken(c *gin.Context, message string) {
 func RequireAuthOrCIToken() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ciToken := os.Getenv("AGENT_RELEASE_CI_TOKEN")
-		if ciToken != "" && c.GetHeader("X-Release-Token") == ciToken {
+		presented := c.GetHeader("X-Release-Token")
+		if ciToken != "" && subtle.ConstantTimeCompare([]byte(presented), []byte(ciToken)) == 1 {
 			c.Set("user_id", 0)
 			c.Set("username", "ci-release-pipeline")
 			c.Set("role", "platform_admin")

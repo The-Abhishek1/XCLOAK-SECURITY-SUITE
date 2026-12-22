@@ -46,6 +46,9 @@ func SyncThreatFeed(feed models.ThreatFeed) (int, error) {
 // could not be fetched at all (a feed with 0 new indicators is not an error
 // — it just means everything was already in the IOC table).
 func syncFlatFileFeed(feed models.ThreatFeed) (int, error) {
+	if err := CheckURL(feed.Source); err != nil {
+		return 0, err
+	}
 
 	req, err := http.NewRequest("GET", feed.Source, nil)
 	if err != nil {
@@ -53,7 +56,7 @@ func syncFlatFileFeed(feed models.ThreatFeed) (int, error) {
 	}
 	req.Header.Set("User-Agent", "XCloak-Security-Suite/1.0")
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := NewSafeHTTPClient(30 * time.Second)
 
 	resp, err := client.Do(req)
 	if err != nil {

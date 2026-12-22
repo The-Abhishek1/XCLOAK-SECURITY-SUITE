@@ -868,18 +868,34 @@ func PostFWEApprovalDecide(c *gin.Context) {
 		Decision string `json:"decision"`
 		Note     string `json:"note"`
 	}
-	c.ShouldBindJSON(&b)
+	if err := c.ShouldBindJSON(&b); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	if b.Decision != "approved" && b.Decision != "rejected" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "decision must be approved or rejected"})
 		return
 	}
 	var desc string
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.Exec(`UPDATE fwe_approvals SET status=$1,approver=$2,decision_note=$3,decided_at=NOW() WHERE tenant_id=$4 AND id=$5`,
-			b.Decision, actor, b.Note, tid, id)
-		tx.QueryRow(`SELECT description FROM fwe_approvals WHERE id=$1`, id).Scan(&desc)
-		return nil
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`UPDATE fwe_approvals
+			 SET status=$1, approver=$2, decision_note=$3, decided_at=NOW()
+			 WHERE tenant_id=$4 AND id=$5
+			   AND status='pending'
+			   AND COALESCE(requester, '') <> $2
+			 RETURNING description`,
+			b.Decision, actor, b.Note, tid, id,
+		).Scan(&desc)
 	})
+	if err != nil {
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusConflict, gin.H{"error": "Four-eyes policy: another approver must decide this pending request"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to decide approval"})
+		return
+	}
 	fweAudit(tid, "approval_"+b.Decision, "approval", id, desc, actor, b.Note)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }

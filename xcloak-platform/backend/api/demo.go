@@ -2,16 +2,26 @@ package api
 
 import (
 	"net/http"
+	"os"
 
 	"github.com/gin-gonic/gin"
 
 	"xcloak-platform/auth"
 )
 
+// DemoModeEnabled reports whether anonymous demo access is explicitly enabled.
+func DemoModeEnabled() bool {
+	return os.Getenv("DEMO_MODE") == "true" || os.Getenv("DEMO_ONLY") == "true"
+}
+
 // DemoStart issues a short-lived read-only demo JWT and sets it as a cookie,
 // then returns the token so the frontend can also store it as needed.
-// No credentials required — this is the "try without signup" entry point.
+// No credentials required — only active when DEMO_MODE=true or DEMO_ONLY=true.
 func DemoStart(c *gin.Context) {
+	if !DemoModeEnabled() {
+		c.JSON(http.StatusForbidden, gin.H{"error": "demo mode is not enabled"})
+		return
+	}
 	token, err := auth.GenerateDemoJWT()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate demo session"})

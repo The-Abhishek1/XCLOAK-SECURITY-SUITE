@@ -9,6 +9,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { Sun, Moon } from 'lucide-react';
 import { AuthShell, XCloakBrandMark } from '@/components/layout/AuthShell';
 import { ssoAPI } from '@/lib/api';
+import { resolveSafeSsoError } from '@/lib/safe-url';
 import { RecoveryCodes } from '@/components/auth/RecoveryCodes';
 
 type Tab = 'login' | 'register' | 'forgot';
@@ -49,7 +50,7 @@ function DemoOnlyLanding() {
   const launch = async () => {
     setLaunching(true);
     try {
-      await fetch('/api/demo/start', { method: 'GET', credentials: 'include' });
+      await fetch('/api/demo/start', { method: 'POST', credentials: 'include' });
       router.push('/dashboard');
     } catch {
       // Even if fetch fails in static mode, cookies might be set — try redirect anyway
@@ -206,7 +207,7 @@ function LoginContent() {
   const [tab, setTab]           = useState<Tab>('login');
   const [canRegister, setCanRegister] = useState(false);
   const [showPass, setShowPass]  = useState(false);
-  const [error, setError]        = useState(searchParams.get('sso_error') || (searchParams.get('mfa_required') === '1' ? 'Sign in again to verify your authenticator.' : ''));
+  const [error, setError]        = useState(resolveSafeSsoError(searchParams.get('sso_error')) || (searchParams.get('mfa_required') === '1' ? 'Sign in again to verify your authenticator.' : ''));
   const [success, setSuccess]    = useState('');
   const [loading, setLoading]    = useState(false);
   const [showSSO, setShowSSO]       = useState(false);

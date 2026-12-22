@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+import '../services/url_validator.dart';
+
 /// Full-screen camera QR code scanner for `xcloak://enroll?server=...&token=...` codes.
 class QrScannerScreen extends StatefulWidget {
   const QrScannerScreen({super.key});
@@ -30,7 +32,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
     for (final barcode in capture.barcodes) {
       final raw = barcode.rawValue?.trim();
       if (raw == null || raw.isEmpty) continue;
-      if (raw.toLowerCase().startsWith('xcloak://enroll')) {
+      if (isEnrollDeepLinkUri(raw)) {
         _handled = true;
         Navigator.of(context).pop(raw);
         return;

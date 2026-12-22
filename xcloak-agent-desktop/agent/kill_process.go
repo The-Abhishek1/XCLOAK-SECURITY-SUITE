@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"time"
 
 	"xcloak-agent-desktop/models"
@@ -13,16 +14,33 @@ type KillProcessPayload struct {
 	PID int `json:"pid"`
 }
 
+// validateKillPID prevents killing init/kernel/system processes or the agent itself.
+func validateKillPID(pid int) error {
+	if pid <= 1 {
+		return fmt.Errorf("refusing to kill protected PID %d", pid)
+	}
+	if runtime.GOOS == "windows" && pid == 4 {
+		return fmt.Errorf("refusing to kill Windows System PID 4")
+	}
+	if pid == os.Getpid() {
+		return fmt.Errorf("refusing to kill self (PID %d)", pid)
+	}
+	return nil
+}
+
 // KillProcess sends the kill signal and then actually verifies the process
 // died before reporting success — os.FindProcess never errors on a missing
 // PID on Linux, and Kill() can return nil even when the PID was already
 // gone or got reused, so without the recheck below the server would
 // believe every kill_process task succeeded regardless of reality.
 func KillProcess(task models.AgentTask) error {
-
 	var payload KillProcessPayload
 	if err := json.Unmarshal(task.Payload, &payload); err != nil {
 		return fmt.Errorf("invalid payload: %w", err)
+	}
+
+	if err := validateKillPID(payload.PID); err != nil {
+		return err
 	}
 
 	if !processAlive(payload.PID) {

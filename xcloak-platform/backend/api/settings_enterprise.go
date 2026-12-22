@@ -581,6 +581,14 @@ func PatchSTTEAIConfig(c *gin.Context) {
 	c.BindJSON(&body)
 
 	if body.Provider != "" {
+		// Validate custom external LLM endpoints against SSRF (allow local Ollama/local provider endpoints).
+		provLower := strings.ToLower(strings.TrimSpace(body.Provider))
+		if strings.TrimSpace(body.Endpoint) != "" && provLower != "ollama" && provLower != "local" {
+			if err := services.CheckURL(strings.TrimSpace(body.Endpoint)); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid AI endpoint: " + err.Error()})
+				return
+			}
+		}
 		masked := ""
 		encryptedKey := ""
 		if body.APIKey != "" {
@@ -1245,6 +1253,12 @@ func GetSTTELicense(c *gin.Context) {
 }
 
 func PostSTTELicenseActivate(c *gin.Context) {
+	if services.SaasModeEnabled() {
+		if isPlatformAdmin, _ := c.Get("is_platform_admin"); isPlatformAdmin != true {
+			c.JSON(http.StatusForbidden, gin.H{"error": "platform admin access required to activate licenses in SaaS mode"})
+			return
+		}
+	}
 	db := database.DB
 	tid := tenantIDFromContext(c)
 	tidStr := fmt.Sprintf("%d", tid)

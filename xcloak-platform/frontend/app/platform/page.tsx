@@ -2,6 +2,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { tneAPI, platformAPI, authAPI } from '@/lib/api';
+import { safeExternalUrl } from '@/lib/safe-url';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
   LayoutDashboard, Building2, KeyRound, BarChart3, FileBarChart2,
@@ -1118,7 +1119,12 @@ export default function PlatformPage() {
               columns={[
                 { key: 'platform', header: 'Platform', render: (r: any) => pill(r.platform) },
                 { key: 'version', header: 'Version', render: (r: any) => <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{r.version}</span> },
-                { key: 'url', header: 'Download URL', render: (r: any) => <a href={r.download_url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)', fontSize: 12 }}>{r.download_url}</a> },
+                { key: 'url', header: 'Download URL', render: (r: any) => {
+                  const href = safeExternalUrl(r.download_url);
+                  return href
+                    ? <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)', fontSize: 12 }}>{r.download_url}</a>
+                    : <span style={{ color: 'var(--text-3)', fontSize: 12 }}>{r.download_url || '—'}</span>;
+                } },
                 { key: 'sha256', header: 'SHA-256', render: (r: any) => <span style={{ fontFamily: 'monospace', fontSize: 11, color: 'var(--text-3)' }}>{(r.sha256 || '').slice(0, 16)}…</span> },
               ]}
             />

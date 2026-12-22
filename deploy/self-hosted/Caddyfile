@@ -9,13 +9,25 @@ http://{$XCLOAK_HOST}:{$XCLOAK_HTTP_PORT} {
 }
 
 {$XCLOAK_HOST} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Frame-Options "DENY"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	}
 	@api path /api/*
 	handle @api {
 		reverse_proxy backend:8080 {
 			header_up -X-Real-IP
+			header_up -Forwarded
 		}
 	}
 	handle {
-		reverse_proxy frontend:3000
+		reverse_proxy frontend:3000 {
+			header_up -X-Real-IP
+			header_up -Forwarded
+		}
 	}
 }

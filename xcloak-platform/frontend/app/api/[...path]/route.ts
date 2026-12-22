@@ -20,6 +20,8 @@ async function proxy(request: NextRequest): Promise<NextResponse> {
   const url     = `${BACKEND}${request.nextUrl.pathname}${request.nextUrl.search}`;
   const headers = new Headers(request.headers);
   headers.delete('host');
+  headers.delete('x-real-ip');
+  headers.delete('forwarded');
 
   let upstream: Response;
   try {

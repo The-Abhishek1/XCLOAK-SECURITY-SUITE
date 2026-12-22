@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"path/filepath"
+	"strings"
 
 	"xcloak-agent-desktop/models"
 )
@@ -14,13 +16,27 @@ import (
 // the XCloak management server (so the agent stays in contact).
 //
 // On Linux this uses iptables; on systems without it the function returns an
-// error rather than silently succeeding. A rollback script is written to
-// /tmp/xcloak-isolate-rollback.sh so an admin can un-isolate manually.
+// error rather than silently succeeding. A rollback script is written inside
+// the 0700 root-owned agent state directory (/var/lib/xcloak/isolate-rollback.sh)
+// so an admin can un-isolate manually without touching world-writable /tmp.
 func IsolateHost(task models.AgentTask) error {
-
 	var payload IsolatePayload
 	if err := json.Unmarshal(task.Payload, &payload); err != nil {
 		return fmt.Errorf("invalid isolate_host payload: %w", err)
+	}
+
+	// Validate all AllowIPs before changing any firewall rules.
+	validIPs := make([]string, 0, len(payload.AllowIPs))
+	for _, rawIP := range payload.AllowIPs {
+		ip := strings.TrimSpace(rawIP)
+		if ip == "" {
+			continue
+		}
+		validIP, err := validateFirewallAddress(ip)
+		if err != nil {
+			return fmt.Errorf("invalid allow_ip: %w", err)
+		}
+		validIPs = append(validIPs, validIP)
 	}
 
 	// Verify iptables is available.
@@ -40,18 +56,18 @@ func IsolateHost(task models.AgentTask) error {
 		{"iptables", "-P", "FORWARD", "DROP"},
 
 		// Allow loopback.
-		{"iptables", "-A", "INPUT",  "-i", "lo", "-j", "ACCEPT"},
+		{"iptables", "-A", "INPUT", "-i", "lo", "-j", "ACCEPT"},
 		{"iptables", "-A", "OUTPUT", "-o", "lo", "-j", "ACCEPT"},
 
 		// Allow established/related connections.
-		{"iptables", "-A", "INPUT",  "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"},
+		{"iptables", "-A", "INPUT", "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"},
 		{"iptables", "-A", "OUTPUT", "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"},
 	}
 
-	// Allow traffic to/from each IP in the allow list (management IPs).
-	for _, ip := range payload.AllowIPs {
+	// Allow traffic to/from each validated IP in the allow list (management IPs).
+	for _, ip := range validIPs {
 		cmds = append(cmds,
-			[]string{"iptables", "-A", "INPUT",  "-s", ip, "-j", "ACCEPT"},
+			[]string{"iptables", "-A", "INPUT", "-s", ip, "-j", "ACCEPT"},
 			[]string{"iptables", "-A", "OUTPUT", "-d", ip, "-j", "ACCEPT"},
 		)
 	}
@@ -63,11 +79,24 @@ func IsolateHost(task models.AgentTask) error {
 		}
 	}
 
-	// Write rollback script so an admin can restore connectivity.
-	rollback := "#!/bin/bash\niptables -F\niptables -P INPUT ACCEPT\niptables -P OUTPUT ACCEPT\niptables -P FORWARD ACCEPT\necho 'Network isolation lifted'\n"
-	exec.Command("bash", "-c", "echo '"+rollback+"' > /tmp/xcloak-isolate-rollback.sh && chmod +x /tmp/xcloak-isolate-rollback.sh").Run()
+	rollbackPath, err := writeLinuxIsolateRollbackScript()
+	if err != nil {
+		return fmt.Errorf("host isolated but failed to write rollback script: %w", err)
+	}
 
-	fmt.Println("Host isolated. Rollback: bash /tmp/xcloak-isolate-rollback.sh")
-
+	fmt.Printf("Host isolated. Rollback: %s\n", rollbackPath)
 	return nil
+}
+
+func writeLinuxIsolateRollbackScript() (string, error) {
+	stateDir, err := ensureAgentStateDir()
+	if err != nil {
+		return "", err
+	}
+	rollbackPath := filepath.Join(stateDir, "isolate-rollback.sh")
+	rollback := "#!/bin/bash\nset -euo pipefail\niptables -F\niptables -P INPUT ACCEPT\niptables -P OUTPUT ACCEPT\niptables -P FORWARD ACCEPT\necho 'Network isolation lifted'\n"
+	if err := writeFileNoFollow(rollbackPath, []byte(rollback), 0700); err != nil {
+		return "", err
+	}
+	return rollbackPath, nil
 }

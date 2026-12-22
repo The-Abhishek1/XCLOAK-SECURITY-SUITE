@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -724,12 +726,21 @@ func PostHuntExport(c *gin.Context) {
 
 	switch body.Format {
 	case "csv":
-		var sb strings.Builder
-		sb.WriteString("hunt_name,status,analyst,hit_count,severity,started_at,query\n")
-		sb.WriteString(fmt.Sprintf("%q,%s,%s,%d,%s,%s,%q\n",
-			name, status, analyst, hitCount, severity, startedAt.Format(time.RFC3339), kqlQuery))
+		var buf bytes.Buffer
+		w := csv.NewWriter(&buf)
+		_ = w.Write([]string{"hunt_name", "status", "analyst", "hit_count", "severity", "started_at", "query"})
+		_ = w.Write([]string{
+			safeCSVExportCell(name),
+			safeCSVExportCell(status),
+			safeCSVExportCell(analyst),
+			strconv.Itoa(hitCount),
+			safeCSVExportCell(severity),
+			startedAt.Format(time.RFC3339),
+			safeCSVExportCell(kqlQuery),
+		})
+		w.Flush()
 		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="hunt_%d.csv"`, body.RunID))
-		c.Data(http.StatusOK, "text/csv", []byte(sb.String()))
+		c.Data(http.StatusOK, "text/csv", buf.Bytes())
 	case "markdown":
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("# Hunt Report: %s\n\n", name))
@@ -895,12 +906,16 @@ func PostHuntResponse(c *gin.Context) {
 
 	// Queues a real agent task, routing destructive actions through the same
 	// pending_approval gate as incident_enterprise.go/nba_enterprise.go.
+	uid := userIDFromContext(c)
 	dispatchAgentTask := func(taskType string, payload map[string]any) (string, error) {
+		if !agentBelongsToTenant(body.AgentID, tid) {
+			return "", fmt.Errorf("agent not found")
+		}
 		payloadJSON, _ := json.Marshal(payload)
 		task := models.AgentTask{AgentID: body.AgentID, TaskType: taskType, Payload: payloadJSON}
 		var err error
 		if services.IsDestructiveTask(taskType) {
-			err = repositories.CreateTaskPendingApproval(task, tid)
+			_, err = repositories.QueueTaskForApproval(c.Request.Context(), task, tid, user, uid)
 		} else {
 			err = repositories.CreateTask(task, tid)
 		}

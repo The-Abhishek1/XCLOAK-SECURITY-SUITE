@@ -5,6 +5,7 @@ import 'log_forwarder.dart';
 import 'posture_collector.dart';
 import 'secure_storage.dart';
 import 'threat_detector.dart';
+import 'url_validator.dart';
 
 // MDM command execution layer.
 //
@@ -112,12 +113,13 @@ class CommandService {
         throw StateError('Token rotation response did not contain a replacement');
 
       case 'update_agent':
-        final url = (cmd['payload']?['apk_url'] ?? '') as String;
-        if (url.trim().isEmpty) {
-          throw Exception('update_agent command missing apk_url payload');
-        }
+        final rawUrl = (cmd['payload']?['apk_url'] ?? '') as String;
+        final validatedUrl = validateApkUpdateUrl(
+          rawUrl,
+          enrolledServerUrl: client.baseUrl,
+        );
         await SecureStore.storePendingMessage(
-            'XCloak Agent update available. Download: $url');
+            'XCloak Agent update available. Download: $validatedUrl');
         return 'update notification queued';
 
       // ── Restricted management ────────────────────────────────────────────

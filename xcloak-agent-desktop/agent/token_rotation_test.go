@@ -14,10 +14,6 @@ import (
 func TestReplacementTokenMatchesLocalAgent(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XCLOAK_INSECURE_SKIP_VERIFY", "false")
-	hostname, err := os.Hostname()
-	if err != nil {
-		t.Fatal(err)
-	}
 	replacement := strings.Repeat("ab", 32)
 	wrongMachine := strings.Repeat("cd", 32)
 	original := strings.Repeat("ef", 32)
@@ -26,7 +22,7 @@ func TestReplacementTokenMatchesLocalAgent(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		machine := deriveMachineID(hostname)
+		machine := MachineID()
 		switch r.Header.Get("Authorization") {
 		case "Bearer " + wrongMachine:
 			machine = "fixture-for-a-different-machine"

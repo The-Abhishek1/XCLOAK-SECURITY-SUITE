@@ -5,6 +5,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 const _storage = FlutterSecureStorage(
   aOptions: AndroidOptions(encryptedSharedPreferences: true),
+  iOptions: IOSOptions(
+    accessibility: KeychainAccessibility.first_unlock_this_device,
+  ),
 );
 
 const _keyServerUrl   = 'xcloak_server_url';
@@ -19,6 +22,7 @@ const _keyAdminServerUrl    = 'xcloak_admin_server_url';
 const _keyAdminEmail        = 'xcloak_admin_email';
 const _keyAdminRole         = 'xcloak_admin_role';
 const _keyPendingMessage    = 'xcloak_pending_message';
+const _keyTrustUserCa       = 'xcloak_trust_user_ca';
 
 class SecureStore {
   static Future<void> saveCredentials({
@@ -125,4 +129,13 @@ class SecureStore {
       _storage.read(key: _keyPendingMessage);
   static Future<void> clearPendingMessage() =>
       _storage.delete(key: _keyPendingMessage);
+
+  // Explicit opt-in for enterprise/self-hosted private CAs installed in AndroidCAStore.
+  static Future<bool> trustUserCa() async {
+    final v = await _storage.read(key: _keyTrustUserCa);
+    return v == 'true';
+  }
+
+  static Future<void> setTrustUserCa(bool enabled) =>
+      _storage.write(key: _keyTrustUserCa, value: enabled ? 'true' : 'false');
 }

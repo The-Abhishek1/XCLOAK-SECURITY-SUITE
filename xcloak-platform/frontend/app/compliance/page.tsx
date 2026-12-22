@@ -6,6 +6,7 @@ import { RootLayout } from '@/components/layout/RootLayout';
 import { rpeAPI, exportAPI, type ReportAnalytics, type ReportDashboard, type ReportAuditEvent, type ReportDeliveryAttempt, type ReportExecution, type ReportNotification } from '@/lib/api';
 import { ReportBuilder, reportError, reportTags, type ReportTemplate, type SavedReport } from './ReportBuilder';
 import { timeAgo } from '@/lib/utils';
+import { safeHref } from '@/lib/safe-url';
 import { reportDeliveryIssue, type ReportSMTPStatus } from '@/lib/reportDelivery';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
@@ -253,7 +254,7 @@ function LibraryTab({ reports, canManage, loaded, loadError, onRefresh, onEdit }
       {loadError && <div role="alert" className="g-card p-3 text-sm">{loadError} {loaded && 'Showing the last successful response.'} <button className="g-btn g-btn-ghost" onClick={onRefresh}>Retry</button></div>}
       {error && !removing && <div role="alert" className="g-card p-3 text-sm">{error}</div>}
       {message && <div role="status" className="g-card p-3 text-sm">{message}</div>}
-      {artifact && <div role="status" className="g-card p-3 text-sm"><a className="g-btn g-btn-ghost" href={artifact.url}>Download {artifact.name}</a></div>}
+      {artifact && safeHref(artifact.url) && <div role="status" className="g-card p-3 text-sm"><a className="g-btn g-btn-ghost" href={safeHref(artifact.url)}>Download {artifact.name}</a></div>}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <input className="g-input" placeholder="Search reports…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, width: 220 }} />
         <select className="g-select" value={filterCat} onChange={e => setFilterCat(e.target.value)} style={{ fontSize: 11 }}>
@@ -702,9 +703,12 @@ function ExportHistory({ refresh }: { refresh: number }) {
           { key: 'started_at', header: 'Started', render: row => row.started_at
             ? <time dateTime={row.started_at} title={scheduleDate(row.started_at)}>{timeAgo(row.started_at)}</time>
             : '—' },
-          { key: 'download_url', header: 'Export', render: row => row.download_url
-            ? <a href={row.download_url} className="g-btn g-btn-ghost"><Download className="h-3 w-3" /> Download</a>
-            : '—' },
+          { key: 'download_url', header: 'Export', render: row => {
+            const href = safeHref(row.download_url);
+            return href
+              ? <a href={href} className="g-btn g-btn-ghost"><Download className="h-3 w-3" /> Download</a>
+              : '—';
+          } },
         ]}
       />
     )}

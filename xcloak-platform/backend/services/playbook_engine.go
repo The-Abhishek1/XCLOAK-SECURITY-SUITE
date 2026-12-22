@@ -538,7 +538,7 @@ func handleWebhook(payload json.RawMessage, ctx map[string]string) (string, erro
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := NewSafeHTTPClient(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("webhook: %w", err)
@@ -574,7 +574,7 @@ func handleSlackMessage(payload json.RawMessage, ctx map[string]string) (string,
 	}
 
 	body, _ := json.Marshal(map[string]string{"text": msg})
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := NewSafeHTTPClient(10 * time.Second)
 	resp, err := client.Post(cfg.WebhookURL, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("slack_message: %w", err)

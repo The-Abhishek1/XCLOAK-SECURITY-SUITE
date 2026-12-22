@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { AlertCircle } from 'lucide-react';
 import { AuthShell } from '@/components/layout/AuthShell';
+import { resolveSafeSsoError } from '@/lib/safe-url';
 
 export default function OIDCCompletePage() {
   return (
@@ -16,7 +17,7 @@ export default function OIDCCompletePage() {
 function OIDCCompleteContent() {
   const searchParams = useSearchParams();
   const code     = searchParams.get('code') || '';
-  const ssoError = searchParams.get('error') || '';
+  const ssoError = resolveSafeSsoError(searchParams.get('error'));
   const [error, setError] = useState(ssoError);
 
   const exchangedCode = useRef('');

@@ -52,7 +52,7 @@ func CollectUsers(agentID int) error {
 		isAdmin := adminErr == nil || uid == 0
 
 		var groups []string
-		if grpOut, err := exec.CommandContext(ctx, "id", "-Gn", name).Output(); err == nil {
+		if grpOut, err := exec.CommandContext(ctx, "id", "-Gn", "--", name).Output(); err == nil {
 			groups = strings.Fields(strings.TrimSpace(string(grpOut)))
 		}
 

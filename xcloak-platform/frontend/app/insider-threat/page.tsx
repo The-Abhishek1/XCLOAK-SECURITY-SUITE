@@ -725,11 +725,11 @@ function UserDetailPanel({ score, onClose }: { score: InsiderScore; onClose: () 
                   <span className="text-sm" style={{ color: 'var(--text-3)' }}>alerts in last 30 days</span>
                 </div>
               )}
-              <Link href={`/alerts?username=${score.username}`}
+              <Link href={`/alerts?username=${encodeURIComponent(score.username)}`}
                 className="g-btn g-btn-ghost text-xs w-full justify-center">
                 <Eye className="h-3.5 w-3.5" /> View Alerts
               </Link>
-              <Link href={`/incidents?username=${score.username}`}
+              <Link href={`/incidents?username=${encodeURIComponent(score.username)}`}
                 className="g-btn g-btn-ghost text-xs w-full justify-center">
                 <Shield className="h-3.5 w-3.5" /> View Incidents
               </Link>

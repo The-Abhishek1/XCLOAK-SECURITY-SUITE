@@ -12,7 +12,7 @@ export default function DemoPage() {
   useEffect(() => {
     (async () => {
       try {
-        const res = await fetch('/api/demo/start', { method: 'GET', credentials: 'include' });
+        const res = await fetch('/api/demo/start', { method: 'POST', credentials: 'include' });
         if (!res.ok) throw new Error('Failed to start demo session');
         // Backend set cookies; mark tour as pending so it fires on dashboard load
         sessionStorage.setItem('xcloak-tour-pending', '1');

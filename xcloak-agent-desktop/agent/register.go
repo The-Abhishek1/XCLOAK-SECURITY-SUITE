@@ -1,10 +1,7 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +26,7 @@ type registrationResponse struct {
 	Token   string `json:"token"`
 }
 
-// Register tries the install token from config (env var / .env file).
+// Register tries the install token from config (env var / privileged agent.env file).
 // Returns ErrInvalidToken if no token is configured or the server rejects it (401).
 // Returns a network/server error for everything else.
 func Register() (int, error) {
@@ -40,14 +37,14 @@ func Register() (int, error) {
 	return sendRegistration(installToken)
 }
 
-// RegisterInteractive prompts the user to paste an install token, up to maxAttempts times.
-// Each rejected token shows a clear error before offering another try.
-// Non-auth errors (network, server down) are returned immediately without burning attempts.
+// RegisterInteractive prompts the user to paste an install token without echoing
+// it to the terminal, up to maxAttempts times.
 func RegisterInteractive(maxAttempts int) (int, error) {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
+	stdinFd := int(os.Stdin.Fd())
+	if !term.IsTerminal(stdinFd) {
 		return 0, fmt.Errorf(
 			"stdin is not a terminal — cannot prompt for install token\n" +
-				"  Set XCLOAK_INSTALL_TOKEN in .env, or run the agent directly (not piped)",
+				"  Set XCLOAK_INSTALL_TOKEN in the privileged agent.env file, or run the agent directly (not piped)",
 		)
 	}
 
@@ -59,12 +56,14 @@ func RegisterInteractive(maxAttempts int) (int, error) {
 	fmt.Println("│  Agents → Add Agent → Generate Token                │")
 	fmt.Println("└─────────────────────────────────────────────────────┘")
 
-	reader := bufio.NewReader(os.Stdin)
-
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		fmt.Printf("\nPaste install token [%d/%d]: ", attempt, maxAttempts)
-		token, _ := reader.ReadString('\n')
-		token = strings.TrimSpace(token)
+		fmt.Printf("\nPaste install token [%d/%d] (input hidden): ", attempt, maxAttempts)
+		rawToken, readErr := term.ReadPassword(stdinFd)
+		fmt.Println()
+		if readErr != nil {
+			return 0, fmt.Errorf("failed reading install token: %w", readErr)
+		}
+		token := strings.TrimSpace(string(rawToken))
 
 		if token == "" {
 			fmt.Println("✗ No token entered.")
@@ -96,7 +95,7 @@ func RegisterInteractive(maxAttempts int) (int, error) {
 // sendRegistration performs the HTTP registration call with the given install token.
 func sendRegistration(installToken string) (int, error) {
 	hostname, _ := os.Hostname()
-	machineID := deriveMachineID(hostname)
+	machineID := MachineID()
 
 	data := struct {
 		MachineID    string `json:"machine_id"`
@@ -150,11 +149,6 @@ func sendRegistration(installToken string) (int, error) {
 
 	fmt.Printf("✓ Registered as agent #%d (hostname: %s)\n", result.AgentID, hostname)
 	return result.AgentID, nil
-}
-
-func deriveMachineID(hostname string) string {
-	h := sha256.Sum256([]byte(hostname))
-	return hex.EncodeToString(h[:])
 }
 
 func detectOS() string {

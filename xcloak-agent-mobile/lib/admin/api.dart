@@ -464,11 +464,14 @@ class DashboardApi {
   // ── Alerts ────────────────────────────────────────────────────────────────
   Future<List> alerts({int page=1, int per=30, String sev='', String status='', String q=''}) async {
     try {
-      var qs = 'page=$page&per_page=$per';
-      if (sev.isNotEmpty) qs += '&severity=$sev';
-      if (status.isNotEmpty) qs += '&status=$status';
-      if (q.isNotEmpty) qs += '&search=${Uri.encodeComponent(q)}';
-      final r = await _g('/api/alerts/paginated?$qs');
+      final qp = <String, String>{
+        'page': '$page',
+        'per_page': '$per',
+        if (sev.isNotEmpty) 'severity': sev,
+        if (status.isNotEmpty) 'status': status,
+        if (q.isNotEmpty) 'search': q,
+      };
+      final r = await _g(Uri(path: '/api/alerts/paginated', queryParameters: qp).toString());
       return _list(r, ['alerts','data']);
     } catch (_) { return []; }
   }
@@ -481,9 +484,12 @@ class DashboardApi {
   // ── Incidents ─────────────────────────────────────────────────────────────
   Future<List> incidents({int page=1, int per=20, String status=''}) async {
     try {
-      var qs = 'page=$page&per_page=$per';
-      if (status.isNotEmpty) qs += '&status=$status';
-      final r = await _g('/api/incidents/paginated?$qs');
+      final qp = <String, String>{
+        'page': '$page',
+        'per_page': '$per',
+        if (status.isNotEmpty) 'status': status,
+      };
+      final r = await _g(Uri(path: '/api/incidents/paginated', queryParameters: qp).toString());
       return _list(r, ['incidents','data']);
     } catch (_) { return []; }
   }
@@ -499,9 +505,9 @@ class DashboardApi {
   // Only "force_logout" has a real effect — every other action string is
   // explicitly rejected server-side (UEBAResponseAction, ueba_enterprise.go)
   // to avoid faking disable_user/isolate_endpoint/etc with zero backend effect.
-  Future<bool> forceLogoutUebaUser(String username) async { try { await _po('/api/ueba/users/$username/response-action', {'action': 'force_logout'}); return true; } catch (_) { return false; } }
+  Future<bool> forceLogoutUebaUser(String username) async { try { await _po('/api/ueba/users/${Uri.encodeComponent(username)}/response-action', {'action': 'force_logout'}); return true; } catch (_) { return false; } }
   Future<bool> addUebaWatchlist(String username, {String category = 'general'}) async { try { await _po('/api/ueba/watchlist', {'username': username, 'category': category}); return true; } catch (_) { return false; } }
-  Future<bool> removeUebaWatchlist(String username) async { try { await _d('/api/ueba/watchlist/$username'); return true; } catch (_) { return false; } }
+  Future<bool> removeUebaWatchlist(String username) async { try { await _d('/api/ueba/watchlist/${Uri.encodeComponent(username)}'); return true; } catch (_) { return false; } }
 
   // ── Insider Threat ────────────────────────────────────────────────────────
   Future<List> insiderThreat() async { try { final r = await _g('/api/insider-threat'); return _list(r, ['scores','users','data']); } catch (_) { return []; } }
@@ -532,15 +538,17 @@ class DashboardApi {
     }
   }
   // Same real-effect-only restriction as UEBA's response-action.
-  Future<bool> forceLogoutInsiderUser(String username) async { try { await _po('/api/insider-threat/users/$username/response-action', {'action': 'force_logout'}); return true; } catch (_) { return false; } }
+  Future<bool> forceLogoutInsiderUser(String username) async { try { await _po('/api/insider-threat/users/${Uri.encodeComponent(username)}/response-action', {'action': 'force_logout'}); return true; } catch (_) { return false; } }
   Future<bool> addInsiderWatchlist(String username, {String category = 'general'}) async { try { await _po('/api/insider-threat/watchlist', {'username': username, 'category': category}); return true; } catch (_) { return false; } }
-  Future<bool> removeInsiderWatchlist(String username) async { try { await _d('/api/insider-threat/watchlist/$username'); return true; } catch (_) { return false; } }
+  Future<bool> removeInsiderWatchlist(String username) async { try { await _d('/api/insider-threat/watchlist/${Uri.encodeComponent(username)}'); return true; } catch (_) { return false; } }
 
   // ── ITDR (AD Attacks / Cloud / etc.) ──────────────────────────────────────
   Future<List> itdrFindings({String category=''}) async {
     try {
-      final qs = category.isNotEmpty ? '?type=$category' : '';
-      final r = await _g('/api/itdr/findings$qs');
+      final path = category.isNotEmpty
+          ? Uri(path: '/api/itdr/findings', queryParameters: {'type': category}).toString()
+          : '/api/itdr/findings';
+      final r = await _g(path);
       return _list(r, ['findings','data']);
     } catch (_) { return []; }
   }
@@ -664,7 +672,13 @@ class DashboardApi {
 
   // ── Cases ─────────────────────────────────────────────────────────────────
   Future<List> cases({String status=''}) async {
-    try { final r = await _g('/api/cases${status.isNotEmpty ? "?status=$status" : ""}'); return _list(r, ['cases','data']); } catch (_) { return []; }
+    try {
+      final path = status.isNotEmpty
+          ? Uri(path: '/api/cases', queryParameters: {'status': status}).toString()
+          : '/api/cases';
+      final r = await _g(path);
+      return _list(r, ['cases','data']);
+    } catch (_) { return []; }
   }
   Future<Map<String,dynamic>?> caseDetail(int id) async { try { return await _g('/api/cases/$id'); } catch (_) { return null; } }
   Future<bool> createCase(Map<String,dynamic> b) async { try { await _po('/api/cases', b); return true; } catch (_) { return false; } }
@@ -731,13 +745,25 @@ class DashboardApi {
 
   // ── Vulnerabilities (/api/vm/*, vm_findings) ────────────────────────────
   Future<List> vmFindings({String severity = ''}) async {
-    try { final r = await _g('/api/vm/inventory${severity.isNotEmpty ? "?severity=$severity" : ""}'); return r is List ? r : []; } catch (_) { return []; }
+    try {
+      final path = severity.isNotEmpty
+          ? Uri(path: '/api/vm/inventory', queryParameters: {'severity': severity}).toString()
+          : '/api/vm/inventory';
+      final r = await _g(path);
+      return r is List ? r : [];
+    } catch (_) { return []; }
   }
   Future<bool> vmFindingAction(int id, String action) async { try { await _po('/api/vm/findings/$id/action', {'action': action}); return true; } catch (_) { return false; } }
 
   // ── Firewall ──────────────────────────────────────────────────────────────
   Future<List> firewallRules({String group=''}) async {
-    try { final r = await _g('/api/firewall/rules${group.isNotEmpty ? "?group=$group" : ""}'); return _list(r, ['rules','data']); } catch (_) { return []; }
+    try {
+      final path = group.isNotEmpty
+          ? Uri(path: '/api/firewall/rules', queryParameters: {'group': group}).toString()
+          : '/api/firewall/rules';
+      final r = await _g(path);
+      return _list(r, ['rules','data']);
+    } catch (_) { return []; }
   }
   Future<List> firewallGroups() async { try { final r = await _g('/api/firewall/groups'); return _list(r, ['groups','data']); } catch (_) { return []; } }
   Future<Map<String,dynamic>?> firewallStats() async { try { return await _g('/api/firewall/stats') as Map<String,dynamic>; } catch (_) { return null; } }
@@ -757,7 +783,13 @@ class DashboardApi {
   Future<bool> updateFwePolicy(int id, Map<String,dynamic> b) async { try { await _pa('/api/fwe/policies/$id', b); return true; } catch (_) { return false; } }
   Future<bool> deleteFwePolicy(int id) async { try { await _d('/api/fwe/policies/$id'); return true; } catch (_) { return false; } }
   Future<List> fweApprovals({String status = ''}) async {
-    try { final r = await _g('/api/fwe/approvals${status.isNotEmpty ? "?status=$status" : ""}'); return r is List ? r : []; } catch (_) { return []; }
+    try {
+      final path = status.isNotEmpty
+          ? Uri(path: '/api/fwe/approvals', queryParameters: {'status': status}).toString()
+          : '/api/fwe/approvals';
+      final r = await _g(path);
+      return r is List ? r : [];
+    } catch (_) { return []; }
   }
   Future<bool> decideFweApproval(int id, String decision, {String note = ''}) async {
     try { await _po('/api/fwe/approvals/$id/decide', {'decision': decision, 'note': note}); return true; } catch (_) { return false; }
@@ -788,7 +820,7 @@ class DashboardApi {
   Future<Map<String,dynamic>?> runScript(List<int> agentIds, String script, {String label = '', String shell = 'bash'}) async {
     try { return await _po('/api/scripts/run', {'agent_ids': agentIds, 'script': script, 'label': label, 'shell': shell}); } catch (e) { return {'error': e.toString()}; }
   }
-  Future<Map<String,dynamic>?> scriptResult(String taskId) async { try { return await _g('/api/scripts/result/$taskId') as Map<String,dynamic>; } catch (_) { return null; } }
+  Future<Map<String,dynamic>?> scriptResult(String taskId) async { try { return await _g('/api/scripts/result/${Uri.encodeComponent(taskId)}') as Map<String,dynamic>; } catch (_) { return null; } }
 
   // ── Assets ────────────────────────────────────────────────────────────────
   // Migrated to /api/ace/assets (ace_assets) — the real system of record
@@ -798,7 +830,7 @@ class DashboardApi {
   // (owner/business_unit/department/criticality/location/tags/status) is
   // editable, matching real CMDB semantics rather than free-form CRUD.
   Future<List> assets() async { try { final r = await _g('/api/ace/assets'); return r is List ? r : []; } catch (_) { return []; } }
-  Future<bool> updateAsset(String assetId, Map<String,dynamic> b) async { try { await _pa('/api/ace/assets/$assetId', b); return true; } catch (_) { return false; } }
+  Future<bool> updateAsset(String assetId, Map<String,dynamic> b) async { try { await _pa('/api/ace/assets/${Uri.encodeComponent(assetId)}', b); return true; } catch (_) { return false; } }
   Future<Map<String,dynamic>?> platformSummary() async { try { return await _g('/api/assets/platform-summary'); } catch (_) { return null; } }
 
   // ── MDM ───────────────────────────────────────────────────────────────────
@@ -865,7 +897,7 @@ class DashboardApi {
   Future<List> complianceReports() async { try { final r = await _g('/api/rpe/reports'); return r is List ? r : []; } catch (_) { return []; } }
   Future<List> reports() => complianceReports();
   Future<bool> createReport(Map<String,dynamic> b) async { try { await _po('/api/rpe/reports', b); return true; } catch (_) { return false; } }
-  Future<bool> generateReport(String reportId) async { try { await _po('/api/rpe/generate/$reportId', {}); return true; } catch (_) { return false; } }
+  Future<bool> generateReport(String reportId) async { try { await _po('/api/rpe/generate/${Uri.encodeComponent(reportId)}', {}); return true; } catch (_) { return false; } }
   Future<bool> deleteReport(int id) async { try { await _d('/api/rpe/reports/$id'); return true; } catch (_) { return false; } }
   // Migrated to /api/fce/frameworks (fce_frameworks) — the real system of
   // record the web Frameworks page uses.
@@ -924,7 +956,7 @@ class DashboardApi {
 
   // ── AI Assistant Enterprise (recommendations + prompt library) ─────────────
   Future<List> aiaRecommendations() async { try { final r = await _g('/api/aia/recommendations'); return _list(r, ['recommendations','data']); } catch (_) { return []; } }
-  Future<bool> updateAiaRecommendation(String recId, String status) async { try { await _pa('/api/aia/recommendations/$recId', {'status': status}); return true; } catch (_) { return false; } }
+  Future<bool> updateAiaRecommendation(String recId, String status) async { try { await _pa('/api/aia/recommendations/${Uri.encodeComponent(recId)}', {'status': status}); return true; } catch (_) { return false; } }
   Future<List> aiaPrompts() async { try { final r = await _g('/api/aia/prompts'); return _list(r, ['prompts','data']); } catch (_) { return []; } }
   Future<bool> createAiaPrompt(Map<String,dynamic> b) async { try { await _po('/api/aia/prompts', b); return true; } catch (_) { return false; } }
 
@@ -948,9 +980,9 @@ class DashboardApi {
 
   Future<List> integrations() async { try { final r = await _g('/api/integrations'); return _list(r, ['integrations','data']); } catch (_) { return []; } }
   // No toggle endpoint — save enabled flag via PUT /api/integrations/:name
-  Future<bool> toggleIntegration(String name, bool enable) async { try { await _pu('/api/integrations/$name', {'enabled': enable}); return true; } catch (_) { return false; } }
-  Future<bool> saveIntegration(String name, Map<String,dynamic> config) async { try { await _pu('/api/integrations/$name', {'config': config}); return true; } catch (_) { return false; } }
-  Future<bool> testIntegration(String name) async { try { await _po('/api/integrations/$name/test', {}); return true; } catch (_) { return false; } }
+  Future<bool> toggleIntegration(String name, bool enable) async { try { await _pu('/api/integrations/${Uri.encodeComponent(name)}', {'enabled': enable}); return true; } catch (_) { return false; } }
+  Future<bool> saveIntegration(String name, Map<String,dynamic> config) async { try { await _pu('/api/integrations/${Uri.encodeComponent(name)}', {'config': config}); return true; } catch (_) { return false; } }
+  Future<bool> testIntegration(String name) async { try { await _po('/api/integrations/${Uri.encodeComponent(name)}/test', {}); return true; } catch (_) { return false; } }
 
   Future<List> customRoles() async { try { final r = await _g('/api/custom-roles'); return _list(r, ['roles','data']); } catch (_) { return []; } }
   Future<bool> createCustomRole(Map<String,dynamic> b) async { try { await _po('/api/custom-roles', b); return true; } catch (_) { return false; } }
@@ -989,9 +1021,11 @@ class DashboardApi {
   // ── Events / Timeline ────────────────────────────────────────────────────
   Future<List> events({int limit = 100, String type = ''}) async {
     try {
-      var qs = 'limit=$limit';
-      if (type.isNotEmpty) qs += '&type=${Uri.encodeComponent(type)}';
-      final r = await _g('/api/timeline?$qs');
+      final qp = <String, String>{
+        'limit': '$limit',
+        if (type.isNotEmpty) 'type': type,
+      };
+      final r = await _g(Uri(path: '/api/timeline', queryParameters: qp).toString());
       return _list(r, ['events', 'timeline', 'data']);
     } catch (_) { return []; }
   }
@@ -1100,7 +1134,10 @@ class DashboardApi {
   }
   Future<List> emailThreats({String type=''}) async {
     try {
-      final r = await _g('/api/email/threats${type.isNotEmpty ? "?type=$type" : ""}');
+      final path = type.isNotEmpty
+          ? Uri(path: '/api/email/threats', queryParameters: {'type': type}).toString()
+          : '/api/email/threats';
+      final r = await _g(path);
       return _list(r, []);
     } catch (_) { return []; }
   }
@@ -1116,7 +1153,10 @@ class DashboardApi {
   }
   Future<List> emailUrls({String verdict=''}) async {
     try {
-      final r = await _g('/api/email/urls${verdict.isNotEmpty ? "?verdict=$verdict" : ""}');
+      final path = verdict.isNotEmpty
+          ? Uri(path: '/api/email/urls', queryParameters: {'verdict': verdict}).toString()
+          : '/api/email/urls';
+      final r = await _g(path);
       return _list(r, []);
     } catch (_) { return []; }
   }
@@ -1164,8 +1204,10 @@ class DashboardApi {
   Future<List> containerClusters() async { try { final r = await _g('/api/containers/clusters'); return _list(r, []); } catch (_) { return []; } }
   Future<List> containerNodes({String clusterId=''}) async {
     try {
-      final q = clusterId.isNotEmpty ? '?cluster_id=$clusterId' : '';
-      final r = await _g('/api/containers/nodes$q');
+      final path = clusterId.isNotEmpty
+          ? Uri(path: '/api/containers/nodes', queryParameters: {'cluster_id': clusterId}).toString()
+          : '/api/containers/nodes';
+      final r = await _g(path);
       return _list(r, []);
     } catch (_) { return []; }
   }
@@ -1183,8 +1225,10 @@ class DashboardApi {
   }
   Future<List> containerImages({String registry=''}) async {
     try {
-      final q = registry.isNotEmpty ? '?registry=$registry' : '';
-      final r = await _g('/api/containers/images$q');
+      final path = registry.isNotEmpty
+          ? Uri(path: '/api/containers/images', queryParameters: {'registry': registry}).toString()
+          : '/api/containers/images';
+      final r = await _g(path);
       return _list(r, []);
     } catch (_) { return []; }
   }
@@ -1284,7 +1328,12 @@ class DashboardApi {
     } catch (_) { return []; }
   }
   Future<Map<String,dynamic>?> otAlerts({String severity=''}) async {
-    try { return await _g('/api/ot/alerts${severity.isNotEmpty ? "?severity=$severity" : ""}'); } catch (_) { return null; }
+    try {
+      final path = severity.isNotEmpty
+          ? Uri(path: '/api/ot/alerts', queryParameters: {'severity': severity}).toString()
+          : '/api/ot/alerts';
+      return await _g(path);
+    } catch (_) { return null; }
   }
   Future<Map<String,dynamic>?> otDevices() async { try { return await _g('/api/ot/devices'); } catch (_) { return null; } }
   Future<Map<String,dynamic>?> otThreats() async { try { return await _g('/api/ot/threats'); } catch (_) { return null; } }

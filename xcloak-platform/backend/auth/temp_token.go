@@ -23,9 +23,15 @@ func ValidateTempToken(raw string) (UserClaims, error) {
 
 // GenerateOIDCExchangeToken is an internal result for the one-time SSO exchange.
 func GenerateOIDCExchangeToken(userID int, username, role string, tenantID int, sessionVersion int64) (string, error) {
+	return GenerateOIDCExchangeTokenWithMFA(userID, username, role, tenantID, sessionVersion, false)
+}
+
+// GenerateOIDCExchangeTokenWithMFA records whether the identity provider
+// explicitly attested multi-factor authentication via its amr claim.
+func GenerateOIDCExchangeTokenWithMFA(userID int, username, role string, tenantID int, sessionVersion int64, mfaVerified bool) (string, error) {
 	return issueUserToken(UserClaims{
 		UserID: userID, Username: username, Role: role, TenantID: tenantID,
-		Type: "oidc_exchange", OIDC: true, SessionVersion: sessionVersion,
+		Type: "oidc_exchange", OIDC: true, MFAVerified: mfaVerified, SessionVersion: sessionVersion,
 	}, time.Minute)
 }
 

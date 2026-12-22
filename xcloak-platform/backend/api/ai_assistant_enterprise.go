@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -933,14 +934,38 @@ func PatchAIAActionApprove(c *gin.Context) {
 	var body struct {
 		Approve bool `json:"approve"`
 	}
-	c.BindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	status := "rejected"
-	execResult := "Rejected by " + actor
 	if body.Approve {
 		status = "approved"
-		var actType, actDesc string
-		_ = db.QueryRow(`SELECT action_type, description FROM aia_actions WHERE tenant_id=$1 AND action_id=$2`, tidStr, actionID).
-			Scan(&actType, &actDesc)
+	}
+
+	// Atomically claim the pending action and enforce 4-eyes (requester != actor)
+	// before performing any side effects.
+	var actType, actDesc string
+	err := db.QueryRow(
+		`UPDATE aia_actions
+		 SET status=$1, approved_by=$2, executed_at=NOW()
+		 WHERE tenant_id=$3 AND action_id=$4
+		   AND status='pending_approval'
+		   AND COALESCE(requested_by, '') <> $2
+		 RETURNING action_type, description`,
+		status, actor, tidStr, actionID,
+	).Scan(&actType, &actDesc)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusConflict, gin.H{"error": "Four-eyes policy: another approver must decide this pending AI action"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to decide AI action"})
+		return
+	}
+
+	execResult := "Rejected by " + actor
+	if body.Approve {
 		execResult = "Approved by " + actor
 		switch actType {
 		case "create_incident":
@@ -966,8 +991,8 @@ func PatchAIAActionApprove(c *gin.Context) {
 			execResult = fmt.Sprintf("Approved for execution (%s)", strings.ReplaceAll(actType, "_", " "))
 		}
 	}
-	db.Exec(`UPDATE aia_actions SET status=$1,approved_by=$2,result=$3,executed_at=NOW() WHERE tenant_id=$4 AND action_id=$5`,
-		status, actor, execResult, tidStr, actionID)
+	db.Exec(`UPDATE aia_actions SET result=$1 WHERE tenant_id=$2 AND action_id=$3`,
+		execResult, tidStr, actionID)
 	aiaAudit(tid, "action_"+status, "action", actionID, actor, execResult)
 	c.JSON(http.StatusOK, gin.H{"status": status, "result": execResult})
 }

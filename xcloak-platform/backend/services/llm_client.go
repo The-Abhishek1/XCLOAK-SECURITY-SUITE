@@ -150,6 +150,9 @@ func callAnthropicWithConfig(ctx context.Context, prompt string, structured bool
 		if !strings.HasSuffix(endpoint, "/messages") {
 			endpoint += "/v1/messages"
 		}
+		if err := CheckURL(endpoint); err != nil {
+			return "", fmt.Errorf("invalid Anthropic endpoint: %w", err)
+		}
 	}
 
 	payload := anthropicRequest{
@@ -160,7 +163,7 @@ func callAnthropicWithConfig(ctx context.Context, prompt string, structured bool
 
 	body, _ := json.Marshal(payload)
 
-	//nolint:gosec // G704: endpoint is admin-configured in Settings -> AI -> Models or defaults to Anthropic API
+	//nolint:gosec // G704: endpoint is validated by CheckURL and dialed through NewSafeHTTPClient
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(body))
 	if err != nil {
 		return "", fmt.Errorf("failed to build Anthropic request: %w", err)
@@ -170,7 +173,7 @@ func callAnthropicWithConfig(ctx context.Context, prompt string, structured bool
 	req.Header.Set("x-api-key", apiKey)
 	req.Header.Set("anthropic-version", "2023-06-01")
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := NewSafeHTTPClient(30 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("Anthropic API unreachable: %w", err)
@@ -233,6 +236,9 @@ func callOllamaWithConfig(ctx context.Context, prompt string, schema json.RawMes
 	baseURL := ""
 	if cfg != nil && strings.TrimSpace(cfg.Endpoint) != "" {
 		baseURL = strings.TrimSpace(cfg.Endpoint)
+	}
+	if baseURL == "" {
+		baseURL = os.Getenv("OLLAMA_BASE_URL")
 	}
 	if baseURL == "" {
 		baseURL = os.Getenv("OLLAMA_URL")
@@ -338,6 +344,9 @@ func callOpenAICompatible(ctx context.Context, prompt string, cfg *LLMConfig) (s
 		} else {
 			endpoint = ep + "/chat/completions"
 		}
+		if err := CheckURL(endpoint); err != nil {
+			return "", fmt.Errorf("invalid OpenAI-compatible endpoint: %w", err)
+		}
 	}
 	maxTokens := 1536
 	if cfg != nil && cfg.MaxTokens > 0 {
@@ -349,7 +358,7 @@ func callOpenAICompatible(ctx context.Context, prompt string, cfg *LLMConfig) (s
 		"messages":   []map[string]string{{"role": "user", "content": prompt}},
 	}
 	body, _ := json.Marshal(payload)
-	//nolint:gosec // G704: endpoint is admin-configured in Settings -> AI -> Models
+	//nolint:gosec // G704: endpoint is validated by CheckURL and dialed through NewSafeHTTPClient
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(body))
 	if err != nil {
 		return "", fmt.Errorf("failed to build OpenAI request: %w", err)
@@ -357,7 +366,7 @@ func callOpenAICompatible(ctx context.Context, prompt string, cfg *LLMConfig) (s
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 
-	client := &http.Client{Timeout: 45 * time.Second}
+	client := NewSafeHTTPClient(45 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("OpenAI-compatible API unreachable: %w", err)
@@ -415,7 +424,7 @@ func callGemini(ctx context.Context, prompt string, cfg *LLMConfig) (string, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 45 * time.Second}
+	client := NewSafeHTTPClient(45 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("Gemini API unreachable: %w", err)

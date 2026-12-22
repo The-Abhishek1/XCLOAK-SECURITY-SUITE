@@ -313,18 +313,46 @@ func PostSupApprove(c *gin.Context) {
 		Decision string `json:"decision"`
 		Notes    string `json:"notes"`
 	}
-	_ = c.ShouldBindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if body.Decision != "approve" && body.Decision != "reject" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "decision must be approve or reject"})
+		return
+	}
 	var ruleIDInt int
 	var ruleNamePtr *string
-	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		_ = tx.QueryRow(`SELECT id, rule_name FROM sup_rules WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&ruleIDInt, &ruleNamePtr)
+	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
 		if body.Decision == "approve" {
-			tx.Exec(`UPDATE sup_rules SET approval_status='approved', approved_by=$1, approved_at=NOW(), status='active', updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, user, id, tid)
-		} else {
-			tx.Exec(`UPDATE sup_rules SET approval_status='rejected', approved_by=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, user, id, tid)
+			return tx.QueryRow(
+				`UPDATE sup_rules
+				 SET approval_status='approved', approved_by=$1, approved_at=NOW(), status='active', updated_at=NOW()
+				 WHERE id=$2 AND tenant_id=$3
+				   AND approval_status IN ('pending', 'pending_approval', 'not_required')
+				   AND COALESCE(created_by, '') <> $1
+				 RETURNING id, rule_name`,
+				user, id, tid,
+			).Scan(&ruleIDInt, &ruleNamePtr)
 		}
-		return nil
+		return tx.QueryRow(
+			`UPDATE sup_rules
+			 SET approval_status='rejected', approved_by=$1, updated_at=NOW()
+			 WHERE id=$2 AND tenant_id=$3
+			   AND approval_status IN ('pending', 'pending_approval', 'not_required')
+			   AND COALESCE(created_by, '') <> $1
+			 RETURNING id, rule_name`,
+			user, id, tid,
+		).Scan(&ruleIDInt, &ruleNamePtr)
 	})
+	if err != nil {
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusConflict, gin.H{"error": "Four-eyes policy: another approver must decide this pending suppression rule"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to decide suppression rule"})
+		return
+	}
 	ruleName := ""
 	if ruleNamePtr != nil {
 		ruleName = *ruleNamePtr

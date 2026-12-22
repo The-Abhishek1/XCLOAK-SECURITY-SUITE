@@ -6,6 +6,9 @@ import 'package:flutter/services.dart';
 import '../services/api_client.dart';
 import '../services/background_worker.dart';
 import '../services/enrollment_service.dart';
+import '../services/secure_storage.dart';
+import '../services/tls_trust.dart';
+import '../services/url_validator.dart';
 import '../theme/xcloak_theme.dart';
 import '../widgets/xcloak_brand_hero.dart';
 import 'admin_login.dart';
@@ -28,47 +31,111 @@ class _SetupScreenState extends State<SetupScreen> {
   static const _deepLinkChannel = MethodChannel('com.xcloak.agent/deep_link');
 
   bool _loading = false;
+  bool _confirmingEnrollLink = false;
+  bool _trustUserCa = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _loadTlsPref();
     _initDeepLink();
+  }
+
+  Future<void> _loadTlsPref() async {
+    final enabled = await SecureStore.trustUserCa();
+    if (mounted) {
+      setState(() => _trustUserCa = enabled);
+    }
   }
 
   Future<void> _initDeepLink() async {
     _deepLinkChannel.setMethodCallHandler((call) async {
       if (call.method == 'onEnrollUri' && call.arguments is String) {
-        _applyQuickEnrollUri(call.arguments as String, showFeedback: true);
+        await _applyQuickEnrollUri(call.arguments as String, showFeedback: true, sourceLabel: 'deep link');
       }
     });
     try {
       final initial = await _deepLinkChannel.invokeMethod<String>('getInitialEnrollUri');
       if (initial != null && initial.isNotEmpty) {
-        _applyQuickEnrollUri(initial, showFeedback: true);
+        await _applyQuickEnrollUri(initial, showFeedback: true, sourceLabel: 'deep link');
       }
     } catch (_) {
       // Non-Android / unit tests without platform channel.
     }
   }
 
-  bool _applyQuickEnrollUri(String raw, {bool showFeedback = false}) {
-    final trimmed = raw.trim();
-    if (!trimmed.toLowerCase().startsWith('xcloak://enroll')) return false;
-    final uri = Uri.tryParse(trimmed);
-    if (uri == null) return false;
-    final server = uri.queryParameters['server']?.trim() ?? '';
-    final token = uri.queryParameters['token']?.trim() ?? '';
-    if (server.isEmpty && token.isEmpty) return false;
-    if (!mounted) return false;
+  Future<bool> _applyQuickEnrollUri(
+    String raw, {
+    bool showFeedback = false,
+    String sourceLabel = 'quick-enroll link',
+  }) async {
+    final parsed = parseEnrollDeepLink(raw);
+    if (parsed == null) return false;
+    if (!mounted || _confirmingEnrollLink) return false;
+
+    final parsedHost = parsed.server.isNotEmpty
+        ? (Uri.tryParse(parsed.server)?.host ?? parsed.server)
+        : '(unchanged)';
+
+    _confirmingEnrollLink = true;
+    bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Confirm Enrollment Server'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Apply enrollment parameters from this $sourceLabel?'),
+              const SizedBox(height: 12),
+              Text(
+                'Server hostname: $parsedHost',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              if (parsed.server.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  parsed.server,
+                  style: TextStyle(fontSize: 12, color: Theme.of(ctx).colorScheme.onSurface.withValues(alpha: .7)),
+                ),
+              ],
+              const SizedBox(height: 10),
+              const Text(
+                'Only continue if you recognize this XCloak server.',
+                style: TextStyle(fontSize: 12),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Apply'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _confirmingEnrollLink = false;
+    }
+
+    if (confirmed != true || !mounted) return false;
+
     setState(() {
-      if (server.isNotEmpty) _serverCtrl.text = server;
-      if (token.isNotEmpty) _tokenCtrl.text = token;
+      if (parsed.server.isNotEmpty) _serverCtrl.text = parsed.server;
+      if (parsed.token.isNotEmpty) _tokenCtrl.text = parsed.token;
       _error = null;
     });
     if (showFeedback) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Server URL and enrollment token filled from quick-enroll link.'),
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Enrollment parameters applied for $parsedHost.'),
       ));
     }
     return true;
@@ -79,11 +146,15 @@ class _SetupScreenState extends State<SetupScreen> {
       MaterialPageRoute(builder: (_) => const QrScannerScreen()),
     );
     if (scanned == null || scanned.isEmpty) return;
-    if (!_applyQuickEnrollUri(scanned, showFeedback: true) && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Scanned QR code is not a valid xcloak://enroll link.'),
-      ));
+    if (!isEnrollDeepLinkUri(scanned) || parseEnrollDeepLink(scanned) == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Scanned QR code is not a valid xcloak://enroll link.'),
+        ));
+      }
+      return;
     }
+    await _applyQuickEnrollUri(scanned, showFeedback: true, sourceLabel: 'QR code');
   }
 
   Future<void> _pasteQuickEnroll() async {
@@ -96,12 +167,14 @@ class _SetupScreenState extends State<SetupScreen> {
       ));
       return;
     }
-    if (!_applyQuickEnrollUri(text, showFeedback: true)) {
+    if (parseEnrollDeepLink(text) == null) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Clipboard does not contain an xcloak://enroll link.'),
+        content: Text('Clipboard does not contain a valid xcloak://enroll link.'),
       ));
+      return;
     }
+    await _applyQuickEnrollUri(text, showFeedback: true, sourceLabel: 'clipboard link');
   }
 
   @override
@@ -136,7 +209,7 @@ class _SetupScreenState extends State<SetupScreen> {
       if (!mounted) return;
       setState(() => _error =
           'TLS certificate error. For self-hosted servers using a private CA, '
-          'install your CA certificate in Android Settings → Security → Encryption & credentials.');
+          'install your CA certificate in Android Settings and enable "Trust enterprise user CA" below.');
     } on TlsException catch (e) {
       if (!mounted) return;
       setState(() => _error = 'TLS error: ${e.message}');
@@ -207,8 +280,8 @@ class _SetupScreenState extends State<SetupScreen> {
                     TextFormField(
                       controller: _serverCtrl,
                       onChanged: (v) {
-                        if (v.trim().toLowerCase().startsWith('xcloak://enroll')) {
-                          _applyQuickEnrollUri(v, showFeedback: true);
+                        if (isEnrollDeepLinkUri(v)) {
+                          _applyQuickEnrollUri(v, showFeedback: true, sourceLabel: 'pasted link');
                         }
                       },
                       decoration: InputDecoration(
@@ -218,18 +291,7 @@ class _SetupScreenState extends State<SetupScreen> {
                       ),
                       keyboardType: TextInputType.url,
                       autocorrect: false,
-                      validator: (v) {
-                        if (v == null || v.trim().isEmpty) return 'Required';
-                        final raw = v.trim();
-                        final uri = Uri.tryParse(raw);
-                        if (uri == null || !uri.hasAuthority) return 'Enter a valid URL';
-                        final host = uri.host.toLowerCase();
-                        final isLocal = host == 'localhost' || host == '127.0.0.1' || host == '10.0.2.2';
-                        if (uri.scheme != 'https' && !(uri.scheme == 'http' && isLocal)) {
-                          return 'Use an https:// URL';
-                        }
-                        return null;
-                      },
+                      validator: (v) => validateServerUrl(v),
                     ),
                     const SizedBox(height: 14),
 
@@ -237,8 +299,8 @@ class _SetupScreenState extends State<SetupScreen> {
                     TextFormField(
                       controller: _tokenCtrl,
                       onChanged: (v) {
-                        if (v.trim().toLowerCase().startsWith('xcloak://enroll')) {
-                          _applyQuickEnrollUri(v, showFeedback: true);
+                        if (isEnrollDeepLinkUri(v)) {
+                          _applyQuickEnrollUri(v, showFeedback: true, sourceLabel: 'pasted link');
                         }
                       },
                       decoration: InputDecoration(
@@ -260,6 +322,28 @@ class _SetupScreenState extends State<SetupScreen> {
                         prefixIcon: Icon(Icons.email_outlined, color: cs.primary),
                       ),
                       keyboardType: TextInputType.emailAddress,
+                    ),
+                    const SizedBox(height: 8),
+
+                    // Explicit opt-in for enterprise/self-hosted private CAs
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text('Trust enterprise user CA certificates', style: TextStyle(fontSize: 12.5)),
+                      subtitle: Text(
+                        'Enable only for self-hosted servers using a private CA installed on this device.',
+                        style: TextStyle(fontSize: 11, color: context.xc.text3),
+                      ),
+                      value: _trustUserCa,
+                      onChanged: _loading
+                          ? null
+                          : (enabled) async {
+                              await SecureStore.setTrustUserCa(enabled);
+                              if (enabled) {
+                                await loadAndroidUserCaCertificates(force: true);
+                              }
+                              if (mounted) setState(() => _trustUserCa = enabled);
+                            },
                     ),
 
                     // Error

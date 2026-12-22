@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -22,26 +24,38 @@ type GeoIPResult struct {
 }
 
 // LookupGeoIP returns geolocation for an IP address.
-// Uses ip-api.com free tier (no API key, 1000 req/day limit).
+// Uses ip-api.com (HTTPS pro tier when GEOIP_API_KEY is configured, free tier otherwise).
 // Results cached in DB for 7 days.
 func LookupGeoIP(ip string) (*GeoIPResult, error) {
+	trimmed := strings.TrimSpace(ip)
+	parsed := net.ParseIP(trimmed)
+	if parsed == nil {
+		return nil, fmt.Errorf("invalid IP address")
+	}
+	canonicalIP := parsed.String()
 
 	// Skip private/loopback addresses.
-	if isPrivateIP(ip) {
-		return &GeoIPResult{IP: ip, Country: "Private", CountryCode: "LO"}, nil
+	if isPrivateIP(canonicalIP) {
+		return &GeoIPResult{IP: canonicalIP, Country: "Private", CountryCode: "LO"}, nil
 	}
 
 	// Check cache first.
-	cached := getGeoIPCache(ip)
+	cached := getGeoIPCache(canonicalIP)
 	if cached != nil {
 		return cached, nil
 	}
 
-	// Fetch from ip-api.com (free, no auth needed).
-	url := fmt.Sprintf("http://ip-api.com/json/%s?fields=status,country,countryCode,city,isp,proxy", ip)
+	escapedIP := url.PathEscape(canonicalIP)
+	var lookupURL string
+	if apiKey := strings.TrimSpace(os.Getenv("GEOIP_API_KEY")); apiKey != "" {
+		lookupURL = fmt.Sprintf("https://pro.ip-api.com/json/%s?fields=status,country,countryCode,city,isp,proxy&key=%s",
+			escapedIP, url.QueryEscape(apiKey))
+	} else {
+		lookupURL = fmt.Sprintf("http://ip-api.com/json/%s?fields=status,country,countryCode,city,isp,proxy", escapedIP)
+	}
 
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(url)
+	resp, err := client.Get(lookupURL)
 	if err != nil {
 		return nil, fmt.Errorf("GeoIP lookup failed: %w", err)
 	}

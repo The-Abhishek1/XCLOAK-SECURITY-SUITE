@@ -945,12 +945,17 @@ func PostNBAResponseAction(c *gin.Context) {
 
 	// Queues a real agent task, routing destructive actions through the same
 	// pending_approval gate as alert_response.go/incident_enterprise.go.
+	actor := usernameFromContext(c)
+	actorID := userIDFromContext(c)
 	dispatchAgentTask := func(taskType string, payload map[string]any) (string, error) {
+		if !agentBelongsToTenant(body.AgentID, tid) {
+			return "", fmt.Errorf("agent not found")
+		}
 		payloadJSON, _ := json.Marshal(payload)
 		task := models.AgentTask{AgentID: body.AgentID, TaskType: taskType, Payload: payloadJSON}
 		var err error
 		if services.IsDestructiveTask(taskType) {
-			err = repositories.CreateTaskPendingApproval(task, tid)
+			_, err = repositories.QueueTaskForApproval(c.Request.Context(), task, tid, actor, actorID)
 		} else {
 			err = repositories.CreateTask(task, tid)
 		}

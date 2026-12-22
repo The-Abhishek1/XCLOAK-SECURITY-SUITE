@@ -1,6 +1,9 @@
 package api
 
 import (
+	"net/http"
+	"strconv"
+
 	"github.com/gin-gonic/gin"
 
 	"xcloak-platform/middleware"
@@ -23,6 +26,14 @@ func ReceiveQuarantinedFile(c *gin.Context) {
 
 	if agent := middleware.AgentFromContext(c); agent != nil {
 		file.AgentID = agent.ID
+	} else {
+		if file.AgentID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "agent_id is required"})
+			return
+		}
+		if !agentOwnedBy404(c, strconv.Itoa(file.AgentID)) {
+			return
+		}
 	}
 
 	err := services.SaveQuarantinedFile(

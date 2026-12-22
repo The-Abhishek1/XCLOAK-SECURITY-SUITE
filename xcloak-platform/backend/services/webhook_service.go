@@ -306,7 +306,7 @@ func deliver(integration, eventType, url string, body []byte, headers map[string
 		return
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := NewSafeHTTPClient(10 * time.Second)
 
 	var (
 		lastCode int

@@ -11,7 +11,7 @@ COPY . .
 ARG LICENSE_PUBLIC_KEY=""
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X xcloak-platform/services.DefaultLicensePublicKey=${LICENSE_PUBLIC_KEY}" -o /out/xcloak-backend .
 
-FROM alpine:3.19
+FROM alpine:3.21
 WORKDIR /app
 RUN apk add --no-cache ca-certificates tzdata postgresql16-client \
  && addgroup -g 1001 -S appgroup && adduser -S -u 1001 -G appgroup appuser \

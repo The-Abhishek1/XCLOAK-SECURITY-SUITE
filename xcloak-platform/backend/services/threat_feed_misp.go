@@ -60,6 +60,9 @@ func syncMISPFeed(feed models.ThreatFeed) (int, error) {
 	}
 
 	url := strings.TrimRight(feed.Source, "/") + "/attributes/restSearch"
+	if err := CheckURL(url); err != nil {
+		return 0, err
+	}
 	httpReq, err := http.NewRequest("POST", url, bytes.NewReader(reqBody))
 	if err != nil {
 		return 0, err
@@ -69,7 +72,7 @@ func syncMISPFeed(feed models.ThreatFeed) (int, error) {
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("User-Agent", "XCloak-Security-Suite/1.0")
 
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := NewSafeHTTPClient(60 * time.Second)
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		return 0, err

@@ -46,6 +46,31 @@ backend:
   serviceAccount:
     create: true
     name: ""
+    automountServiceAccountToken: false
+
+  # Least-privilege runtime PostgreSQL role (no CREATEROLE, no BYPASSRLS).
+  dbAppRole: "xcloak_app"
+
+  # Dedicated Helm pre-install/pre-upgrade Job that provisions the least-privilege
+  # runtime role using separate migration credentials (never mounted on runtime pods).
+  migration:
+    enabled: true
+    existingSecret: ""
+
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    runAsGroup: 1001
+    fsGroup: 1001
+    seccompProfile:
+      type: RuntimeDefault
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
 
   probes:
     startup:
@@ -83,6 +108,7 @@ backend:
     # Keep scheduled reports on hold while reviewing a restored database.
     RPE_REPORT_DELIVERY_ENABLED: "true"
     DB_SSLMODE: "disable"
+    XCLOAK_SECURE_AUTH_COOKIES: "true"
     # Pre-enable SaaS billing enforcement at startup without a DB write.
     # Set to "true" to turn on SaaS mode from the first boot; otherwise
     # toggle it live via the platform admin UI or the API.
@@ -122,6 +148,21 @@ frontend:
   resources:
     requests: { cpu: 50m, memory: 128Mi }
     limits: { cpu: 500m, memory: 256Mi }
+
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    runAsGroup: 1001
+    fsGroup: 1001
+    seccompProfile:
+      type: RuntimeDefault
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
 
   autoscaling:
     enabled: false
@@ -181,6 +222,19 @@ pgbouncer:
   resources:
     requests: { cpu: 50m, memory: 32Mi }
     limits:   { cpu: 200m, memory: 64Mi }
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    runAsGroup: 1001
+    fsGroup: 1001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
 
 postgresql:
   enabled: true
@@ -212,7 +266,7 @@ redis:
   enabled: true
   image:
     repository: bitnamilegacy/redis
-    tag: latest
+    tag: "7.4.2"
   # App only uses Redis for rate-limit/token-revocation cache state — no
   # need for the chart's replication default.
   architecture: standalone
@@ -335,6 +389,10 @@ vault:
 # All three include unconditional egress to kube-dns (53/UDP+TCP).
 networkPolicy:
   enabled: false
+  # Namespace and label selector for the cluster Ingress controller pods.
+  ingressNamespace: ingress-nginx
+  ingressSelector:
+    app.kubernetes.io/name: ingress-nginx
   # Namespace and label selector for the Prometheus server pod.
   # Used to allow Prometheus to scrape /metrics on the backend.
   prometheusNamespace: monitoring

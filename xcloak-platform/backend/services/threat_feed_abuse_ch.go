@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
-	"net/http"
 	"strings"
 	"time"
 
@@ -14,7 +13,7 @@ import (
 
 // syncURLhausFeed pulls recent malicious URLs from abuse.ch URLhaus.
 func syncURLhausFeed(feed models.ThreatFeed) (int, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := NewSafeHTTPClient(30 * time.Second)
 	resp, err := client.Get("https://urlhaus.abuse.ch/downloads/csv_recent/")
 	if err != nil {
 		return 0, err
@@ -51,7 +50,7 @@ func syncURLhausFeed(feed models.ThreatFeed) (int, error) {
 
 // syncFeodoFeed pulls C2 botnet IPs from abuse.ch Feodo Tracker.
 func syncFeodoFeed(feed models.ThreatFeed) (int, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := NewSafeHTTPClient(30 * time.Second)
 	resp, err := client.Get("https://feodotracker.abuse.ch/downloads/ipblocklist.txt")
 	if err != nil {
 		return 0, err
@@ -78,7 +77,7 @@ func syncFeodoFeed(feed models.ThreatFeed) (int, error) {
 
 // syncMalwareBazaarFeed pulls recent malware sample hashes from MalwareBazaar.
 func syncMalwareBazaarFeed(feed models.ThreatFeed) (int, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := NewSafeHTTPClient(30 * time.Second)
 	resp, err := client.PostForm("https://mb-api.abuse.ch/api/v1/",
 		map[string][]string{"query": {"get_recent"}, "selector": {"100"}})
 	if err != nil {

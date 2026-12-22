@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -31,22 +32,36 @@ func TriggerForensicCollection(c *gin.Context) {
 		ArtifactTypes []string `json:"artifact_types"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if body.AgentID == 0 {
-		c.JSON(400, gin.H{"error": "agent_id required"})
+	if body.AgentID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "agent_id required"})
+		return
+	}
+	validatedArtifacts, err := services.ValidateForensicArtifactTypes(body.ArtifactTypes)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	tenantID := tenantIDFromContext(c)
+	if !agentBelongsToTenant(body.AgentID, tenantID) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "agent not found"})
 		return
 	}
 	if body.Label == "" {
 		body.Label = "Forensic Collection"
 	}
 	id, err := services.TriggerForensicCollection(
-		body.AgentID, tenantIDFromContext(c), body.IncidentID,
-		body.Label, usernameFromContext(c), body.ArtifactTypes,
+		body.AgentID, tenantID, body.IncidentID,
+		body.Label, usernameFromContext(c), validatedArtifacts,
 	)
 	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		if errors.Is(err, services.ErrInvalidArtifactType) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"collection_id": id})

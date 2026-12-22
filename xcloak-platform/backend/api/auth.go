@@ -270,7 +270,11 @@ func ResetPassword(c *gin.Context) {
 
 // ChangePassword — POST /api/auth/change-password
 func ChangePassword(c *gin.Context) {
-	userID := int(c.MustGet("user_id").(float64))
+	userID := userIDFromContext(c)
+	if userID <= 0 {
+		c.JSON(http.StatusForbidden, gin.H{"error": "API keys cannot change user passwords"})
+		return
+	}
 
 	var body struct {
 		CurrentPassword string `json:"current_password"`
@@ -382,7 +386,11 @@ func SSODiscover(c *gin.Context) {
 
 // UpdateProfile — PATCH /api/auth/profile
 func UpdateProfile(c *gin.Context) {
-	userID := int(c.MustGet("user_id").(float64))
+	userID := userIDFromContext(c)
+	if userID <= 0 {
+		c.JSON(http.StatusForbidden, gin.H{"error": "API keys cannot update user profiles"})
+		return
+	}
 	tid := tenantIDFromContext(c)
 
 	var body struct {

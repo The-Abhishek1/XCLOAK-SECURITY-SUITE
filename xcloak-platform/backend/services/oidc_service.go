@@ -3,16 +3,19 @@ package services
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/redis/go-redis/v9"
 	"golang.org/x/oauth2"
 
 	"xcloak-platform/auth"
@@ -20,6 +23,8 @@ import (
 	"xcloak-platform/repositories"
 	"xcloak-platform/secrets"
 )
+
+const oidcStateRedisPrefix = "oidc_state:"
 
 // OIDCConfig is a tenant's SSO provider settings, stored as an `integrations`
 // row (name='oidc') — same per-tenant storage every other integration
@@ -31,6 +36,14 @@ type OIDCConfig struct {
 	ButtonLabel     string `json:"button_label"`
 	JITProvisioning bool   `json:"jit_provisioning"`
 	DefaultRole     string `json:"default_role"`
+}
+
+// OIDCStartResult carries the IdP redirect URL and the signed state-binding
+// cookie value that must be stored in an HttpOnly SameSite=Lax cookie on the
+// initiating browser so callbacks cannot be forged across sessions (login CSRF).
+type OIDCStartResult struct {
+	AuthURL       string
+	BindingCookie string
 }
 
 func backendPublicURL() string {
@@ -85,14 +98,65 @@ func loadOIDCConfig(tenantID int) (*OIDCConfig, error) {
 	return &cfg, nil
 }
 
-// oidcStateClaims is signed with the same secret as real session JWTs and
-// passed as the OAuth2 `state` param — avoids needing any server-side session
-// storage for the handful of minutes between redirect and callback (same
-// lightweight-token approach auth/temp_token.go already uses for 2FA).
-type oidcStateClaims struct {
+// OIDCStateClaims is signed with HS256 and passed as the OAuth2 `state` param.
+// Explicit Type="oidc_state" prevents token-confusion attacks with session JWTs.
+type OIDCStateClaims struct {
+	Type     string `json:"type"`
 	TenantID int    `json:"tenant_id"`
 	Nonce    string `json:"nonce"`
 	jwt.RegisteredClaims
+}
+
+// oidcBindingCookieClaims is stored only in an HttpOnly SameSite=Lax cookie
+// on the initiating browser (never exposed in the redirect URL) to bind the
+// callback to the browser session and carry the PKCE code verifier.
+type oidcBindingCookieClaims struct {
+	Type         string `json:"type"`
+	StateID      string `json:"state_id"`
+	PKCEVerifier string `json:"pkce_verifier"`
+	jwt.RegisteredClaims
+}
+
+// ParseOIDCState validates a signed OIDC state JWT, enforcing HS256,
+// required expiration, explicit type="oidc_state", non-empty nonce, and ID.
+func ParseOIDCState(stateStr string) (OIDCStateClaims, error) {
+	var claims OIDCStateClaims
+	token, err := jwt.ParseWithClaims(
+		stateStr,
+		&claims,
+		func(t *jwt.Token) (interface{}, error) {
+			return auth.JwtSecret(), nil
+		},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(),
+	)
+	if err != nil || !token.Valid {
+		return OIDCStateClaims{}, errors.New("invalid or expired SSO session — please try again")
+	}
+	if claims.Type != "oidc_state" || claims.TenantID <= 0 || claims.Nonce == "" || claims.ID == "" {
+		return OIDCStateClaims{}, errors.New("invalid SSO state token")
+	}
+	return claims, nil
+}
+
+func parseOIDCBindingCookie(cookieVal string) (oidcBindingCookieClaims, error) {
+	var claims oidcBindingCookieClaims
+	token, err := jwt.ParseWithClaims(
+		cookieVal,
+		&claims,
+		func(t *jwt.Token) (interface{}, error) {
+			return auth.JwtSecret(), nil
+		},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(),
+	)
+	if err != nil || !token.Valid {
+		return oidcBindingCookieClaims{}, errors.New("missing or expired SSO browser state")
+	}
+	if claims.Type != "oidc_state_cookie" || claims.StateID == "" || claims.PKCEVerifier == "" {
+		return oidcBindingCookieClaims{}, errors.New("invalid SSO browser state")
+	}
+	return claims, nil
 }
 
 func newOAuth2Config(cfg *OIDCConfig, provider *oidc.Provider) *oauth2.Config {
@@ -105,61 +169,134 @@ func newOAuth2Config(cfg *OIDCConfig, provider *oidc.Provider) *oauth2.Config {
 	}
 }
 
+func hasIdPMFAClaim(amr []string) bool {
+	for _, method := range amr {
+		switch strings.ToLower(strings.TrimSpace(method)) {
+		case "mfa", "otp", "totp", "hwk", "swk", "fido", "webauthn", "sms", "u2f":
+			return true
+		}
+	}
+	return false
+}
+
 // StartOIDCLogin resolves tenantSlug, loads its OIDC config, and returns the
-// URL to redirect the browser to at the IdP.
-func StartOIDCLogin(ctx context.Context, tenantSlug string) (string, error) {
+// URL to redirect the browser to at the IdP plus the signed browser binding cookie.
+func StartOIDCLogin(ctx context.Context, tenantSlug string) (*OIDCStartResult, error) {
 	tenant, err := repositories.GetTenantBySlug(tenantSlug)
 	if err != nil {
-		return "", errors.New("unknown organization")
+		return nil, errors.New("unknown organization")
 	}
 	if !tenant.IsActive {
-		return "", errors.New("this tenant has been suspended")
+		return nil, errors.New("this tenant has been suspended")
 	}
 
 	cfg, err := loadOIDCConfig(tenant.ID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if cfg == nil {
-		return "", errors.New("SSO is not configured for this organization")
+		return nil, errors.New("SSO is not configured for this organization")
+	}
+	if err := CheckURL(cfg.IssuerURL); err != nil {
+		return nil, fmt.Errorf("identity provider issuer URL blocked: %w", err)
 	}
 
-	provider, err := oidc.NewProvider(ctx, cfg.IssuerURL)
+	safeCtx := oidc.ClientContext(ctx, NewSafeHTTPClient(15*time.Second))
+	provider, err := oidc.NewProvider(safeCtx, cfg.IssuerURL)
 	if err != nil {
-		return "", fmt.Errorf("failed to reach identity provider: %w", err)
+		return nil, fmt.Errorf("failed to reach identity provider: %w", err)
 	}
 
 	nonceBytes := make([]byte, 16)
-	rand.Read(nonceBytes)
+	if _, err := rand.Read(nonceBytes); err != nil {
+		return nil, err
+	}
 	nonce := hex.EncodeToString(nonceBytes)
 
-	state := jwt.NewWithClaims(jwt.SigningMethodHS256, oidcStateClaims{
+	stateIDBytes := make([]byte, 16)
+	if _, err := rand.Read(stateIDBytes); err != nil {
+		return nil, err
+	}
+	stateID := hex.EncodeToString(stateIDBytes)
+
+	verifier := oauth2.GenerateVerifier()
+	now := time.Now()
+	exp := now.Add(10 * time.Minute)
+
+	state := jwt.NewWithClaims(jwt.SigningMethodHS256, OIDCStateClaims{
+		Type:     "oidc_state",
 		TenantID: tenant.ID,
 		Nonce:    nonce,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(10 * time.Minute)),
+			ID:        stateID,
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(exp),
 		},
 	})
 	signedState, err := state.SignedString(auth.JwtSecret())
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+
+	binding := jwt.NewWithClaims(jwt.SigningMethodHS256, oidcBindingCookieClaims{
+		Type:         "oidc_state_cookie",
+		StateID:      stateID,
+		PKCEVerifier: verifier,
+		RegisteredClaims: jwt.RegisteredClaims{
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(exp),
+		},
+	})
+	bindingCookie, err := binding.SignedString(auth.JwtSecret())
+	if err != nil {
+		return nil, err
+	}
+
+	// Best-effort single-use state tracking in Redis when available.
+	if RDB != nil {
+		_ = RDB.Set(ctx, oidcStateRedisPrefix+stateID, verifier, 10*time.Minute).Err()
 	}
 
 	oauth2Cfg := newOAuth2Config(cfg, provider)
-	return oauth2Cfg.AuthCodeURL(signedState, oidc.Nonce(nonce)), nil
+	authURL := oauth2Cfg.AuthCodeURL(signedState, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier))
+	return &OIDCStartResult{
+		AuthURL:       authURL,
+		BindingCookie: bindingCookie,
+	}, nil
 }
 
-// CompleteOIDCLogin verifies the callback (state + authorization code),
-// exchanges the code, verifies the ID token, matches the email against an
-// existing or provisioned active user in that tenant and mints a scoped
-// credential for the one-time session exchange.
-func CompleteOIDCLogin(ctx context.Context, code, stateStr string) (string, error) {
-	var claims oidcStateClaims
-	_, err := jwt.ParseWithClaims(stateStr, &claims, func(t *jwt.Token) (interface{}, error) {
-		return auth.JwtSecret(), nil
-	})
+// CompleteOIDCLogin verifies the callback (state + browser binding cookie +
+// single-use Redis state + PKCE authorization code), verifies the ID token,
+// matches the email against an existing or provisioned active user in that
+// tenant and mints a scoped credential for the one-time session exchange.
+func CompleteOIDCLogin(ctx context.Context, code, stateStr, bindingCookie string) (string, error) {
+	claims, err := ParseOIDCState(stateStr)
 	if err != nil {
-		return "", errors.New("invalid or expired SSO session — please try again")
+		return "", err
+	}
+
+	binding, err := parseOIDCBindingCookie(bindingCookie)
+	if err != nil {
+		return "", errors.New("invalid or missing SSO browser session — please try again")
+	}
+	if subtle.ConstantTimeCompare([]byte(binding.StateID), []byte(claims.ID)) != 1 {
+		return "", errors.New("SSO state mismatch — please try again")
+	}
+
+	// Enforce single-use state consumption when Redis is reachable.
+	pkceVerifier := binding.PKCEVerifier
+	if RDB != nil {
+		redisVerifier, rerr := RDB.GetDel(ctx, oidcStateRedisPrefix+claims.ID).Result()
+		if rerr == nil {
+			if subtle.ConstantTimeCompare([]byte(redisVerifier), []byte(binding.PKCEVerifier)) != 1 {
+				return "", errors.New("invalid SSO session verifier")
+			}
+			pkceVerifier = redisVerifier
+		} else if errors.Is(rerr, redis.Nil) {
+			return "", errors.New("SSO session already used or expired — please try again")
+		}
+		// If Redis itself is unreachable (network error), rely on the signed
+		// HttpOnly binding cookie + short expiry rather than breaking SSO.
 	}
 
 	cfg, err := loadOIDCConfig(claims.TenantID)
@@ -169,14 +306,18 @@ func CompleteOIDCLogin(ctx context.Context, code, stateStr string) (string, erro
 	if cfg == nil {
 		return "", errors.New("SSO is not configured for this organization")
 	}
+	if err := CheckURL(cfg.IssuerURL); err != nil {
+		return "", fmt.Errorf("identity provider issuer URL blocked: %w", err)
+	}
 
-	provider, err := oidc.NewProvider(ctx, cfg.IssuerURL)
+	safeCtx := oidc.ClientContext(ctx, NewSafeHTTPClient(15*time.Second))
+	provider, err := oidc.NewProvider(safeCtx, cfg.IssuerURL)
 	if err != nil {
 		return "", fmt.Errorf("failed to reach identity provider: %w", err)
 	}
 
 	oauth2Cfg := newOAuth2Config(cfg, provider)
-	oauth2Token, err := oauth2Cfg.Exchange(ctx, code)
+	oauth2Token, err := oauth2Cfg.Exchange(safeCtx, code, oauth2.VerifierOption(pkceVerifier))
 	if err != nil {
 		return "", fmt.Errorf("failed to exchange authorization code: %w", err)
 	}
@@ -187,17 +328,18 @@ func CompleteOIDCLogin(ctx context.Context, code, stateStr string) (string, erro
 	}
 
 	verifier := provider.Verifier(&oidc.Config{ClientID: cfg.ClientID})
-	idToken, err := verifier.Verify(ctx, rawIDToken)
+	idToken, err := verifier.Verify(safeCtx, rawIDToken)
 	if err != nil {
 		return "", fmt.Errorf("invalid ID token: %w", err)
 	}
-	if idToken.Nonce != claims.Nonce {
+	if idToken.Nonce == "" || subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(claims.Nonce)) != 1 {
 		return "", errors.New("invalid SSO session — nonce mismatch")
 	}
 
 	var idClaims struct {
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
+		Email         string   `json:"email"`
+		EmailVerified bool     `json:"email_verified"`
+		AMR           []string `json:"amr"`
 	}
 	if err := idToken.Claims(&idClaims); err != nil {
 		return "", err
@@ -256,7 +398,9 @@ func CompleteOIDCLogin(ctx context.Context, code, stateStr string) (string, erro
 		return "", errors.New("your account in this organization has been deactivated")
 	}
 
-	token, err := auth.GenerateOIDCExchangeToken(user.ID, user.Username, user.Role, user.TenantID, user.SessionVersion)
+	token, err := auth.GenerateOIDCExchangeTokenWithMFA(
+		user.ID, user.Username, user.Role, user.TenantID, user.SessionVersion, hasIdPMFAClaim(idClaims.AMR),
+	)
 	if err != nil {
 		return "", err
 	}

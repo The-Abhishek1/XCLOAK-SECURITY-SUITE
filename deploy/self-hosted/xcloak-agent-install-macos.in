@@ -11,16 +11,17 @@ binary='/usr/local/bin/xcloak-agent'
 token_file="$config_dir/xcloak-agent-desktop/token"
 label='com.xcloak.agent'
 server='' ca='' assets='' agent_mode=''
-install_token='' replacement_id='' do_uninstall=0
+install_token='' replacement_id='' do_uninstall=0 allow_unsigned_fallback=0
 
 fail() { printf 'Xcloak agent: %s\n' "$*" >&2; exit 1; }
 usage() {
   printf '%s\n' \
-    'Usage: sudo bash xcloak-agent-install-macos.sh [--server https://HOST] [--ca PEM] [--assets DIRECTORY] [--mode active|monitor-only]' \
+    'Usage: sudo bash xcloak-agent-install-macos.sh [--server https://HOST] [--ca PEM] [--assets DIRECTORY] [--mode active|monitor-only] [--allow-unsigned-fallback]' \
     'Paste the one-time enrollment token when prompted, or provide it on standard input.' \
     'Use --mode active to enable on-demand inventory collection and response tasks (default: monitor-only).' \
     'Use --assets to install from local release binaries and detached signatures.' \
     'Use --replace-token AGENT_ID to update the credential of an installed agent.' \
+    'Use --allow-unsigned-fallback to continue with SHA-256 verification only when OpenSSL 3 is unavailable and the binary has no Apple codesign signature.' \
     'Use --uninstall to stop and remove the Xcloak macOS LaunchDaemon and binary.'
 }
 
@@ -28,6 +29,7 @@ while (( $# )); do
   case "$1" in
     --help|-h) usage; exit ;;
     --uninstall) do_uninstall=1; shift ;;
+    --allow-unsigned-fallback) allow_unsigned_fallback=1; shift ;;
     --server|--ca|--assets|--replace-token|--mode)
       (( $# >= 2 )) || fail "Missing value for $1."
       case "$1" in
@@ -140,29 +142,40 @@ trap 'rm -rf -- "$tmp"' EXIT
 
 if [[ -n "$assets" ]]; then
   [[ -r "$assets/$asset" ]] || fail "Missing local binary: $assets/$asset"
+  [[ -r "$assets/$asset.sig" ]] || fail "Missing detached signature: $assets/$asset.sig"
+  [[ -r "$assets/SHA256SUMS.txt" ]] || fail "Missing SHA256SUMS.txt: $assets/SHA256SUMS.txt"
   cp -- "$assets/$asset" "$tmp/$asset"
-  [[ -r "$assets/$asset.sig" ]] && cp -- "$assets/$asset.sig" "$tmp/$asset.sig"
-  [[ -r "$assets/SHA256SUMS.txt" ]] && cp -- "$assets/SHA256SUMS.txt" "$tmp/SHA256SUMS.txt"
+  cp -- "$assets/$asset.sig" "$tmp/$asset.sig"
+  cp -- "$assets/SHA256SUMS.txt" "$tmp/SHA256SUMS.txt"
 else
   printf 'Downloading %s...\n' "$asset"
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 -o "$tmp/$asset" "$release/$asset"
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 -o "$tmp/$asset.sig" "$release/$asset.sig" || true
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 -o "$tmp/SHA256SUMS.txt" "$release/SHA256SUMS.txt" || true
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 -o "$tmp/$asset" "$release/$asset" ||
+    fail "Failed to download $asset from $release."
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 -o "$tmp/$asset.sig" "$release/$asset.sig" ||
+    fail "Failed to download release signature $asset.sig from $release."
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 -o "$tmp/SHA256SUMS.txt" "$release/SHA256SUMS.txt" ||
+    fail "Failed to download SHA256SUMS.txt from $release."
 fi
 
-# Verify SHA-256 checksum via macOS shasum.
-if [[ -f "$tmp/SHA256SUMS.txt" ]]; then
-  expected_sha=$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$tmp/SHA256SUMS.txt")
-  if [[ -n "$expected_sha" ]]; then
-    actual_sha=$(shasum -a 256 "$tmp/$asset" | awk '{ print $1 }')
-    [[ "$actual_sha" == "$expected_sha" ]] || fail "SHA-256 checksum mismatch for $asset."
-    printf 'SHA-256 checksum verified.\n'
-  fi
-fi
+# Verify SHA-256 checksum via macOS shasum (fail closed).
+[[ -s "$tmp/SHA256SUMS.txt" ]] || fail "SHA256SUMS.txt is missing or empty."
+expected_sha=$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$tmp/SHA256SUMS.txt" | tr 'A-F' 'a-f')
+[[ "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || fail "SHA256SUMS.txt does not contain a valid SHA-256 entry for $asset."
+actual_sha=$(shasum -a 256 "$tmp/$asset" | awk '{ print $1 }' | tr 'A-F' 'a-f')
+[[ "$actual_sha" == "$expected_sha" ]] || fail "SHA-256 checksum mismatch for $asset."
+printf 'SHA-256 checksum verified.\n'
 
 # Verify detached Ed25519 signature over the binary's SHA-256 digest (matches
-# cmd/sign and Linux xcloak-agent-install) whenever OpenSSL 3+ is installed.
+# cmd/sign and Linux xcloak-agent-install). Fail closed if signature is missing
+# or cannot be cryptographically verified.
 verify_ed25519() {
+  [[ -s "$tmp/$asset.sig" ]] || fail "Missing or empty release signature: $asset.sig."
+  [[ "$public_key" =~ ^[A-Za-z0-9_-]{43}$ ]] || fail "Invalid or unconfigured release signing public key."
+
+  local signature
+  signature=$(tr -d '\r\n' < "$tmp/$asset.sig")
+  [[ "$signature" =~ ^[A-Za-z0-9_-]{86}$ ]] || fail "Invalid release signature format."
+
   local ossl=''
   for cand in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl openssl; do
     if command -v "$cand" >/dev/null 2>&1 && "$cand" version 2>/dev/null | grep -q '^OpenSSL 3'; then
@@ -170,20 +183,32 @@ verify_ed25519() {
       break
     fi
   done
-  [[ -n "$ossl" && -f "$tmp/$asset.sig" && "$public_key" =~ ^[A-Za-z0-9_-]{43}$ ]] || return 0
-  local signature
-  signature=$(tr -d '\r\n' < "$tmp/$asset.sig")
-  [[ "$signature" =~ ^[A-Za-z0-9_-]{86}$ ]] || fail "Invalid release signature format."
-  {
-    printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'
-    printf '%s=' "$public_key" | tr '_-' '/+' | base64 -d
-  } > "$tmp/public.der"
-  printf '%s==' "$signature" | tr '_-' '/+' | base64 -d > "$tmp/signature"
-  "$ossl" dgst -sha256 -binary "$tmp/$asset" > "$tmp/digest"
-  "$ossl" pkeyutl -verify -pubin -keyform DER -inkey "$tmp/public.der" -rawin \
-    -in "$tmp/digest" -sigfile "$tmp/signature" >/dev/null ||
-    fail "Ed25519 signature verification failed for $asset."
-  printf 'Ed25519 signature verified.\n'
+
+  if [[ -n "$ossl" ]]; then
+    {
+      printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'
+      printf '%s=' "$public_key" | tr '_-' '/+' | base64 -d
+    } > "$tmp/public.der"
+    printf '%s==' "$signature" | tr '_-' '/+' | base64 -d > "$tmp/signature"
+    "$ossl" dgst -sha256 -binary "$tmp/$asset" > "$tmp/digest"
+    "$ossl" pkeyutl -verify -pubin -keyform DER -inkey "$tmp/public.der" -rawin \
+      -in "$tmp/digest" -sigfile "$tmp/signature" >/dev/null ||
+      fail "Ed25519 signature verification failed for $asset."
+    printf 'Ed25519 signature verified.\n'
+    return 0
+  fi
+
+  if command -v codesign >/dev/null 2>&1 && codesign --verify --strict --verbose=2 "$tmp/$asset" >/dev/null 2>&1; then
+    printf 'macOS codesign signature verified (OpenSSL 3 unavailable for Ed25519 check).\n'
+    return 0
+  fi
+
+  if (( allow_unsigned_fallback )); then
+    printf 'WARNING: OpenSSL 3 not found and binary has no macOS codesign signature; continuing with SHA-256 verification only due to --allow-unsigned-fallback.\n' >&2
+    return 0
+  fi
+
+  fail "OpenSSL 3 is required to verify the Ed25519 signature for $asset (stock macOS LibreSSL does not support Ed25519 pkeyutl). Install OpenSSL 3 with 'brew install openssl@3' and re-run, or explicitly pass --allow-unsigned-fallback to proceed with SHA-256 over HTTPS only."
 }
 verify_ed25519
 

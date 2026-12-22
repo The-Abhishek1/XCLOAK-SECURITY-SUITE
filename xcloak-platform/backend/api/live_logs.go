@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -16,8 +19,43 @@ import (
 	"xcloak-platform/services"
 )
 
+// checkWebSocketOrigin validates the browser Origin header against
+// CORS_ALLOWED_ORIGINS (plus FRONTEND_URL/APP_URL) and same-host requests.
+// Empty Origin headers are permitted for non-browser/mobile WebSocket clients.
+func checkWebSocketOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	if r.Host != "" && strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	normalized := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	rawAllowed := os.Getenv("CORS_ALLOWED_ORIGINS")
+	if rawAllowed == "" {
+		rawAllowed = "http://localhost:3000"
+	}
+	for _, item := range strings.Split(rawAllowed, ",") {
+		if strings.EqualFold(strings.TrimRight(strings.TrimSpace(item), "/"), normalized) {
+			return true
+		}
+	}
+	for _, envKey := range []string{"FRONTEND_URL", "APP_URL"} {
+		if v := strings.TrimRight(strings.TrimSpace(os.Getenv(envKey)), "/"); v != "" {
+			if strings.EqualFold(v, normalized) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 var wsUpgrader = websocket.Upgrader{
-	CheckOrigin:     func(r *http.Request) bool { return true }, // authentication uses a short-lived single-use ticket
+	CheckOrigin:     checkWebSocketOrigin,
 	ReadBufferSize:  1024,
 	WriteBufferSize: 4096,
 }

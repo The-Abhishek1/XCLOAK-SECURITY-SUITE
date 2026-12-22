@@ -408,32 +408,20 @@ func PostSRExecute(c *gin.Context) {
 
 	execID := fmt.Sprintf("EXEC-%04d-%d", tid, time.Now().UnixMilli()%1000000)
 
-	needsApproval := b.RequireApproval || b.RunAs == "root" || b.RunAs == "administrator" || b.TargetCount > 10
-	if needsApproval {
-		var appID int
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			return tx.QueryRow(
-				`INSERT INTO sr_approvals (tenant_id,execution_id,script_id,script_name,target,run_as,requested_by,reason) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-				tid, execID, b.ScriptID, b.ScriptName, b.Target, b.RunAs, actor, "Execution requires approval",
-			).Scan(&appID)
-		})
-		srAudit(tid, b.ScriptID, b.ScriptName, "approval_required", actor, fmt.Sprintf("Target: %s, RunAs: %s", b.Target, b.RunAs))
-		c.JSON(http.StatusOK, gin.H{"execution_id": execID, "approval_required": true, "approval_id": appID})
+	// Always route script execution through 4-eyes approval — never bypass
+	// via run_as="system" or require_approval=false.
+	var appID int
+	if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`INSERT INTO sr_approvals (tenant_id,execution_id,script_id,script_name,target,run_as,requested_by,reason) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+			tid, execID, b.ScriptID, b.ScriptName, b.Target, b.RunAs, actor, "Execution requires approval",
+		).Scan(&appID)
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to queue script execution for approval"})
 		return
 	}
-
-	status, agentTaskID, failReason := services.DispatchScriptExecution(tid, b.ScriptID, b.Target, b.RunAs, params)
-
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		_, err := tx.Exec(
-			`INSERT INTO sr_executions (tenant_id,execution_id,script_id,script_name,target,target_count,status,agent_task_id,stderr,trigger_source,run_as,parameters,executed_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-			tid, execID, b.ScriptID, b.ScriptName, b.Target, b.TargetCount, status, nullableInt(agentTaskID), failReason, b.TriggerSource, b.RunAs, params, actor,
-		)
-		return err
-	})
-	srAudit(tid, b.ScriptID, b.ScriptName, "executed", actor, fmt.Sprintf("Target: %s, RunAs: %s", b.Target, b.RunAs))
-
-	c.JSON(http.StatusOK, gin.H{"execution_id": execID, "approval_required": false, "status": status})
+	srAudit(tid, b.ScriptID, b.ScriptName, "approval_required", actor, fmt.Sprintf("Target: %s, RunAs: %s, Params: %s", b.Target, b.RunAs, params))
+	c.JSON(http.StatusOK, gin.H{"execution_id": execID, "approval_required": true, "approval_id": appID})
 }
 
 func nullableInt(n int) interface{} {
@@ -830,7 +818,11 @@ func GetSRApprovals(c *gin.Context) {
 func PostSRApprove(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	actor := usernameFromContext(c)
-	id, _ := strconv.Atoi(c.Param("id"))
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid approval id"})
+		return
+	}
 	var b struct {
 		Decision string `json:"decision"`
 		Notes    string `json:"notes"`
@@ -839,15 +831,30 @@ func PostSRApprove(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if b.Decision != "approve" && b.Decision != "reject" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "decision must be approve or reject"})
+		return
+	}
 	var execID, sid, sname, target, runAs string
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT execution_id,script_id,script_name,target,run_as FROM sr_approvals WHERE id=$1 AND tenant_id=$2`, id, tid).Scan(&execID, &sid, &sname, &target, &runAs)
-		tx.Exec(
-			`UPDATE sr_approvals SET decision=$1,decided_by=$2,decided_at=NOW() WHERE id=$3 AND tenant_id=$4`,
+	err = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(
+			`UPDATE sr_approvals
+			 SET decision=$1, decided_by=$2, decided_at=NOW()
+			 WHERE id=$3 AND tenant_id=$4
+			   AND decision='pending'
+			   AND COALESCE(requested_by, '') <> $2
+			 RETURNING execution_id, script_id, script_name, target, run_as`,
 			b.Decision, actor, id, tid,
-		)
-		return nil
+		).Scan(&execID, &sid, &sname, &target, &runAs)
 	})
+	if err != nil {
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusConflict, gin.H{"error": "Four-eyes policy: another approver must decide this pending request"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update approval decision"})
+		return
+	}
 	if b.Decision == "approve" {
 		status, agentTaskID, failReason := services.DispatchScriptExecution(tid, sid, target, runAs, "{}")
 		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {

@@ -54,6 +54,39 @@ const (
 	readConnLifetime = 10 * time.Minute
 )
 
+// ValidateSaasDBConfig enforces least-privilege RLS DB credentials in SaaS mode.
+// Refuses startup if APP_DB_USER is missing, equals DB_USER (schema owner that
+// bypasses RLS), or uses the insecure default password.
+func ValidateSaasDBConfig(saasMode bool, appUser, dbUser, appPassword string) error {
+	if !saasMode {
+		return nil
+	}
+	appUser = strings.TrimSpace(appUser)
+	dbUser = strings.TrimSpace(dbUser)
+	if appUser == "" {
+		return fmt.Errorf("SECURITY: APP_DB_USER must be set in SaaS mode to enforce PostgreSQL Row-Level Security")
+	}
+	if dbUser != "" && appUser == dbUser {
+		return fmt.Errorf("SECURITY: APP_DB_USER (%q) must differ from DB_USER in SaaS mode so RLS is not bypassed", appUser)
+	}
+	if appPassword == "" || appPassword == "change_me_in_production" {
+		return fmt.Errorf("SECURITY: APP_DB_PASSWORD must be set to a strong non-default password in SaaS mode")
+	}
+	return nil
+}
+
+// EnforceSaasDBConfig validates the current process environment against SaaS
+// least-privilege requirements (called after services.InitSaasMode when SaaS
+// mode is enabled via DB configuration as well as SAAS_MODE=true).
+func EnforceSaasDBConfig() error {
+	return ValidateSaasDBConfig(
+		true,
+		os.Getenv("APP_DB_USER"),
+		os.Getenv("DB_USER"),
+		os.Getenv("APP_DB_PASSWORD"),
+	)
+}
+
 // Connect establishes the primary Postgres connection with retry logic so the
 // backend survives docker-compose startup races.
 //
@@ -70,13 +103,23 @@ func Connect() error {
 		sslmode = "disable"
 	}
 
+	rawAppUser := os.Getenv("APP_DB_USER")
+	rawDBUser := os.Getenv("DB_USER")
+	rawAppPassword := os.Getenv("APP_DB_PASSWORD")
+
+	if strings.EqualFold(os.Getenv("SAAS_MODE"), "true") {
+		if err := ValidateSaasDBConfig(true, rawAppUser, rawDBUser, rawAppPassword); err != nil {
+			return err
+		}
+	}
+
 	// Resolve the application-pool credentials. APP_DB_USER/APP_DB_PASSWORD
 	// are used when set; otherwise fall back to the owner credentials.
-	appUser := os.Getenv("APP_DB_USER")
+	appUser := rawAppUser
 	if appUser == "" {
-		appUser = os.Getenv("DB_USER")
+		appUser = rawDBUser
 	}
-	appPassword := os.Getenv("APP_DB_PASSWORD")
+	appPassword := rawAppPassword
 	if appPassword == "" {
 		appPassword = secrets.Resolve("DB_PASSWORD", "xcloak/backend", "db_password")
 	}

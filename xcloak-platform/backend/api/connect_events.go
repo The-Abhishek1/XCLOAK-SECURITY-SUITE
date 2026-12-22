@@ -15,6 +15,11 @@ import (
 // events (kprobe on tcp_v4_connect) — append-only, distinct from
 // /api/agents/connections' destructive snapshot-replace semantics.
 func ReceiveConnectEvents(c *gin.Context) {
+	authAgentID := agentIDFromContext(c)
+	if authAgentID <= 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "agent authentication required"})
+		return
+	}
 
 	events := []models.ConnectEvent{}
 	if err := c.ShouldBindJSON(&events); err != nil {
@@ -25,6 +30,10 @@ func ReceiveConnectEvents(c *gin.Context) {
 	if len(events) == 0 {
 		c.JSON(http.StatusOK, gin.H{"message": "no events"})
 		return
+	}
+
+	for i := range events {
+		events[i].AgentID = authAgentID
 	}
 
 	if err := services.SaveConnectEvents(events); err != nil {

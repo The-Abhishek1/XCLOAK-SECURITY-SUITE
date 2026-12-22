@@ -18,10 +18,15 @@ spec:
         {{- include "xcloak.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: pgbouncer
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.pgbouncer.podSecurityContext | nindent 8 }}
       containers:
         - name: pgbouncer
           image: "{{ .Values.pgbouncer.image.repository }}:{{ .Values.pgbouncer.image.tag }}"
           imagePullPolicy: {{ .Values.pgbouncer.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.pgbouncer.securityContext | nindent 12 }}
           ports:
             - name: pgbouncer
               containerPort: 6432
@@ -41,7 +46,7 @@ spec:
             - name: PGBOUNCER_DATABASE
               value: {{ .Values.postgresql.auth.database | quote }}
             - name: POSTGRESQL_USERNAME
-              value: {{ .Values.postgresql.auth.username | quote }}
+              value: {{ .Values.backend.dbAppRole | default "xcloak_app" | quote }}
             - name: POSTGRESQL_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -84,6 +89,15 @@ spec:
               value: "0"
             - name: PGBOUNCER_LOG_DISCONNECTIONS
               value: "0"
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: pgbouncer-tmp
+              mountPath: /opt/bitnami/pgbouncer/tmp
+            - name: pgbouncer-conf
+              mountPath: /opt/bitnami/pgbouncer/conf
+            - name: pgbouncer-logs
+              mountPath: /opt/bitnami/pgbouncer/logs
           livenessProbe:
             tcpSocket:
               port: 6432
@@ -96,4 +110,13 @@ spec:
             periodSeconds: 5
           resources:
             {{- toYaml .Values.pgbouncer.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: pgbouncer-tmp
+          emptyDir: {}
+        - name: pgbouncer-conf
+          emptyDir: {}
+        - name: pgbouncer-logs
+          emptyDir: {}
 {{- end }}

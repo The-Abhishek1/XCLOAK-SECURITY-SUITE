@@ -49,6 +49,15 @@ type rpeArtifact struct {
 	Content     []byte
 }
 
+func safeRPECSVCell(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if strings.HasPrefix(value, "\t") || strings.HasPrefix(value, "\r") || strings.HasPrefix(value, "\n") ||
+		(trimmed != "" && strings.ContainsRune("=+-@", rune(trimmed[0]))) {
+		return "'" + value
+	}
+	return value
+}
+
 func renderRPEReport(report RPEReportSnapshot, format string) ([]byte, string, error) {
 	var out bytes.Buffer
 	switch format {
@@ -67,19 +76,19 @@ func renderRPEReport(report RPEReportSnapshot, format string) ([]byte, string, e
 		if len(report.Sections) > 0 {
 			for _, section := range report.Sections {
 				if section.Summary != "" {
-					if err := c.Write([]string{section.Key, "summary", section.Summary}); err != nil {
+					if err := c.Write([]string{safeRPECSVCell(section.Key), "summary", safeRPECSVCell(section.Summary)}); err != nil {
 						return nil, "", err
 					}
 				}
 				for _, metric := range section.Metrics {
-					if err := c.Write([]string{section.Key, metric.Key, rpeMetricValue(metric.Value)}); err != nil {
+					if err := c.Write([]string{safeRPECSVCell(section.Key), safeRPECSVCell(metric.Key), safeRPECSVCell(rpeMetricValue(metric.Value))}); err != nil {
 						return nil, "", err
 					}
 				}
 			}
 		} else {
 			for _, metric := range report.Metrics {
-				if err := c.Write([]string{metric.Key, rpeMetricValue(metric.Value)}); err != nil {
+				if err := c.Write([]string{safeRPECSVCell(metric.Key), safeRPECSVCell(rpeMetricValue(metric.Value))}); err != nil {
 					return nil, "", err
 				}
 			}

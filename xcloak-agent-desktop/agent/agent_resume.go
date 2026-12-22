@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -31,8 +30,8 @@ func ResumeSession() (int, error) {
 // machine before overwriting the local credential.
 func ReplaceToken(token string, agentID int) error {
 	token = strings.TrimSpace(token)
-	bytes, err := hex.DecodeString(token)
-	if err != nil || len(bytes) != 32 || agentID <= 0 {
+	rawBytes, err := hex.DecodeString(token)
+	if err != nil || len(rawBytes) != 32 || agentID <= 0 {
 		return fmt.Errorf("supply the replacement token and a valid agent ID")
 	}
 	server, err := url.Parse(config.ServerURL())
@@ -40,7 +39,7 @@ func ReplaceToken(token string, agentID int) error {
 		return fmt.Errorf("configure a valid XCloak server URL")
 	}
 	ip := net.ParseIP(server.Hostname())
-	loopbackHTTP := server.Scheme == "http" && (server.Hostname() == "localhost" || ip.IsLoopback())
+	loopbackHTTP := server.Scheme == "http" && (server.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()))
 	if !loopbackHTTP && (server.Scheme != "https" || config.InsecureSkipVerify()) {
 		return fmt.Errorf("use verified HTTPS or a local loopback server to replace a token")
 	}
@@ -49,11 +48,7 @@ func ReplaceToken(token string, agentID int) error {
 	if err != nil {
 		return err
 	}
-	hostname, err := os.Hostname()
-	if err != nil {
-		return fmt.Errorf("identify the local endpoint: %w", err)
-	}
-	if identity.AgentID != agentID || identity.MachineID != deriveMachineID(hostname) {
+	if identity.AgentID != agentID || identity.MachineID != MachineID() {
 		return fmt.Errorf("replacement token does not match this machine and the supplied agent ID")
 	}
 	return SaveToken(token)

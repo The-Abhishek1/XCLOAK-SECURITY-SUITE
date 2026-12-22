@@ -43,6 +43,8 @@ services:
       ETCD_INITIAL_CLUSTER_STATE: new
     volumes:
       - ha_etcd_data:/etcd-data
+    networks:
+      - ha_data
     healthcheck:
       test: ["CMD", "etcdctl", "--endpoints=http://localhost:2379", "endpoint", "health"]
       interval: 5s
@@ -71,24 +73,26 @@ services:
       PATRONI_POSTGRESQL_CONNECT_ADDRESS: "patroni-primary:5432"
       PATRONI_POSTGRESQL_DATA_DIR: /data/patroni
 
-      # Patroni REST API
+      # Patroni REST API (internal only, Basic Auth enforced on mutating endpoints)
       PATRONI_RESTAPI_LISTEN: "0.0.0.0:8008"
       PATRONI_RESTAPI_CONNECT_ADDRESS: "patroni-primary:8008"
+      PATRONI_RESTAPI_AUTHENTICATION_USERNAME: ${PATRONI_API_USER:-patroni}
+      PATRONI_RESTAPI_AUTHENTICATION_PASSWORD: ${PATRONI_API_PASSWORD:?PATRONI_API_PASSWORD is required}
 
       # Superuser (used by backend and migrations)
       PATRONI_SUPERUSER_USERNAME: ${DB_USER:-xcloak}
-      PATRONI_SUPERUSER_PASSWORD: ${DB_PASSWORD:-xcloak-ha-secret}
+      PATRONI_SUPERUSER_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
 
       # Replication user
       PATRONI_REPLICATION_USERNAME: replicator
-      PATRONI_REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-replication-secret}
+      PATRONI_REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:?REPLICATION_PASSWORD is required}
 
       # Application database
       POSTGRES_DB: ${DB_NAME:-ngfw}
     volumes:
       - ha_pg_primary_data:/data/patroni
-    ports:
-      - "${XCLOAK_ADMIN_BIND_ADDRESS:-127.0.0.1}:8008:8008"    # Patroni REST API (for debugging)
+    networks:
+      - ha_data
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8008/health"]
       interval: 5s
@@ -117,18 +121,20 @@ services:
 
       PATRONI_RESTAPI_LISTEN: "0.0.0.0:8008"
       PATRONI_RESTAPI_CONNECT_ADDRESS: "patroni-replica:8008"
+      PATRONI_RESTAPI_AUTHENTICATION_USERNAME: ${PATRONI_API_USER:-patroni}
+      PATRONI_RESTAPI_AUTHENTICATION_PASSWORD: ${PATRONI_API_PASSWORD:?PATRONI_API_PASSWORD is required}
 
       PATRONI_SUPERUSER_USERNAME: ${DB_USER:-xcloak}
-      PATRONI_SUPERUSER_PASSWORD: ${DB_PASSWORD:-xcloak-ha-secret}
+      PATRONI_SUPERUSER_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
 
       PATRONI_REPLICATION_USERNAME: replicator
-      PATRONI_REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-replication-secret}
+      PATRONI_REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:?REPLICATION_PASSWORD is required}
 
       POSTGRES_DB: ${DB_NAME:-ngfw}
     volumes:
       - ha_pg_replica_data:/data/patroni
-    ports:
-      - "${XCLOAK_ADMIN_BIND_ADDRESS:-127.0.0.1}:8009:8008"    # Patroni REST API — replica node
+    networks:
+      - ha_data
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8008/health"]
       interval: 5s
@@ -136,7 +142,7 @@ services:
       retries: 20
       start_period: 45s
 
-  # ── HAProxy — write/read routing ────────────────────────────────────────────
+  # ── HAProxy — write/read routing (internal only) ────────────────────────────
   haproxy:
     image: haproxy:2.9-alpine
     container_name: xcloak-ha-haproxy
@@ -144,15 +150,16 @@ services:
     depends_on:
       patroni-primary:
         condition: service_healthy
+    environment:
+      HAPROXY_STATS_USER: ${HAPROXY_STATS_USER:-admin}
+      HAPROXY_STATS_PASSWORD: ${HAPROXY_STATS_PASSWORD:?HAPROXY_STATS_PASSWORD is required}
     volumes:
       - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
-    ports:
-      - "${XCLOAK_ADMIN_BIND_ADDRESS:-127.0.0.1}:5432:5000"    # Write (primary) — external port 5432 maps to HAProxy write
-      - "${XCLOAK_ADMIN_BIND_ADDRESS:-127.0.0.1}:5433:5001"    # Read  (replica) — external port 5433 maps to HAProxy read
-      - "${XCLOAK_ADMIN_BIND_ADDRESS:-127.0.0.1}:7000:7000"    # HAProxy stats dashboard
+    networks:
+      - ha_data
     healthcheck:
-      # Check config syntax AND that the write port is actually accepting connections.
-      test: ["CMD-SHELL", "haproxy -c -f /usr/local/etc/haproxy/haproxy.cfg && wget -qO- http://localhost:7000/ >/dev/null 2>&1"]
+      # Check config syntax AND that write/stats ports are accepting connections.
+      test: ["CMD-SHELL", "haproxy -c -f /usr/local/etc/haproxy/haproxy.cfg && nc -z 127.0.0.1 5000 && nc -z 127.0.0.1 7000"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -163,11 +170,15 @@ services:
     image: redis:7-alpine
     container_name: xcloak-ha-redis
     restart: unless-stopped
-    command: redis-server --requirepass ${REDIS_PASSWORD:-redis-ha-secret}
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
     volumes:
       - ha_redis_data:/data
+    networks:
+      - ha_data
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redis-ha-secret}", "ping"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -189,9 +200,9 @@ services:
       DB_HOST: haproxy
       DB_PORT: "5000"
       DB_USER: ${DB_USER:-xcloak}
-      DB_PASSWORD: ${DB_PASSWORD:-xcloak-ha-secret}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       DB_NAME: ${DB_NAME:-ngfw}
-      DB_SSLMODE: disable
+      DB_SSLMODE: ${DB_SSLMODE:-prefer}
 
       # Read endpoint → HAProxy port 5001 (replica-preferred)
       DB_READ_HOST: haproxy
@@ -199,7 +210,7 @@ services:
 
       # Redis
       REDIS_ADDR: redis:6379
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-redis-ha-secret}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
 
       # Security
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
@@ -227,6 +238,9 @@ services:
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks:
+      - ha_web
+      - ha_data
     ports:
       - "${XCLOAK_APP_BIND_ADDRESS:-127.0.0.1}:8080:8080"
     healthcheck:
@@ -251,8 +265,10 @@ services:
       DB_HOST: haproxy
       DB_PORT: "5000"
       DB_USER: ${DB_USER:-xcloak}
-      DB_PASSWORD: ${DB_PASSWORD:-xcloak-ha-secret}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       DB_NAME: ${DB_NAME:-ngfw}
+    networks:
+      - ha_data
 
   # ── XCloak Frontend ─────────────────────────────────────────────────────────
   frontend:
@@ -266,8 +282,15 @@ services:
         condition: service_healthy
     environment:
       BACKEND_INTERNAL_URL: http://backend:8080
+    networks:
+      - ha_web
     ports:
       - "${XCLOAK_APP_BIND_ADDRESS:-127.0.0.1}:3000:3000"
+
+networks:
+  ha_web:
+  ha_data:
+    internal: true
 
 volumes:
   ha_etcd_data:

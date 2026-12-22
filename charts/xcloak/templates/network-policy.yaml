@@ -52,8 +52,18 @@ spec:
     - Egress
 
   ingress:
-    # Ingress controller → backend (HTTP / HTTPS)
-    - ports:
+    # Ingress controller and frontend → backend (HTTP / HTTPS)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace | default "ingress-nginx" }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.ingressSelector | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "xcloak.frontend.selectorLabels" . | nindent 14 }}
+      ports:
         - protocol: TCP
           port: 8080
         - protocol: TCP
@@ -86,7 +96,7 @@ spec:
               app.kubernetes.io/component: pgbouncer
       ports:
         - protocol: TCP
-          port: 5432
+          port: 6432
     {{- else if .Values.postgresql.enabled }}
     - to:
         - podSelector:
@@ -166,7 +176,14 @@ spec:
 
   ingress:
     # Ingress controller → frontend (Next.js)
-    - ports:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace | default "ingress-nginx" }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.ingressSelector | nindent 14 }}
+      ports:
         - protocol: TCP
           port: 3000
 
@@ -215,7 +232,7 @@ spec:
               {{- include "xcloak.backend.selectorLabels" . | nindent 14 }}
       ports:
         - protocol: TCP
-          port: 5432
+          port: 6432
 
   egress:
     # DNS

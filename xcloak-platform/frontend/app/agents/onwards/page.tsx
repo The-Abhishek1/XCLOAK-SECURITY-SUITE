@@ -5,7 +5,11 @@ import Link from 'next/link';
 import QRCode from 'qrcode';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { integrationsAPI, mdmAPI } from '@/lib/api';
+import { safeExternalUrl } from '@/lib/safe-url';
 import { AlertTriangle, ArrowLeft, Check, CheckCircle, ChevronDown, ChevronRight, Copy, Cpu, Download, FileText, Key, Play, QrCode, RefreshCw, Shield, Smartphone, Terminal } from 'lucide-react';
+
+const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+const psSingleQuote = (value: string) => `'${value.replace(/'/g, `''`)}'`;
 
 const STEPS = [
   { id: 1, label: 'Generate Token', icon: Key      },
@@ -57,9 +61,11 @@ export default function OnboardPage() {
     return () => request.abort();
   }, []);
   const defaultReleaseBase = 'https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/latest/download';
-  const downloadBase = releaseURL
-    ? releaseURL.replace('/releases/tag/', '/releases/download/')
+  const safeReleaseURL = safeExternalUrl(releaseURL);
+  const downloadBase = safeReleaseURL
+    ? safeExternalUrl(safeReleaseURL.replace('/releases/tag/', '/releases/download/'), defaultReleaseBase).replace(/\/+$/, '')
     : defaultReleaseBase;
+  const assetUrl = (filename: string) => safeExternalUrl(`${downloadBase}/${filename}`, `${defaultReleaseBase}/${filename}`);
   const [generating, setGenerating] = useState(false);
   const [copied, setCopied]         = useState<string | null>(null);
   const [checking, setChecking]     = useState(false);
@@ -292,7 +298,7 @@ export default function OnboardPage() {
                       Server URL and enrollment token fill automatically.
                     </p>
                   </div>
-                  <a className="g-btn g-btn-ghost text-xs shrink-0" href={`${downloadBase}/app-release.apk`}>
+                  <a className="g-btn g-btn-ghost text-xs shrink-0" href={assetUrl('app-release.apk')}>
                     <Download className="h-3.5 w-3.5" /> Download APK
                   </a>
                 </div>
@@ -476,7 +482,7 @@ export default function OnboardPage() {
                   <div className="space-y-3 text-xs">
                     <div>
                       <p className="font-medium mb-1.5" style={{ color: 'var(--text-1)' }}>1. Install the signed APK</p>
-                      <a className="g-btn g-btn-primary text-xs" href={`${downloadBase}/app-release.apk`}>
+                      <a className="g-btn g-btn-primary text-xs" href={assetUrl('app-release.apk')}>
                         <Download className="h-3.5 w-3.5" /> Download app-release.apk
                       </a>
                     </div>
@@ -569,11 +575,11 @@ export default function OnboardPage() {
                       <li>Click <strong>Next</strong> below to verify the agent appears online.</li>
                     </ol>
                     <CodeBlock
-                      code={`curl -fsSL ${downloadBase}/xcloak-agent-install -o /tmp/xcloak-agent-install && printf '%s\\n' '${token}' | sudo bash /tmp/xcloak-agent-install --server ${serverURL}${serverURL.includes('localhost') ? ' --ca /opt/xcloak/ca.crt' : ''} --mode active --auth-log-source journal`}
+                      code={`tmp=$(mktemp) && curl -fsSL ${shellQuote(assetUrl('xcloak-agent-install'))} -o "$tmp" && printf '%s\\n' ${shellQuote(token)} | sudo bash "$tmp" --server ${shellQuote(serverURL)}${serverURL.includes('localhost') ? ' --ca /opt/xcloak/ca.crt' : ''} --mode active --auth-log-source journal; rm -f "$tmp"`}
                       copyKey="linux-install"
                     />
                     <div className="flex flex-wrap items-center gap-2">
-                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-install`}>
+                      <a className="g-btn g-btn-ghost" href={assetUrl('xcloak-agent-install')}>
                         <Download className="h-3.5 w-3.5" /> Download installer script
                       </a>
                       <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>
@@ -591,17 +597,17 @@ export default function OnboardPage() {
                       <li>Click <strong>Next</strong> below to verify the agent appears online.</li>
                     </ol>
                     <CodeBlock
-                      code={`irm ${downloadBase}/xcloak-agent-install.ps1 -OutFile $env:TEMP\\xcloak-agent-install.ps1; & $env:TEMP\\xcloak-agent-install.ps1 -ServerUrl '${serverURL}' -InstallToken '${token}' -Mode active`}
+                      code={`$s = Join-Path $env:TEMP ("xcloak-agent-install-" + [guid]::NewGuid().ToString("N") + ".ps1"); $env:XCLOAK_INSTALL_TOKEN = ${psSingleQuote(token)}; try { irm ${psSingleQuote(assetUrl('xcloak-agent-install.ps1'))} -OutFile $s; & $s -ServerUrl ${psSingleQuote(serverURL)} -Mode active } finally { Remove-Item Env:XCLOAK_INSTALL_TOKEN -ErrorAction SilentlyContinue; Remove-Item -Force $s -ErrorAction SilentlyContinue }`}
                       copyKey="windows-ps1-install"
                     />
                     <div className="flex flex-wrap items-center gap-2">
-                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-install.ps1`}>
+                      <a className="g-btn g-btn-ghost" href={assetUrl('xcloak-agent-install.ps1')}>
                         <Download className="h-3.5 w-3.5" /> Download PowerShell installer
                       </a>
-                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-windows-amd64.exe`}>
+                      <a className="g-btn g-btn-ghost" href={assetUrl('xcloak-agent-windows-amd64.exe')}>
                         <Download className="h-3.5 w-3.5" /> Windows x64 (.exe)
                       </a>
-                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-windows-arm64.exe`}>
+                      <a className="g-btn g-btn-ghost" href={assetUrl('xcloak-agent-windows-arm64.exe')}>
                         <Download className="h-3.5 w-3.5" /> Windows ARM64 (.exe)
                       </a>
                     </div>
@@ -619,17 +625,17 @@ export default function OnboardPage() {
                       <li>Click <strong>Next</strong> below to verify the agent appears online.</li>
                     </ol>
                     <CodeBlock
-                      code={`curl -fsSL ${downloadBase}/xcloak-agent-install-macos.sh -o /tmp/xcloak-agent-install-macos.sh && printf '%s\\n' '${token}' | sudo bash /tmp/xcloak-agent-install-macos.sh --server ${serverURL}${serverURL.includes('localhost') ? ' --ca /opt/xcloak/ca.crt' : ''} --mode active`}
+                      code={`tmp=$(mktemp) && curl -fsSL ${shellQuote(assetUrl('xcloak-agent-install-macos.sh'))} -o "$tmp" && printf '%s\\n' ${shellQuote(token)} | sudo bash "$tmp" --server ${shellQuote(serverURL)}${serverURL.includes('localhost') ? ' --ca /opt/xcloak/ca.crt' : ''} --mode active; rm -f "$tmp"`}
                       copyKey="macos-install"
                     />
                     <div className="flex flex-wrap items-center gap-2">
-                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-install-macos.sh`}>
+                      <a className="g-btn g-btn-ghost" href={assetUrl('xcloak-agent-install-macos.sh')}>
                         <Download className="h-3.5 w-3.5" /> Download macOS installer
                       </a>
-                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-darwin-arm64`}>
+                      <a className="g-btn g-btn-ghost" href={assetUrl('xcloak-agent-darwin-arm64')}>
                         <Download className="h-3.5 w-3.5" /> Apple Silicon
                       </a>
-                      <a className="g-btn g-btn-ghost" href={`${downloadBase}/xcloak-agent-darwin-amd64`}>
+                      <a className="g-btn g-btn-ghost" href={assetUrl('xcloak-agent-darwin-amd64')}>
                         <Download className="h-3.5 w-3.5" /> Intel
                       </a>
                     </div>

@@ -58,12 +58,39 @@ var huntTargets = map[string]struct {
 	},
 }
 
-// RunHuntQuery executes a hunt query safely using parameterized ILIKE search,
+// RunHuntQuery executes a hunt query without role-based redaction (legacy caller).
+func RunHuntQuery(queryID int, queryType, queryText string, tenantID int) (*models.HuntRunResponse, error) {
+	return RunHuntQueryForRole(queryID, queryType, queryText, tenantID, "")
+}
+
+// redactHuntRowForViewer strips raw log payloads and sensitive parsed fields
+// when a read-only viewer runs a hunt query, matching SearchLogs visibility.
+func redactHuntRowForViewer(row map[string]interface{}) {
+	if _, hasMsg := row["log_message"]; hasMsg {
+		row["log_message"] = RestrictedLogMessage
+	}
+	if rawParsed, hasParsed := row["parsed_fields"]; hasParsed {
+		switch v := rawParsed.(type) {
+		case string:
+			row["parsed_fields"] = ViewerLogFields(v)
+		case []byte:
+			row["parsed_fields"] = ViewerLogFields(string(v))
+		default:
+			if b, err := json.Marshal(v); err == nil {
+				row["parsed_fields"] = ViewerLogFields(string(b))
+			} else {
+				row["parsed_fields"] = "{}"
+			}
+		}
+	}
+}
+
+// RunHuntQueryForRole executes a hunt query safely using parameterized ILIKE search,
 // scoped to tenantID via the agents join — without this, a hunt across
 // processes/commands/connections/users/packages/logs/alerts/file_hashes
 // would return every tenant's endpoint telemetry.
 // QueryText is treated as a search term, NOT raw SQL — fully injection-safe.
-func RunHuntQuery(queryID int, queryType, queryText string, tenantID int) (*models.HuntRunResponse, error) {
+func RunHuntQueryForRole(queryID int, queryType, queryText string, tenantID int, role string) (*models.HuntRunResponse, error) {
 
 	start := time.Now()
 
@@ -114,6 +141,9 @@ func RunHuntQuery(queryID int, queryType, queryText string, tenantID int) (*mode
 		row := make(map[string]interface{})
 		for i, col := range cols {
 			row[col] = vals[i]
+		}
+		if role == "viewer" {
+			redactHuntRowForViewer(row)
 		}
 
 		data, _ := json.Marshal(row)

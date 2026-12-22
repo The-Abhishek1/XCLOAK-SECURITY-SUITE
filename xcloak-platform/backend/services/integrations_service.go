@@ -245,6 +245,10 @@ func deliverJira(alert models.Alert) {
 
 	body, _ := json.Marshal(payload)
 	url := strings.TrimRight(baseURL, "/") + "/rest/api/2/issue"
+	if err := CheckURL(url); err != nil {
+		logDelivery("jira", "alert.created", body, 0, false, "ssrf blocked: "+err.Error(), alert.TenantID)
+		return
+	}
 
 	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
@@ -254,7 +258,7 @@ func deliverJira(alert models.Alert) {
 	req.SetBasicAuth(email, apiToken)
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := NewSafeHTTPClient(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		logDelivery("jira", "alert.created", body, 0, false, err.Error(), alert.TenantID)
@@ -311,6 +315,10 @@ func deliverServiceNow(alert models.Alert) {
 
 	body, _ := json.Marshal(payload)
 	url := fmt.Sprintf("https://%s/api/now/table/incident", strings.TrimRight(instance, "/"))
+	if err := CheckURL(url); err != nil {
+		logDelivery("servicenow", "alert.created", body, 0, false, "ssrf blocked: "+err.Error(), alert.TenantID)
+		return
+	}
 
 	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
@@ -321,7 +329,7 @@ func deliverServiceNow(alert models.Alert) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := NewSafeHTTPClient(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		logDelivery("servicenow", "alert.created", body, 0, false, err.Error(), alert.TenantID)
@@ -480,7 +488,11 @@ func loadIntegrationConfig(name string, tenantID int) (map[string]any, bool) {
 }
 
 func deliverIntegration(name, eventType, url string, body []byte, headers map[string]string, tenantID int) {
-	client := &http.Client{Timeout: 10 * time.Second}
+	if err := CheckURL(url); err != nil {
+		logDelivery(name, eventType, body, 0, false, "ssrf blocked: "+err.Error(), tenantID)
+		return
+	}
+	client := NewSafeHTTPClient(10 * time.Second)
 	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
 		logDelivery(name, eventType, body, 0, false, err.Error(), tenantID)

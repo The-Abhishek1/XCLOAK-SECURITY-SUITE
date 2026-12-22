@@ -369,33 +369,70 @@ func GetAQRequestByID(c *gin.Context) {
 func PostAQDecision(c *gin.Context) {
 	createAQTables()
 	tid := tenantIDFromContext(c)
-	rid, _ := strconv.Atoi(c.Param("id"))
+	rid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || rid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request id"})
+		return
+	}
 	var body struct {
 		Decision string `json:"decision"`
 		Notes    string `json:"notes"`
 	}
-	c.ShouldBindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	actor := usernameFromContext(c)
-	var aid string
 	newStatus := body.Decision
 	if body.Decision == "approve" {
 		newStatus = "approved"
-	}
-	if body.Decision == "reject" {
+	} else if body.Decision == "reject" {
 		newStatus = "rejected"
 	}
+	if newStatus != "approved" && newStatus != "rejected" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "decision must be approve or reject"})
+		return
+	}
 	now := time.Now()
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT approval_id FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).Scan(&aid)
+	var aid string
+	err = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		var scanErr error
 		if newStatus == "approved" {
-			tx.Exec(`UPDATE aq_requests SET status=$1, current_approver=$2, approved_at=$3, updated_at=NOW() WHERE id=$4 AND tenant_id=$5`, newStatus, actor, now, rid, tid)
+			scanErr = tx.QueryRow(
+				`UPDATE aq_requests
+				 SET status=$1, current_approver=$2, approved_at=$3, updated_at=NOW()
+				 WHERE id=$4 AND tenant_id=$5
+				   AND status='pending'
+				   AND COALESCE(requester, '') <> $2
+				 RETURNING approval_id`,
+				newStatus, actor, now, rid, tid,
+			).Scan(&aid)
 		} else {
-			tx.Exec(`UPDATE aq_requests SET status=$1, current_approver=$2, updated_at=NOW() WHERE id=$3 AND tenant_id=$4`, newStatus, actor, rid, tid)
+			scanErr = tx.QueryRow(
+				`UPDATE aq_requests
+				 SET status=$1, current_approver=$2, updated_at=NOW()
+				 WHERE id=$3 AND tenant_id=$4
+				   AND status='pending'
+				   AND COALESCE(requester, '') <> $2
+				 RETURNING approval_id`,
+				newStatus, actor, rid, tid,
+			).Scan(&aid)
 		}
-		tx.Exec(`INSERT INTO aq_decisions (tenant_id,request_id,decision,actor,notes) VALUES($1,$2,$3,$4,$5)`, tid, rid, body.Decision, actor, body.Notes)
-		tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,$5,$6)`, tid, rid, aid, actor, body.Decision, body.Notes)
+		if scanErr != nil {
+			return scanErr
+		}
+		_, _ = tx.Exec(`INSERT INTO aq_decisions (tenant_id,request_id,decision,actor,notes) VALUES($1,$2,$3,$4,$5)`, tid, rid, body.Decision, actor, body.Notes)
+		_, _ = tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,$5,$6)`, tid, rid, aid, actor, body.Decision, body.Notes)
 		return nil
 	})
+	if err != nil {
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusConflict, gin.H{"error": "Four-eyes policy: another approver must decide this pending request"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to decide approval request"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -424,20 +461,42 @@ func PostAQDelegate(c *gin.Context) {
 func PostAQEmergency(c *gin.Context) {
 	createAQTables()
 	tid := tenantIDFromContext(c)
-	rid, _ := strconv.Atoi(c.Param("id"))
+	rid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || rid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request id"})
+		return
+	}
 	var body struct {
 		Justification string `json:"justification"`
 	}
-	c.ShouldBindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Justification) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "justification is required for break-glass emergency override"})
+		return
+	}
 	actor := usernameFromContext(c)
 	var aid string
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT approval_id FROM aq_requests WHERE id=$1 AND tenant_id=$2`, rid, tid).Scan(&aid)
-		tx.Exec(`UPDATE aq_requests SET status='approved', is_emergency=true, approved_at=NOW(), current_approver=$1, updated_at=NOW() WHERE id=$2 AND tenant_id=$3`, actor, rid, tid)
-		tx.Exec(`INSERT INTO aq_decisions (tenant_id,request_id,decision,actor,notes) VALUES($1,$2,'emergency_override',$3,$4)`, tid, rid, actor, body.Justification)
-		tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'emergency_override',$5)`, tid, rid, aid, actor, "BREAK GLASS: "+body.Justification)
+	err = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		if scanErr := tx.QueryRow(
+			`UPDATE aq_requests
+			 SET status='approved', is_emergency=true, approved_at=NOW(), current_approver=$1, updated_at=NOW()
+			 WHERE id=$2 AND tenant_id=$3 AND status='pending'
+			 RETURNING approval_id`,
+			actor, rid, tid,
+		).Scan(&aid); scanErr != nil {
+			return scanErr
+		}
+		_, _ = tx.Exec(`INSERT INTO aq_decisions (tenant_id,request_id,decision,actor,notes) VALUES($1,$2,'emergency_override',$3,$4)`, tid, rid, actor, body.Justification)
+		_, _ = tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'emergency_override',$5)`, tid, rid, aid, actor, "BREAK GLASS: "+body.Justification)
 		return nil
 	})
+	if err != nil {
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusConflict, gin.H{"error": "request is not pending"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to apply emergency override"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 
 	"xcloak-platform/models"
@@ -10,6 +12,12 @@ import (
 func ReceiveYaraMatches(
 	c *gin.Context,
 ) {
+	authAgentID := agentIDFromContext(c)
+	if authAgentID <= 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "agent authentication required"})
+		return
+	}
+	authTenantID := tenantIDFromContext(c)
 
 	matches := []models.YaraMatch{}
 
@@ -25,6 +33,12 @@ func ReceiveYaraMatches(
 		)
 
 		return
+	}
+
+	// Always overwrite agent/tenant identity from authenticated agent context.
+	for i := range matches {
+		matches[i].AgentID = authAgentID
+		matches[i].TenantID = authTenantID
 	}
 
 	err := services.SaveYaraMatches(

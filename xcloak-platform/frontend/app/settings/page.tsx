@@ -11,6 +11,7 @@ import {
   onboardingAPI, type OnboardingChecklistStatus,
 } from '@/lib/api';
 import { MFAEnrollment } from '@/components/auth/MFAEnrollment';
+import { safeExternalUrl } from '@/lib/safe-url';
 import { useUser } from '@/context/UserContext';
 import type { UserSession } from '@/types';
 import {
@@ -1647,7 +1648,10 @@ function SettingsEnterpriseInner() {
                       </div>
                       <div style={{ textAlign: 'right' }}>
                         {d.updates?.update_available ? (
-                          <ActionButton variant="primary" icon={Download} onClick={() => window.open(d.updates?.release_url || 'https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases', '_blank', 'noopener,noreferrer')}>
+                          <ActionButton variant="primary" icon={Download} onClick={() => {
+                            const url = safeExternalUrl(d.updates?.release_url, 'https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases');
+                            if (url) window.open(url, '_blank', 'noopener,noreferrer');
+                          }}>
                             Release Notes v{d.updates?.latest_version}
                           </ActionButton>
                         ) : (

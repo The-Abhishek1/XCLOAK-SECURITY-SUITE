@@ -28,6 +28,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $TaskName = 'XcloakSecurityAgent'
+# Pinned Ed25519 release signing public key (matches release-signing.pub)
+$ReleaseSigningPublicKey = 'w1NeO95MlptoW6eCHteySWZ755_nMb6EEk2c_jAEO5s'
 
 if ($Uninstall) {
   foreach ($name in @($TaskName, 'XCloakSecurityAgent')) {
@@ -55,6 +57,9 @@ if ($ServerUrl -notmatch '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$') {
 
 $TokenFile = Join-Path $InstallDir 'xcloak-agent-desktop\token'
 if (-not (Test-Path $TokenFile)) {
+  if ([string]::IsNullOrWhiteSpace($InstallToken) -and -not [string]::IsNullOrWhiteSpace($env:XCLOAK_INSTALL_TOKEN)) {
+    $InstallToken = $env:XCLOAK_INSTALL_TOKEN
+  }
   if ([string]::IsNullOrWhiteSpace($InstallToken)) {
     $sec = Read-Host 'One-time enrollment token (64-char hex)' -AsSecureString
     $InstallToken = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
@@ -75,6 +80,11 @@ if ([string]::IsNullOrWhiteSpace($CaCertPath)) {
 }
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+# Lock down install directory ACLs BEFORE writing any binaries or .env secrets (LOW-10)
+icacls $InstallDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)(F)" "Administrators:(OI)(CI)(F)" | Out-Null
+if ($LASTEXITCODE -ne 0) {
+  throw "Failed to restrict directory ACLs on $InstallDir."
+}
 
 # Detect native OS CPU architecture (handles PowerShell 5.1, PowerShell 7, and WOW64 on ARM64)
 $osArch = ''
@@ -97,22 +107,87 @@ $EnvPath = Join-Path $InstallDir '.env'
 Write-Host "Downloading $AssetName ..."
 Invoke-WebRequest -Uri "$DownloadBase/$AssetName" -OutFile $TmpExe -UseBasicParsing
 
-# Verify SHA-256 checksum against published SHA256SUMS.txt when available
+# Verify SHA-256 checksum against published SHA256SUMS.txt (fail closed)
 try {
   $sumsText = (Invoke-WebRequest -Uri "$DownloadBase/SHA256SUMS.txt" -UseBasicParsing -TimeoutSec 15).Content
-  $escapedAsset = [regex]::Escape($AssetName)
-  $expectedLine = ($sumsText -split "`n") | Where-Object { $_ -match "$escapedAsset\s*$" } | Select-Object -First 1
-  if ($expectedLine) {
-    $expectedHash = ($expectedLine.Trim() -split '\s+')[0].ToLowerInvariant()
-    $actualHash = (Get-FileHash -Path $TmpExe -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actualHash -ne $expectedHash) {
-      Remove-Item -Force $TmpExe
-      throw "SHA-256 checksum mismatch for $AssetName (expected $expectedHash, got $actualHash)."
-    }
-    Write-Host 'SHA-256 checksum verified.'
+  if ($sumsText -is [byte[]]) {
+    $sumsText = [System.Text.Encoding]::UTF8.GetString($sumsText)
   }
+  $escapedAsset = [regex]::Escape($AssetName)
+  $expectedLine = ($sumsText -split "`r?`n") | Where-Object { $_ -match "^[0-9a-fA-F]{64}\s+\*?$escapedAsset\s*$" } | Select-Object -First 1
+  if (-not $expectedLine) {
+    throw "SHA256SUMS.txt does not contain a valid SHA-256 entry for $AssetName."
+  }
+  $expectedHash = ($expectedLine.Trim() -split '\s+')[0].ToLowerInvariant()
+  $actualHash = (Get-FileHash -Path $TmpExe -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actualHash -ne $expectedHash) {
+    throw "SHA-256 checksum mismatch for $AssetName (expected $expectedHash, got $actualHash)."
+  }
+  Write-Host 'SHA-256 checksum verified.'
 } catch {
-  if ($_.Exception.Message -match 'checksum mismatch') { throw }
+  Remove-Item -Force -ErrorAction SilentlyContinue $TmpExe
+  throw "Failed to verify SHA-256 checksum for ${AssetName}: $($_.Exception.Message)"
+}
+
+# Verify Authenticode signature if present (fail closed on tampered/untrusted signatures)
+$authSig = Get-AuthenticodeSignature -FilePath $TmpExe
+if ($authSig.Status -eq 'Valid') {
+  Write-Host "Authenticode signature verified ($($authSig.SignerCertificate.Subject))."
+} elseif ($authSig.Status -ne 'NotSigned') {
+  Remove-Item -Force -ErrorAction SilentlyContinue $TmpExe
+  throw "Authenticode signature verification failed for ${AssetName}: $($authSig.Status) ($($authSig.StatusMessage))."
+}
+
+# Verify detached Ed25519 signature over SHA-256 digest when OpenSSL 3 is available (fail closed on mismatch)
+$opensslCmd = Get-Command openssl -ErrorAction SilentlyContinue
+if ($opensslCmd) {
+  $osslVersion = (& $opensslCmd.Source version 2>$null) -join ' '
+  if ($osslVersion -match '^OpenSSL 3') {
+    $TmpSig    = Join-Path $InstallDir "$AssetName.sig"
+    $TmpSigBin = Join-Path $InstallDir "$AssetName.sig.bin"
+    $TmpPubDer = Join-Path $InstallDir "$AssetName.pub.der"
+    $TmpDigest = Join-Path $InstallDir "$AssetName.sha256.bin"
+    try {
+      Invoke-WebRequest -Uri "$DownloadBase/$AssetName.sig" -OutFile $TmpSig -UseBasicParsing -TimeoutSec 15
+      $sigB64Url = (Get-Content -Raw -Path $TmpSig).Trim()
+      if ($sigB64Url -notmatch '^[A-Za-z0-9_-]{86}$') {
+        throw "Invalid Ed25519 signature format in $AssetName.sig."
+      }
+      $sigB64 = $sigB64Url.Replace('-', '+').Replace('_', '/') + '=='
+      [System.IO.File]::WriteAllBytes($TmpSigBin, [System.Convert]::FromBase64String($sigB64))
+
+      $pubB64 = $ReleaseSigningPublicKey.Replace('-', '+').Replace('_', '/') + '='
+      $derPrefix = [byte[]](0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00)
+      $pubRaw = [System.Convert]::FromBase64String($pubB64)
+      $pubDer = New-Object byte[] ($derPrefix.Length + $pubRaw.Length)
+      [System.Array]::Copy($derPrefix, 0, $pubDer, 0, $derPrefix.Length)
+      [System.Array]::Copy($pubRaw, 0, $pubDer, $derPrefix.Length, $pubRaw.Length)
+      [System.IO.File]::WriteAllBytes($TmpPubDer, $pubDer)
+
+      $sha256 = [System.Security.Cryptography.SHA256]::Create()
+      try {
+        $fs = [System.IO.File]::OpenRead($TmpExe)
+        try {
+          [System.IO.File]::WriteAllBytes($TmpDigest, $sha256.ComputeHash($fs))
+        } finally {
+          $fs.Dispose()
+        }
+      } finally {
+        $sha256.Dispose()
+      }
+
+      & $opensslCmd.Source pkeyutl -verify -pubin -keyform DER -inkey $TmpPubDer -rawin -in $TmpDigest -sigfile $TmpSigBin | Out-Null
+      if ($LASTEXITCODE -ne 0) {
+        throw "Ed25519 signature mismatch for $AssetName."
+      }
+      Write-Host 'Ed25519 release signature verified.'
+    } catch {
+      Remove-Item -Force -ErrorAction SilentlyContinue $TmpExe
+      throw "Ed25519 signature verification failed for ${AssetName}: $($_.Exception.Message)"
+    } finally {
+      Remove-Item -Force -ErrorAction SilentlyContinue $TmpSig, $TmpSigBin, $TmpPubDer, $TmpDigest
+    }
+  }
 }
 
 $SavedCaPath = ''

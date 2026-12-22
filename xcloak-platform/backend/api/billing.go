@@ -144,13 +144,19 @@ func CreateCheckoutSessionHandler(c *gin.Context) {
 	if appURL == "" {
 		appURL = "http://localhost:3000"
 	}
-	successURL := body.SuccessURL
+	successURL := strings.TrimSpace(body.SuccessURL)
 	if successURL == "" {
 		successURL = appURL + "/settings?tab=billing&checkout=success"
+	} else if !isSameOriginRedirect(successURL, appURL) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "success_url must match the configured application origin"})
+		return
 	}
-	cancelURL := body.CancelURL
+	cancelURL := strings.TrimSpace(body.CancelURL)
 	if cancelURL == "" {
 		cancelURL = appURL + "/settings?tab=billing&checkout=cancelled"
+	} else if !isSameOriginRedirect(cancelURL, appURL) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "cancel_url must match the configured application origin"})
+		return
 	}
 
 	// 1. Stripe Checkout Session via Stripe HTTP API.
@@ -532,6 +538,18 @@ func PaddleWebhookHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
+func isSameOriginRedirect(candidate, allowedBase string) bool {
+	u, err := url.Parse(candidate)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return false
+	}
+	base, err := url.Parse(allowedBase)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, base.Scheme) && strings.EqualFold(u.Host, base.Host)
+}
+
 func verifyPaddleSignature(payload []byte, header, secret string) bool {
 	if secret == "" || header == "" {
 		return false
@@ -549,6 +567,13 @@ func verifyPaddleSignature(payload []byte, header, secret string) bool {
 		}
 	}
 	if ts == "" || h1 == "" {
+		return false
+	}
+	tsInt, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil {
+		return false
+	}
+	if diff := time.Now().Unix() - tsInt; diff < -300 || diff > 300 {
 		return false
 	}
 	mac := hmac.New(sha256.New, []byte(secret))

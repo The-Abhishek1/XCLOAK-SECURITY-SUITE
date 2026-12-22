@@ -1,24 +1,76 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
-// Sets the auth cookies that middleware checks, so the demo user is treated
-// as logged in without ever hitting the Go backend.
+const IS_DEMO_ONLY = process.env.NEXT_PUBLIC_DEMO_ONLY === 'true';
+
+function isSameOrigin(request: NextRequest): boolean {
+  const expectedHost = (
+    request.headers.get('x-forwarded-host') ||
+    request.headers.get('host') ||
+    request.nextUrl.host
+  )
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+
+  if (!expectedHost) return false;
+
+  const candidate = request.headers.get('origin') || request.headers.get('referer');
+  if (!candidate) return false;
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return false;
+    }
+    return parsed.host.toLowerCase() === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
 export async function GET() {
+  if (!IS_DEMO_ONLY) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
+  return NextResponse.json(
+    { error: 'Method not allowed' },
+    { status: 405, headers: { Allow: 'POST' } },
+  );
+}
+
+// Sets the demo auth cookies that middleware checks, restricted to demo-only
+// deployments and same-origin POST requests.
+export async function POST(request: NextRequest) {
+  if (!IS_DEMO_ONLY) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
+
+  if (!isSameOrigin(request)) {
+    return NextResponse.json({ error: 'Cross-origin request rejected' }, { status: 403 });
+  }
+
+  // Never clobber an active non-demo session cookie.
+  const existingToken = request.cookies.get('token')?.value;
+  const existingDemo  = request.cookies.get('demo_mode')?.value === '1';
+  if (existingToken && existingToken !== 'demo-static-token' && !existingDemo) {
+    return NextResponse.json({ error: 'Active session already exists' }, { status: 409 });
+  }
+
   const res = NextResponse.json({ ok: true });
+  const isProd = process.env.NODE_ENV === 'production';
 
   const cookieOpts = {
     path:     '/',
     httpOnly: false,
     sameSite: 'lax' as const,
+    secure:   isProd,
     maxAge:   60 * 60 * 8, // 8 hours
   };
 
   // middleware.ts reads the `token` cookie to decide if the user is authed
-  res.cookies.set('token',      'demo-static-token', { ...cookieOpts, httpOnly: true });
-  res.cookies.set('logged_in',  '1',                 cookieOpts);
-  res.cookies.set('demo_mode',  '1',                 cookieOpts);
+  res.cookies.set('token',     'demo-static-token', { ...cookieOpts, httpOnly: true });
+  res.cookies.set('logged_in', '1',                 cookieOpts);
+  res.cookies.set('demo_mode', '1',                 cookieOpts);
 
   return res;
 }
-
-// The demo page calls POST /api/demo/start as well on some builds
-export const POST = GET;

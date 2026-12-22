@@ -5,12 +5,25 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
 	"xcloak-platform/database"
 	"xcloak-platform/models"
 )
+
+var validCVEIDPattern = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
+
+// ValidateCVEID checks that cveID matches the canonical CVE-YYYY-NNNN+ format.
+func ValidateCVEID(cveID string) (string, error) {
+	norm := strings.ToUpper(strings.TrimSpace(cveID))
+	if !validCVEIDPattern.MatchString(norm) {
+		return "", fmt.Errorf("invalid CVE ID format")
+	}
+	return norm, nil
+}
 
 const (
 	nvdBaseURL    = "https://services.nvd.nist.gov/rest/json/cves/2.0"
@@ -49,6 +62,11 @@ type nvdResponse struct {
 // GetCVEDetails returns enrichment data for a CVE ID, using the local DB
 // cache to avoid hammering the NVD API on every scan.
 func GetCVEDetails(cveID string) (*models.CVECache, error) {
+	normID, err := ValidateCVEID(cveID)
+	if err != nil {
+		return nil, err
+	}
+	cveID = normID
 
 	// 1. Try cache first.
 	cached := getCVEFromCache(cveID)
@@ -73,11 +91,15 @@ func GetCVEDetails(cveID string) (*models.CVECache, error) {
 }
 
 func fetchFromNVD(cveID string) (*models.CVECache, error) {
+	normID, err := ValidateCVEID(cveID)
+	if err != nil {
+		return nil, err
+	}
 
-	url := fmt.Sprintf("%s?cveId=%s", nvdBaseURL, cveID)
+	reqURL := fmt.Sprintf("%s?cveId=%s", nvdBaseURL, url.QueryEscape(normID))
 
 	client := &http.Client{Timeout: nvdTimeout}
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequest("GET", reqURL, nil)
 	if err != nil {
 		return nil, err
 	}

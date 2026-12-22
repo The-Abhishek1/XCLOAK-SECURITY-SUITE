@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -1049,11 +1051,20 @@ func PostThreatHuntExport(c *gin.Context) {
 
 	switch body.Format {
 	case "csv":
-		var sb strings.Builder
-		sb.WriteString("name,category,mitre_techniques,hit_count,run_count,query\n")
-		sb.WriteString(fmt.Sprintf("%q,%s,%q,%d,%d,%q\n", name, category, mitre, hitCount, runCount, queryText))
+		var buf bytes.Buffer
+		w := csv.NewWriter(&buf)
+		_ = w.Write([]string{"name", "category", "mitre_techniques", "hit_count", "run_count", "query"})
+		_ = w.Write([]string{
+			safeCSVExportCell(name),
+			safeCSVExportCell(category),
+			safeCSVExportCell(mitre),
+			strconv.Itoa(hitCount),
+			strconv.Itoa(runCount),
+			safeCSVExportCell(queryText),
+		})
+		w.Flush()
 		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="hunt-%d.csv"`, body.HuntID))
-		c.Data(http.StatusOK, "text/csv", []byte(sb.String()))
+		c.Data(http.StatusOK, "text/csv", buf.Bytes())
 	case "markdown":
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("# Threat Hunt: %s\n\n**Category:** %s  \n**MITRE:** %s  \n**Hits:** %d  \n**Runs:** %d\n\n", name, category, mitre, hitCount, runCount))
@@ -1064,13 +1075,35 @@ func PostThreatHuntExport(c *gin.Context) {
 		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="hunt-%d.md"`, body.HuntID))
 		c.Data(http.StatusOK, "text/markdown", []byte(sb.String()))
 	case "stix":
-		stix := fmt.Sprintf(`{"type":"bundle","id":"bundle--threat-hunt-%d","spec_version":"2.1","objects":[{"type":"threat-hunt","id":"hunt--%d","name":"%s","category":"%s","mitre_techniques":"%s","created":"2026-01-01T00:00:00Z"}]}`,
-			body.HuntID, body.HuntID, name, category, mitre)
+		stixBytes, err := marshalThreatHuntSTIXBundle(body.HuntID, name, category, mitre)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to build STIX bundle"})
+			return
+		}
 		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="hunt-%d.stix.json"`, body.HuntID))
-		c.Data(http.StatusOK, "application/json", []byte(stix))
+		c.Data(http.StatusOK, "application/json", stixBytes)
 	default: // json
 		c.JSON(http.StatusOK, gin.H{"id": body.HuntID, "name": name, "category": category, "mitre_techniques": mitre, "hypothesis": hypothesis, "query_text": queryText, "hit_count": hitCount, "run_count": runCount})
 	}
+}
+
+func marshalThreatHuntSTIXBundle(huntID int, name, category, mitre string) ([]byte, error) {
+	bundle := map[string]any{
+		"type":         "bundle",
+		"id":           fmt.Sprintf("bundle--threat-hunt-%d", huntID),
+		"spec_version": "2.1",
+		"objects": []map[string]any{
+			{
+				"type":             "threat-hunt",
+				"id":               fmt.Sprintf("hunt--%d", huntID),
+				"name":             name,
+				"category":         category,
+				"mitre_techniques": mitre,
+				"created":          time.Now().UTC().Format(time.RFC3339),
+			},
+		},
+	}
+	return json.Marshal(bundle)
 }
 
 // PostThreatHuntResponse dispatches a response action from a hunt finding.

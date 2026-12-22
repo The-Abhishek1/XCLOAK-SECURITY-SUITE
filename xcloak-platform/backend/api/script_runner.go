@@ -87,35 +87,28 @@ func DispatchScript(c *gin.Context) {
 			hostname = "unknown"
 		}
 
-		err := repositories.CreateTask(models.AgentTask{
+		taskID, err := repositories.QueueTaskForApproval(c.Request.Context(), models.AgentTask{
 			AgentID:  agentID,
 			TaskType: "execute_script",
 			Payload:  payload,
-		}, tenantID)
+		}, tenantID, user, userIDFromContext(c))
 		if err != nil {
 			tasks = append(tasks, taskRow{AgentID: agentID, Hostname: hostname, Error: err.Error()})
 			continue
 		}
-
-		var taskID int
-		database.DB.QueryRow(`
-			SELECT id FROM agent_tasks
-			WHERE agent_id=$1 AND task_type='execute_script'
-			ORDER BY id DESC LIMIT 1
-		`, agentID).Scan(&taskID)
 
 		tasks = append(tasks, taskRow{AgentID: agentID, Hostname: hostname, TaskID: taskID})
 
 		// Full script text + shell logged prominently (not just the label) —
 		// arbitrary script execution is the highest-risk SOAR action, so the
 		// audit trail must show exactly what ran, not just who ran something.
-		services.LogEvent("SCRIPT_DISPATCH",
-			fmt.Sprintf("agent #%d (%s) label=%q shell=%s by %s\nscript:\n%s",
-				agentID, hostname, req.Label, req.Shell, user, req.Script),
+		services.LogEvent("SCRIPT_DISPATCH_PENDING_APPROVAL",
+			fmt.Sprintf("agent #%d (%s) task=#%d label=%q shell=%s by %s (pending approval)\nscript:\n%s",
+				agentID, hostname, taskID, req.Label, req.Shell, user, req.Script),
 			user)
 	}
 
-	c.JSON(200, gin.H{"tasks": tasks})
+	c.JSON(200, gin.H{"tasks": tasks, "status": "pending_approval"})
 }
 
 // GetScriptResult — GET /api/scripts/result/:task_id

@@ -10,6 +10,7 @@
 #   PATRONI_POSTGRESQL_CONNECT_ADDRESS— externally reachable address for this node
 #   PATRONI_RESTAPI_LISTEN            — bind address for patroni REST API (port 8008)
 #   PATRONI_RESTAPI_CONNECT_ADDRESS   — externally reachable address for REST API
+#   PATRONI_RESTAPI_AUTHENTICATION_USERNAME/PASSWORD
 #   PATRONI_SUPERUSER_USERNAME/PASSWORD
 #   PATRONI_REPLICATION_USERNAME/PASSWORD
 
@@ -20,7 +21,12 @@ bootstrap:
     retry_timeout: 10
     maximum_lag_on_failover: 33554432  # 32 MB
     synchronous_mode: false
-    postgresql:
+    restapi:
+  listen: "0.0.0.0:8008"
+  authentication:
+    username: patroni
+
+postgresql:
       use_pg_rewind: true
       use_slots: true
       parameters:
@@ -45,6 +51,11 @@ bootstrap:
     - local   all             all                             trust
     - host    replication     replicator  0.0.0.0/0           scram-sha-256
     - host    all             all         0.0.0.0/0           scram-sha-256
+
+restapi:
+  listen: "0.0.0.0:8008"
+  authentication:
+    username: patroni
 
 postgresql:
   listen: "0.0.0.0:5432"

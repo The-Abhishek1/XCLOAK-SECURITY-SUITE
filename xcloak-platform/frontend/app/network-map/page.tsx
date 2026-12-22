@@ -396,7 +396,7 @@ function EnrichPanel({ ip, tenantFetched }: { ip: string; tenantFetched: boolean
                 <div className="rounded-lg p-2.5" style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
                   <div className="flex items-center justify-between mb-1.5">
                     <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>AbuseIPDB</p>
-                    <a href={`https://www.abuseipdb.com/check/${ip}`} target="_blank" rel="noopener noreferrer"
+                    <a href={`https://www.abuseipdb.com/check/${encodeURIComponent(ip)}`} target="_blank" rel="noopener noreferrer"
                       className="text-[10px] flex items-center gap-0.5" style={{ color: 'var(--accent)' }}>
                       check <ExternalLink className="h-2.5 w-2.5" />
                     </a>
@@ -427,7 +427,7 @@ function EnrichPanel({ ip, tenantFetched }: { ip: string; tenantFetched: boolean
                 <div className="rounded-lg p-2.5" style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
                   <div className="flex items-center justify-between mb-1.5">
                     <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>VirusTotal</p>
-                    <a href={`https://www.virustotal.com/gui/ip-address/${ip}`} target="_blank" rel="noopener noreferrer"
+                    <a href={`https://www.virustotal.com/gui/ip-address/${encodeURIComponent(ip)}`} target="_blank" rel="noopener noreferrer"
                       className="text-[10px] flex items-center gap-0.5" style={{ color: 'var(--accent)' }}>
                       report <ExternalLink className="h-2.5 w-2.5" />
                     </a>

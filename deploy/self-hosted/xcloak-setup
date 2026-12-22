@@ -4,6 +4,9 @@ umask 077
 
 bundle=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 state=${XCLOAK_STATE_DIR:-/opt/xcloak}
+# Pinned Ed25519 release signing public key (matches release-signing.pub / w1NeO95MlptoW6eCHteySWZ755_nMb6EEk2c_jAEO5s)
+readonly XCLOAK_RELEASE_SIGNING_PUBKEY='w1NeO95MlptoW6eCHteySWZ755_nMb6EEk2c_jAEO5s'
+readonly XCLOAK_RELEASE_SIGNING_PUBKEY_PEM=$'-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAw1NeO95MlptoW6eCHteySWZ755/nMb6EEk2c/jAEO5s=\n-----END PUBLIC KEY-----'
 
 fail() { printf 'Xcloak: %s\n' "$*" >&2; exit 1; }
 usage() {
@@ -287,9 +290,25 @@ resolve_latest_version() {
   printf '%s\n' "$tag"
 }
 
+verify_release_signature() {
+  local artifact=$1 sig_file=$2 work_dir=$3 sig
+  command -v openssl >/dev/null || fail "openssl is required to verify the release signature."
+  command -v base64 >/dev/null || fail "base64 is required to verify the release signature."
+  [[ -s "$sig_file" ]] || fail "Missing or empty release signature: $sig_file"
+  sig=$(tr -d '\r\n ' < "$sig_file")
+  [[ "$sig" =~ ^[A-Za-z0-9_-]{86}$ ]] || fail "Malformed Ed25519 release signature in $sig_file."
+  printf '%s\n' "$XCLOAK_RELEASE_SIGNING_PUBKEY_PEM" > "$work_dir/release-signing.pub"
+  openssl dgst -sha256 -binary "$artifact" > "$work_dir/artifact.sha256"
+  printf '%s==' "$sig" | tr '_-' '/+' | base64 -d > "$work_dir/artifact.sig.bin"
+  openssl pkeyutl -verify -pubin -inkey "$work_dir/release-signing.pub" -rawin \
+    -in "$work_dir/artifact.sha256" -sigfile "$work_dir/artifact.sig.bin" >/dev/null 2>&1 ||
+    fail "Ed25519 signature verification failed for $(basename -- "$artifact")."
+  printf 'Xcloak: Verified Ed25519 signature for %s.\n' "$(basename -- "$artifact")"
+}
+
 upgrade_server() {
   local target_ver='' if_available=0 repo=${XCLOAK_RELEASE_REPO:-The-Abhishek1/XCLOAK-SECURITY-SUITE}
-  local current_ver src_dir tmp_dir tarball sha_file extracted
+  local current_ver src_dir tmp_dir tarball sha_file sig_file extracted
   while (( $# )); do
     case "$1" in
       --version)
@@ -345,15 +364,19 @@ upgrade_server() {
   trap "rm -rf -- '$tmp_dir'" RETURN
   tarball="$tmp_dir/xcloak-selfhost-$target_ver.tar.gz"
   sha_file="$tarball.sha256"
+  sig_file="$tarball.sig"
   local base_url="https://github.com/$repo/releases/download/$target_ver"
 
-  curl -fsSL --max-time 120 "$base_url/xcloak-selfhost-$target_ver.tar.gz" -o "$tarball" ||
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 "$base_url/xcloak-selfhost-$target_ver.tar.gz" -o "$tarball" ||
     fail "Failed to download $base_url/xcloak-selfhost-$target_ver.tar.gz"
-  curl -fsSL --max-time 30 "$base_url/xcloak-selfhost-$target_ver.tar.gz.sha256" -o "$sha_file" ||
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 "$base_url/xcloak-selfhost-$target_ver.tar.gz.sha256" -o "$sha_file" ||
     fail "Failed to download SHA-256 checksum for $target_ver"
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 "$base_url/xcloak-selfhost-$target_ver.tar.gz.sig" -o "$sig_file" ||
+    fail "Failed to download Ed25519 signature for $target_ver"
 
   (cd -- "$tmp_dir" && sha256sum -c "$(basename -- "$sha_file")") ||
     fail "SHA-256 checksum verification failed for $target_ver."
+  verify_release_signature "$tarball" "$sig_file" "$tmp_dir"
 
   mkdir -p -- "$tmp_dir/extract"
   tar -xzf "$tarball" -C "$tmp_dir/extract"

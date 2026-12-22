@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
+import { type ReactNode, useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { yaraAPI, agentsAPI, schedulerAPI, steAPI } from '@/lib/api';
 import { YaraRule, YaraMatch } from '@/types';
@@ -124,19 +124,41 @@ function SparkTrend({ trend }: { trend: { date: string; count: number }[] }) {
   );
 }
 
+const YARA_TOKEN_RE = /(\/\/[^\n]*|"(?:[^"\\]|\\.)*"|\{[0-9A-Fa-f ?]+\}|\$\w+|\b(?:rule|meta|strings|condition|and|or|not|any|all|of|them|import|include|private|global|ascii|wide|nocase|fullword|base64|xor|at|in|for|filesize|entrypoint|uint8|uint16|uint32|uint64)\b)/g;
+
 function YaraHighlight({ content }: { content: string }) {
-  const html = content
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/(\/\/[^\n]*)/g, '<span style="color:var(--text-3)">$1</span>')
-    .replace(/\b(rule|meta|strings|condition|and|or|not|any|all|of|them|import|include|private|global|ascii|wide|nocase|fullword|base64|xor|at|in|for|filesize|entrypoint|uint8|uint16|uint32|uint64)\b/g,
-      '<span style="color:var(--accent)">$1</span>')
-    .replace(/("(?:[^"\\]|\\.)*")/g, '<span style="color:var(--green)">$1</span>')
-    .replace(/(\{ *[0-9A-Fa-f ?]+ *\})/g, '<span style="color:var(--orange)">$1</span>')
-    .replace(/(\$\w+)/g, '<span style="color:var(--yellow)">$1</span>');
+  const tokens: ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  YARA_TOKEN_RE.lastIndex = 0;
+
+  while ((match = YARA_TOKEN_RE.exec(content)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push(content.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    let color = 'var(--accent)';
+    if (token.startsWith('//')) color = 'var(--text-3)';
+    else if (token.startsWith('"')) color = 'var(--green)';
+    else if (token.startsWith('{')) color = 'var(--orange)';
+    else if (token.startsWith('$')) color = 'var(--yellow)';
+
+    tokens.push(
+      <span key={match.index} style={{ color }}>
+        {token}
+      </span>
+    );
+    lastIndex = match.index + token.length;
+  }
+  if (lastIndex < content.length) {
+    tokens.push(content.slice(lastIndex));
+  }
+
   return (
     <pre className="text-[11px] font-mono p-3 rounded-xl overflow-auto"
-      style={{ background: 'var(--bg-0)', border: '1px solid var(--border)', color: 'var(--text-2)', maxHeight: 320 }}
-      dangerouslySetInnerHTML={{ __html: html }} />
+      style={{ background: 'var(--bg-0)', border: '1px solid var(--border)', color: 'var(--text-2)', maxHeight: 320 }}>
+      {tokens}
+    </pre>
   );
 }
 

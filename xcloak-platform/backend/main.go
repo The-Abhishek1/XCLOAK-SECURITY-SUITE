@@ -43,6 +43,28 @@ func loadAllowedOrigins() {
 	}
 }
 
+// parseTrustedProxies parses TRUSTED_PROXIES (comma-separated IPs/CIDRs),
+// defaulting to loopback and private Docker bridge ranges when unset. Wildcard
+// CIDRs (0.0.0.0/0, ::/0, *) are stripped so client IP spoofing is prevented.
+func parseTrustedProxies(raw string) []string {
+	defaults := []string{"127.0.0.1", "::1", "172.16.0.0/12", "10.0.0.0/8"}
+	if strings.TrimSpace(raw) == "" {
+		return defaults
+	}
+	out := make([]string, 0, 4)
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" || p == "0.0.0.0/0" || p == "::/0" || p == "*" {
+			continue
+		}
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return defaults
+	}
+	return out
+}
+
 // applyMemoryLimit sets a soft heap cap (debug.SetMemoryLimit takes effect
 // immediately, unlike the GOMEMLIMIT env var which the runtime only reads
 // at process init — before godotenv.Load() populates the environment).
@@ -134,6 +156,11 @@ func main() {
 
 	services.InitRedis()
 	services.InitSaasMode()
+	if services.SaasModeEnabled() {
+		if err := database.EnforceSaasDBConfig(); err != nil {
+			log.Fatal(err)
+		}
+	}
 	services.InitLicenseMode()
 	go services.StartLicenseChecker()
 	services.StartTrialReminderScheduler()
@@ -301,6 +328,13 @@ func main() {
 	loadAllowedOrigins()
 
 	router := gin.Default()
+	// Configure trusted reverse proxies explicitly — never trust 0.0.0.0/0 so
+	// spoofed X-Forwarded-For headers from arbitrary clients cannot bypass
+	// IP-based rate limits or audit logs.
+	trustedProxies := parseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
+	if err := router.SetTrustedProxies(trustedProxies); err != nil {
+		log.Fatalf("invalid TRUSTED_PROXIES configuration: %v", err)
+	}
 	if api.SelfHostedSetupEnabled() {
 		// Only the deployment gateway accepts external traffic. Caddy replaces
 		// X-Forwarded-For with the client address before forwarding requests.
