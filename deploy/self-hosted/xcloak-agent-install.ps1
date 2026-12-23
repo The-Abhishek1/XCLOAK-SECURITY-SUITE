@@ -119,7 +119,17 @@ try {
     throw "SHA256SUMS.txt does not contain a valid SHA-256 entry for $AssetName."
   }
   $expectedHash = ($expectedLine.Trim() -split '\s+')[0].ToLowerInvariant()
-  $actualHash = (Get-FileHash -Path $TmpExe -Algorithm SHA256).Hash.ToLowerInvariant()
+  $sha256Alg = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $fileStream = [System.IO.File]::OpenRead($TmpExe)
+    try {
+      $actualHash = ([System.BitConverter]::ToString($sha256Alg.ComputeHash($fileStream))).Replace('-', '').ToLowerInvariant()
+    } finally {
+      $fileStream.Dispose()
+    }
+  } finally {
+    $sha256Alg.Dispose()
+  }
   if ($actualHash -ne $expectedHash) {
     throw "SHA-256 checksum mismatch for $AssetName (expected $expectedHash, got $actualHash)."
   }

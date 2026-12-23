@@ -11,12 +11,14 @@ package main
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -307,6 +309,21 @@ func main() {
 		fatalf("write SHA256SUMS.txt: %v", err)
 	}
 
+	// Generate an ephemeral Ed25519 release signing keypair and sign SHA-256(destBin)
+	// so both Windows and macOS E2E runs verify the real detached-signature path.
+	ephPub, ephPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		fatalf("ed25519.GenerateKey: %v", err)
+	}
+	binDigest := sha256.Sum256(binData)
+	ephSig := ed25519.Sign(ephPriv, binDigest[:])
+	ephPubB64 := base64.RawURLEncoding.EncodeToString(ephPub)
+	ephSigB64 := base64.RawURLEncoding.EncodeToString(ephSig)
+	sigFile := filepath.Join(assetsDir, assetName+".sig")
+	if err := os.WriteFile(sigFile, []byte(ephSigB64+"\n"), 0644); err != nil {
+		fatalf("write .sig: %v", err)
+	}
+
 	// Generate ephemeral private CA + HTTPS server certificate.
 	caPEM, cert, err := generateTLS()
 	if err != nil {
@@ -354,9 +371,18 @@ func main() {
 	var renderedMacScript string
 	switch runtime.GOOS {
 	case "windows":
+		rawWinScript, err := os.ReadFile(*installerPath)
+		if err != nil {
+			fatalf("read windows installer: %v", err)
+		}
+		renderedWin := strings.ReplaceAll(string(rawWinScript), "w1NeO95MlptoW6eCHteySWZ755_nMb6EEk2c_jAEO5s", ephPubB64)
+		renderedWinScript := filepath.Join(tmpDir, "xcloak-agent-install.ps1")
+		if err := os.WriteFile(renderedWinScript, []byte(renderedWin), 0644); err != nil {
+			fatalf("write windows installer: %v", err)
+		}
 		err = runCmd("", "powershell.exe",
 			"-NoProfile", "-ExecutionPolicy", "Bypass",
-			"-File", *installerPath,
+			"-File", renderedWinScript,
 			"-ServerUrl", serverURL,
 			"-InstallToken", installToken,
 			"-CaCertPath", caPath,
@@ -382,7 +408,7 @@ func main() {
 			fatalf("read macos installer: %v", err)
 		}
 		rendered := strings.ReplaceAll(string(rawScript), "@RELEASE_DOWNLOAD@", downloadBase)
-		rendered = strings.ReplaceAll(rendered, "@SIGNING_PUBLIC_KEY@", "")
+		rendered = strings.ReplaceAll(rendered, "@SIGNING_PUBLIC_KEY@", ephPubB64)
 		renderedMacScript = filepath.Join(tmpDir, "xcloak-agent-install-macos.sh")
 		if err := os.WriteFile(renderedMacScript, []byte(rendered), 0755); err != nil {
 			fatalf("write macos installer: %v", err)

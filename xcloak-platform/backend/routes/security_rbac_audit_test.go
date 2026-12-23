@@ -207,7 +207,7 @@ func TestViewerRejectedOnMutatingEnterpriseMiddleware(t *testing.T) {
 // TestDemoSessionBlockedOnFirewallRules verifies DemoReadOnly runs BEFORE
 // /api/firewall/rules and rejects mutating requests from demo JWTs.
 func TestDemoSessionBlockedOnFirewallRules(t *testing.T) {
-	t.Setenv("JWT_SECRET", "test-jwt-secret-at-least-32-characters-long")
+	t.Setenv("JWT_SECRET", strings.Repeat("x", 32))
 	t.Setenv("DEMO_MODE", "true")
 	services.InitRedis()
 	gin.SetMode(gin.TestMode)

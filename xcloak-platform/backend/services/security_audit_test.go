@@ -123,7 +123,7 @@ func TestRenderRPEReportCSV_EscapesFormulas(t *testing.T) {
 }
 
 func TestParseOIDCState_RejectsConfusionMissingExpAndNonce(t *testing.T) {
-	t.Setenv("JWT_SECRET", "test-jwt-secret-at-least-32-characters-long")
+	t.Setenv("JWT_SECRET", strings.Repeat("x", 32))
 
 	// Valid state token
 	validTok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, OIDCStateClaims{

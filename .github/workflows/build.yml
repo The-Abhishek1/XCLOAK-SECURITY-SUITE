@@ -15,7 +15,7 @@ jobs:
       - name: Check deployment workflows
         run: |
           bash scripts/tests/installers.sh
-          docker compose -f docker-compose.quickstart.yml config --quiet
+          JWT_SECRET=ci-quickstart-placeholder METRICS_TOKEN=ci-quickstart-placeholder docker compose -f docker-compose.quickstart.yml config --quiet
           cp .env.example .env
           docker compose config --format json | python3 -c '
           import json, sys

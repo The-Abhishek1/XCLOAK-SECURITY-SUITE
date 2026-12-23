@@ -11,7 +11,10 @@ binary='/usr/local/bin/xcloak-agent'
 token_file="$config_dir/xcloak-agent-desktop/token"
 label='com.xcloak.agent'
 server='' ca='' assets='' agent_mode=''
-install_token='' replacement_id='' do_uninstall=0 allow_unsigned_fallback=0
+install_token=''
+replacement_id=''
+do_uninstall=0
+allow_unsigned_fallback=0
 
 fail() { printf 'Xcloak agent: %s\n' "$*" >&2; exit 1; }
 usage() {

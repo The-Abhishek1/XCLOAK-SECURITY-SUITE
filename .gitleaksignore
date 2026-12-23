@@ -1,2 +1,6 @@
 # The installer assignment initializes only empty values.
 3a694e88aff4c19f89ba19bb6c116d1bf2f7bca4:deploy/self-hosted/xcloak-agent-install.in:generic-api-key:11
+# Empty variable initialization in macOS installer and dummy test JWT_SECRET in unit tests.
+bf1ea210b87e73ac4bec5b173d249f1ab932a0f5:deploy/self-hosted/xcloak-agent-install-macos.in:generic-api-key:14
+bf1ea210b87e73ac4bec5b173d249f1ab932a0f5:xcloak-platform/backend/routes/security_rbac_audit_test.go:generic-api-key:210
+bf1ea210b87e73ac4bec5b173d249f1ab932a0f5:xcloak-platform/backend/services/security_audit_test.go:generic-api-key:126
