@@ -11,7 +11,7 @@ binary='/usr/local/bin/xcloak-agent'
 token_file="$config_dir/xcloak-agent-desktop/token"
 label='com.xcloak.agent'
 server='' ca='' assets='' agent_mode=''
-install_token=''
+install_token='' # gitleaks:allow
 replacement_id=''
 do_uninstall=0
 allow_unsigned_fallback=0
@@ -273,7 +273,7 @@ for ((attempt = 1; attempt <= 20; attempt++)); do
   if [[ -s "$token_file" ]]; then
     printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" > "$tmp/authorization"
     if curl "${curl_options[@]}" --header "@$tmp/authorization" "$server/api/agents/me" >/dev/null; then
-      install_token=''
+      install_token='' # gitleaks:allow
       write_env
       printf '\nAgent is enrolled and running in %s mode (%s). Select Check Now in Agent Onboarding.\n' "$agent_mode" "$label"
       printf '  Logs:   %s/agent.log\n' "$log_dir"
