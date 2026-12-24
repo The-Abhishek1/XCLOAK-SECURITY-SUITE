@@ -10,6 +10,12 @@ Technical release posts and deep-dives at [blog.xcloak.tech](https://blog.xcloak
 
 ## [Unreleased]
 
+Nothing pending — see [roadmap.md](roadmap.md) for planned work.
+
+---
+
+## [1.2.1] — 2026-12-24
+
 ### Security
 - License minting now requires `LICENSE_SIGNING_KEY`. `AGENT_RELEASE_SIGNING_KEY` is no longer accepted as a fallback.
 - `scripts/get-xcloak.sh` now matches the website installer: `umask 077`, HTTPS-only downloads, and Ed25519 release-signature verification.
