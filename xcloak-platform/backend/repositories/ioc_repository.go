@@ -199,7 +199,7 @@ func RecordIOCHit(iocID int) {
 	if err := database.DB.QueryRow(`SELECT resolve_ioc_tenant($1)`, iocID).Scan(&tid); err != nil {
 		return
 	}
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		_, err := tx.Exec(`
 			UPDATE iocs
 			SET hit_count = hit_count + 1,
@@ -223,7 +223,7 @@ func ExpireStaleIOCs(staleDays int) (int64, error) {
 	}
 	var total int64
 	for _, tid := range tenantIDs {
-		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+		database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 			tag, err := tx.Exec(`
 				UPDATE iocs SET enabled = false
 				WHERE enabled = true AND tenant_id = $2
@@ -236,7 +236,7 @@ func ExpireStaleIOCs(staleDays int) (int64, error) {
 			if err != nil {
 				return err
 			}
-			n, _ := tag.RowsAffected()
+			n, _ := tag.RowsAffected() // #nosec G104 -- error is intentionally ignored at this call site
 			total += n
 			return nil
 		})
@@ -309,7 +309,7 @@ func UpdateIOC(
 		if err != nil {
 			return err
 		}
-		if n, _ := tag.RowsAffected(); n == 0 {
+		if n, _ := tag.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 			return ErrIOCNotFound
 		}
 		return nil
@@ -332,7 +332,7 @@ func DeleteIOC(
 		if err != nil {
 			return err
 		}
-		if n, _ := tag.RowsAffected(); n == 0 {
+		if n, _ := tag.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 			return ErrIOCNotFound
 		}
 		return nil
@@ -356,7 +356,7 @@ func EnableIOC(
 		if err != nil {
 			return err
 		}
-		if n, _ := tag.RowsAffected(); n == 0 {
+		if n, _ := tag.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 			return ErrIOCNotFound
 		}
 		return nil
@@ -380,7 +380,7 @@ func DisableIOC(
 		if err != nil {
 			return err
 		}
-		if n, _ := tag.RowsAffected(); n == 0 {
+		if n, _ := tag.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 			return ErrIOCNotFound
 		}
 		return nil

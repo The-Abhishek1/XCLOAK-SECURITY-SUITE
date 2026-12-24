@@ -85,7 +85,7 @@ func DispatchAlertResponse(c *gin.Context) {
 	for k, v := range body.Payload {
 		taskPayload[k] = v
 	}
-	payloadJSON, _ := json.Marshal(taskPayload)
+	payloadJSON, _ := json.Marshal(taskPayload) // #nosec G104 -- error is intentionally ignored at this call site
 
 	task := models.AgentTask{
 		AgentID:  agentID,

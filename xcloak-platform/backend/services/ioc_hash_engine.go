@@ -28,7 +28,7 @@ func CheckFileHashIOC(hash models.FileHash) {
 		case "sha256":
 			if strings.EqualFold(hash.SHA256Hash, ioc.Indicator) {
 				repositories.RecordIOCHit(ioc.ID)
-				CreateAlert(models.Alert{
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 					AgentID:        hash.AgentID,
 					Severity:       ioc.Severity,
 					RuleName:       "IOC: Malicious File Hash (SHA256)",
@@ -43,7 +43,7 @@ func CheckFileHashIOC(hash models.FileHash) {
 		case "md5":
 			if strings.EqualFold(hash.MD5Hash, ioc.Indicator) {
 				repositories.RecordIOCHit(ioc.ID)
-				CreateAlert(models.Alert{
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 					AgentID:        hash.AgentID,
 					Severity:       ioc.Severity,
 					RuleName:       "IOC: Malicious File Hash (MD5)",

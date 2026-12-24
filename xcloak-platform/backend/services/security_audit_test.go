@@ -23,11 +23,11 @@ func TestCheckURL_BlocksPrivateMetadataAndTunnelIPs(t *testing.T) {
 		"http://192.168.1.1/",
 		"http://169.254.169.254/latest/meta-data/",
 		"http://metadata.google.internal/computeMetadata/v1/",
-		"http://[64:ff9b::169.254.169.254]/",            // NAT64 well-known
-		"http://[64:ff9b::7f00:1]/",                      // NAT64 loopback
-		"http://[64:ff9b:1::10.0.0.1]/",                  // NAT64 local-use
-		"http://[2002:7f00:0001::1]/",                    // 6to4 loopback
-		"http://[2002:a9fe:a9fe::1]/",                    // 6to4 metadata
+		"http://[64:ff9b::169.254.169.254]/",                // NAT64 well-known
+		"http://[64:ff9b::7f00:1]/",                         // NAT64 loopback
+		"http://[64:ff9b:1::10.0.0.1]/",                     // NAT64 local-use
+		"http://[2002:7f00:0001::1]/",                       // 6to4 loopback
+		"http://[2002:a9fe:a9fe::1]/",                       // 6to4 metadata
 		"http://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]/", // Teredo
 		"file:///etc/passwd",
 		"gopher://127.0.0.1:6379/_INFO",

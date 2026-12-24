@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jung-kurt/gofpdf"
 	"github.com/lib/pq"
+	"github.com/lvillar/gofpdf"
 
 	"xcloak-platform/database"
 )

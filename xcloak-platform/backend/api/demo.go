@@ -29,7 +29,7 @@ func DemoStart(c *gin.Context) {
 	}
 
 	secure := authCookieSecure()
-	//nolint:gosec // G124: demo session — httpOnly, SameSite, Secure all set
+	// #nosec G124: demo session — httpOnly, SameSite, Secure all set
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     "token",
 		Value:    token,
@@ -39,7 +39,7 @@ func DemoStart(c *gin.Context) {
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
-	//nolint:gosec // G124: presence flag for JS — HttpOnly: false is intentional
+	// #nosec G124: presence flag for JS — HttpOnly: false is intentional
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     "logged_in",
 		Value:    "1",
@@ -49,7 +49,7 @@ func DemoStart(c *gin.Context) {
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
-	//nolint:gosec // G124: demo flag — readable by JS to show demo banner
+	// #nosec G124: demo flag — readable by JS to show demo banner
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     "demo_mode",
 		Value:    "1",

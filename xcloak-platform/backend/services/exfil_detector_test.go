@@ -12,7 +12,7 @@ func TestExtractBytesFromLogMessage(t *testing.T) {
 		{"bytes=12345 dst=192.168.1.1", 12345},
 		{"out:9999 other fields", 9999},
 		{"bytes_sent=524288 some log", 524288},
-		{"BYTES=100", 100},         // case-insensitive
+		{"BYTES=100", 100}, // case-insensitive
 		{"bytes-out:77", 77},
 		{"no numeric bytes here", 0},
 		{"", 0},

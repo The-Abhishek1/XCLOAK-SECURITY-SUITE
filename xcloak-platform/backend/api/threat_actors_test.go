@@ -66,9 +66,9 @@ func TestCreateThreatActor_Valid(t *testing.T) {
 	setupIntegration(t)
 
 	body, _ := json.Marshal(map[string]any{
-		"name":          "APT-Test",
+		"name":           "APT-Test",
 		"sophistication": "high",
-		"motivation":    "espionage",
+		"motivation":     "espionage",
 	})
 	r := threatActorsRouter(1)
 	w := httptest.NewRecorder()

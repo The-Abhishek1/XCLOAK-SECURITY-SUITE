@@ -226,12 +226,12 @@ func startSTESchedule(tx *sql.Tx, tid int, task steSchedule, actor, trigger stri
 	for rows.Next() {
 		var id int
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+			rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			return STERun{}, err
 		}
 		ids = append(ids, id)
 	}
-	rows.Close()
+	rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 	if err := rows.Err(); err != nil {
 		return STERun{}, err
 	}

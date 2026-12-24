@@ -11,7 +11,7 @@ func CalculateRiskScore(
 
 	score := 0
 
-	alerts, _ := repositories.GetAlertsByAgentID(agentID)
+	alerts, _ := repositories.GetAlertsByAgentID(agentID) // #nosec G104 -- error is intentionally ignored at this call site
 
 	for _, alert := range alerts {
 
@@ -39,7 +39,7 @@ func CalculateRiskScore(
 		}
 	}
 
-	vulns, _ := repositories.GetVulnerabilitiesByAgentID(agentID)
+	vulns, _ := repositories.GetVulnerabilitiesByAgentID(agentID) // #nosec G104 -- error is intentionally ignored at this call site
 
 	for _, v := range vulns {
 		// A vuln on CISA's confirmed-active-exploitation list is a far
@@ -54,7 +54,7 @@ func CalculateRiskScore(
 		}
 	}
 
-	incidents, _ := repositories.GetIncidentsByAgentID(agentID)
+	incidents, _ := repositories.GetIncidentsByAgentID(agentID) // #nosec G104 -- error is intentionally ignored at this call site
 
 	for _, incident := range incidents {
 

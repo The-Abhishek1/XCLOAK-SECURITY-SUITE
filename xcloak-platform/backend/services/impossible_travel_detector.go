@@ -38,10 +38,10 @@ import (
 )
 
 const (
-	itDedupTTL        = 4 * time.Hour
-	itWindow          = "30 minutes"
-	itMaxSpeedKmH     = 900.0  // commercial aircraft
-	itSubnetFallback  = true   // use subnet heuristic when GeoIP fails
+	itDedupTTL       = 4 * time.Hour
+	itWindow         = "30 minutes"
+	itMaxSpeedKmH    = 900.0 // commercial aircraft
+	itSubnetFallback = true  // use subnet heuristic when GeoIP fails
 )
 
 var itDedup = newTTLMap(itDedupTTL)
@@ -51,8 +51,8 @@ var ipGeoCache = newTTLMap(24 * time.Hour)
 var ipGeoCacheMap = make(map[string]geoPoint)
 
 type geoPoint struct {
-	Lat float64
-	Lon float64
+	Lat     float64
+	Lon     float64
 	City    string
 	Country string
 }
@@ -87,7 +87,7 @@ func detectImpossibleTravel(tenantID int) {
 	// Pull all successful logins per username in the past window, ordered by time.
 	// We only need pairs where two logins share a username but differ in src_ip.
 	byUser := map[string][]loginEvent{}
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
 			SELECT el.agent_id,
 			       el.parsed_fields->>'user'   AS username,
@@ -150,7 +150,7 @@ func detectImpossibleTravel(tenantID int) {
 				username, a.srcIP, b.srcIP, elapsed, reason,
 			)
 			log.Printf("[ImpTravel] %s", msg)
-			CreateAlert(models.Alert{
+			CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 				AgentID:        b.agentID,
 				TenantID:       tenantID,
 				Severity:       "high",

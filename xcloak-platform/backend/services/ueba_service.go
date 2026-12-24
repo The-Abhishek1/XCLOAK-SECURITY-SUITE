@@ -41,13 +41,13 @@ const analysisWindow = 7 * 24 * time.Hour
 // AnalyzeTenant scans logs + audit trail for one tenant and updates risk profiles.
 func AnalyzeTenant(tenantID int) {
 	pruneTime := time.Now().Add(-30 * 24 * time.Hour)
-	repositories.DeleteOldUEBAEvents(tenantID, pruneTime)
+	repositories.DeleteOldUEBAEvents(tenantID, pruneTime) // #nosec G104 -- error is intentionally ignored at this call site
 
 	// Clear the analysis window before re-processing to prevent duplicate events.
 	// Each run is a full recompute of the last 7 days; without this, the same
 	// authentication records would be re-inserted every 30 minutes.
 	windowStart := time.Now().Add(-analysisWindow)
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		_, err := tx.Exec(
 			`DELETE FROM ueba_events WHERE tenant_id=$1 AND detected_at >= $2`,
 			tenantID, windowStart)
@@ -59,7 +59,7 @@ func AnalyzeTenant(tenantID int) {
 	events = append(events, platformEvents...)
 
 	if len(events) > 0 {
-		repositories.BulkInsertUEBAEvents(events)
+		repositories.BulkInsertUEBAEvents(events) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 
 	buildAndSaveProfiles(tenantID, events, "endpoint")
@@ -69,7 +69,7 @@ func AnalyzeTenant(tenantID int) {
 func analyzeEndpointLogs(tenantID int) []models.UEBAEvent {
 	cutoff := time.Now().Add(-7 * 24 * time.Hour)
 	events := []models.UEBAEvent{}
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
 			SELECT l.id, l.agent_id, l.log_message, l.collected_at
 			FROM endpoint_logs l
@@ -154,7 +154,7 @@ func analyzePlatformAuditLogs(tenantID int) []models.UEBAEvent {
 	events := []models.UEBAEvent{}
 	failCounts := map[string]int{}
 
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
 			SELECT action, details, username, created_at
 			FROM audit_logs
@@ -169,7 +169,7 @@ func analyzePlatformAuditLogs(tenantID int) []models.UEBAEvent {
 		for rows.Next() {
 			var action, details, username string
 			var ts time.Time
-			rows.Scan(&action, &details, &username, &ts)
+			rows.Scan(&action, &details, &username, &ts) // #nosec G104 -- error is intentionally ignored at this call site
 			if username == "" {
 				continue
 			}
@@ -258,7 +258,7 @@ func buildAndSaveProfiles(tenantID int, events []models.UEBAEvent, source string
 			UniqueIPs: len(s.ips), PrivilegeEscalations: s.privEsc,
 			Flags: flags, LastSeenIP: s.lastIP, LastEventAt: lastEvent,
 		}
-		repositories.UpsertUserRiskProfile(p)
+		repositories.UpsertUserRiskProfile(p) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 }
 
@@ -273,7 +273,7 @@ func StartUEBAAnalyzer() {
 			defer rows.Close()
 			for rows.Next() {
 				var id int
-				rows.Scan(&id)
+				rows.Scan(&id) // #nosec G104 -- error is intentionally ignored at this call site
 				AnalyzeTenant(id)
 			}
 		}

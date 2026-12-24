@@ -28,27 +28,27 @@ type HashEnrichment struct {
 	HashType string `json:"hash_type"` // md5 | sha1 | sha256
 
 	// VirusTotal
-	VTMalicious    *int     `json:"vt_malicious,omitempty"`
-	VTSuspicious   *int     `json:"vt_suspicious,omitempty"`
-	VTTotal        *int     `json:"vt_total,omitempty"`
-	VTFileName     string   `json:"vt_file_name,omitempty"`
-	VTFileType     string   `json:"vt_file_type,omitempty"`
-	VTFileSizeBytes int64   `json:"vt_file_size,omitempty"`
-	VTFirstSeen    string   `json:"vt_first_seen,omitempty"`
-	VTLastSeen     string   `json:"vt_last_seen,omitempty"`
-	VTFamilies     []string `json:"vt_families,omitempty"` // popular_threat_name
+	VTMalicious     *int     `json:"vt_malicious,omitempty"`
+	VTSuspicious    *int     `json:"vt_suspicious,omitempty"`
+	VTTotal         *int     `json:"vt_total,omitempty"`
+	VTFileName      string   `json:"vt_file_name,omitempty"`
+	VTFileType      string   `json:"vt_file_type,omitempty"`
+	VTFileSizeBytes int64    `json:"vt_file_size,omitempty"`
+	VTFirstSeen     string   `json:"vt_first_seen,omitempty"`
+	VTLastSeen      string   `json:"vt_last_seen,omitempty"`
+	VTFamilies      []string `json:"vt_families,omitempty"` // popular_threat_name
 
 	// MalwareBazaar
-	MBSeen         bool     `json:"mb_seen"`
-	MBMalwareName  string   `json:"mb_malware_name,omitempty"`
-	MBMalwareFamily string  `json:"mb_malware_family,omitempty"`
-	MBTags         []string `json:"mb_tags,omitempty"`
-	MBReporter     string   `json:"mb_reporter,omitempty"`
-	MBFirstSeen    string   `json:"mb_first_seen,omitempty"`
+	MBSeen          bool     `json:"mb_seen"`
+	MBMalwareName   string   `json:"mb_malware_name,omitempty"`
+	MBMalwareFamily string   `json:"mb_malware_family,omitempty"`
+	MBTags          []string `json:"mb_tags,omitempty"`
+	MBReporter      string   `json:"mb_reporter,omitempty"`
+	MBFirstSeen     string   `json:"mb_first_seen,omitempty"`
 
 	// Computed
-	Verdict    string   `json:"verdict"`     // clean | suspicious | malicious | unknown
-	Confidence string   `json:"confidence"`  // low | medium | high
+	Verdict    string   `json:"verdict"`    // clean | suspicious | malicious | unknown
+	Confidence string   `json:"confidence"` // low | medium | high
 	Tags       []string `json:"tags"`
 	Sources    []string `json:"sources"`
 }
@@ -174,11 +174,11 @@ func fetchHashVirusTotal(hash, key string, out *HashEnrichment) {
 					Undetected int `json:"undetected"`
 					Harmless   int `json:"harmless"`
 				} `json:"last_analysis_stats"`
-				MeaningfulName  string   `json:"meaningful_name"`
-				TypeDescription string   `json:"type_description"`
-				Size            int64    `json:"size"`
-				FirstSubmission string   `json:"first_submission_date"`
-				LastAnalysis    string   `json:"last_analysis_date"`
+				MeaningfulName     string `json:"meaningful_name"`
+				TypeDescription    string `json:"type_description"`
+				Size               int64  `json:"size"`
+				FirstSubmission    string `json:"first_submission_date"`
+				LastAnalysis       string `json:"last_analysis_date"`
 				PopularThreatNames []struct {
 					Value string `json:"value"`
 				} `json:"popular_threat_name"`
@@ -235,12 +235,12 @@ func fetchHashMalwareBazaar(hash string, out *HashEnrichment) {
 	var mbResp struct {
 		QueryStatus string `json:"query_status"`
 		Data        []struct {
-			SHA256        string   `json:"sha256_hash"`
-			MalwareName   string   `json:"file_name"`
-			Signature     string   `json:"signature"`
-			Tags          []string `json:"tags"`
-			Reporter      string   `json:"reporter"`
-			FirstSeen     string   `json:"first_seen"`
+			SHA256      string   `json:"sha256_hash"`
+			MalwareName string   `json:"file_name"`
+			Signature   string   `json:"signature"`
+			Tags        []string `json:"tags"`
+			Reporter    string   `json:"reporter"`
+			FirstSeen   string   `json:"first_seen"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&mbResp); err != nil {

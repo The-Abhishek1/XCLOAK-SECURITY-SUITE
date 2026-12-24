@@ -32,7 +32,7 @@ func StartOIDCLoginHandler(c *gin.Context) {
 		return
 	}
 
-	http.SetCookie(c.Writer, &http.Cookie{
+	http.SetCookie(c.Writer, &http.Cookie{ // #nosec G124 -- HttpOnly and SameSite are set; Secure follows authCookieSecure()
 		Name:     oidcStateCookieName,
 		Value:    res.BindingCookie,
 		Path:     "/api/auth/oidc",
@@ -61,7 +61,7 @@ func OIDCCallbackHandler(c *gin.Context) {
 		bindingCookie = ck.Value
 	}
 	// Always clear the transient state-binding cookie on callback.
-	http.SetCookie(c.Writer, &http.Cookie{
+	http.SetCookie(c.Writer, &http.Cookie{ // #nosec G124 -- clearing the OIDC state cookie; HttpOnly is set
 		Name:     oidcStateCookieName,
 		Value:    "",
 		Path:     "/api/auth/oidc",

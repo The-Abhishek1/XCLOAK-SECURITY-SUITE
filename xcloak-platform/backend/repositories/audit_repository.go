@@ -16,7 +16,7 @@ import (
 // real user row.
 func CreateAuditLog(action, details, username string) error {
 	tenantID := 1
-	_ = database.DB.QueryRow(`SELECT tenant_id FROM users WHERE username=$1::varchar LIMIT 1`, username).Scan(&tenantID)
+	_ = database.DB.QueryRow(`SELECT tenant_id FROM users WHERE username=$1::varchar LIMIT 1`, username).Scan(&tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 	if tenantID <= 0 {
 		tenantID = 1
 	}

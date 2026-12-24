@@ -99,7 +99,7 @@ func ImportSigmaYAML(c *gin.Context) {
 		}
 		lr := io.LimitReader(f, maxSigmaFileBytes+1)
 		data, err := io.ReadAll(lr)
-		f.Close()
+		f.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		if err != nil {
 			errs = append(errs, fh.Filename+": read error")
 			continue

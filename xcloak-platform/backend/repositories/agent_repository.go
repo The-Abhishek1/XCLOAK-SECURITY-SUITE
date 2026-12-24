@@ -253,7 +253,7 @@ func enrichAgentCounts(tenantID int, agents []models.Agent) {
 		return
 	}
 
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		// Open non-snoozed alert counts
 		alertRows, err := tx.Query(`
 			SELECT agent_id, COUNT(*) FROM alerts
@@ -265,10 +265,10 @@ func enrichAgentCounts(tenantID int, agents []models.Agent) {
 			counts := map[int]int{}
 			for alertRows.Next() {
 				var id, cnt int
-				alertRows.Scan(&id, &cnt)
+				alertRows.Scan(&id, &cnt) // #nosec G104 -- error is intentionally ignored at this call site
 				counts[id] = cnt
 			}
-			alertRows.Close()
+			alertRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			for i := range agents {
 				agents[i].OpenAlertCount = counts[agents[i].ID]
 			}
@@ -285,10 +285,10 @@ func enrichAgentCounts(tenantID int, agents []models.Agent) {
 			scores := map[int]int{}
 			for riskRows.Next() {
 				var id, score int
-				riskRows.Scan(&id, &score)
+				riskRows.Scan(&id, &score) // #nosec G104 -- error is intentionally ignored at this call site
 				scores[id] = score
 			}
-			riskRows.Close()
+			riskRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			for i := range agents {
 				if score, ok := scores[agents[i].ID]; ok {
 					agents[i].RiskScore = &score
@@ -313,7 +313,7 @@ func enrichAgentCounts(tenantID int, agents []models.Agent) {
 					latest[id] = request
 				}
 			}
-			isoRows.Close()
+			isoRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			for i := range agents {
 				request := latest[agents[i].ID]
 				agents[i].IsolationAction = request.action

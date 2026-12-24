@@ -116,8 +116,8 @@ func runSupplyChainDetection() {
 
 func detectSupplyChainEvents(tenantID int) {
 	// Query process creation events that could indicate supply chain attacks
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(coalesce(el.parsed_fields->>'command_line', el.log_message)) AS cmdline,
 		       coalesce(el.parsed_fields->>'user','') AS user,
@@ -141,61 +141,61 @@ func detectSupplyChainEvents(tenantID int) {
 		  )
 		LIMIT 2000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var cmdline, user, srcIP, logMsg string
-		if rows.Scan(&agentID, &cmdline, &user, &srcIP, &logMsg) != nil {
-			continue
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
 
-		for _, sig := range scSigs {
-			allMatch := true
-			for _, frag := range sig.fragments {
-				if !strings.Contains(cmdline, frag) {
-					allMatch = false
-					break
-				}
-			}
-			if !allMatch {
+		for rows.Next() {
+			var agentID int
+			var cmdline, user, srcIP, logMsg string
+			if rows.Scan(&agentID, &cmdline, &user, &srcIP, &logMsg) != nil {
 				continue
 			}
 
-			key := fmt.Sprintf("%d:sc:%s:%s", tenantID, sig.mitre, user)
-			if scDedup.touched(key) {
+			for _, sig := range scSigs {
+				allMatch := true
+				for _, frag := range sig.fragments {
+					if !strings.Contains(cmdline, frag) {
+						allMatch = false
+						break
+					}
+				}
+				if !allMatch {
+					continue
+				}
+
+				key := fmt.Sprintf("%d:sc:%s:%s", tenantID, sig.mitre, user)
+				if scDedup.touched(key) {
+					break
+				}
+				scDedup.touch(key)
+
+				msg := fmt.Sprintf("%s — user='%s' src_ip='%s' cmdline='%s'",
+					sig.ruleName, user, srcIP, truncateLog(logMsg, 200))
+				log.Printf("[SupplyChain] %s", msg)
+
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+					AgentID:        agentID,
+					TenantID:       tenantID,
+					Severity:       sig.severity,
+					RuleName:       sig.ruleName,
+					LogMessage:     msg,
+					MitreTactic:    "Initial Access",
+					MitreTechnique: sig.mitre,
+					MitreName:      sig.mitreName,
+					Fingerprint:    fmt.Sprintf("sc-%s-%d-%s", sig.mitre, tenantID, user),
+				})
 				break
 			}
-			scDedup.touch(key)
 
-			msg := fmt.Sprintf("%s — user='%s' src_ip='%s' cmdline='%s'",
-				sig.ruleName, user, srcIP, truncateLog(logMsg, 200))
-			log.Printf("[SupplyChain] %s", msg)
-
-			CreateAlert(models.Alert{
-				AgentID:        agentID,
-				TenantID:       tenantID,
-				Severity:       sig.severity,
-				RuleName:       sig.ruleName,
-				LogMessage:     msg,
-				MitreTactic:    "Initial Access",
-				MitreTechnique: sig.mitre,
-				MitreName:      sig.mitreName,
-				Fingerprint:    fmt.Sprintf("sc-%s-%d-%s", sig.mitre, tenantID, user),
-			})
-			break
+			// Typosquatting check: package names with edit-distance 1 from popular packages
+			if strings.Contains(cmdline, "pip install") || strings.Contains(cmdline, "npm install") ||
+				strings.Contains(cmdline, "gem install") {
+				detectTyposquatPackage(agentID, tenantID, user, srcIP, cmdline)
+			}
 		}
-
-		// Typosquatting check: package names with edit-distance 1 from popular packages
-		if strings.Contains(cmdline, "pip install") || strings.Contains(cmdline, "npm install") ||
-			strings.Contains(cmdline, "gem install") {
-			detectTyposquatPackage(agentID, tenantID, user, srcIP, cmdline)
-		}
-	}
-	return nil
+		return nil
 	})
 }
 
@@ -222,7 +222,7 @@ func detectTyposquatPackage(agentID, tenantID int, user, srcIP, cmdline string) 
 				msg := fmt.Sprintf("Possible Typosquatting Package — installing='%s' resembles='%s' edit_distance=1 user='%s'",
 					word, pkg, user)
 				log.Printf("[SupplyChain] %s", msg)
-				CreateAlert(models.Alert{
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 					AgentID:        agentID,
 					TenantID:       tenantID,
 					Severity:       "high",

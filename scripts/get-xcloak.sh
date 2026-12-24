@@ -13,7 +13,18 @@
 #
 #   Interactive (prompts for hostname or local trial):
 #     curl -fsSL https://xcloak.tech/install.sh | sudo bash
+#
+# Fallback release tag: keep DEFAULT_VERSION in sync with
+# scripts/DEFAULT_INSTALL_VERSION. Bump both when publishing a new release.
+# This script is the repository source for the website installer; do not
+# confuse it with the repo-root install.sh local source-build helper.
 set -euo pipefail
+umask 077
+
+# Pinned Xcloak Security Suite Ed25519 Release Signing Public Key (release-signing.pub)
+RELEASE_SIGNING_PUBKEY_PEM='-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAw1NeO95MlptoW6eCHteySWZ755/nMb6EEk2c/jAEO5s=
+-----END PUBLIC KEY-----'
 
 REPO="${XCLOAK_REPO:-The-Abhishek1/XCLOAK-SECURITY-SUITE}"
 DEFAULT_VERSION="v1.2.0"
@@ -109,7 +120,7 @@ fi
 
 if [[ -z "$VERSION" ]]; then
   info "Resolving latest Xcloak release..."
-  VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=20" 2>/dev/null \
+  VERSION="$(curl -fsSL --proto '=https' --proto-redir '=https' "https://api.github.com/repos/${REPO}/releases?per_page=20" 2>/dev/null \
     | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' | head -n 1 || true)"
   if [[ -z "$VERSION" ]]; then
     VERSION="$DEFAULT_VERSION"
@@ -120,18 +131,36 @@ fi
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 ARCHIVE="xcloak-selfhost-${VERSION}.tar.gz"
 SUMFILE="${ARCHIVE}.sha256"
+SIGFILE="${ARCHIVE}.sig"
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$TMP_DIR"' EXIT
 
-info "Downloading Xcloak Security Suite ${VERSION}..."
-curl -fL --progress-bar "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}" || \
-  fail "Failed to download ${BASE_URL}/${ARCHIVE}. Check https://github.com/${REPO}/releases"
-curl -fsSL "${BASE_URL}/${SUMFILE}" -o "${TMP_DIR}/${SUMFILE}" || \
-  fail "Failed to download checksum file ${BASE_URL}/${SUMFILE}."
+verify_ed25519() {
+  local artifact="$1"
+  local sigpath="$2"
+  local sig
+  sig="$(tr -d '\r\n ' < "$sigpath")"
+  [[ "$sig" =~ ^[A-Za-z0-9_-]{86}$ ]] || fail "Malformed Ed25519 signature in ${SIGFILE}."
+  printf '%s\n' "$RELEASE_SIGNING_PUBKEY_PEM" > "${TMP_DIR}/release-signing.pub"
+  openssl dgst -sha256 -binary "$artifact" > "${TMP_DIR}/artifact.sha256.bin"
+  printf '%s==' "$sig" | tr '_-' '/+' | base64 -d > "${TMP_DIR}/artifact.sig.bin"
+  openssl pkeyutl -verify -pubin -inkey "${TMP_DIR}/release-signing.pub" -rawin \
+    -in "${TMP_DIR}/artifact.sha256.bin" -sigfile "${TMP_DIR}/artifact.sig.bin" >/dev/null 2>&1 \
+    || fail "Ed25519 signature verification failed for ${ARCHIVE}! Aborting install."
+}
 
-info "Verifying SHA-256 checksum..."
+info "Downloading Xcloak Security Suite ${VERSION}..."
+curl -fL --proto '=https' --proto-redir '=https' --progress-bar "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}" || \
+  fail "Failed to download ${BASE_URL}/${ARCHIVE}. Check https://github.com/${REPO}/releases"
+curl -fsSL --proto '=https' --proto-redir '=https' "${BASE_URL}/${SUMFILE}" -o "${TMP_DIR}/${SUMFILE}" || \
+  fail "Failed to download checksum file ${BASE_URL}/${SUMFILE}."
+curl -fsSL --proto '=https' --proto-redir '=https' "${BASE_URL}/${SIGFILE}" -o "${TMP_DIR}/${SIGFILE}" || \
+  fail "Failed to download Ed25519 signature ${BASE_URL}/${SIGFILE}."
+
+info "Verifying SHA-256 checksum and Ed25519 release signature..."
 (cd "$TMP_DIR" && sha256sum -c "$SUMFILE") || fail "Checksum verification failed! Aborting install."
+verify_ed25519 "${TMP_DIR}/${ARCHIVE}" "${TMP_DIR}/${SIGFILE}"
 
 info "Extracting release bundle..."
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
@@ -152,7 +181,11 @@ if [[ -f "${STATE_DIR}/settings.env" ]]; then
   fi
   DASH_URL="$(sed -n 's/^XCLOAK_URL=//p' "${STATE_DIR}/settings.env" 2>/dev/null || printf 'https://%s' "$HOST")"
   SETUP_PENDING="false"
-  if curl -sk --max-time 3 "${DASH_URL}/api/auth/setup" 2>/dev/null | grep -q '"enabled"[[:space:]]*:[[:space:]]*true'; then
+  CURL_CA_ARGS=()
+  if [[ -f "${STATE_DIR}/ca.crt" ]]; then
+    CURL_CA_ARGS=(--cacert "${STATE_DIR}/ca.crt")
+  fi
+  if curl -fsS "${CURL_CA_ARGS[@]}" --max-time 3 "${DASH_URL}/api/auth/setup" 2>/dev/null | grep -q '"enabled"[[:space:]]*:[[:space:]]*true'; then
     SETUP_PENDING="true"
   fi
   printf '\n'
@@ -217,7 +250,7 @@ if [[ "$TLS" == "internal" && -f "${STATE_DIR}/ca.crt" ]]; then
   if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]] && command -v certutil >/dev/null 2>&1; then
     USER_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
     if [[ -n "$USER_HOME" && -d "${USER_HOME}/.pki/nssdb" ]]; then
-      if su -s /bin/sh "$SUDO_USER" -c "certutil -d sql:\"${USER_HOME}/.pki/nssdb\" -D -n 'Xcloak Local CA' >/dev/null 2>&1 || true; certutil -d sql:\"${USER_HOME}/.pki/nssdb\" -A -t 'CT,C,C' -n 'Xcloak Local CA' -i /dev/stdin" < "${STATE_DIR}/ca.crt" >/dev/null 2>&1; then
+      if su -s /bin/sh "$SUDO_USER" -c 'certutil -d "sql:$1/.pki/nssdb" -D -n "Xcloak Local CA" >/dev/null 2>&1 || true; certutil -d "sql:$1/.pki/nssdb" -A -t "CT,C,C" -n "Xcloak Local CA" -i /dev/stdin' -- _ "$USER_HOME" < "${STATE_DIR}/ca.crt" >/dev/null 2>&1; then
         info "Installed local CA certificate into ${SUDO_USER}'s browser trust store (NSS)."
       fi
     fi
@@ -248,9 +281,9 @@ if [[ "$TLS" == "internal" ]]; then
   printf '               (or import %s/ca.crt). Production --host installs use Let'\''s Encrypt.\n' "$STATE_DIR"
 fi
 if [[ -n "$LICENSE_KEY" ]]; then
-  printf '  Edition:     Commercial License configured (offline Ed25519 verified)\n'
+  printf '  Edition:     Xcloak Commercial License configured (offline Ed25519 verified)\n'
 else
-  printf '  Edition:     Community (AGPL-3.0, up to 10 endpoints & 3 users)\n'
+  printf '  Edition:     Community (Xcloak Community License, free forever, up to 10 endpoints & 3 users)\n'
   printf '  Upgrade:     Activate a commercial key anytime in Settings -> Billing & License\n'
 fi
 printf '\n'

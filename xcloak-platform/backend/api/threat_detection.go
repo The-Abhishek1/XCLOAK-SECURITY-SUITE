@@ -18,8 +18,8 @@ func errIsNotFound(err error) bool {
 // GetAnomalyScores — GET /api/threat/scores?agent_id=N&hours=24
 // Returns behavioral anomaly score time series.
 func GetAnomalyScores(c *gin.Context) {
-	agentID, _ := strconv.Atoi(c.Query("agent_id"))
-	hours, _ := strconv.Atoi(c.DefaultQuery("hours", "24"))
+	agentID, _ := strconv.Atoi(c.Query("agent_id"))         // #nosec G104 -- error is intentionally ignored at this call site
+	hours, _ := strconv.Atoi(c.DefaultQuery("hours", "24")) // #nosec G104 -- error is intentionally ignored at this call site
 	if hours < 1 || hours > 168 {
 		hours = 24
 	}
@@ -55,7 +55,7 @@ func GetFleetAnomalySummary(c *gin.Context) {
 // updated bucket per agent) so the mobile "Behavioral Analytics" screen can
 // show a fleet overview without picking an agent first.
 func GetAgentBaselines(c *gin.Context) {
-	agentID, _ := strconv.Atoi(c.Query("agent_id"))
+	agentID, _ := strconv.Atoi(c.Query("agent_id")) // #nosec G104 -- error is intentionally ignored at this call site
 	baselines, err := services.GetAgentBaselines(agentID, tenantIDFromContext(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

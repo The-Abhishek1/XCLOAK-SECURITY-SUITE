@@ -26,7 +26,7 @@ services:
   # ── Infrastructure ────────────────────────────────────────────
 
   postgres:
-    image: timescale/timescaledb-ha:pg16
+    image: timescale/timescaledb-ha:pg16-ts2.32
     container_name: xcloak-postgres
     restart: unless-stopped
     environment:
@@ -48,7 +48,7 @@ services:
           memory: 256m
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.7-alpine
     container_name: xcloak-redis
     restart: unless-stopped
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD must be set}"]
@@ -75,7 +75,7 @@ services:
   # format the metadata log, safe to hardcode since this is a single-node
   # dev/prod-lite cluster, not something that ever merges with another.
   kafka:
-    image: confluentinc/cp-kafka:7.6.0
+    image: confluentinc/cp-kafka:7.9.2
     container_name: xcloak-kafka
     restart: unless-stopped
     environment:
@@ -109,7 +109,7 @@ services:
           memory: 640m
 
   kafka-ui:
-    image: provectuslabs/kafka-ui:v0.7.2
+    image: kafbat/kafka-ui:v1.5.1
     container_name: xcloak-kafka-ui
     restart: unless-stopped
     depends_on:
@@ -129,7 +129,9 @@ services:
           memory: 384m
 
   minio:
-    image: minio/minio:RELEASE.2024-05-28T17-19-04Z
+    # Official minio/minio images were withdrawn from Docker Hub in 2026.
+    # pgsty/silo is the maintained MinIO-compatible fork (same ports, env, and data layout).
+    image: pgsty/silo:RELEASE.2026-12-16T00-00-00Z
     container_name: xcloak-minio
     restart: unless-stopped
     networks:
@@ -159,29 +161,27 @@ services:
   # for the duration of a single transaction, allowing many more concurrent
   # backend goroutines than Postgres can handle with per-connection limits.
   pgbouncer:
-    image: bitnamilegacy/pgbouncer:1.23.1
+    image: edoburu/pgbouncer:v1.26.2-p0
     container_name: xcloak-pgbouncer
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      POSTGRESQL_HOST: postgres
-      POSTGRESQL_PORT: "5432"
-      POSTGRESQL_USERNAME: ${DB_USER:-xcloak}
-      POSTGRESQL_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
-      POSTGRESQL_DATABASE: ${DB_NAME:-ngfw}
-      PGBOUNCER_POOL_MODE: transaction
-      PGBOUNCER_MAX_CLIENT_CONN: "150"
-      PGBOUNCER_DEFAULT_POOL_SIZE: "20"
-      PGBOUNCER_MIN_POOL_SIZE: "5"
-      PGBOUNCER_RESERVE_POOL_SIZE: "5"
-      PGBOUNCER_RESERVE_POOL_TIMEOUT: "3"
-      PGBOUNCER_QUERY_WAIT_TIMEOUT: "5"
-      PGBOUNCER_SERVER_IDLE_TIMEOUT: "300"
-      PGBOUNCER_AUTH_TYPE: scram-sha-256
-      PGBOUNCER_LOG_CONNECTIONS: "0"
-      PGBOUNCER_LOG_DISCONNECTIONS: "0"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: ${DB_USER:-xcloak}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
+      DB_NAME: ${DB_NAME:-ngfw}
+      LISTEN_PORT: "6432"
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: "150"
+      DEFAULT_POOL_SIZE: "20"
+      MIN_POOL_SIZE: "5"
+      RESERVE_POOL_SIZE: "5"
+      QUERY_WAIT_TIMEOUT: "5"
+      SERVER_IDLE_TIMEOUT: "300"
+      AUTH_TYPE: scram-sha-256
     networks:
       - data
       - app
@@ -275,7 +275,7 @@ services:
   # ── Observability ─────────────────────────────────────────────
 
   prometheus:
-    image: prom/prometheus:v2.52.0
+    image: prom/prometheus:v3.17.0
     container_name: xcloak-prometheus
     restart: unless-stopped
     networks:
@@ -299,7 +299,7 @@ services:
           memory: 256m
 
   grafana:
-    image: grafana/grafana:11.0.0
+    image: grafana/grafana:12.4.18
     container_name: xcloak-grafana
     restart: unless-stopped
     depends_on:

@@ -21,7 +21,7 @@ name: xcloak-quickstart
 services:
 
   postgres:
-    image: timescale/timescaledb-ha:pg16
+    image: timescale/timescaledb-ha:pg16-ts2.32
     container_name: xcloak-qs-postgres
     restart: unless-stopped
     mem_limit: "${QUICKSTART_POSTGRES_MEMORY:-512m}"
@@ -41,7 +41,7 @@ services:
       retries: 12
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.7-alpine
     container_name: xcloak-qs-redis
     restart: unless-stopped
     mem_limit: "${QUICKSTART_REDIS_MEMORY:-128m}"

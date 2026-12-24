@@ -24,6 +24,15 @@ helm install xcloak charts/xcloak \
 Run `helm test xcloak` afterward to confirm both the backend and frontend
 are serving traffic.
 
+## Database engine
+
+Bundled Helm Postgres is **vanilla PostgreSQL 16**. Docker Compose uses
+**TimescaleDB** (`timescale/timescaledb-ha`). The application migrations run
+on both: Timescale hypertables are created only when the `timescaledb`
+extension is available. Existing Helm installs keep vanilla Postgres on
+upgrade. To match Compose telemetry compression, disable bundled Postgres
+and point the chart at an external TimescaleDB.
+
 ## Bringing your own Postgres/Redis
 
 Set `postgresql.enabled: false` / `redis.enabled: false` and fill in the

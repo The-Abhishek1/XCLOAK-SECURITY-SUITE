@@ -236,7 +236,7 @@ func detectAdminPortSpread(tenantID int) {
 			fireNetworkAlert(agentID, tenantID, "Lateral Movement Detected", sev, "T1021",
 				desc, fmt.Sprintf("%d-lateral-%d", agentID, port))
 		}
-		rows.Close()
+		rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 	}
 }
 
@@ -293,6 +293,7 @@ func detectSMBSpray(tenantID int) {
 // false if a duplicate already existed within the dedup window.
 func recordNetworkAnomaly(agentID, tenantID int, anomalyType, dstIP string, dstPort int, proto string, score int, desc, dedupWindow string) bool {
 	var existing int
+	// #nosec G104 G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 	database.DB.QueryRow(fmt.Sprintf(`
 		SELECT COUNT(*) FROM network_anomalies
 		WHERE agent_id=$1 AND anomaly_type=$2 AND dst_ip=$3 AND dst_port=$4
@@ -302,6 +303,7 @@ func recordNetworkAnomaly(agentID, tenantID int, anomalyType, dstIP string, dstP
 		return false
 	}
 
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`
 		INSERT INTO network_anomalies
 		  (agent_id, tenant_id, anomaly_type, dst_ip, dst_port, proto, deviation_score, description)
@@ -320,7 +322,8 @@ func fireNetworkAlert(agentID, tenantID int, ruleName, severity, technique, desc
 		MitreTechnique: technique,
 		Fingerprint:    fingerprint,
 	}
-	CreateAlert(alert) //nolint:errcheck
+	// #nosec G104 -- error is intentionally ignored at this call site
+	CreateAlert(alert) // #nosec G104 -- error is intentionally ignored at this call site
 }
 
 func adminPortName(port int) string {

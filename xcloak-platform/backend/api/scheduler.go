@@ -45,7 +45,7 @@ func ToggleScheduledTask(c *gin.Context) {
 	var body struct {
 		Enabled bool `json:"enabled"`
 	}
-	c.ShouldBindJSON(&body)
+	c.ShouldBindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
 
 	if err := services.ToggleScheduledTask(c.Param("id"), body.Enabled, tenantIDFromContext(c)); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})

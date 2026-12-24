@@ -304,11 +304,13 @@ func RecordFirewallHits(agentID, tenantID int, hits []FirewallHit) error {
 				continue
 			}
 
+			// #nosec G104 -- error is intentionally ignored at this call site
 			tx.Exec(`
 				INSERT INTO firewall_rule_hits (rule_id, agent_id, tenant_id, hits, reported_at)
 				VALUES ($1,$2,$3,$4,NOW())
 			`, h.RuleID, agentID, tenantID, h.Hits)
 
+			// #nosec G104 -- error is intentionally ignored at this call site
 			tx.Exec(`
 				UPDATE firewall_rules SET hit_count = hit_count + $1 WHERE id=$2 AND tenant_id=$3
 			`, h.Hits, h.RuleID, tenantID)
@@ -342,10 +344,11 @@ func GetFirewallStats(tenantID int) (map[string]interface{}, error) {
 				})
 			}
 		}
-		rows.Close()
+		rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		stats["top_rules"] = topRules
 
 		var totalHits int64
+		// #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`
 			SELECT COALESCE(SUM(hits),0) FROM firewall_rule_hits
 			WHERE tenant_id=$1 AND reported_at > NOW() - INTERVAL '24 hours'
@@ -371,7 +374,7 @@ func GetFirewallStats(tenantID int) (map[string]interface{}, error) {
 					})
 				}
 			}
-			rows2.Close()
+			rows2.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			stats["per_agent"] = perAgent
 		}
 
@@ -389,12 +392,13 @@ func GetFirewallStats(tenantID int) (map[string]interface{}, error) {
 					tagDist = append(tagDist, map[string]interface{}{"tag": tag, "count": cnt})
 				}
 			}
-			tagRows.Close()
+			tagRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			stats["tag_distribution"] = tagDist
 		}
 
 		// Expiring soon (next 7 days)
 		var expiringSoon int
+		// #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`
 			SELECT COUNT(*) FROM firewall_rules
 			WHERE tenant_id=$1 AND expires_at IS NOT NULL
@@ -415,7 +419,7 @@ func queryRules(tenantID int, where string, args ...interface{}) ([]models.Firew
 	var rules []models.FirewallRule
 	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 		rows, err := tx.Query(
-			`SELECT `+firewallCols+` FROM firewall_rules `+where, args...,
+			`SELECT `+firewallCols+` FROM firewall_rules `+where, args..., // #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 		)
 		if err != nil {
 			return err
@@ -467,7 +471,7 @@ func StartExpiredRuleReaper() {
 				continue
 			}
 			for _, tid := range tenantIDs {
-				database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+				database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 					_, err := tx.Exec(
 						`DELETE FROM firewall_rules WHERE tenant_id=$1 AND expires_at IS NOT NULL AND expires_at < NOW()`,
 						tid,

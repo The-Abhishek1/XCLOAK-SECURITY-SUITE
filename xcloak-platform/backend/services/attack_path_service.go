@@ -89,7 +89,7 @@ type RankedAttackPath struct {
 	TargetHostname  string         `json:"target_hostname"`
 	TargetRiskLevel string         `json:"target_risk_level"`
 	Score           float64        `json:"score"`
-	PathType        string         `json:"path_type,omitempty"`   // "lateral" | "priv_esc"
+	PathType        string         `json:"path_type,omitempty"` // "lateral" | "priv_esc"
 	KillChainPhases []string       `json:"kill_chain_phases,omitempty"`
 	Techniques      []TechniqueRef `json:"techniques,omitempty"`
 }

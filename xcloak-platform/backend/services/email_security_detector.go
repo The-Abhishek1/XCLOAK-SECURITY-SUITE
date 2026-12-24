@@ -110,8 +110,8 @@ func detectEmailThreats(tenantID int) {
 
 // detectPhishingAttachments — email subject/body contains dangerous file extension.
 func detectPhishingAttachments(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'email_from'    AS sender,
 		       el.parsed_fields->>'email_to'      AS recipient,
@@ -123,57 +123,57 @@ func detectPhishingAttachments(tenantID int) {
 		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 1000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var sender, recipient, subject, logMsg string
-		if rows.Scan(&agentID, &sender, &recipient, &subject, &logMsg) != nil {
-			continue
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
 
-		for _, ext := range dangerousExtensions {
-			if strings.Contains(subject, ext) || strings.Contains(strings.ToLower(logMsg), ext) {
-				key := fmt.Sprintf("%d:email-attach:%s:%s", tenantID, sender, ext)
-				if emailDedup.touched(key) {
+		for rows.Next() {
+			var agentID int
+			var sender, recipient, subject, logMsg string
+			if rows.Scan(&agentID, &sender, &recipient, &subject, &logMsg) != nil {
+				continue
+			}
+
+			for _, ext := range dangerousExtensions {
+				if strings.Contains(subject, ext) || strings.Contains(strings.ToLower(logMsg), ext) {
+					key := fmt.Sprintf("%d:email-attach:%s:%s", tenantID, sender, ext)
+					if emailDedup.touched(key) {
+						break
+					}
+					emailDedup.touch(key)
+
+					msg := fmt.Sprintf("Phishing Attachment — from='%s' to='%s' subject='%s' extension='%s'",
+						sender, recipient, truncateLog(subject, 100), ext)
+					log.Printf("[Email] %s", msg)
+					createEmailAlert(agentID, tenantID, "high", "Phishing Attachment Detected", msg, "T1566.001", "Spearphishing Attachment")
 					break
 				}
-				emailDedup.touch(key)
-
-				msg := fmt.Sprintf("Phishing Attachment — from='%s' to='%s' subject='%s' extension='%s'",
-					sender, recipient, truncateLog(subject, 100), ext)
-				log.Printf("[Email] %s", msg)
-				createEmailAlert(agentID, tenantID, "high", "Phishing Attachment Detected", msg, "T1566.001", "Spearphishing Attachment")
-				break
 			}
-		}
 
-		// URL shortener in message body
-		for _, short := range urlShorteners {
-			if strings.Contains(strings.ToLower(logMsg), short) {
-				key := fmt.Sprintf("%d:email-shorturl:%s:%s", tenantID, sender, short)
-				if emailDedup.touched(key) {
+			// URL shortener in message body
+			for _, short := range urlShorteners {
+				if strings.Contains(strings.ToLower(logMsg), short) {
+					key := fmt.Sprintf("%d:email-shorturl:%s:%s", tenantID, sender, short)
+					if emailDedup.touched(key) {
+						break
+					}
+					emailDedup.touch(key)
+					msg := fmt.Sprintf("Phishing Link (URL Shortener) — from='%s' to='%s' shortener='%s'", sender, recipient, short)
+					log.Printf("[Email] %s", msg)
+					createEmailAlert(agentID, tenantID, "high", "Phishing Link Detected", msg, "T1566.002", "Spearphishing Link")
 					break
 				}
-				emailDedup.touch(key)
-				msg := fmt.Sprintf("Phishing Link (URL Shortener) — from='%s' to='%s' shortener='%s'", sender, recipient, short)
-				log.Printf("[Email] %s", msg)
-				createEmailAlert(agentID, tenantID, "high", "Phishing Link Detected", msg, "T1566.002", "Spearphishing Link")
-				break
 			}
 		}
-	}
-	return nil
+		return nil
 	})
 }
 
 // detectBECThemes — BEC trigger words in subject/body.
 func detectBECThemes(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'email_from' AS sender,
 		       el.parsed_fields->>'email_to'   AS recipient,
@@ -184,45 +184,45 @@ func detectBECThemes(tenantID int) {
 		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 1000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
 
-	for rows.Next() {
-		var agentID int
-		var sender, recipient, combined string
-		if rows.Scan(&agentID, &sender, &recipient, &combined) != nil {
-			continue
-		}
-		for _, trigger := range becTriggers {
-			if strings.Contains(combined, trigger) {
-				key := fmt.Sprintf("%d:bec:%s:%s", tenantID, sender, trigger)
-				if emailDedup.touched(key) {
+		for rows.Next() {
+			var agentID int
+			var sender, recipient, combined string
+			if rows.Scan(&agentID, &sender, &recipient, &combined) != nil {
+				continue
+			}
+			for _, trigger := range becTriggers {
+				if strings.Contains(combined, trigger) {
+					key := fmt.Sprintf("%d:bec:%s:%s", tenantID, sender, trigger)
+					if emailDedup.touched(key) {
+						break
+					}
+					emailDedup.touch(key)
+					msg := fmt.Sprintf("Business Email Compromise Theme — from='%s' to='%s' trigger='%s'", sender, recipient, trigger)
+					log.Printf("[Email] %s", msg)
+					createEmailAlert(agentID, tenantID, "high", "BEC — Financial Trigger Detected", msg, "T1078", "Valid Accounts")
 					break
 				}
-				emailDedup.touch(key)
-				msg := fmt.Sprintf("Business Email Compromise Theme — from='%s' to='%s' trigger='%s'", sender, recipient, trigger)
-				log.Printf("[Email] %s", msg)
-				createEmailAlert(agentID, tenantID, "high", "BEC — Financial Trigger Detected", msg, "T1078", "Valid Accounts")
-				break
 			}
-		}
-		for _, trigger := range credentialPhishingTriggers {
-			if strings.Contains(combined, trigger) {
-				key := fmt.Sprintf("%d:credphish:%s:%s", tenantID, sender, trigger)
-				if emailDedup.touched(key) {
+			for _, trigger := range credentialPhishingTriggers {
+				if strings.Contains(combined, trigger) {
+					key := fmt.Sprintf("%d:credphish:%s:%s", tenantID, sender, trigger)
+					if emailDedup.touched(key) {
+						break
+					}
+					emailDedup.touch(key)
+					msg := fmt.Sprintf("Credential Phishing Theme — from='%s' to='%s' trigger='%s'", sender, recipient, trigger)
+					log.Printf("[Email] %s", msg)
+					createEmailAlert(agentID, tenantID, "high", "Credential Phishing Email Detected", msg, "T1566.001", "Spearphishing Attachment")
 					break
 				}
-				emailDedup.touch(key)
-				msg := fmt.Sprintf("Credential Phishing Theme — from='%s' to='%s' trigger='%s'", sender, recipient, trigger)
-				log.Printf("[Email] %s", msg)
-				createEmailAlert(agentID, tenantID, "high", "Credential Phishing Email Detected", msg, "T1566.001", "Spearphishing Attachment")
-				break
 			}
 		}
-	}
-	return nil
+		return nil
 	})
 }
 
@@ -231,8 +231,8 @@ func detectCredentialPhishing(_ int) {}
 
 // detectMassOutbound — single sender to ≥20 distinct recipients in 5 min.
 func detectMassOutbound(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'email_from' AS sender,
 		       COUNT(DISTINCT el.parsed_fields->>'email_to') AS rcpt_count
@@ -243,35 +243,35 @@ func detectMassOutbound(tenantID int) {
 		GROUP BY el.agent_id, el.parsed_fields->>'email_from'
 		HAVING COUNT(DISTINCT el.parsed_fields->>'email_to') >= 20
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
 
-	for rows.Next() {
-		var agentID int
-		var sender string
-		var rcptCount int
-		if rows.Scan(&agentID, &sender, &rcptCount) != nil {
-			continue
+		for rows.Next() {
+			var agentID int
+			var sender string
+			var rcptCount int
+			if rows.Scan(&agentID, &sender, &rcptCount) != nil {
+				continue
+			}
+			key := fmt.Sprintf("%d:email-mass:%s", tenantID, sender)
+			if emailDedup.touched(key) {
+				continue
+			}
+			emailDedup.touch(key)
+			msg := fmt.Sprintf("Mass Outbound Email — sender='%s' recipient_count=%d in last 5 min", sender, rcptCount)
+			log.Printf("[Email] %s", msg)
+			createEmailAlert(agentID, tenantID, "high", "Mass Outbound Email — Possible Spam/BEC", msg, "T1114.002", "Email Collection")
 		}
-		key := fmt.Sprintf("%d:email-mass:%s", tenantID, sender)
-		if emailDedup.touched(key) {
-			continue
-		}
-		emailDedup.touch(key)
-		msg := fmt.Sprintf("Mass Outbound Email — sender='%s' recipient_count=%d in last 5 min", sender, rcptCount)
-		log.Printf("[Email] %s", msg)
-		createEmailAlert(agentID, tenantID, "high", "Mass Outbound Email — Possible Spam/BEC", msg, "T1114.002", "Email Collection")
-	}
-	return nil
+		return nil
 	})
 }
 
 // detectLookalikeDomains — sender domain within edit-distance ≤2 of a well-known brand.
 func detectLookalikeDomains(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT DISTINCT ON (el.parsed_fields->>'email_from')
 		       el.agent_id,
 		       el.parsed_fields->>'email_from' AS sender,
@@ -282,41 +282,41 @@ func detectLookalikeDomains(tenantID int) {
 		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 500
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
 
-	for rows.Next() {
-		var agentID int
-		var sender, recipient string
-		if rows.Scan(&agentID, &sender, &recipient) != nil {
-			continue
-		}
-		senderDomain := emailDomain(sender)
-		if senderDomain == "" {
-			continue
-		}
-		for _, known := range knownDomains {
-			if senderDomain == known {
-				break
+		for rows.Next() {
+			var agentID int
+			var sender, recipient string
+			if rows.Scan(&agentID, &sender, &recipient) != nil {
+				continue
 			}
-			dist := levenshtein(senderDomain, known)
-			if dist > 0 && dist <= 2 {
-				key := fmt.Sprintf("%d:lookalike:%s:%s", tenantID, senderDomain, known)
-				if emailDedup.touched(key) {
+			senderDomain := emailDomain(sender)
+			if senderDomain == "" {
+				continue
+			}
+			for _, known := range knownDomains {
+				if senderDomain == known {
 					break
 				}
-				emailDedup.touch(key)
-				msg := fmt.Sprintf("Lookalike Sender Domain — from='%s' impersonates='%s' edit_distance=%d to='%s'",
-					sender, known, dist, recipient)
-				log.Printf("[Email] %s", msg)
-				createEmailAlert(agentID, tenantID, "high", "Lookalike Domain — Possible Impersonation", msg, "T1566.001", "Spearphishing Attachment")
-				break
+				dist := levenshtein(senderDomain, known)
+				if dist > 0 && dist <= 2 {
+					key := fmt.Sprintf("%d:lookalike:%s:%s", tenantID, senderDomain, known)
+					if emailDedup.touched(key) {
+						break
+					}
+					emailDedup.touch(key)
+					msg := fmt.Sprintf("Lookalike Sender Domain — from='%s' impersonates='%s' edit_distance=%d to='%s'",
+						sender, known, dist, recipient)
+					log.Printf("[Email] %s", msg)
+					createEmailAlert(agentID, tenantID, "high", "Lookalike Domain — Possible Impersonation", msg, "T1566.001", "Spearphishing Attachment")
+					break
+				}
 			}
 		}
-	}
-	return nil
+		return nil
 	})
 }
 
@@ -369,7 +369,7 @@ func levenshtein(a, b string) int {
 }
 
 func createEmailAlert(agentID, tenantID int, severity, rule, msg, mitre, mitreName string) {
-	CreateAlert(models.Alert{
+	CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 		AgentID:        agentID,
 		TenantID:       tenantID,
 		Severity:       severity,

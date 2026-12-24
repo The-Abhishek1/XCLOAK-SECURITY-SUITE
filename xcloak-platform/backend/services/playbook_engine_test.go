@@ -17,7 +17,10 @@ func TestBuildStepNameIndex_BasicMapping(t *testing.T) {
 		{{StepName: "notify", StepOrder: 3}, {StepName: "block", StepOrder: 3}},
 	}
 	idx := buildStepNameIndex(groups)
-	cases := []struct{ name string; want int }{
+	cases := []struct {
+		name string
+		want int
+	}{
 		{"enrich", 0},
 		{"branch1", 1},
 		{"notify", 2},
@@ -130,9 +133,9 @@ func TestPropagateStepOutput_UsesFirstSuccess(t *testing.T) {
 
 func TestEvalCondition_StepOutputContext(t *testing.T) {
 	ctx := map[string]string{
-		"severity":                 "high",
-		"steps.enrich.verdict":     "malicious",
-		"steps.enrich.score":       "95",
+		"severity":             "high",
+		"steps.enrich.verdict": "malicious",
+		"steps.enrich.score":   "95",
 	}
 	cases := []struct {
 		expr string
@@ -160,8 +163,8 @@ func TestEvalCondition_StepOutputContext(t *testing.T) {
 func TestExecuteStepWithLoop_EmptyLoopOver(t *testing.T) {
 	// action with no loop_over — should run once with no loop item
 	action := models.PlaybookAction{
-		StepOrder:  1,
-		ActionType: "branch",
+		StepOrder:     1,
+		ActionType:    "branch",
 		ConditionExpr: `severity == "critical"`,
 		GotoOnSuccess: "escalate",
 		GotoOnFailure: "close",
@@ -181,12 +184,12 @@ func TestExecuteStepWithLoop_EmptyLoopOver(t *testing.T) {
 func TestExecuteStepWithLoop_LoopExpansion(t *testing.T) {
 	// action with loop_over — should run once per item
 	action := models.PlaybookAction{
-		StepOrder:  1,
-		ActionType: "branch",
+		StepOrder:     1,
+		ActionType:    "branch",
 		ConditionExpr: `item == "malicious"`,
 		GotoOnSuccess: "block",
 		GotoOnFailure: "",
-		LoopOver:  "ioc_list",
+		LoopOver:      "ioc_list",
 	}
 	alert := models.Alert{Severity: "high"}
 	ctx := buildAlertContext(alert)

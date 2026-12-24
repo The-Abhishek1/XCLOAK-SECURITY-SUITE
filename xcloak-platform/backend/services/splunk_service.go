@@ -61,7 +61,7 @@ func splunkConfig(cfg map[string]any) (splunkTarget, error) {
 	return splunkTarget{url: endpoint, token: token, index: strings.TrimSpace(index)}, nil
 }
 
-const SplunkTokenMask = "••••••••"
+const SplunkTokenMask = "••••••••" // #nosec G101 -- UI redaction placeholder, not a credential
 
 // prepareSplunkConfig keeps a stored token when the settings form leaves it blank.
 func prepareSplunkConfig(tenantID int, enabled bool, cfg map[string]any) error {

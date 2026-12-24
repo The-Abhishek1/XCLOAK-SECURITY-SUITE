@@ -70,8 +70,8 @@ func TestCreateCanaryToken_Valid(t *testing.T) {
 	setupIntegration(t)
 
 	body, _ := json.Marshal(map[string]any{
-		"token_type": "url",
-		"name":       "Test API Key Canary",
+		"token_type":  "url",
+		"name":        "Test API Key Canary",
 		"description": "created by integration test",
 	})
 	r := deceptionRouter(1)

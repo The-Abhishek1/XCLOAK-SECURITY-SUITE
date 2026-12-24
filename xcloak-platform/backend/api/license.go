@@ -16,7 +16,9 @@ func CheckLicenseHandler(c *gin.Context) {
 	var body struct {
 		Key string `json:"key"`
 	}
-	_ = c.ShouldBindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil {
+		body.Key = ""
+	}
 	resp := services.CheckLicense(body.Key)
 	c.JSON(http.StatusOK, resp)
 }
@@ -42,7 +44,7 @@ func SetLicenseModeHandler(c *gin.Context) {
 	}
 	msg := map[bool]string{
 		true:  "License enforcement enabled — self-hosted instances now require a valid key",
-		false: "License enforcement disabled — full open-source access restored",
+		false: "License enforcement disabled — Community limits are not applied",
 	}[body.Enabled]
 	c.JSON(http.StatusOK, gin.H{"license_mode": body.Enabled, "message": msg})
 }

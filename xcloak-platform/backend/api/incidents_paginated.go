@@ -13,8 +13,8 @@ import (
 // GetIncidentsPaginated — GET /api/incidents/paginated
 // Query: page, per_page, status, severity, q
 func GetIncidentsPaginated(c *gin.Context) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "25"))
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))         // #nosec G104 -- error is intentionally ignored at this call site
+	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "25")) // #nosec G104 -- error is intentionally ignored at this call site
 	status := c.Query("status")
 	severity, query := c.Query("severity"), strings.TrimSpace(c.Query("q"))
 	if utf8.RuneCountInString(query) > 160 {

@@ -119,6 +119,8 @@ export function ExecutiveSchedules() {
   return <>
     <SectionCard title="Scheduled Executive PDFs">
       <div className="mb-3 flex flex-wrap items-center gap-2">
+        {/* API file download, not an app route */}
+        {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
         <a className="g-btn g-btn-ghost" href="/api/executive/report/download"><Download size={14} /> Download Current PDF</a>
         {canManage && <ActionButton variant="primary" icon={Plus} disabled={pending} onClick={() => openEditor('new')}>New Email Schedule</ActionButton>}
         {rows !== null && <ActionButton variant="ghost" disabled={pending} onClick={() => void load()}>Refresh Schedules</ActionButton>}

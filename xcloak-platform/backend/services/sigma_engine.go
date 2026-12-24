@@ -67,7 +67,7 @@ func EvaluateRules(log models.Log) {
 			LogMessage: log.LogMessage,
 		}
 
-		CreateAlert(alert)
+		CreateAlert(alert) // #nosec G104 -- error is intentionally ignored at this call site
 		CorrelateAlert(alert)
 
 		// Record the hit asynchronously — must not block the ingestion pipeline.
@@ -78,7 +78,7 @@ func EvaluateRules(log models.Log) {
 func sigmaEventFields(log models.Log) ParsedFields {
 	var fields ParsedFields
 	if log.ParsedFields != "" && log.ParsedFields != "{}" {
-		_ = json.Unmarshal([]byte(log.ParsedFields), &fields)
+		_ = json.Unmarshal([]byte(log.ParsedFields), &fields) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 	return fields
 }

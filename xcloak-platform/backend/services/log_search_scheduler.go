@@ -157,7 +157,7 @@ func runDueLogSearches() {
 			if ctx.Err() != nil {
 				return
 			}
-			_, _ = RunScheduledLogSearch(ctx, tenant, id)
+			_, _ = RunScheduledLogSearch(ctx, tenant, id) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 	}
 }

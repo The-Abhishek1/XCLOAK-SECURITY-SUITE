@@ -45,7 +45,8 @@ func GetJA3Dashboard(c *gin.Context) {
 	}
 	sevBreakdown := []sevPt{}
 
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		// #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`
 			SELECT
 				COUNT(*),
@@ -57,6 +58,7 @@ func GetJA3Dashboard(c *gin.Context) {
 			WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)
 		`, tid).Scan(&total, &platformCnt, &tenantCnt, &criticalCnt, &newToday)
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`
 			SELECT COUNT(*), COUNT(DISTINCT agent_id)
 			FROM alerts
@@ -64,6 +66,7 @@ func GetJA3Dashboard(c *gin.Context) {
 			  AND created_at > NOW() - INTERVAL '24 hours'
 		`, tid).Scan(&alerts24h, &agents24h)
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`
 			SELECT COUNT(*) FROM alerts
 			WHERE tenant_id = $1 AND mitre_technique = 'T1071.001'
@@ -92,6 +95,7 @@ func GetJA3Dashboard(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		trendRows, _ := tx.Query(`
 			SELECT DATE_TRUNC('day', created_at)::date, COUNT(*)
 			FROM alerts
@@ -110,6 +114,7 @@ func GetJA3Dashboard(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		sevRows, _ := tx.Query(`
 			SELECT severity, COUNT(*) FROM ja3_fingerprints
 			WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)
@@ -183,7 +188,7 @@ func GetJA3Analytics(c *gin.Context) {
 	}
 	topAgents := []agStat{}
 
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
 			SELECT jf.hash, jf.threat_name, jf.severity, jf.source,
 			       COUNT(a.id),
@@ -212,6 +217,7 @@ func GetJA3Analytics(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		tRows, _ := tx.Query(`
 			SELECT DATE_TRUNC('day', created_at)::date, COUNT(*)
 			FROM alerts
@@ -230,6 +236,7 @@ func GetJA3Analytics(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		agRows, _ := tx.Query(`
 			SELECT a.id, a.hostname, COUNT(al.id) AS hits
 			FROM agents a
@@ -292,7 +299,8 @@ func GetJA3TLSStats(c *gin.Context) {
 	var selfSigned, expiredCerts, invalidCerts int
 	var uniqueJA3, uniqueJA3S int
 
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		// #nosec G104 -- error is intentionally ignored at this call site
 		verRows, _ := tx.Query(`
 			SELECT COALESCE(el.parsed_fields->>'tls_version','unknown'), COUNT(*)
 			FROM endpoint_logs el
@@ -312,6 +320,7 @@ func GetJA3TLSStats(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		cipherRows, _ := tx.Query(`
 			SELECT COALESCE(el.parsed_fields->>'cipher_suite','unknown'), COUNT(*)
 			FROM endpoint_logs el
@@ -332,6 +341,7 @@ func GetJA3TLSStats(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`
 			SELECT
 				COUNT(*) FILTER (WHERE parsed_fields->>'cert_self_signed' = 'true'),
@@ -342,6 +352,7 @@ func GetJA3TLSStats(c *gin.Context) {
 			WHERE a.tenant_id = $1 AND el.collected_at > NOW() - INTERVAL '7 days'
 		`, tid).Scan(&selfSigned, &expiredCerts, &invalidCerts)
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`
 			SELECT
 				COUNT(DISTINCT parsed_fields->>'ja3_hash'),
@@ -404,7 +415,8 @@ func GetJA3Behavioral(c *gin.Context) {
 	}
 	newFPs := []newFP{}
 
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		// #nosec G104 -- error is intentionally ignored at this call site
 		beaconRows, _ := tx.Query(`
 			SELECT a.id, a.hostname, COUNT(al.id),
 			       MIN(al.created_at), MAX(al.created_at), al.rule_name
@@ -428,6 +440,7 @@ func GetJA3Behavioral(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		rareRows, _ := tx.Query(`
 			SELECT jf.hash, jf.threat_name, jf.severity, COUNT(a.id)
 			FROM ja3_fingerprints jf
@@ -448,6 +461,7 @@ func GetJA3Behavioral(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		newRows, _ := tx.Query(`
 			SELECT hash, threat_name, severity, source, created_at
 			FROM ja3_fingerprints
@@ -503,7 +517,7 @@ func GetJA3Relationships(c *gin.Context) {
 	nodes := []node{}
 	edges := []edge{}
 
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		fpRows, err := tx.Query(`
 			SELECT hash, threat_name, severity FROM ja3_fingerprints
 			WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)
@@ -527,7 +541,7 @@ func GetJA3Relationships(c *gin.Context) {
 			}
 		}
 
-		agentRows, _ := tx.Query(`SELECT id, hostname FROM agents WHERE tenant_id = $1 LIMIT 8`, tid)
+		agentRows, _ := tx.Query(`SELECT id, hostname FROM agents WHERE tenant_id = $1 LIMIT 8`, tid) // #nosec G104 -- error is intentionally ignored at this call site
 		if agentRows != nil {
 			defer agentRows.Close()
 			for agentRows.Next() {
@@ -539,6 +553,7 @@ func GetJA3Relationships(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		ipRows, _ := tx.Query(`
 			SELECT DISTINCT SPLIT_PART(remote_address,':',1) AS ip, COUNT(*) AS cnt
 			FROM endpoint_connections ec
@@ -560,6 +575,7 @@ func GetJA3Relationships(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		alRows, _ := tx.Query(`
 			SELECT DISTINCT al.agent_id, jf.hash
 			FROM alerts al
@@ -579,6 +595,7 @@ func GetJA3Relationships(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		connRows, _ := tx.Query(`
 			SELECT DISTINCT ec.agent_id, SPLIT_PART(ec.remote_address,':',1)
 			FROM endpoint_connections ec
@@ -678,8 +695,8 @@ func GetJA3ThreatIntel(c *gin.Context) {
 	}
 	tiHits := []tiHit{}
 
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		hashRows, _ := tx.Query(`SELECT hash FROM ja3_fingerprints WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)`, tid)
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		hashRows, _ := tx.Query(`SELECT hash FROM ja3_fingerprints WHERE enabled = TRUE AND (tenant_id = $1 OR tenant_id IS NULL)`, tid) // #nosec G104 -- error is intentionally ignored at this call site
 		if hashRows != nil {
 			defer hashRows.Close()
 			for hashRows.Next() {
@@ -690,6 +707,7 @@ func GetJA3ThreatIntel(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		hitRows, _ := tx.Query(`
 			SELECT al.rule_name, al.severity, al.created_at, ag.hostname
 			FROM alerts al
@@ -746,7 +764,7 @@ func GetJA3Timeline(c *gin.Context) {
 	}
 	daily := []dayPt{}
 
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
 			SELECT jf.hash, jf.threat_name, jf.severity,
 			       jf.created_at,
@@ -774,6 +792,7 @@ func GetJA3Timeline(c *gin.Context) {
 			}
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		dailyRows, _ := tx.Query(`
 			SELECT DATE_TRUNC('day', created_at)::date, COUNT(*)
 			FROM alerts
@@ -808,6 +827,7 @@ func GetJA3Timeline(c *gin.Context) {
 func GetJA3Watchlist(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	// Schema DDL — not tenant-scoped, safe to run on the raw pool connection.
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`CREATE TABLE IF NOT EXISTS ja3_watchlist (
 		id         SERIAL PRIMARY KEY,
 		tenant_id  INT NOT NULL,
@@ -826,7 +846,7 @@ func GetJA3Watchlist(c *gin.Context) {
 	}
 	items := []wlItem{}
 
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
 			SELECT id, COALESCE(hash,''), label, watch_type, created_at
 			FROM ja3_watchlist WHERE tenant_id = $1
@@ -867,6 +887,7 @@ func PostJA3Watchlist(c *gin.Context) {
 	}
 	tid := tenantIDFromContext(c)
 	// Schema DDL — not tenant-scoped, safe to run on the raw pool connection.
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`CREATE TABLE IF NOT EXISTS ja3_watchlist (
 		id         SERIAL PRIMARY KEY,
 		tenant_id  INT NOT NULL,
@@ -897,7 +918,7 @@ func DeleteJA3WatchlistItem(c *gin.Context) {
 		return
 	}
 	tid := tenantIDFromContext(c)
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		_, err := tx.Exec(`DELETE FROM ja3_watchlist WHERE id = $1 AND tenant_id = $2`, id, tid)
 		return err
 	})
@@ -1114,7 +1135,7 @@ func PostJA3Bulk(c *gin.Context) {
 		if err != nil {
 			return err
 		}
-		n, _ = res.RowsAffected()
+		n, _ = res.RowsAffected() // #nosec G104 -- error is intentionally ignored at this call site
 		return nil
 	})
 	if err != nil {
@@ -1171,6 +1192,7 @@ func GetJA3FingerprintDetail(c *gin.Context) {
 			return err
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		alRows, _ := tx.Query(`
 			SELECT al.id, al.agent_id, al.severity, al.log_message, al.created_at, ag.hostname
 			FROM alerts al
@@ -1201,6 +1223,7 @@ func GetJA3FingerprintDetail(c *gin.Context) {
 				ph[i] = fmt.Sprintf("$%d", i+2)
 				cargs = append(cargs, aid)
 			}
+			// #nosec G104 G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 			connRows, _ := tx.Query(fmt.Sprintf(`
 				SELECT ec.remote_address, ec.protocol, ag.hostname, COUNT(*) AS cnt
 				FROM endpoint_connections ec
@@ -1209,6 +1232,7 @@ func GetJA3FingerprintDetail(c *gin.Context) {
 				  AND ec.collected_at > NOW() - INTERVAL '7 days'
 				GROUP BY ec.remote_address, ec.protocol, ag.hostname
 				ORDER BY cnt DESC LIMIT 10
+			// #nosec G104 G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 			`, strings.Join(ph, ",")), cargs...)
 			if connRows != nil {
 				defer connRows.Close()

@@ -2,13 +2,21 @@ apiVersion: v2
 name: xcloak
 description: XCLOAK Security Suite — Go/Gin backend + Next.js SOC dashboard, with optional bundled Postgres/Redis/Kafka/MinIO for evaluation/trial installs.
 type: application
-version: 1.0.0
-appVersion: "v1.0.0"
+version: 1.2.0
+appVersion: "v1.2.0"
 
 # Bundled stateful infra is via community (Bitnami) charts, each gated by its
 # own `<name>.enabled` flag so customers with their own managed Postgres/
 # Redis store can disable either and point the backend at external services
 # instead via values.<name>External.*.
+#
+# Database engine: bundled Helm Postgres is vanilla PostgreSQL 16
+# (bitnamilegacy/postgresql:16). Docker Compose uses TimescaleDB
+# (timescale/timescaledb-ha). Both run the same migrations; Timescale
+# hypertables are created only when the timescaledb extension is present
+# (see migration 000067). Existing Helm installs keep vanilla Postgres so
+# upgrades do not silently swap the database engine. Point Helm at an
+# external TimescaleDB if you want Compose-equivalent telemetry compression.
 #
 # Kafka and MinIO are deliberately NOT bundled here — verified live
 # (2026-06-23, in a real kind cluster) that Bitnami no longer publishes

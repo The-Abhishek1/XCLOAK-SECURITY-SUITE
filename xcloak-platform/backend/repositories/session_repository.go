@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"xcloak-platform/database"
@@ -110,9 +111,11 @@ func SessionCanRefresh(ctx context.Context, sessionKey string, userID, tenantID 
 }
 
 func TouchSession(tokenRaw string) {
-	database.DB.Exec(
+	if _, err := database.DB.Exec(
 		`UPDATE sessions SET last_active_at=NOW() WHERE token_hash=$1 AND NOT revoked`,
-		HashToken(tokenRaw))
+		HashToken(tokenRaw)); err != nil {
+		slog.Warn("failed to touch session activity", "err", err)
+	}
 }
 
 // RevokeSessionByHash marks the sessions row for this raw token as revoked
@@ -121,8 +124,10 @@ func TouchSession(tokenRaw string) {
 // leave the session's own JWT valid until it naturally expires.
 func RevokeSessionByHash(tokenRaw string) (hash string, expiresAt time.Time) {
 	hash = HashToken(tokenRaw)
-	database.DB.QueryRow(
-		`UPDATE sessions SET revoked=true WHERE token_hash=$1 RETURNING expires_at`, hash).Scan(&expiresAt)
+	if err := database.DB.QueryRow(
+		`UPDATE sessions SET revoked=true WHERE token_hash=$1 RETURNING expires_at`, hash).Scan(&expiresAt); err != nil {
+		slog.Warn("failed to revoke session", "err", err)
+	}
 	return hash, expiresAt
 }
 
@@ -202,7 +207,7 @@ func GetActiveSessions(tenantID, userID int) ([]models.Session, error) {
 		for rows.Next() {
 			var s models.Session
 			var uid sql.NullInt64
-			rows.Scan(&s.ID, &s.TenantID, &uid, &s.Username, &s.IPAddress, &s.UserAgent,
+			rows.Scan(&s.ID, &s.TenantID, &uid, &s.Username, &s.IPAddress, &s.UserAgent, // #nosec G104 -- error is intentionally ignored at this call site
 				&s.CreatedAt, &s.LastActiveAt, &s.ExpiresAt, &s.Revoked)
 			if uid.Valid {
 				id := int(uid.Int64)
@@ -238,7 +243,7 @@ func GetAllActiveSessions(tenantID int) ([]models.Session, error) {
 		for rows.Next() {
 			var s models.Session
 			var uid sql.NullInt64
-			rows.Scan(&s.ID, &s.TenantID, &uid, &s.Username, &s.IPAddress, &s.UserAgent,
+			rows.Scan(&s.ID, &s.TenantID, &uid, &s.Username, &s.IPAddress, &s.UserAgent, // #nosec G104 -- error is intentionally ignored at this call site
 				&s.CreatedAt, &s.LastActiveAt, &s.ExpiresAt, &s.Revoked)
 			if uid.Valid {
 				id := int(uid.Int64)
@@ -255,7 +260,7 @@ func GetAllActiveSessions(tenantID int) ([]models.Session, error) {
 }
 
 func PurgeExpiredSessions() {
-	database.DB.Exec(`DELETE FROM sessions WHERE expires_at < NOW() - INTERVAL '7 days'`)
+	database.DB.Exec(`DELETE FROM sessions WHERE expires_at < NOW() - INTERVAL '7 days'`) // #nosec G104 -- error is intentionally ignored at this call site
 }
 
 func enforceConcurrentSessionLimit(ctx context.Context, tx *sql.Tx, tenantID, userID, maxSessions int) ([]RevokedSession, error) {

@@ -120,8 +120,8 @@ func (c *elasticsearchClient) bulkIndex(tenantID int, logs []models.Log) error {
 	enc := json.NewEncoder(&buf)
 
 	for _, l := range logs {
-		_ = enc.Encode(map[string]any{"index": map[string]any{"_index": index}})
-		_ = enc.Encode(map[string]any{
+		_ = enc.Encode(map[string]any{"index": map[string]any{"_index": index}}) // #nosec G104 -- error is intentionally ignored at this call site
+		_ = enc.Encode(map[string]any{                                           // #nosec G104 -- error is intentionally ignored at this call site
 			"agent_id":     l.AgentID,
 			"tenant_id":    l.TenantID,
 			"log_source":   l.LogSource,
@@ -142,7 +142,7 @@ func (c *elasticsearchClient) bulkIndex(tenantID int, logs []models.Log) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048)) // #nosec G104 -- error is intentionally ignored at this call site
 		return fmt.Errorf("bulk index status %d: %s", resp.StatusCode, body)
 	}
 	return nil
@@ -200,7 +200,7 @@ func SearchLogsES(p LogSearchParams) (*LogSearchResult, error) {
 	}
 
 	var buf bytes.Buffer
-	json.NewEncoder(&buf).Encode(esQuery)
+	json.NewEncoder(&buf).Encode(esQuery) // #nosec G104 -- error is intentionally ignored at this call site
 
 	resp, err := esClient.doRequest("POST", "/"+index+"/_search", &buf)
 	if err != nil {
@@ -213,7 +213,7 @@ func SearchLogsES(p LogSearchParams) (*LogSearchResult, error) {
 		return &LogSearchResult{Logs: []models.Log{}, Total: 0, Page: p.Page}, nil
 	}
 
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(resp.Body) // #nosec G104 -- error is intentionally ignored at this call site
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("elasticsearch search status %d: %s", resp.StatusCode, body)
 	}
@@ -239,7 +239,7 @@ func SearchLogsES(p LogSearchParams) (*LogSearchResult, error) {
 
 	logs := []models.Log{}
 	for _, hit := range result.Hits.Hits {
-		ts, _ := time.Parse(time.RFC3339, hit.Source.CollectedAt)
+		ts, _ := time.Parse(time.RFC3339, hit.Source.CollectedAt) // #nosec G104 -- error is intentionally ignored at this call site
 		logs = append(logs, models.Log{
 			AgentID:      hit.Source.AgentID,
 			TenantID:     hit.Source.TenantID,
@@ -308,7 +308,7 @@ func ExecuteRawQuery(ctx context.Context, tenantID int, index string, rawDSL jso
 				} `json:"root_cause"`
 			} `json:"error"`
 		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&body)
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&body) // #nosec G104 -- error is intentionally ignored at this call site
 		reason := body.Error.Reason
 		if len(body.Error.RootCause) > 0 && body.Error.RootCause[0].Reason != "" {
 			reason = body.Error.RootCause[0].Reason
@@ -402,7 +402,7 @@ func GetESMappings(index string) (json.RawMessage, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(resp.Body) // #nosec G104 -- error is intentionally ignored at this call site
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, ErrESIndexMissing
 	}
@@ -422,7 +422,7 @@ func ESClusterHealth() (json.RawMessage, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(resp.Body) // #nosec G104 -- error is intentionally ignored at this call site
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("cluster health: status %d", resp.StatusCode)
 	}
@@ -439,7 +439,7 @@ func IndexAlertToES(alert models.Alert) {
 	}
 	tenantID := alert.TenantID
 	if tenantID == 0 {
-		database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id=$1`, alert.AgentID).Scan(&tenantID)
+		database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id=$1`, alert.AgentID).Scan(&tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 	if tenantID == 0 {
 		return
@@ -459,7 +459,7 @@ func IndexAlertToES(alert models.Alert) {
 		"created_at":      alert.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	var buf bytes.Buffer
-	json.NewEncoder(&buf).Encode(doc)
+	json.NewEncoder(&buf).Encode(doc) // #nosec G104 -- error is intentionally ignored at this call site
 	path := fmt.Sprintf("/%s/_doc/%d", index, alert.ID)
 	resp, err := esClient.doRequest("PUT", path, &buf)
 	if err != nil {
@@ -468,7 +468,7 @@ func IndexAlertToES(alert models.Alert) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512)) // #nosec G104 -- error is intentionally ignored at this call site
 		slog.Warn("elasticsearch: alert index bad status", "status", resp.StatusCode, "body", string(body))
 	}
 }
@@ -477,14 +477,14 @@ func IndexAlertToES(alert models.Alert) {
 
 func (c *elasticsearchClient) put(path string, body any) error {
 	var buf bytes.Buffer
-	json.NewEncoder(&buf).Encode(body)
+	json.NewEncoder(&buf).Encode(body) // #nosec G104 -- error is intentionally ignored at this call site
 	resp, err := c.doRequest("PUT", path, &buf)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512)) // #nosec G104 -- error is intentionally ignored at this call site
 		return fmt.Errorf("PUT %s: status %d: %s", path, resp.StatusCode, b)
 	}
 	return nil

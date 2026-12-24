@@ -34,11 +34,11 @@ func RequestLogger() gin.HandlerFunc {
 		}
 
 		slog.Log(c.Request.Context(), level, "http",
-			"method",     c.Request.Method,
-			"path",       c.Request.URL.Path,
-			"status",     status,
+			"method", c.Request.Method,
+			"path", c.Request.URL.Path,
+			"status", status,
 			"latency_ms", latency.Milliseconds(),
-			"client_ip",  c.ClientIP(),
+			"client_ip", c.ClientIP(),
 			"request_id", reqIDStr,
 		)
 	}

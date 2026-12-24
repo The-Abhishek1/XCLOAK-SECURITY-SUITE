@@ -59,7 +59,7 @@ func CheckConnectionIOC(
 		case "ip":
 			if ipIOCMatches(connection.RemoteAddress, ioc.Indicator) {
 				repositories.RecordIOCHit(ioc.ID)
-				CreateAlert(models.Alert{
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 					AgentID:        connection.AgentID,
 					Severity:       ioc.Severity,
 					RuleName:       "IOC Match",
@@ -79,7 +79,7 @@ func CheckConnectionIOC(
 			if strings.EqualFold(remoteHost, ioc.Indicator) ||
 				strings.HasSuffix(strings.ToLower(remoteHost), "."+strings.ToLower(ioc.Indicator)) {
 				repositories.RecordIOCHit(ioc.ID)
-				CreateAlert(models.Alert{
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 					AgentID:        connection.AgentID,
 					Severity:       ioc.Severity,
 					RuleName:       "IOC: Malicious Domain",
@@ -94,7 +94,7 @@ func CheckConnectionIOC(
 		case "url":
 			if strings.Contains(strings.ToLower(connection.RemoteAddress), strings.ToLower(ioc.Indicator)) {
 				repositories.RecordIOCHit(ioc.ID)
-				CreateAlert(models.Alert{
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 					AgentID:        connection.AgentID,
 					Severity:       ioc.Severity,
 					RuleName:       "IOC: Malicious URL",

@@ -22,6 +22,7 @@ type PackageAdvisoryInventory struct {
 }
 
 // All package writers lock the agent and update its snapshot or source receipts.
+// #nosec G101 -- SQL fragment name, not a secret
 const packageAdvisoryToken = `jsonb_build_array(a.os, a.package_snapshot_at, a.package_source_health->'dpkg')::text`
 
 func GetPackageAdvisoryInventory(ctx context.Context, tenantID, agentID int) (PackageAdvisoryInventory, error) {
@@ -115,7 +116,7 @@ func replacePackageAdvisories(ctx context.Context, tx *sql.Tx, tenantID, agentID
 		var id int
 		var key advisoryFindingKey
 		if err := rows.Scan(&id, &key.name, &key.pkg, &key.version); err != nil {
-			rows.Close()
+			rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			return nil, err
 		}
 		if _, present := existing[key]; !present {
@@ -123,10 +124,10 @@ func replacePackageAdvisories(ctx context.Context, tx *sql.Tx, tenantID, agentID
 		}
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
+		rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		return nil, err
 	}
-	rows.Close()
+	rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 
 	keep := make([]int, 0, len(findings))
 	var added []models.Vulnerability

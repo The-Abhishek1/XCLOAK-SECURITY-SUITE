@@ -9,12 +9,12 @@ import (
 
 func TestKillChainPatternMatching(t *testing.T) {
 	tests := []struct {
-		cmdLine     string
-		wantMatch   bool
-		wantNeedle  string
+		cmdLine    string
+		wantMatch  bool
+		wantNeedle string
 	}{
 		{"vssadmin delete shadows /all /quiet", true, "vssadmin delete shadows"},
-		{"VSSADMIN DELETE SHADOWS /ALL", true, "vssadmin delete shadows"},   // case-insensitive
+		{"VSSADMIN DELETE SHADOWS /ALL", true, "vssadmin delete shadows"}, // case-insensitive
 		{"wmic shadowcopy delete", true, "wmic shadowcopy delete"},
 		{"diskshadow /s c:\\script.txt", true, "diskshadow /s"},
 		{"bcdedit /set recoveryenabled no", true, "bcdedit /set recoveryenabled no"},

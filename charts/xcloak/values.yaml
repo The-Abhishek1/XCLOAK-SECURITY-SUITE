@@ -240,8 +240,11 @@ postgresql:
   enabled: true
   # Un-pinned defaults to the subchart's own :latest, which is PostgreSQL 18
   # — two majors ahead of what this repo's migrations are written/tested
-  # against (docker-compose.yml runs timescale/timescaledb-ha:pg16, and the
+  # against (docker-compose.yml runs timescale/timescaledb-ha:pg16-ts2.32, and the
   # README/deployment-guide both state "PostgreSQL 16" as the requirement).
+  # Helm bundled mode stays on vanilla PostgreSQL 16 so existing releases do
+  # not silently change database engines. Timescale hypertables are optional
+  # and skip cleanly when the extension is absent.
   # PG18 tightened partition/primary-key DDL validation enough to break a
   # real migration (000058, "multiple primary keys ... not allowed") that
   # runs cleanly on 16. bitnami/postgresql itself was pulled from Docker Hub

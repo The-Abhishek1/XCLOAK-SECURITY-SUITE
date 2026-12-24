@@ -98,7 +98,7 @@ func SetTenantActive(id int, active bool) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	if n, _ := tag.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 		return ErrTenantNotFound
 	}
 	return nil

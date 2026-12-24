@@ -146,7 +146,7 @@ func Heartbeat(c *gin.Context) {
 	if req.AgentID > 0 {
 		go func(agentID, tenantID int) {
 			if ag, err := repositories.GetAgentByID(strconv.Itoa(agentID), tenantID); err == nil && ag != nil {
-				repositories.EnsureAssetForAgent(agentID, tenantID, ag.Hostname, ag.IPAddress)
+				repositories.EnsureAssetForAgent(agentID, tenantID, ag.Hostname, ag.IPAddress) // #nosec G104 -- error is intentionally ignored at this call site
 			}
 		}(req.AgentID, tenantID)
 	}

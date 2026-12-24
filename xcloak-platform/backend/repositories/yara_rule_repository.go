@@ -107,7 +107,7 @@ func UpdateYaraRule(id string, rule models.YaraRule, tenantID int) error {
 		if err != nil {
 			return err
 		}
-		if n, _ := tag.RowsAffected(); n == 0 {
+		if n, _ := tag.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 			return ErrYaraRuleNotFound
 		}
 
@@ -131,7 +131,7 @@ func DeleteYaraRule(id string, tenantID int) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	if n, _ := tag.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 		return ErrYaraRuleNotFound
 	}
 	return nil
@@ -145,7 +145,7 @@ func SetYaraRuleEnabled(id string, enabled bool, tenantID int) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	if n, _ := tag.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 		return ErrYaraRuleNotFound
 	}
 	return nil

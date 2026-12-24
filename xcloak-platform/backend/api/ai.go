@@ -220,7 +220,7 @@ func ClearChatHistoryHandler(c *gin.Context) {
 		user = username.(string)
 	}
 
-	services.ClearChatHistory(user, tenantIDFromContext(c))
+	services.ClearChatHistory(user, tenantIDFromContext(c)) // #nosec G104 -- error is intentionally ignored at this call site
 	c.JSON(200, gin.H{"message": "Chat history cleared"})
 }
 

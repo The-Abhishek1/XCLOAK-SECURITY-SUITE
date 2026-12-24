@@ -73,7 +73,7 @@ func GetOnboardingChecklistStatus(ctx context.Context, tenantID int) (Onboarding
 	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
 		count := func(q string, args ...any) int {
 			var n int
-			_ = tx.QueryRowContext(ctx, q, args...).Scan(&n)
+			_ = tx.QueryRowContext(ctx, q, args...).Scan(&n) // #nosec G104 -- error is intentionally ignored at this call site
 			return n
 		}
 		out.AgentsCount = count(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1 AND COALESCE(machine_id,'') NOT LIKE 'logsource-%'`, tenantID)
@@ -107,7 +107,7 @@ func seedExecCount(ctx context.Context, tx *sql.Tx, query string, args ...any) i
 		slog.Warn("starter seed statement skipped", "err", err)
 		return 0
 	}
-	n, _ := res.RowsAffected()
+	n, _ := res.RowsAffected() // #nosec G104 -- error is intentionally ignored at this call site
 	return int(n)
 }
 

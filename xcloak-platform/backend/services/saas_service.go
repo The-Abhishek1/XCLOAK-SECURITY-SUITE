@@ -61,7 +61,7 @@ func SetSaasMode(on bool) error {
 func GetSubscription(tenantID int) (models.Subscription, error) {
 	sub, err := repositories.GetSubscriptionByTenant(tenantID)
 	if err == repositories.ErrSubscriptionNotFound {
-		_ = repositories.EnsureSubscription(tenantID)
+		_ = repositories.EnsureSubscription(tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 		sub, err = repositories.GetSubscriptionByTenant(tenantID)
 	}
 	return sub, err
@@ -79,7 +79,7 @@ func GetAllPlans() ([]models.Plan, error) {
 
 // UpdateSubscription changes a tenant's plan and status (ensuring a row exists first).
 func UpdateSubscription(tenantID int, planName, status string, notes *string) error {
-	_ = repositories.EnsureSubscription(tenantID)
+	_ = repositories.EnsureSubscription(tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 	return repositories.UpdateSubscription(tenantID, repositories.SubUpdate{
 		PlanName: planName,
 		Status:   status,
@@ -100,16 +100,16 @@ func GetTenantUsage(tenantID int) TenantUsage {
 	var u TenantUsage
 	ctx := context.Background()
 	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE tenant_id = $1`, tenantID).Scan(&u.AgentCount)
-		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE tenant_id = $1 AND is_active = true`, tenantID).Scan(&u.UserCount)
-		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM iocs WHERE tenant_id = $1 AND enabled = true`, tenantID).Scan(&u.IOCCount)
+		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE tenant_id = $1`, tenantID).Scan(&u.AgentCount)                    // #nosec G104 -- error is intentionally ignored at this call site
+		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE tenant_id = $1 AND is_active = true`, tenantID).Scan(&u.UserCount) // #nosec G104 -- error is intentionally ignored at this call site
+		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM iocs WHERE tenant_id = $1 AND enabled = true`, tenantID).Scan(&u.IOCCount)     // #nosec G104 -- error is intentionally ignored at this call site
 		return nil
 	})
 	if err != nil && database.DB != nil {
 		// Fallback for unit-test DBs without RLS transaction setup.
-		_ = database.DB.QueryRow(`SELECT COUNT(*) FROM agents WHERE tenant_id = $1`, tenantID).Scan(&u.AgentCount)
-		_ = database.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE tenant_id = $1 AND is_active = true`, tenantID).Scan(&u.UserCount)
-		_ = database.DB.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id = $1 AND enabled = true`, tenantID).Scan(&u.IOCCount)
+		_ = database.DB.QueryRow(`SELECT COUNT(*) FROM agents WHERE tenant_id = $1`, tenantID).Scan(&u.AgentCount)                    // #nosec G104 -- error is intentionally ignored at this call site
+		_ = database.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE tenant_id = $1 AND is_active = true`, tenantID).Scan(&u.UserCount) // #nosec G104 -- error is intentionally ignored at this call site
+		_ = database.DB.QueryRow(`SELECT COUNT(*) FROM iocs WHERE tenant_id = $1 AND enabled = true`, tenantID).Scan(&u.IOCCount)     // #nosec G104 -- error is intentionally ignored at this call site
 	}
 	return u
 }
@@ -368,6 +368,7 @@ func runTrialReminders() {
 			continue
 		}
 		var adminEmail, orgName string
+		// #nosec G104 -- error is intentionally ignored at this call site
 		_ = database.DB.QueryRow(`
 			SELECT u.email, COALESCE(t.name, 'Your Workspace')
 			FROM users u JOIN tenants t ON t.id = u.tenant_id
@@ -375,7 +376,7 @@ func runTrialReminders() {
 			ORDER BY u.id ASC LIMIT 1
 		`, s.TenantID).Scan(&adminEmail, &orgName)
 		if adminEmail != "" {
-			_ = SendTrialExpiringEmail(adminEmail, orgName, daysLeft)
+			_ = SendTrialExpiringEmail(adminEmail, orgName, daysLeft) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 	}
 }

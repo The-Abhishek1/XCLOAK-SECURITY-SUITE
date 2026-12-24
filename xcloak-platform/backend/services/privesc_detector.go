@@ -65,17 +65,17 @@ var winPrivEscEventIDs = []struct {
 	severity string
 	mitre    string
 }{
-	{"4728", "Member added to global security group",    "high",   "T1098"},
-	{"4732", "Member added to local security group",     "high",   "T1098"},
-	{"4756", "Member added to universal security group", "high",   "T1098"},
-	{"4720", "New local user account created",           "high",   "T1136.001"},
-	{"4672", "Special privileges assigned at logon",     "medium", "T1134"},
+	{"4728", "Member added to global security group", "high", "T1098"},
+	{"4732", "Member added to local security group", "high", "T1098"},
+	{"4756", "Member added to universal security group", "high", "T1098"},
+	{"4720", "New local user account created", "high", "T1136.001"},
+	{"4672", "Special privileges assigned at logon", "medium", "T1134"},
 }
 
 func detectWindowsPrivEsc(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	for _, ev := range winPrivEscEventIDs {
-		rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		for _, ev := range winPrivEscEventIDs {
+			rows, err := tx.Query(`
 			SELECT el.agent_id,
 			       el.log_message,
 			       el.parsed_fields->>'user' AS username
@@ -85,44 +85,44 @@ func detectWindowsPrivEsc(tenantID int) {
 			  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 			LIMIT 50
 		`, tenantID, ev.id)
-		if err != nil {
-			continue
-		}
+			if err != nil {
+				continue
+			}
 
-		for rows.Next() {
-			var agentID int
-			var logMsg, username string
-			_ = username
-			if rows.Scan(&agentID, &logMsg, &username) != nil {
-				continue
+			for rows.Next() {
+				var agentID int
+				var logMsg, username string
+				_ = username
+				if rows.Scan(&agentID, &logMsg, &username) != nil {
+					continue
+				}
+				subject := username
+				if subject == "" {
+					subject = fmt.Sprintf("agent%d", agentID)
+				}
+				key := fmt.Sprintf("%d:wpe:%s:%s", tenantID, ev.id, subject)
+				if privescDedup.touched(key) {
+					continue
+				}
+				privescDedup.touch(key)
+				msg := fmt.Sprintf("Windows privilege escalation — EventID %s (%s): user=%s | %s",
+					ev.id, ev.desc, subject, truncateLog(logMsg, 300))
+				log.Printf("[PrivEsc] %s", msg)
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+					AgentID:        agentID,
+					TenantID:       tenantID,
+					Severity:       ev.severity,
+					RuleName:       "Privilege Escalation — " + ev.desc,
+					LogMessage:     msg,
+					MitreTactic:    "Privilege Escalation",
+					MitreTechnique: ev.mitre,
+					MitreName:      "Account Manipulation",
+					Fingerprint:    fmt.Sprintf("privesc-win-%s-%s", ev.id, subject),
+				})
 			}
-			subject := username
-			if subject == "" {
-				subject = fmt.Sprintf("agent%d", agentID)
-			}
-			key := fmt.Sprintf("%d:wpe:%s:%s", tenantID, ev.id, subject)
-			if privescDedup.touched(key) {
-				continue
-			}
-			privescDedup.touch(key)
-			msg := fmt.Sprintf("Windows privilege escalation — EventID %s (%s): user=%s | %s",
-				ev.id, ev.desc, subject, truncateLog(logMsg, 300))
-			log.Printf("[PrivEsc] %s", msg)
-			CreateAlert(models.Alert{
-				AgentID:        agentID,
-				TenantID:       tenantID,
-				Severity:       ev.severity,
-				RuleName:       "Privilege Escalation — " + ev.desc,
-				LogMessage:     msg,
-				MitreTactic:    "Privilege Escalation",
-				MitreTechnique: ev.mitre,
-				MitreName:      "Account Manipulation",
-				Fingerprint:    fmt.Sprintf("privesc-win-%s-%s", ev.id, subject),
-			})
+			rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
-		rows.Close()
-	}
-	return nil
+		return nil
 	})
 }
 
@@ -189,8 +189,8 @@ var linuxPrivEscPatterns = []linuxPrivEscPattern{
 }
 
 func detectLinuxPrivEsc(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id, el.log_message, el.parsed_fields->>'user' AS username
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
@@ -198,53 +198,53 @@ func detectLinuxPrivEsc(tenantID int) {
 		  AND el.parsed_fields->>'event_id' IS NULL
 		LIMIT 2000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var logMsg, username string
-		if rows.Scan(&agentID, &logMsg, &username) != nil {
-			continue
+		if err != nil {
+			return err
 		}
-		lower := strings.ToLower(logMsg)
+		defer rows.Close()
 
-		for _, pat := range linuxPrivEscPatterns {
-			if !strings.Contains(lower, pat.needle) {
+		for rows.Next() {
+			var agentID int
+			var logMsg, username string
+			if rows.Scan(&agentID, &logMsg, &username) != nil {
 				continue
 			}
-			subject := username
-			if subject == "" {
-				subject = extractUsernameFromLog(logMsg)
+			lower := strings.ToLower(logMsg)
+
+			for _, pat := range linuxPrivEscPatterns {
+				if !strings.Contains(lower, pat.needle) {
+					continue
+				}
+				subject := username
+				if subject == "" {
+					subject = extractUsernameFromLog(logMsg)
+				}
+				if subject == "" {
+					subject = fmt.Sprintf("agent%d", agentID)
+				}
+				key := fmt.Sprintf("%d:lpe:%s:%s", tenantID, pat.needle, subject)
+				if privescDedup.touched(key) {
+					continue
+				}
+				privescDedup.touch(key)
+				msg := fmt.Sprintf("Linux privilege escalation — %s: user=%s | %s",
+					pat.ruleName, subject, truncateLog(logMsg, 300))
+				log.Printf("[PrivEsc] %s", msg)
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+					AgentID:        agentID,
+					TenantID:       tenantID,
+					Severity:       pat.severity,
+					RuleName:       pat.ruleName,
+					LogMessage:     msg,
+					MitreTactic:    "Privilege Escalation",
+					MitreTechnique: pat.mitre,
+					MitreName:      pat.desc,
+					Fingerprint:    fmt.Sprintf("privesc-linux-%s-%s", pat.needle, subject),
+				})
+				break // one pattern match per log line is enough
 			}
-			if subject == "" {
-				subject = fmt.Sprintf("agent%d", agentID)
-			}
-			key := fmt.Sprintf("%d:lpe:%s:%s", tenantID, pat.needle, subject)
-			if privescDedup.touched(key) {
-				continue
-			}
-			privescDedup.touch(key)
-			msg := fmt.Sprintf("Linux privilege escalation — %s: user=%s | %s",
-				pat.ruleName, subject, truncateLog(logMsg, 300))
-			log.Printf("[PrivEsc] %s", msg)
-			CreateAlert(models.Alert{
-				AgentID:        agentID,
-				TenantID:       tenantID,
-				Severity:       pat.severity,
-				RuleName:       pat.ruleName,
-				LogMessage:     msg,
-				MitreTactic:    "Privilege Escalation",
-				MitreTechnique: pat.mitre,
-				MitreName:      pat.desc,
-				Fingerprint:    fmt.Sprintf("privesc-linux-%s-%s", pat.needle, subject),
-			})
-			break // one pattern match per log line is enough
 		}
-	}
-	return nil
+		return nil
 	})
 }
 

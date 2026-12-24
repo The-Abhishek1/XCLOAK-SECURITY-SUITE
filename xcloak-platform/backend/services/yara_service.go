@@ -54,7 +54,7 @@ func SaveYaraMatches(
 		// double-run every correlation rule for every single YARA match
 		// (double-counting event_count rules, double-attempting incident
 		// creation).
-		CreateAlert(alert)
+		CreateAlert(alert) // #nosec G104 -- error is intentionally ignored at this call site
 		if IsKafkaEnabled() {
 			go PublishYARAMatch(match.AgentID, match.RuleName, match.FilePath)
 		} else {

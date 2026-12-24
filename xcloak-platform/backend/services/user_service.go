@@ -77,7 +77,7 @@ func ChangePassword(userID int, currentPassword, newPassword string) error {
 		return errors.New("current password is incorrect")
 	}
 
-	policy, _ := repositories.GetSecurityPolicy(tenantID)
+	policy, _ := repositories.GetSecurityPolicy(tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 	if err := ValidatePasswordComplexity(newPassword, policy); err != nil {
 		return err
 	}

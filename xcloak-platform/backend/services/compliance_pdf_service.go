@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/jung-kurt/gofpdf"
+	"github.com/lvillar/gofpdf"
 
 	"xcloak-platform/models"
 )
@@ -95,7 +95,7 @@ func setText(pdf *reportPDF, c [3]int) { pdf.SetTextColor(c[0], c[1], c[2]) }
 // framework — replacing the original flat text/table-only rendering.
 func GenerateCompliancePDF(report *models.ComplianceReport, scores []FrameworkScore) ([]byte, error) {
 	var summary models.ComplianceSummary
-	_ = json.Unmarshal(report.Summary, &summary)
+	_ = json.Unmarshal(report.Summary, &summary) // #nosec G104 -- error is intentionally ignored at this call site
 
 	pdf := newReportPDF()
 	pdf.SetMargins(15, 15, 15)

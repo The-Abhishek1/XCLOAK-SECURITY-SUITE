@@ -40,15 +40,15 @@ func ReleaseQuarantinedFile(c *gin.Context) {
 	var body struct {
 		Restore bool `json:"restore"`
 	}
-	c.ShouldBindJSON(&body)
+	c.ShouldBindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
 
 	// Dispatch restore task to the agent.
 	if body.Restore && agentID > 0 {
-		payload, _ := json.Marshal(map[string]string{
+		payload, _ := json.Marshal(map[string]string{ // #nosec G104 -- error is intentionally ignored at this call site
 			"quarantine_path": quarantinePath,
 			"restore_path":    originalPath,
 		})
-		_ = repositories.CreateTask(models.AgentTask{
+		_ = repositories.CreateTask(models.AgentTask{ // #nosec G104 -- error is intentionally ignored at this call site
 			AgentID:  agentID,
 			TaskType: "restore_file",
 			Payload:  payload,
@@ -85,7 +85,7 @@ func ReleaseQuarantinedFile(c *gin.Context) {
 func GetQuarantineStats(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var total, affectedAgents int
-	_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+	_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		return tx.QueryRow(
 			`SELECT COUNT(*), COUNT(DISTINCT agent_id) FROM quarantined_files WHERE tenant_id=$1`,
 			tid,

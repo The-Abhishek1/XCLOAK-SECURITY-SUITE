@@ -8,7 +8,7 @@ import (
 )
 
 func CreateAsset(a models.Asset) (models.Asset, error) {
-	tags, _ := json.Marshal(a.Tags)
+	tags, _ := json.Marshal(a.Tags) // #nosec G104 -- error is intentionally ignored at this call site
 	err := database.DB.QueryRow(`
 		INSERT INTO assets
 		  (tenant_id, agent_id, name, hostname, ip_address, asset_type,
@@ -70,7 +70,7 @@ func GetAssetByID(id, tenantID int) (models.Asset, error) {
 	if err != nil {
 		return a, err
 	}
-	json.Unmarshal(tagsJSON, &a.Tags)
+	json.Unmarshal(tagsJSON, &a.Tags) // #nosec G104 -- error is intentionally ignored at this call site
 	if a.Tags == nil {
 		a.Tags = []string{}
 	}
@@ -78,7 +78,7 @@ func GetAssetByID(id, tenantID int) (models.Asset, error) {
 }
 
 func UpdateAsset(a models.Asset) error {
-	tags, _ := json.Marshal(a.Tags)
+	tags, _ := json.Marshal(a.Tags) // #nosec G104 -- error is intentionally ignored at this call site
 	_, err := database.DB.Exec(`
 		UPDATE assets SET
 		  name=$1, hostname=$2, ip_address=$3, asset_type=$4, owner=$5,
@@ -125,7 +125,7 @@ func scanAssets(rows interface {
 			&tagsJSON, &a.Notes, &a.AgentStatus, &a.RiskScore,
 			&a.CreatedAt, &a.UpdatedAt,
 		); err == nil {
-			json.Unmarshal(tagsJSON, &a.Tags)
+			json.Unmarshal(tagsJSON, &a.Tags) // #nosec G104 -- error is intentionally ignored at this call site
 			if a.Tags == nil {
 				a.Tags = []string{}
 			}

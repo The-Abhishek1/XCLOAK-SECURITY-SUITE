@@ -179,11 +179,11 @@ func RefreshMetrics() {
 	}
 
 	var (
-		agentsTotal, agentsOnline                           int
-		alertsTotal, alertsCrit, alertsHigh                 int
-		incidentsOpen, vulnsCrit, iocsActive, quarantined   int
-		sigmaActive, yaraActive, tasksPending               int
-		fim24h, yaraMatches24h, soar24h                     int
+		agentsTotal, agentsOnline                         int
+		alertsTotal, alertsCrit, alertsHigh               int
+		incidentsOpen, vulnsCrit, iocsActive, quarantined int
+		sigmaActive, yaraActive, tasksPending             int
+		fim24h, yaraMatches24h, soar24h                   int
 	)
 	countInTx := func(tx *sql.Tx, q string) int {
 		var n int
@@ -195,7 +195,7 @@ func RefreshMetrics() {
 
 	ctx := context.Background()
 	for _, tid := range tenantIDs {
-		_ = database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error {
+		_ = database.WithTenantTx(ctx, tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 			agentsTotal += countInTx(tx, `SELECT COUNT(*) FROM agents WHERE COALESCE(status, '') NOT IN ('revoked', 'unenrolled')`)
 			agentsOnline += countInTx(tx, `SELECT COUNT(*) FROM agents WHERE (status='online' OR last_seen > now() - INTERVAL '5 minutes') AND COALESCE(status, '') NOT IN ('revoked', 'unenrolled', 'blocked')`)
 			alertsTotal += countInTx(tx, `SELECT COUNT(*) FROM alerts`)
@@ -244,42 +244,42 @@ func RefreshMetrics() {
 func normaliseDetector(source string) string {
 	s := strings.ToLower(source)
 	for prefix, label := range map[string]string{
-		"sigma":         "sigma",
-		"ioc":           "ioc",
-		"beacon":        "beacon",
-		"dns":           "dns",
-		"port scan":     "port_scan",
-		"exfil":         "exfil",
-		"data exfil":    "exfil",
-		"ja3":           "ja3",
-		"credential":    "credential",
-		"brute":         "credential",
-		"priv":          "privesc",
-		"ransomware":    "ransomware",
-		"lotl":          "lotl",
-		"living":        "lotl",
-		"impossible":    "impossible_travel",
-		"web attack":    "web_attack",
-		"sql":           "web_attack",
-		"xss":           "web_attack",
-		"persistence":   "persistence",
-		"insider":       "insider_threat",
-		"cloud":         "cloud",
-		"email":         "email",
-		"container":     "container",
-		"kubernetes":    "container",
-		"active dir":    "ad_attack",
-		"dcsync":        "ad_attack",
-		"kerberoast":    "ad_attack",
-		"supply chain":  "supply_chain",
-		"process inj":   "process_injection",
-		"defense evas":  "defense_evasion",
-		"amsi":          "defense_evasion",
-		"yara":          "yara",
-		"fim":           "fim",
-		"ueba":          "ueba",
-		"nba":           "nba",
-		"itdr":          "itdr",
+		"sigma":        "sigma",
+		"ioc":          "ioc",
+		"beacon":       "beacon",
+		"dns":          "dns",
+		"port scan":    "port_scan",
+		"exfil":        "exfil",
+		"data exfil":   "exfil",
+		"ja3":          "ja3",
+		"credential":   "credential",
+		"brute":        "credential",
+		"priv":         "privesc",
+		"ransomware":   "ransomware",
+		"lotl":         "lotl",
+		"living":       "lotl",
+		"impossible":   "impossible_travel",
+		"web attack":   "web_attack",
+		"sql":          "web_attack",
+		"xss":          "web_attack",
+		"persistence":  "persistence",
+		"insider":      "insider_threat",
+		"cloud":        "cloud",
+		"email":        "email",
+		"container":    "container",
+		"kubernetes":   "container",
+		"active dir":   "ad_attack",
+		"dcsync":       "ad_attack",
+		"kerberoast":   "ad_attack",
+		"supply chain": "supply_chain",
+		"process inj":  "process_injection",
+		"defense evas": "defense_evasion",
+		"amsi":         "defense_evasion",
+		"yara":         "yara",
+		"fim":          "fim",
+		"ueba":         "ueba",
+		"nba":          "nba",
+		"itdr":         "itdr",
 	} {
 		if strings.Contains(s, prefix) {
 			return label

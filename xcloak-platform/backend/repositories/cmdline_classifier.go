@@ -13,7 +13,7 @@ import "strings"
 
 func classifyCmdline(cmdline, exe string) string {
 	cmd := strings.ToLower(cmdline)
-	ex  := strings.ToLower(exe)
+	ex := strings.ToLower(exe)
 
 	// ── Execution / scripting ─────────────────────────────────────────────────
 

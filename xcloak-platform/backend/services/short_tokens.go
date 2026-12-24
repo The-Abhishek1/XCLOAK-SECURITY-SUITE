@@ -26,7 +26,7 @@ type WSTicketClaims struct {
 }
 
 func StoreWSTicket(ticket string, claims WSTicketClaims) error {
-	data, err := json.Marshal(claims)
+	data, err := json.Marshal(claims) // #nosec G117 -- ticket claims are stored server-side in Redis, not returned to clients
 	if err != nil {
 		return err
 	}

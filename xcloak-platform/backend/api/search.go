@@ -10,12 +10,12 @@ import (
 )
 
 type SearchResult struct {
-	Type      string    `json:"type"`      // alert, incident, agent, ioc, sigma_rule, yara_rule
+	Type      string    `json:"type"` // alert, incident, agent, ioc, sigma_rule, yara_rule
 	ID        int       `json:"id"`
 	Title     string    `json:"title"`
 	Subtitle  string    `json:"subtitle"`
 	Severity  string    `json:"severity,omitempty"`
-	Href      string    `json:"href"`       // frontend navigation path
+	Href      string    `json:"href"` // frontend navigation path
 	CreatedAt time.Time `json:"created_at"`
 }
 

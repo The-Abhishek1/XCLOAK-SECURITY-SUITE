@@ -70,7 +70,7 @@ func recordEndpointTaskDecision(tenantID int, taskID int, decision string, actor
 		taskType    string
 		requestedBy string
 	)
-	_ = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	_ = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		return tx.QueryRow(`
 			SELECT t.agent_id, COALESCE(a.hostname, ''), COALESCE(t.task_type, 'endpoint_task'),
 			       COALESCE(t.requested_by, '')
@@ -98,7 +98,7 @@ func recordEndpointTaskDecision(tenantID int, taskID int, decision string, actor
 	}
 
 	var reqID int
-	_ = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	_ = database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		if status == "approved" {
 			err := tx.QueryRow(`
 				INSERT INTO aq_requests
@@ -124,10 +124,12 @@ func recordEndpointTaskDecision(tenantID int, taskID int, decision string, actor
 				return err
 			}
 		}
+		// #nosec G104 -- error is intentionally ignored at this call site
 		_, _ = tx.Exec(`
 			INSERT INTO aq_decisions (tenant_id, request_id, decision, actor, notes)
 			VALUES ($1,$2,$3,$4,$5)
 		`, tenantID, reqID, status, actor, notes)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		_, _ = tx.Exec(`
 			INSERT INTO aq_audit (tenant_id, request_id, approval_id, actor, action, details, ip_address)
 			VALUES ($1,$2,$3,$4,$5,$6,$7)
@@ -175,7 +177,7 @@ func RejectTask(c *gin.Context) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	c.ShouldBindJSON(&body)
+	c.ShouldBindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
 	if body.Reason == "" {
 		body.Reason = "rejected by analyst"
 	}

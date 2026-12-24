@@ -9,10 +9,10 @@ import (
 func TestCreditCardPattern(t *testing.T) {
 	re := piiPatterns[0].re // credit_card
 	hits := []string{
-		"4111111111111111",    // Visa 16-digit
-		"5500005555555559",    // Mastercard
-		"378282246310005",     // Amex 15-digit
-		"6011111111111117",    // Discover
+		"4111111111111111", // Visa 16-digit
+		"5500005555555559", // Mastercard
+		"378282246310005",  // Amex 15-digit
+		"6011111111111117", // Discover
 	}
 	for _, s := range hits {
 		if !re.MatchString(s) {
@@ -78,8 +78,8 @@ func TestIBANPattern(t *testing.T) {
 func TestAWSKeyPattern(t *testing.T) {
 	re := piiPatterns[6].re // aws_access_key (index 6)
 	hits := []string{
-		"AKIAIOSFODNN7EXAMPLE",     // AKIA + exactly 16 chars = 20 total
-		"ASIAXXX1234567890123",     // ASIA + exactly 16 chars = 20 total
+		"AKIAIOSFODNN7EXAMPLE", // AKIA + exactly 16 chars = 20 total
+		"ASIAXXX1234567890123", // ASIA + exactly 16 chars = 20 total
 	}
 	for _, s := range hits {
 		if !re.MatchString(s) {
@@ -180,7 +180,7 @@ func TestMatchSensitiveFile_PrivateKey(t *testing.T) {
 		{"/opt/app/.env", "secrets_config"},
 		{"/backup/production.sql", "database_dump"},
 		{"/data/customers.csv", "pii_data_file"},
-		{"/reports/salary_2024.xlsx", "pii_data_file"},  // "salary" matches pii_data_file first
+		{"/reports/salary_2024.xlsx", "pii_data_file"}, // "salary" matches pii_data_file first
 		{"/normal/file.txt", ""},
 	}
 	for _, c := range cases {

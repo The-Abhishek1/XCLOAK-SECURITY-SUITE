@@ -23,7 +23,7 @@ func setAuthCookie(c *gin.Context, token string, canRefresh bool) {
 	if canRefresh {
 		presenceMaxAge = 7 * 24 * 60 * 60
 	}
-	//nolint:gosec // G124: Secure is set conditionally on TLS_CERT_FILE; SameSite and HttpOnly are explicitly set
+	// #nosec G124: Secure is set conditionally on TLS_CERT_FILE; SameSite and HttpOnly are explicitly set
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     "token",
 		Value:    token,
@@ -33,7 +33,7 @@ func setAuthCookie(c *gin.Context, token string, canRefresh bool) {
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
-	//nolint:gosec // G124: logged_in is a JS-readable presence flag by design; HttpOnly: false is intentional
+	// #nosec G124: logged_in is a JS-readable presence flag by design; HttpOnly: false is intentional
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     "logged_in",
 		Value:    "1",
@@ -51,7 +51,7 @@ func setAuthCookie(c *gin.Context, token string, canRefresh bool) {
 // access token cookie.
 func setRefreshCookie(c *gin.Context, refreshToken string) {
 	secure := authCookieSecure()
-	//nolint:gosec // G124: httpOnly, SameSite, Secure are all set; longer MaxAge matches 7-day refresh window
+	// #nosec G124: httpOnly, SameSite, Secure are all set; longer MaxAge matches 7-day refresh window
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     "refresh_token",
 		Value:    refreshToken,
@@ -82,7 +82,7 @@ func clearAuthCookies(c *gin.Context) {
 }
 
 func setMFAChallengeCookie(c *gin.Context, token string) {
-	http.SetCookie(c.Writer, &http.Cookie{
+	http.SetCookie(c.Writer, &http.Cookie{ // #nosec G124 -- MFA challenge cookie is HttpOnly, SameSite Lax, Secure via authCookieSecure()
 		Name: "mfa_challenge", Value: token, Path: "/api/auth/login/2fa",
 		MaxAge: 5 * 60, Secure: authCookieSecure(), HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	})
@@ -94,13 +94,13 @@ func clearMFAChallengeCookie(c *gin.Context) {
 
 func readMFAChallenge(c *gin.Context, token string) (auth.UserClaims, error) {
 	if token == "" {
-		token, _ = c.Cookie("mfa_challenge")
+		token, _ = c.Cookie("mfa_challenge") // #nosec G104 -- error is intentionally ignored at this call site
 	}
 	return auth.ValidateTempToken(token)
 }
 
 func expireAuthCookie(c *gin.Context, name, path string, httpOnly bool) {
-	//nolint:gosec // G124: expiry cookie — MaxAge: -1 is correct for deletion
+	// #nosec G124: expiry cookie — MaxAge: -1 is correct for deletion
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: name, Path: path, MaxAge: -1, HttpOnly: httpOnly,
 		Secure: authCookieSecure(), SameSite: http.SameSiteLaxMode,

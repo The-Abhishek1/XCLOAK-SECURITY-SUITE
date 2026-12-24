@@ -64,11 +64,11 @@ curl -fsSL https://xcloak.tech/install.sh | sudo bash -s -- --local
 
 ## Community vs. Commercial Editions
 
-Xcloak Security Suite uses an **open-core dual license** — the same compiled binaries and multi-arch (`amd64`/`arm64`) Docker images power both Community and Commercial editions.
+Xcloak Security Suite uses a **source-available dual license** — the same compiled binaries and multi-arch (`amd64`/`arm64`) Docker images power both Community and Commercial editions. Community is free forever under the Xcloak Community License, limited to 10 endpoints and 3 users. That license is not an open source license, and the limit does not expire.
 
 | Feature | Community (Free) | Starter (`$149/mo`) | Growth (`$399/mo`) | Pro (`$999/mo`) |
 | --- | :---: | :---: | :---: | :---: |
-| **License** | GNU AGPL-3.0 | Commercial | Commercial | Commercial |
+| **License** | Xcloak Community License (free forever, up to 10 endpoints and 3 users) | Xcloak Commercial License | Xcloak Commercial License | Xcloak Commercial License |
 | **Endpoints** | Up to 10 | Up to 25 | Up to 100 | Up to 500 |
 | **Console Users** | Up to 3 | Up to 5 | Up to 15 | Up to 50 |
 | **Log Retention** | 30 days | 90 days | 180 days | 365 days |
@@ -80,7 +80,7 @@ Xcloak Security Suite uses an **open-core dual license** — the same compiled b
 
 *Save 2 months with annual billing (`$1,490/yr`, `$3,990/yr`, `$9,990/yr`). Unlimited Enterprise deployments available via [sales@xcloak.tech](mailto:sales@xcloak.tech).*
 
-### Activating a commercial license (100% offline)
+### Activating an Xcloak Commercial License (100% offline)
 
 No reinstall required. After purchasing a license at [xcloak.tech/security-suite/#pricing](https://xcloak.tech/security-suite/#pricing), you receive a cryptographically signed Ed25519 key (`xlk_v1.*`):
 
@@ -132,6 +132,8 @@ helm install xcloak oci://ghcr.io/the-abhishek1/charts/xcloak --version 1.2.0 \
 
 ### Local development from source
 
+The repo-root `install.sh` is a **local source-build helper**. It is not the production installer (`scripts/get-xcloak.sh` / `https://xcloak.tech/install.sh`) and does not accept `--host`, `--local`, or `--version`.
+
 ```bash
 git clone --depth 1 https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE.git
 cd XCLOAK-SECURITY-SUITE
@@ -157,4 +159,4 @@ Open `http://localhost:3000/setup` to create your first admin account. Manage th
 
 ## License
 
-Dual-licensed under [GNU AGPL v3.0](LICENSE) (Community Edition) and the [Xcloak Commercial License](LICENSE-COMMERCIAL.md) (Starter, Growth, Pro, and Enterprise editions).
+Dual-licensed under the [Xcloak Community License](LICENSE) (Community Edition, free forever, up to 10 endpoints and 3 users) and the [Xcloak Commercial License](LICENSE-COMMERCIAL.md) (Starter, Growth, Pro, and Enterprise editions). The Xcloak Community License is not an open source license. Use above 10 endpoints or 3 users requires an Xcloak Commercial License.

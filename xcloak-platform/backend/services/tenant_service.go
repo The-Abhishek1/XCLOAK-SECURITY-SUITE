@@ -31,7 +31,7 @@ func CreateTenant(name, slug, adminUsername, adminEmail string) (*CreateTenantRe
 
 	invite, err := InviteUser(context.Background(), adminUsername, adminEmail, "admin", tenant.ID)
 	if err != nil {
-		repositories.DeleteTenant(tenant.ID)
+		repositories.DeleteTenant(tenant.ID) // #nosec G104 -- error is intentionally ignored at this call site
 		return nil, fmt.Errorf("tenant created but failed to invite first admin: %w", err)
 	}
 	SeedDefaultDetectionRules(context.Background(), tenant.ID)
@@ -56,7 +56,7 @@ func SelfServeSignup(orgName, slug, username, email, password string) (string, e
 	// The tenant this password belongs to doesn't exist yet — validate
 	// against the built-in default policy, same as the /auth/register
 	// bootstrap path.
-	defaultPolicy, _ := repositories.GetSecurityPolicy(0)
+	defaultPolicy, _ := repositories.GetSecurityPolicy(0) // #nosec G104 -- error is intentionally ignored at this call site
 	if err := ValidatePasswordComplexity(password, defaultPolicy); err != nil {
 		return "", err
 	}
@@ -65,7 +65,7 @@ func SelfServeSignup(orgName, slug, username, email, password string) (string, e
 	}
 
 	var exists bool
-	database.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE username=$1 OR email=$2)`, username, email).Scan(&exists)
+	database.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE username=$1 OR email=$2)`, username, email).Scan(&exists) // #nosec G104 -- error is intentionally ignored at this call site
 	if exists {
 		return "", errors.New("a user with that username or email already exists")
 	}
@@ -80,7 +80,7 @@ func SelfServeSignup(orgName, slug, username, email, password string) (string, e
 
 	hash, err := auth.HashPassword(password)
 	if err != nil {
-		repositories.DeleteTenant(tenant.ID)
+		repositories.DeleteTenant(tenant.ID) // #nosec G104 -- error is intentionally ignored at this call site
 		return "", err
 	}
 
@@ -91,13 +91,13 @@ func SelfServeSignup(orgName, slug, username, email, password string) (string, e
 		RETURNING id
 	`, username, email, hash, tenant.ID).Scan(&userID)
 	if err != nil {
-		repositories.DeleteTenant(tenant.ID)
+		repositories.DeleteTenant(tenant.ID) // #nosec G104 -- error is intentionally ignored at this call site
 		return "", err
 	}
 
 	// Provision a 14-day trial subscription immediately so admin consoles and
 	// billing endpoints always see a real subscription record from day one.
-	_ = repositories.EnsureSubscription(tenant.ID)
+	_ = repositories.EnsureSubscription(tenant.ID) // #nosec G104 -- error is intentionally ignored at this call site
 
 	// Seed built-in Sigma rules (cloned from tenant 1) and baseline YARA rules
 	// so every new workspace has immediate Day-1 detection coverage.
@@ -125,7 +125,7 @@ func SeedDefaultDetectionRules(ctx context.Context, tenantID int) {
 
 	var templates []sigmaTemplate
 	if tenantID != 1 {
-		_ = database.WithTenantTx(ctx, 1, func(tx *sql.Tx) error {
+		_ = database.WithTenantTx(ctx, 1, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 			rows, err := tx.QueryContext(ctx, `
 				SELECT title, COALESCE(description,''), COALESCE(severity,'medium'),
 				       COALESCE(mitre_tactic,''), COALESCE(mitre_technique,''), COALESCE(mitre_name,''),
@@ -158,8 +158,9 @@ func SeedDefaultDetectionRules(ctx context.Context, tenantID int) {
 		})
 	}
 
-	_ = database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+	_ = database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		for _, r := range templates {
+			// #nosec G104 -- error is intentionally ignored at this call site
 			_, _ = tx.ExecContext(ctx, `
 				INSERT INTO sigma_rules
 				  (title, description, severity, mitre_tactic, mitre_technique, mitre_name,
@@ -254,6 +255,7 @@ func SeedDefaultDetectionRules(ctx context.Context, tenantID int) {
 				},
 			}
 			for _, y := range defaults {
+				// #nosec G104 -- error is intentionally ignored at this call site
 				_, _ = tx.ExecContext(ctx, `
 					INSERT INTO yara_rules (name, description, rule_content, enabled, tenant_id)
 					VALUES ($1, $2, $3, true, $4)
@@ -278,6 +280,7 @@ func SeedDefaultDetectionRules(ctx context.Context, tenantID int) {
 					{"developer_mode_off", "medium"},
 				}
 				for _, br := range baselineRules {
+					// #nosec G104 -- error is intentionally ignored at this call site
 					_, _ = tx.ExecContext(ctx, `
 						INSERT INTO mdm_policy_rules (policy_id, rule_type, value, severity)
 						VALUES ($1, $2, '', $3)

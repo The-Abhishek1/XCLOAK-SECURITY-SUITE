@@ -35,7 +35,7 @@ const (
 type nvdResponse struct {
 	Vulnerabilities []struct {
 		CVE struct {
-			ID          string `json:"id"`
+			ID           string `json:"id"`
 			Descriptions []struct {
 				Lang  string `json:"lang"`
 				Value string `json:"value"`
@@ -162,11 +162,11 @@ func fetchFromNVD(cveID string) (*models.CVECache, error) {
 	if len(cve.Metrics.CVSSMetricV31) > 0 {
 		m := cve.Metrics.CVSSMetricV31[0]
 		entry.CVSSScore = m.CVSSData.BaseScore
-		entry.Severity  = strings.ToLower(m.CVSSData.BaseSeverity)
+		entry.Severity = strings.ToLower(m.CVSSData.BaseSeverity)
 	} else if len(cve.Metrics.CVSSMetricV2) > 0 {
 		m := cve.Metrics.CVSSMetricV2[0]
 		entry.CVSSScore = m.CVSSData.BaseScore
-		entry.Severity  = strings.ToLower(m.BaseSeverity)
+		entry.Severity = strings.ToLower(m.BaseSeverity)
 	}
 
 	// Published date.
@@ -198,6 +198,7 @@ func getCVEFromCache(cveID string) *models.CVECache {
 
 func saveCVEToCache(c *models.CVECache) {
 
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`
 		INSERT INTO cve_cache (cve_id, cvss_score, severity, description, published_at, fetched_at)
 		VALUES ($1,$2,$3,$4,$5,now())

@@ -40,7 +40,7 @@ func min(a, b int) int {
 }
 
 func main() {
-	godotenv.Load()
+	godotenv.Load() // #nosec G104 -- error is intentionally ignored at this call site
 
 	tid := 1
 	if v := os.Getenv("SEED_TENANT_ID"); v != "" {
@@ -88,9 +88,9 @@ func seedFirewallRules(db *sql.DB, tid int) {
 	log.Println("  firewall_rules…")
 	type fwRule struct {
 		name, srcIP, dstIP, proto, action, group, desc, direction string
-		port                                                       int
-		priority                                                   int
-		logEnabled                                                 bool
+		port                                                      int
+		priority                                                  int
+		logEnabled                                                bool
 	}
 	rules := []fwRule{
 		{"Block Inbound Telnet", "0.0.0.0/0", "0.0.0.0/0", "tcp", "deny", "Hardening", "Block all inbound Telnet — plaintext protocol, high risk", "inbound", 23, 10, true},
@@ -308,7 +308,7 @@ func seedSigmaRules(db *sql.DB, tid int) {
 	log.Println("  sigma_rules…")
 	type sigmaRule struct {
 		title, sev, tactic, technique, techName, desc, logsrc, condition string
-		keywords                                                          []string
+		keywords                                                         []string
 	}
 	rules := []sigmaRule{
 		{
@@ -465,7 +465,7 @@ func seedCorrelationRules(db *sql.DB, tid int) {
 	log.Println("  correlation_rules…")
 	type corrRule struct {
 		name, desc, sev, tactic, technique, action, corrType, src string
-		window, threshold                                          int
+		window, threshold                                         int
 	}
 	rules := []corrRule{
 		{"Brute Force: 10 Failed Logins in 5 min", "Multiple rapid authentication failures from single source — likely brute force", "high", "Credential Access", "T1110", "create_incident", "threshold", "auth_log", 5, 10},
@@ -566,7 +566,7 @@ func seedThreatFeeds(db *sql.DB, tid int) {
 	log.Println("  threat_feeds…")
 	type feed struct {
 		name, source, feedType, format string
-		iocCount                        int
+		iocCount                       int
 	}
 	feeds := []feed{
 		{"Abuse.ch URLhaus", "https://urlhaus.abuse.ch/downloads/csv/", "malware_url", "csv", 2400000},

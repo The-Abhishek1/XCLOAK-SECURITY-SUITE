@@ -22,12 +22,12 @@ type NetworkMapNode struct {
 	Country     string `json:"country,omitempty"`
 	RiskScore   int    `json:"risk_score"`
 	RiskLevel   string `json:"risk_level"`
-	Status      string `json:"status,omitempty"`     // "online" | "offline"
-	AlertCount  int    `json:"alert_count"`           // unacknowledged alerts
+	Status      string `json:"status,omitempty"` // "online" | "offline"
+	AlertCount  int    `json:"alert_count"`      // unacknowledged alerts
 	IsIOC       bool   `json:"is_ioc"`
 	IOCSeverity string `json:"ioc_severity,omitempty"`
-	Role        string `json:"role,omitempty"`        // "server"|"workstation"|"mobile"|"network"|"endpoint"
-	VLAN        string `json:"vlan,omitempty"`        // /24 subnet used as VLAN grouping label
+	Role        string `json:"role,omitempty"` // "server"|"workstation"|"mobile"|"network"|"endpoint"
+	VLAN        string `json:"vlan,omitempty"` // /24 subnet used as VLAN grouping label
 }
 
 type NetworkMapEdge struct {

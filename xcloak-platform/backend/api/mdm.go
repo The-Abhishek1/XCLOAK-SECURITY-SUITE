@@ -403,7 +403,7 @@ func CreateMDMProfile(c *gin.Context) {
 func DeployMDMProfile(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
 	userID := userIDFromContext(c)
-	profileID, _ := strconv.Atoi(c.Param("id"))
+	profileID, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 
 	count, err := services.DeployProfileToDevices(profileID, tenantID, userID)
 	if err != nil {

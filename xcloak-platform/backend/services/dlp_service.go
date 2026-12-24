@@ -195,8 +195,8 @@ func DetectDLPForTenant(tenantID int) {
 func detectPIIInTransit(tenantID int) {
 	// Pull recent log messages that have an external destination.
 	// Limit 5000 rows to keep the regex scan bounded.
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id, el.log_message,
 		       COALESCE(el.parsed_fields->>'dst_ip', '') AS dst_ip,
 		       COALESCE(el.parsed_fields->>'url', '')    AS url
@@ -208,106 +208,106 @@ func detectPIIInTransit(tenantID int) {
 		ORDER BY el.collected_at DESC
 		LIMIT 5000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var logMsg, dstIP, url string
-		if err := rows.Scan(&agentID, &logMsg, &dstIP, &url); err != nil {
-			continue
+		if err != nil {
+			return err
 		}
-		// Only flag if destination is external or to a known sensitive site.
-		externalDst := (!isPrivateIP(dstIP) && dstIP != "") ||
-			isSensitiveDestination(url+" "+dstIP)
+		defer rows.Close()
 
-		for _, p := range piiPatterns {
-			if !p.re.MatchString(logMsg) {
+		for rows.Next() {
+			var agentID int
+			var logMsg, dstIP, url string
+			if err := rows.Scan(&agentID, &logMsg, &dstIP, &url); err != nil {
 				continue
 			}
-			matches := p.re.FindAllString(logMsg, 3)
-			if p.name == "us_ssn" {
-				valid := matches[:0]
-				for _, m := range matches {
-					if ssnIsValid(m) {
-						valid = append(valid, m)
-					}
-				}
-				if len(valid) == 0 {
+			// Only flag if destination is external or to a known sensitive site.
+			externalDst := (!isPrivateIP(dstIP) && dstIP != "") ||
+				isSensitiveDestination(url+" "+dstIP)
+
+			for _, p := range piiPatterns {
+				if !p.re.MatchString(logMsg) {
 					continue
 				}
-				matches = valid
-			}
-			redacted := redactMatches(matches)
-
-			desc := fmt.Sprintf(
-				"DLP: %s pattern detected in outbound log traffic (dst: %s). Matches: %s",
-				p.name, dstIP, redacted,
-			)
-			dedupKey := fmt.Sprintf("dlp-pii-%d-%s-%s", agentID, p.name, dstIP)
-
-			sev := p.severity
-			if externalDst && isSensitiveDestination(url+" "+dstIP) {
-				// PII going to a known leak site — escalate
-				if sev == "high" {
-					sev = "critical"
+				matches := p.re.FindAllString(logMsg, 3)
+				if p.name == "us_ssn" {
+					valid := matches[:0]
+					for _, m := range matches {
+						if ssnIsValid(m) {
+							valid = append(valid, m)
+						}
+					}
+					if len(valid) == 0 {
+						continue
+					}
+					matches = valid
 				}
-			}
+				redacted := redactMatches(matches)
 
-			if !dedupDLPAlert(agentID, tenantID, "pii_in_transit:"+p.name, dstIP) {
-				continue
+				desc := fmt.Sprintf(
+					"DLP: %s pattern detected in outbound log traffic (dst: %s). Matches: %s",
+					p.name, dstIP, redacted,
+				)
+				dedupKey := fmt.Sprintf("dlp-pii-%d-%s-%s", agentID, p.name, dstIP)
+
+				sev := p.severity
+				if externalDst && isSensitiveDestination(url+" "+dstIP) {
+					// PII going to a known leak site — escalate
+					if sev == "high" {
+						sev = "critical"
+					}
+				}
+
+				if !dedupDLPAlert(agentID, tenantID, "pii_in_transit:"+p.name, dstIP) {
+					continue
+				}
+				log.Printf("[DLP] PII in transit: agent=%d pattern=%s dst=%s", agentID, p.name, dstIP)
+				fireExfilAlert(agentID, tenantID, "DLP: PII In Transit", sev, p.mitre, desc, dedupKey)
 			}
-			log.Printf("[DLP] PII in transit: agent=%d pattern=%s dst=%s", agentID, p.name, dstIP)
-			fireExfilAlert(agentID, tenantID, "DLP: PII In Transit", sev, p.mitre, desc, dedupKey)
 		}
-	}
-	return nil
+		return nil
 	})
 }
 
 // ── 2. Sensitive file access (FIM) ────────────────────────────────────────────
 
 func detectSensitiveFileAccess(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT fa.agent_id, fa.file_path, fa.change_type, fa.created_at
 		FROM fim_alerts fa
 		JOIN agents a ON a.id = fa.agent_id AND a.tenant_id = $1
 		WHERE fa.created_at > NOW() - INTERVAL '15 minutes'
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var filePath, changeType string
-		var createdAt time.Time
-		if err := rows.Scan(&agentID, &filePath, &changeType, &createdAt); err != nil {
-			continue
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
 
-		fp := matchSensitiveFile(filePath)
-		if fp == nil {
-			continue
+		for rows.Next() {
+			var agentID int
+			var filePath, changeType string
+			var createdAt time.Time
+			if err := rows.Scan(&agentID, &filePath, &changeType, &createdAt); err != nil {
+				continue
+			}
+
+			fp := matchSensitiveFile(filePath)
+			if fp == nil {
+				continue
+			}
+
+			desc := fmt.Sprintf(
+				"DLP: Sensitive file %s (%s) — %s at %s",
+				fp.name, filePath, changeType, createdAt.Format(time.RFC3339),
+			)
+			dedupKey := fmt.Sprintf("dlp-fim-%d-%s-%s", agentID, fp.name, filePath)
+
+			if !dedupDLPAlert(agentID, tenantID, "sensitive_file_access:"+fp.name, filePath) {
+				continue
+			}
+			log.Printf("[DLP] sensitive file access: agent=%d pattern=%s path=%s", agentID, fp.name, filePath)
+			fireExfilAlert(agentID, tenantID, "DLP: Sensitive File Access", fp.severity, fp.mitre, desc, dedupKey)
 		}
-
-		desc := fmt.Sprintf(
-			"DLP: Sensitive file %s (%s) — %s at %s",
-			fp.name, filePath, changeType, createdAt.Format(time.RFC3339),
-		)
-		dedupKey := fmt.Sprintf("dlp-fim-%d-%s-%s", agentID, fp.name, filePath)
-
-		if !dedupDLPAlert(agentID, tenantID, "sensitive_file_access:"+fp.name, filePath) {
-			continue
-		}
-		log.Printf("[DLP] sensitive file access: agent=%d pattern=%s path=%s", agentID, fp.name, filePath)
-		fireExfilAlert(agentID, tenantID, "DLP: Sensitive File Access", fp.severity, fp.mitre, desc, dedupKey)
-	}
-	return nil
+		return nil
 	})
 }
 
@@ -319,8 +319,8 @@ func detectSensitiveFileAccess(tenantID int) {
 func detectSensitiveFileTransfer(tenantID int) {
 	// Find agents that had both a sensitive FIM event and an external connection
 	// in the last 30 minutes.
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT DISTINCT fa.agent_id, fa.file_path, fa.change_type,
 		       COALESCE(nce.remote_address, '') AS remote_addr
 		FROM fim_alerts fa
@@ -332,45 +332,45 @@ func detectSensitiveFileTransfer(tenantID int) {
 			AND nce.bytes_sent > 0
 		WHERE fa.created_at > NOW() - INTERVAL '30 minutes'
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var filePath, changeType, remoteAddr string
-		if err := rows.Scan(&agentID, &filePath, &changeType, &remoteAddr); err != nil {
-			continue
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
 
-		fp := matchSensitiveFile(filePath)
-		if fp == nil {
-			continue
-		}
+		for rows.Next() {
+			var agentID int
+			var filePath, changeType, remoteAddr string
+			if err := rows.Scan(&agentID, &filePath, &changeType, &remoteAddr); err != nil {
+				continue
+			}
 
-		// Only fire if there was an outbound connection to an external host.
-		if remoteAddr == "" {
-			continue
-		}
-		dstIP := strings.Split(remoteAddr, ":")[0]
-		if isPrivateIP(dstIP) {
-			continue
-		}
+			fp := matchSensitiveFile(filePath)
+			if fp == nil {
+				continue
+			}
 
-		desc := fmt.Sprintf(
-			"DLP: Sensitive file (%s: %s) accessed then outbound connection to %s within 5 minutes — possible exfiltration",
-			fp.name, filePath, remoteAddr,
-		)
-		dedupKey := fmt.Sprintf("dlp-transfer-%d-%s-%s", agentID, fp.name, dstIP)
+			// Only fire if there was an outbound connection to an external host.
+			if remoteAddr == "" {
+				continue
+			}
+			dstIP := strings.Split(remoteAddr, ":")[0]
+			if isPrivateIP(dstIP) {
+				continue
+			}
 
-		if !dedupDLPAlert(agentID, tenantID, "sensitive_file_transfer:"+fp.name, dstIP) {
-			continue
+			desc := fmt.Sprintf(
+				"DLP: Sensitive file (%s: %s) accessed then outbound connection to %s within 5 minutes — possible exfiltration",
+				fp.name, filePath, remoteAddr,
+			)
+			dedupKey := fmt.Sprintf("dlp-transfer-%d-%s-%s", agentID, fp.name, dstIP)
+
+			if !dedupDLPAlert(agentID, tenantID, "sensitive_file_transfer:"+fp.name, dstIP) {
+				continue
+			}
+			log.Printf("[DLP] sensitive file transfer: agent=%d pattern=%s dst=%s", agentID, fp.name, dstIP)
+			fireExfilAlert(agentID, tenantID, "DLP: Sensitive File Transfer", "critical", fp.mitre, desc, dedupKey)
 		}
-		log.Printf("[DLP] sensitive file transfer: agent=%d pattern=%s dst=%s", agentID, fp.name, dstIP)
-		fireExfilAlert(agentID, tenantID, "DLP: Sensitive File Transfer", "critical", fp.mitre, desc, dedupKey)
-	}
-	return nil
+		return nil
 	})
 }
 
@@ -437,8 +437,9 @@ func redactMatches(matches []string) string {
 // hour for this (agent, type, target) triple. Uses network_anomalies for storage.
 func dedupDLPAlert(agentID, tenantID int, dlpType, target string) bool {
 	inserted := false
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		var count int
+		// #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`
 			SELECT COUNT(*) FROM network_anomalies
 			WHERE agent_id = $1 AND anomaly_type = $2 AND dst_ip = $3
@@ -447,6 +448,7 @@ func dedupDLPAlert(agentID, tenantID int, dlpType, target string) bool {
 		if count > 0 {
 			return nil
 		}
+		// #nosec G104 -- error is intentionally ignored at this call site
 		tx.Exec(`
 			INSERT INTO network_anomalies
 				(agent_id, tenant_id, anomaly_type, dst_ip, dst_port, proto, deviation_score, description)

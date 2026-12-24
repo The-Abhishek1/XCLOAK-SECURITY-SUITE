@@ -34,16 +34,21 @@ type PaginatedAuditLogs struct {
 	TotalPages int               `json:"total_pages"`
 }
 
+func clampPage(page, perPage, defaultPerPage, maxPerPage int) (int, int) {
+	if page < 1 {
+		page = 1
+	}
+	if perPage < 1 || perPage > maxPerPage {
+		perPage = defaultPerPage
+	}
+	return page, perPage
+}
+
 // GetAlertsPaginated returns one page of alerts for tenantID, optionally
 // filtered by severity and/or agent_id. Newest first.
 func GetAlertsPaginated(tenantID int, page, perPage int, severity, agentID string) (*PaginatedAlerts, error) {
 
-	if page < 1 {
-		page = 1
-	}
-	if perPage < 1 || perPage > 200 {
-		perPage = 50
-	}
+	page, perPage = clampPage(page, perPage, 50, 200)
 
 	offset := (page - 1) * perPage
 
@@ -154,12 +159,7 @@ func GetIncidentsPaginated(ctx context.Context, tenantID, page, perPage int, sta
 // GetAuditLogsPaginated returns one page of audit logs.
 func GetAuditLogsPaginated(page, perPage int, action string) (*PaginatedAuditLogs, error) {
 
-	if page < 1 {
-		page = 1
-	}
-	if perPage < 1 || perPage > 200 {
-		perPage = 50
-	}
+	page, perPage = clampPage(page, perPage, 50, 200)
 
 	offset := (page - 1) * perPage
 

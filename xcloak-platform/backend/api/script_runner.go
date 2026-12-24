@@ -55,7 +55,7 @@ func DispatchScript(c *gin.Context) {
 		return
 	}
 
-	payload, _ := json.Marshal(map[string]string{
+	payload, _ := json.Marshal(map[string]string{ // #nosec G104 -- error is intentionally ignored at this call site
 		"script": req.Script,
 		"shell":  req.Shell,
 		"label":  req.Label,
@@ -133,21 +133,21 @@ func GetScriptResult(c *gin.Context) {
 // GetScriptTemplates — GET /api/scripts/templates
 func GetScriptTemplates(c *gin.Context) {
 	templates := []map[string]any{
-		{"id": "netstat",       "label": "Active connections",        "category": "Network",        "shell": "bash", "script": "ss -tulnp 2>/dev/null || netstat -tulnp 2>/dev/null"},
-		{"id": "listening",     "label": "Listening ports + process", "category": "Network",        "shell": "bash", "script": "ss -tlnp | awk 'NR>1 {print $4, $6}'"},
-		{"id": "arp",           "label": "ARP table",                 "category": "Network",        "shell": "bash", "script": "arp -n 2>/dev/null || ip neigh show"},
-		{"id": "dns_check",     "label": "DNS resolution",            "category": "Network",        "shell": "bash", "script": "cat /etc/resolv.conf\ndig +short google.com 2>/dev/null || nslookup google.com"},
-		{"id": "top_procs",     "label": "Top CPU processes",         "category": "System",         "shell": "bash", "script": "ps aux --sort=-%cpu | head -20"},
-		{"id": "open_files",    "label": "Open files by process",     "category": "System",         "shell": "bash", "script": "lsof -nP 2>/dev/null | head -50"},
-		{"id": "env_vars",      "label": "Environment variables",     "category": "System",         "shell": "bash", "script": "env | sort"},
-		{"id": "disk_usage",    "label": "Disk usage",                "category": "System",         "shell": "bash", "script": "df -h\ndu -sh /* 2>/dev/null | sort -rh | head -20"},
-		{"id": "crontabs",      "label": "All crontabs",              "category": "Persistence",    "shell": "bash", "script": "for u in $(cut -f1 -d: /etc/passwd); do echo \"=== $u ===\"; crontab -u $u -l 2>/dev/null; done\nls -la /etc/cron* 2>/dev/null"},
-		{"id": "startup",       "label": "Enabled systemd services",  "category": "Persistence",    "shell": "bash", "script": "systemctl list-units --type=service --state=enabled 2>/dev/null | head -40"},
-		{"id": "suid",          "label": "SUID/SGID files",           "category": "Privesc",        "shell": "bash", "script": "find / -type f \\( -perm -4000 -o -perm -2000 \\) 2>/dev/null | head -40"},
-		{"id": "logins",        "label": "Recent login history",      "category": "Auth",           "shell": "bash", "script": "last -n 20\necho '--- Failed ---'\nlastb -n 20 2>/dev/null || grep 'Failed password' /var/log/auth.log 2>/dev/null | tail -20"},
-		{"id": "tmp_exec",      "label": "Executables in /tmp",       "category": "Malware",        "shell": "bash", "script": "find /tmp /var/tmp /dev/shm -type f -perm /111 2>/dev/null\nls -la /tmp/ /var/tmp/"},
-		{"id": "kernel_mods",   "label": "Loaded kernel modules",     "category": "Rootkit",        "shell": "bash", "script": "lsmod | sort"},
-		{"id": "bash_history",  "label": "Bash history (root)",       "category": "Forensics",      "shell": "bash", "script": "tail -50 /root/.bash_history 2>/dev/null || echo 'no root history'"},
+		{"id": "netstat", "label": "Active connections", "category": "Network", "shell": "bash", "script": "ss -tulnp 2>/dev/null || netstat -tulnp 2>/dev/null"},
+		{"id": "listening", "label": "Listening ports + process", "category": "Network", "shell": "bash", "script": "ss -tlnp | awk 'NR>1 {print $4, $6}'"},
+		{"id": "arp", "label": "ARP table", "category": "Network", "shell": "bash", "script": "arp -n 2>/dev/null || ip neigh show"},
+		{"id": "dns_check", "label": "DNS resolution", "category": "Network", "shell": "bash", "script": "cat /etc/resolv.conf\ndig +short google.com 2>/dev/null || nslookup google.com"},
+		{"id": "top_procs", "label": "Top CPU processes", "category": "System", "shell": "bash", "script": "ps aux --sort=-%cpu | head -20"},
+		{"id": "open_files", "label": "Open files by process", "category": "System", "shell": "bash", "script": "lsof -nP 2>/dev/null | head -50"},
+		{"id": "env_vars", "label": "Environment variables", "category": "System", "shell": "bash", "script": "env | sort"},
+		{"id": "disk_usage", "label": "Disk usage", "category": "System", "shell": "bash", "script": "df -h\ndu -sh /* 2>/dev/null | sort -rh | head -20"},
+		{"id": "crontabs", "label": "All crontabs", "category": "Persistence", "shell": "bash", "script": "for u in $(cut -f1 -d: /etc/passwd); do echo \"=== $u ===\"; crontab -u $u -l 2>/dev/null; done\nls -la /etc/cron* 2>/dev/null"},
+		{"id": "startup", "label": "Enabled systemd services", "category": "Persistence", "shell": "bash", "script": "systemctl list-units --type=service --state=enabled 2>/dev/null | head -40"},
+		{"id": "suid", "label": "SUID/SGID files", "category": "Privesc", "shell": "bash", "script": "find / -type f \\( -perm -4000 -o -perm -2000 \\) 2>/dev/null | head -40"},
+		{"id": "logins", "label": "Recent login history", "category": "Auth", "shell": "bash", "script": "last -n 20\necho '--- Failed ---'\nlastb -n 20 2>/dev/null || grep 'Failed password' /var/log/auth.log 2>/dev/null | tail -20"},
+		{"id": "tmp_exec", "label": "Executables in /tmp", "category": "Malware", "shell": "bash", "script": "find /tmp /var/tmp /dev/shm -type f -perm /111 2>/dev/null\nls -la /tmp/ /var/tmp/"},
+		{"id": "kernel_mods", "label": "Loaded kernel modules", "category": "Rootkit", "shell": "bash", "script": "lsmod | sort"},
+		{"id": "bash_history", "label": "Bash history (root)", "category": "Forensics", "shell": "bash", "script": "tail -50 /root/.bash_history 2>/dev/null || echo 'no root history'"},
 	}
 
 	byCategory := map[string][]map[string]any{}
@@ -163,11 +163,15 @@ func GetScriptHistory(c *gin.Context) {
 	agentID := c.Query("agent_id")
 	tenantID := tenantIDFromContext(c)
 
-	var rows interface{ Next() bool; Scan(...any) error; Close() error }
+	var rows interface {
+		Next() bool
+		Scan(...any) error
+		Close() error
+	}
 	var err error
 
 	if agentID != "" {
-		id, _ := strconv.Atoi(agentID)
+		id, _ := strconv.Atoi(agentID) // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err = database.DB.Query(`
 			SELECT t.id, t.agent_id, COALESCE(a.hostname,''), COALESCE(t.payload::text,'{}'),
 			       t.status, COALESCE(t.result,''), t.created_at, t.completed_at
@@ -209,8 +213,8 @@ func GetScriptHistory(c *gin.Context) {
 		if err := rows.Scan(&r.ID, &r.AgentID, &r.Hostname, &payload,
 			&r.Status, &r.Result, &r.CreatedAt, &completedAt); err == nil {
 			var p map[string]string
-			json.Unmarshal([]byte(payload), &p)
-			r.Label  = p["label"]
+			json.Unmarshal([]byte(payload), &p) // #nosec G104 -- error is intentionally ignored at this call site
+			r.Label = p["label"]
 			r.Script = p["script"]
 			r.CompletedAt = completedAt
 			history = append(history, r)

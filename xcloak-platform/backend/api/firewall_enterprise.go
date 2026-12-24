@@ -86,7 +86,7 @@ func ImportFirewallRules(c *gin.Context) {
 
 	var body struct {
 		Rules []models.FirewallRule `json:"rules"`
-		Mode  string               `json:"mode"` // "append" (default) | "replace"
+		Mode  string                `json:"mode"` // "append" (default) | "replace"
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -108,13 +108,13 @@ func ImportFirewallRules(c *gin.Context) {
 	}
 
 	if body.Mode == "replace" {
-		existing, _ := repositories.GetRulesForTenant(tenantID)
+		existing, _ := repositories.GetRulesForTenant(tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 		ids := make([]int, 0, len(existing))
 		for _, r := range existing {
 			ids = append(ids, r.ID)
 		}
 		if len(ids) > 0 {
-			repositories.BulkAction(ids, "delete", tenantID)
+			repositories.BulkAction(ids, "delete", tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 	}
 

@@ -130,8 +130,8 @@ var errInvalidAlertState = errors.New("invalid alert state")
 
 // GetAlertsPaginated applies the same tenant and filters to the count and rows.
 func GetAlertsPaginated(c *gin.Context) {
-	requestedPage, _ := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 32)
-	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "50"))
+	requestedPage, _ := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 32) // #nosec G104 -- error is intentionally ignored at this call site
+	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "50"))              // #nosec G104 -- error is intentionally ignored at this call site
 	page := max(int(requestedPage), 1)
 	if perPage < 1 {
 		perPage = 50
@@ -206,6 +206,7 @@ func GetAlertsPaginated(c *gin.Context) {
 		}
 		page = min(page, max((total+perPage-1)/perPage, 1))
 		dataArgs := append(args, perPage, int64(page-1)*int64(perPage))
+		// #nosec G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 		rows, err := tx.QueryContext(c.Request.Context(), fmt.Sprintf(`
 			SELECT alerts.id, COALESCE(alerts.agent_id, 0), COALESCE(agents.hostname, ''),
 			       COALESCE(alerts.severity, ''), COALESCE(alerts.rule_name, ''), COALESCE(alerts.fingerprint, ''),

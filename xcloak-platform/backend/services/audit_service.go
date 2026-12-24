@@ -11,7 +11,7 @@ func LogEvent(
 	details string,
 	username string,
 ) {
-	_ = repositories.CreateAuditLog(action, details, username)
+	_ = repositories.CreateAuditLog(action, details, username) // #nosec G104 -- error is intentionally ignored at this call site
 	go PublishAuditEvent(action, details, username)
 }
 

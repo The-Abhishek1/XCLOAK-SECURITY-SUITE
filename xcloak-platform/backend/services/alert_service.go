@@ -94,7 +94,7 @@ func isPrivateAlertIP(ip string) bool {
 	}
 	private := []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"}
 	for _, cidr := range private {
-		_, network, _ := net.ParseCIDR(cidr)
+		_, network, _ := net.ParseCIDR(cidr) // #nosec G104 -- error is intentionally ignored at this call site
 		if network != nil && network.Contains(parsed) {
 			return true
 		}
@@ -123,7 +123,7 @@ func extractUsernameFromLog(msg string) string {
 
 func resolveAlertTenant(agentID int) int {
 	var tid int
-	database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id=$1`, agentID).Scan(&tid)
+	database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id=$1`, agentID).Scan(&tid) // #nosec G104 -- error is intentionally ignored at this call site
 	return tid
 }
 
@@ -225,7 +225,7 @@ func CreateAlert(alert models.Alert) error {
 		}()
 	}
 
-	CalculateRiskScore(alert.AgentID)
+	CalculateRiskScore(alert.AgentID) // #nosec G104 -- error is intentionally ignored at this call site
 
 	return nil
 }

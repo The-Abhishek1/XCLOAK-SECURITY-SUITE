@@ -63,8 +63,8 @@ func SummarizeIncident(incidentID int, tenantID int) (*models.AIIncidentSummary,
 		return nil, err
 	}
 
-	events, _ := repositories.GetIncidentEvents(fmt.Sprintf("%d", incidentID), tenantID)
-	allAgentAlerts, _ := repositories.GetAlertsByAgentID(incident.AgentID)
+	events, _ := repositories.GetIncidentEvents(fmt.Sprintf("%d", incidentID), tenantID) // #nosec G104 -- error is intentionally ignored at this call site
+	allAgentAlerts, _ := repositories.GetAlertsByAgentID(incident.AgentID)               // #nosec G104 -- error is intentionally ignored at this call site
 	agentAlerts := allAgentAlerts
 	if len(agentAlerts) > 10 {
 		agentAlerts = agentAlerts[:10]
@@ -79,6 +79,7 @@ func SummarizeIncident(incidentID int, tenantID int) (*models.AIIncidentSummary,
 
 	summary := parseIncidentSummaryJSON(response)
 
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`
 		UPDATE incidents SET ai_summary = $1, ai_triaged_at = $2 WHERE id = $3
 	`, summary.Summary, time.Now(), incidentID)

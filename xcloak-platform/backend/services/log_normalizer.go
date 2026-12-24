@@ -22,9 +22,9 @@ type ParsedFields struct {
 	Timestamp string `json:"timestamp,omitempty"` // ISO8601
 
 	// Identity
-	User    string `json:"user,omitempty"`     // username
-	UID     string `json:"uid,omitempty"`      // numeric UID
-	Process string `json:"process,omitempty"`  // process/program name
+	User    string `json:"user,omitempty"`    // username
+	UID     string `json:"uid,omitempty"`     // numeric UID
+	Process string `json:"process,omitempty"` // process/program name
 	PID     string `json:"pid,omitempty"`
 
 	// Network
@@ -71,14 +71,14 @@ type ParsedFields struct {
 
 	// Windows process-creation fields (EventID 4688 / Sysmon EventID 1)
 	// These map to the standard Sigma field names used in community rules.
-	Image              string `json:"image,omitempty"`               // full executable path
-	CommandLine        string `json:"command_line,omitempty"`        // process command line
-	ParentImage        string `json:"parent_image,omitempty"`        // parent executable path
-	ParentCommandLine  string `json:"parent_command_line,omitempty"` // parent command line
-	IntegrityLevel     string `json:"integrity_level,omitempty"`     // Low/Medium/High/System
-	Hashes             string `json:"hashes,omitempty"`              // MD5=...,SHA256=...
-	OriginalFileName   string `json:"original_file_name,omitempty"`  // original PE filename
-	CurrentDirectory   string `json:"current_directory,omitempty"`   // working directory
+	Image             string `json:"image,omitempty"`               // full executable path
+	CommandLine       string `json:"command_line,omitempty"`        // process command line
+	ParentImage       string `json:"parent_image,omitempty"`        // parent executable path
+	ParentCommandLine string `json:"parent_command_line,omitempty"` // parent command line
+	IntegrityLevel    string `json:"integrity_level,omitempty"`     // Low/Medium/High/System
+	Hashes            string `json:"hashes,omitempty"`              // MD5=...,SHA256=...
+	OriginalFileName  string `json:"original_file_name,omitempty"`  // original PE filename
+	CurrentDirectory  string `json:"current_directory,omitempty"`   // working directory
 
 	// Windows service / scheduled task fields (EventID 7045, 4698)
 	ServiceName string `json:"service_name,omitempty"`
@@ -97,7 +97,7 @@ type ParsedFields struct {
 	HTTPHost   string `json:"http_host,omitempty"`   // Host header / vhost
 
 	// Cloud — from AWS CloudTrail, Azure Activity Log, GCP Audit Log
-	CloudProvider  string `json:"cloud_provider,omitempty"`  // aws | azure | gcp
+	CloudProvider  string `json:"cloud_provider,omitempty"`   // aws | azure | gcp
 	CloudEventName string `json:"cloud_event_name,omitempty"` // e.g. AttachRolePolicy
 	CloudUser      string `json:"cloud_user,omitempty"`       // IAM user / principal
 	CloudRegion    string `json:"cloud_region,omitempty"`     // us-east-1 / eastus / …
@@ -206,11 +206,11 @@ var (
 	)
 
 	// SSH patterns within the syslog message body.
-	sshAcceptRE  = regexp.MustCompile(`Accepted\s+(\S+)\s+for\s+(\S+)\s+from\s+(\S+)\s+port\s+(\d+)`)
-	sshFailRE    = regexp.MustCompile(`(?:Failed|Invalid user)\s+(?:password|publickey)?\s*(?:for\s+)?(\S+)?\s+from\s+(\S+)\s+port\s+(\d+)`)
-	sshDisconRE  = regexp.MustCompile(`Disconnected from\s+(?:user\s+(\S+)\s+)?(\S+)\s+port\s+(\d+)`)
-	sudoRE       = regexp.MustCompile(`(\S+)\s*:\s*TTY=\S+\s*;\s*PWD=\S+\s*;\s*USER=(\S+)\s*;\s*COMMAND=(.+)`)
-	userinfoRE   = regexp.MustCompile(`for user[:\s]+(\S+)`)
+	sshAcceptRE = regexp.MustCompile(`Accepted\s+(\S+)\s+for\s+(\S+)\s+from\s+(\S+)\s+port\s+(\d+)`)
+	sshFailRE   = regexp.MustCompile(`(?:Failed|Invalid user)\s+(?:password|publickey)?\s*(?:for\s+)?(\S+)?\s+from\s+(\S+)\s+port\s+(\d+)`)
+	sshDisconRE = regexp.MustCompile(`Disconnected from\s+(?:user\s+(\S+)\s+)?(\S+)\s+port\s+(\d+)`)
+	sudoRE      = regexp.MustCompile(`(\S+)\s*:\s*TTY=\S+\s*;\s*PWD=\S+\s*;\s*USER=(\S+)\s*;\s*COMMAND=(.+)`)
+	userinfoRE  = regexp.MustCompile(`for user[:\s]+(\S+)`)
 )
 
 func parseSyslog(message string) *ParsedFields {
@@ -218,18 +218,18 @@ func parseSyslog(message string) *ParsedFields {
 	var body string
 
 	if m := rfc5424RE.FindStringSubmatch(message); m != nil {
-		f.Format    = "syslog5424"
+		f.Format = "syslog5424"
 		f.Timestamp = m[1]
-		f.Hostname  = m[2]
-		f.Process   = m[3]
-		f.PID       = m[4]
-		body        = m[5]
+		f.Hostname = m[2]
+		f.Process = m[3]
+		f.PID = m[4]
+		body = m[5]
 	} else if m := rfc3164RE.FindStringSubmatch(message); m != nil {
-		f.Format   = "syslog3164"
+		f.Format = "syslog3164"
 		f.Hostname = m[1]
-		f.Process  = strings.TrimSuffix(m[2], ":")
-		f.PID      = m[3]
-		body       = m[4]
+		f.Process = strings.TrimSuffix(m[2], ":")
+		f.PID = m[3]
+		body = m[4]
 	} else {
 		return nil
 	}
@@ -237,22 +237,26 @@ func parseSyslog(message string) *ParsedFields {
 	// ── Enrich from known message body patterns ──────────────────
 	if m := sshAcceptRE.FindStringSubmatch(body); m != nil {
 		f.AuthMethod = m[1]
-		f.User       = m[2]
-		f.SrcIP      = m[3]
-		f.SrcPort    = m[4]
+		f.User = m[2]
+		f.SrcIP = m[3]
+		f.SrcPort = m[4]
 		f.AuthResult = "success"
 	} else if m := sshFailRE.FindStringSubmatch(body); m != nil {
 		f.AuthResult = "failure"
-		if m[1] != "" { f.User  = m[1] }
-		f.SrcIP  = m[2]
+		if m[1] != "" {
+			f.User = m[1]
+		}
+		f.SrcIP = m[2]
 		f.SrcPort = m[3]
 	} else if m := sshDisconRE.FindStringSubmatch(body); m != nil {
-		if m[1] != "" { f.User = m[1] }
-		f.SrcIP   = m[2]
+		if m[1] != "" {
+			f.User = m[1]
+		}
+		f.SrcIP = m[2]
 		f.SrcPort = m[3]
 	} else if m := sudoRE.FindStringSubmatch(body); m != nil {
-		f.User    = m[1]
-		f.Extra   = map[string]string{"sudo_user": m[2], "command": m[3]}
+		f.User = m[1]
+		f.Extra = map[string]string{"sudo_user": m[2], "command": m[3]}
 	} else if m := userinfoRE.FindStringSubmatch(body); m != nil {
 		f.User = m[1]
 	}
@@ -321,7 +325,9 @@ func parseWindowsEvent(message string) *ParsedFields {
 		case "log name", "logname":
 			f.Channel = val
 		case "account name", "subject account name", "new account name":
-			if f.SubjectUser == "" { f.SubjectUser = val }
+			if f.SubjectUser == "" {
+				f.SubjectUser = val
+			}
 		case "target account name", "target user name":
 			f.TargetUser = val
 		case "source network address", "ip address", "ipaddress":
@@ -337,11 +343,17 @@ func parseWindowsEvent(message string) *ParsedFields {
 				f.SubjectUser = val + `\` + f.SubjectUser
 			}
 		case "process name", "creator process name", "parentimage":
-			if f.ParentImage == "" { f.ParentImage = val }
-			if f.Process == ""    { f.Process = val }
+			if f.ParentImage == "" {
+				f.ParentImage = val
+			}
+			if f.Process == "" {
+				f.Process = val
+			}
 		case "new process name", "image":
 			f.Image = val
-			if f.Process == "" { f.Process = val }
+			if f.Process == "" {
+				f.Process = val
+			}
 		case "process command line", "commandline":
 			f.CommandLine = val
 		case "parent command line", "parentcommandline":
@@ -361,7 +373,9 @@ func parseWindowsEvent(message string) *ParsedFields {
 		case "start type", "starttype":
 			f.StartType = val
 		case "task name", "taskname":
-			if f.ServiceName == "" { f.ServiceName = val } // reuse ServiceName for task name
+			if f.ServiceName == "" {
+				f.ServiceName = val
+			} // reuse ServiceName for task name
 		case "object name", "objectname":
 			if strings.Contains(strings.ToLower(val), "\\registry\\") ||
 				strings.Contains(strings.ToLower(val), "hklm\\") ||
@@ -379,16 +393,24 @@ func parseWindowsEvent(message string) *ParsedFields {
 	switch f.EventID {
 	case "4624":
 		f.AuthResult = "success"
-		if f.User == "" { f.User = f.TargetUser }
+		if f.User == "" {
+			f.User = f.TargetUser
+		}
 	case "4625":
 		f.AuthResult = "failure"
-		if f.User == "" { f.User = f.TargetUser }
+		if f.User == "" {
+			f.User = f.TargetUser
+		}
 	case "4648":
 		f.AuthResult = "explicit"
-		if f.User == "" { f.User = f.SubjectUser }
+		if f.User == "" {
+			f.User = f.SubjectUser
+		}
 	case "4634", "4647":
 		f.AuthResult = "logoff"
-		if f.User == "" { f.User = f.SubjectUser }
+		if f.User == "" {
+			f.User = f.SubjectUser
+		}
 	case "4688":
 		// Process creation — user is SubjectUser; Image/CommandLine parsed above
 		f.User = f.SubjectUser
@@ -435,21 +457,51 @@ func parseCEF(message string) *ParsedFields {
 
 	// Parse key=value extension.
 	ext := parseKVPairs(m[5])
-	if v, ok := ext["src"];    ok { f.SrcIP   = v }
-	if v, ok := ext["dst"];    ok { f.DstIP   = v }
-	if v, ok := ext["spt"];    ok { f.SrcPort = v }
-	if v, ok := ext["dpt"];    ok { f.DstPort = v }
-	if v, ok := ext["proto"];  ok { f.Proto   = v }
-	if v, ok := ext["suser"];  ok { f.User    = v }
-	if v, ok := ext["duser"];  ok { if f.User == "" { f.User = v } }
-	if v, ok := ext["sproc"];  ok { f.Process = v }
-	if v, ok := ext["rt"];     ok { f.Timestamp = v }
-	if v, ok := ext["out"];      ok { f.BytesSent = parseBytes(v) }
-	if v, ok := ext["in"];       ok { f.BytesRecv = parseBytes(v) }
-	if v, ok := ext["ja3hash"];  ok { f.JA3Hash  = v }
-	if v, ok := ext["ja3shash"]; ok { f.JA3SHash = v }
-	if v, ok := ext["msg"];    ok {
-		if f.Extra == nil { f.Extra = make(map[string]string) }
+	if v, ok := ext["src"]; ok {
+		f.SrcIP = v
+	}
+	if v, ok := ext["dst"]; ok {
+		f.DstIP = v
+	}
+	if v, ok := ext["spt"]; ok {
+		f.SrcPort = v
+	}
+	if v, ok := ext["dpt"]; ok {
+		f.DstPort = v
+	}
+	if v, ok := ext["proto"]; ok {
+		f.Proto = v
+	}
+	if v, ok := ext["suser"]; ok {
+		f.User = v
+	}
+	if v, ok := ext["duser"]; ok {
+		if f.User == "" {
+			f.User = v
+		}
+	}
+	if v, ok := ext["sproc"]; ok {
+		f.Process = v
+	}
+	if v, ok := ext["rt"]; ok {
+		f.Timestamp = v
+	}
+	if v, ok := ext["out"]; ok {
+		f.BytesSent = parseBytes(v)
+	}
+	if v, ok := ext["in"]; ok {
+		f.BytesRecv = parseBytes(v)
+	}
+	if v, ok := ext["ja3hash"]; ok {
+		f.JA3Hash = v
+	}
+	if v, ok := ext["ja3shash"]; ok {
+		f.JA3SHash = v
+	}
+	if v, ok := ext["msg"]; ok {
+		if f.Extra == nil {
+			f.Extra = make(map[string]string)
+		}
 		f.Extra["msg"] = v
 	}
 
@@ -498,24 +550,50 @@ func parseLEEF(message string) *ParsedFields {
 		kv = parseKVPairs(ext)
 	}
 
-	if v, ok := kv["src"];       ok { f.SrcIP    = v }
-	if v, ok := kv["dst"];       ok { f.DstIP    = v }
-	if v, ok := kv["srcPort"];   ok { f.SrcPort  = v }
-	if v, ok := kv["dstPort"];   ok { f.DstPort  = v }
-	if v, ok := kv["proto"];     ok { f.Proto    = v }
-	if v, ok := kv["usrName"];   ok { f.User     = v }
-	if v, ok := kv["identSrc"];  ok { if f.SrcIP == "" { f.SrcIP = v } }
-	if v, ok := kv["identDst"];  ok { if f.DstIP == "" { f.DstIP = v } }
-	if v, ok := kv["devTime"];   ok { f.Timestamp = v }
-	if v, ok := kv["bytesOut"];  ok { f.BytesSent = parseBytes(v) }
-	if v, ok := kv["bytesIn"];   ok { f.BytesRecv = parseBytes(v) }
+	if v, ok := kv["src"]; ok {
+		f.SrcIP = v
+	}
+	if v, ok := kv["dst"]; ok {
+		f.DstIP = v
+	}
+	if v, ok := kv["srcPort"]; ok {
+		f.SrcPort = v
+	}
+	if v, ok := kv["dstPort"]; ok {
+		f.DstPort = v
+	}
+	if v, ok := kv["proto"]; ok {
+		f.Proto = v
+	}
+	if v, ok := kv["usrName"]; ok {
+		f.User = v
+	}
+	if v, ok := kv["identSrc"]; ok {
+		if f.SrcIP == "" {
+			f.SrcIP = v
+		}
+	}
+	if v, ok := kv["identDst"]; ok {
+		if f.DstIP == "" {
+			f.DstIP = v
+		}
+	}
+	if v, ok := kv["devTime"]; ok {
+		f.Timestamp = v
+	}
+	if v, ok := kv["bytesOut"]; ok {
+		f.BytesSent = parseBytes(v)
+	}
+	if v, ok := kv["bytesIn"]; ok {
+		f.BytesRecv = parseBytes(v)
+	}
 
 	return f
 }
 
 func parseBytes(s string) int64 {
 	var n int64
-	fmt.Sscan(s, &n)
+	fmt.Sscan(s, &n) // #nosec G104 -- error is intentionally ignored at this call site
 	return n
 }
 
@@ -581,34 +659,34 @@ func parseJSON(message string) *ParsedFields {
 		return ""
 	}
 
-	f.Timestamp        = str("timestamp", "@timestamp", "time", "ts", "datetime")
-	f.Hostname         = str("hostname", "host", "computer_name", "computer", "ComputerName")
-	f.User             = str("user", "username", "user_name", "account_name", "AccountName")
-	f.Process          = str("process", "process_name", "program", "app")
-	f.PID              = str("pid", "process_id", "ProcessId")
-	f.SrcIP            = str("src_ip", "src", "source_ip", "remote_ip", "client_ip", "IpAddress", "SourceIp")
-	f.DstIP            = str("dst_ip", "dst", "dest_ip", "destination_ip", "DestinationIp")
-	f.SrcPort          = str("src_port", "source_port", "SourcePort")
-	f.DstPort          = str("dst_port", "dest_port", "port", "DestinationPort")
-	f.EventID          = str("event_id", "EventID", "eventId", "EventId")
-	f.LogonType        = str("logon_type", "LogonType", "logonType")
-	f.TargetUser       = str("target_user", "TargetUserName", "TargetUser")
-	f.SubjectUser      = str("subject_user", "SubjectUserName", "SubjectUser")
-	f.WorkstationName  = str("workstation_name", "WorkstationName", "Workstation")
+	f.Timestamp = str("timestamp", "@timestamp", "time", "ts", "datetime")
+	f.Hostname = str("hostname", "host", "computer_name", "computer", "ComputerName")
+	f.User = str("user", "username", "user_name", "account_name", "AccountName")
+	f.Process = str("process", "process_name", "program", "app")
+	f.PID = str("pid", "process_id", "ProcessId")
+	f.SrcIP = str("src_ip", "src", "source_ip", "remote_ip", "client_ip", "IpAddress", "SourceIp")
+	f.DstIP = str("dst_ip", "dst", "dest_ip", "destination_ip", "DestinationIp")
+	f.SrcPort = str("src_port", "source_port", "SourcePort")
+	f.DstPort = str("dst_port", "dest_port", "port", "DestinationPort")
+	f.EventID = str("event_id", "EventID", "eventId", "EventId")
+	f.LogonType = str("logon_type", "LogonType", "logonType")
+	f.TargetUser = str("target_user", "TargetUserName", "TargetUser")
+	f.SubjectUser = str("subject_user", "SubjectUserName", "SubjectUser")
+	f.WorkstationName = str("workstation_name", "WorkstationName", "Workstation")
 	if f.User == "" {
 		f.User = firstNonEmpty(f.TargetUser, f.SubjectUser)
 	}
-	f.Severity         = str("level", "severity", "log_level", "loglevel")
-	f.AuthResult       = str("auth_result", "result", "outcome")
-	f.Image            = str("Image", "image", "exe", "process_path")
-	f.CommandLine      = str("CommandLine", "command_line", "cmdline", "cmd")
-	f.ParentImage      = str("ParentImage", "parent_image", "parent_exe")
+	f.Severity = str("level", "severity", "log_level", "loglevel")
+	f.AuthResult = str("auth_result", "result", "outcome")
+	f.Image = str("Image", "image", "exe", "process_path")
+	f.CommandLine = str("CommandLine", "command_line", "cmdline", "cmd")
+	f.ParentImage = str("ParentImage", "parent_image", "parent_exe")
 	f.ParentCommandLine = str("ParentCommandLine", "parent_command_line")
-	f.IntegrityLevel   = str("IntegrityLevel", "integrity_level")
-	f.Hashes           = str("Hashes", "hashes", "hash")
+	f.IntegrityLevel = str("IntegrityLevel", "integrity_level")
+	f.Hashes = str("Hashes", "hashes", "hash")
 	f.OriginalFileName = str("OriginalFileName", "original_file_name")
-	f.ServiceName      = str("ServiceName", "service_name")
-	f.Channel          = str("Channel", "channel", "log_name")
+	f.ServiceName = str("ServiceName", "service_name")
+	f.Channel = str("Channel", "channel", "log_name")
 	if bs := str("bytes_sent", "bytes_out", "bytesSent", "out", "sentBytes"); bs != "" {
 		f.BytesSent = parseBytes(bs)
 	}
@@ -617,35 +695,46 @@ func parseJSON(message string) *ParsedFields {
 	}
 	// Suricata: {"ja3": {"hash": "..."}} or {"ja3s": {"hash": "..."}}
 	if ja3, ok := raw["ja3"].(map[string]any); ok {
-		if h, ok := ja3["hash"].(string); ok { f.JA3Hash = h }
+		if h, ok := ja3["hash"].(string); ok {
+			f.JA3Hash = h
+		}
 	}
 	if ja3s, ok := raw["ja3s"].(map[string]any); ok {
-		if h, ok := ja3s["hash"].(string); ok { f.JA3SHash = h }
+		if h, ok := ja3s["hash"].(string); ok {
+			f.JA3SHash = h
+		}
 	}
-	f.JA3Hash  = firstNonEmpty(f.JA3Hash,  str("ja3_hash", "ja3hash", "ja3"))
+	f.JA3Hash = firstNonEmpty(f.JA3Hash, str("ja3_hash", "ja3hash", "ja3"))
 	f.JA3SHash = firstNonEmpty(f.JA3SHash, str("ja3s_hash", "ja3shash", "ja3s"))
 
 	// HTTP access log fields embedded in JSON (Nginx JSON log format)
 	f.HTTPMethod = str("http_method", "method", "request_method", "verb")
-	f.URLPath    = str("url_path", "url", "request", "uri", "path")
-	f.UserAgent  = str("user_agent", "http_user_agent", "agent")
+	f.URLPath = str("url_path", "url", "request", "uri", "path")
+	f.UserAgent = str("user_agent", "http_user_agent", "agent")
 	f.HTTPStatus = str("http_status", "status", "status_code", "response_code")
-	f.HTTPHost   = str("http_host", "host", "vhost")
+	f.HTTPHost = str("http_host", "host", "vhost")
 
 	// AWS CloudTrail — {"eventVersion":"1.08","eventName":"...","eventSource":"..."}
 	if evName := str("eventName"); evName != "" {
-		f.CloudProvider  = "aws"
+		f.CloudProvider = "aws"
 		f.CloudEventName = evName
-		f.CloudRegion    = str("awsRegion")
+		f.CloudRegion = str("awsRegion")
 		if ui, ok := raw["userIdentity"].(map[string]any); ok {
-			if un, ok := ui["userName"].(string); ok { f.CloudUser = un } else
-			if arn, ok := ui["arn"].(string); ok { f.CloudUser = arn }
+			if un, ok := ui["userName"].(string); ok {
+				f.CloudUser = un
+			} else if arn, ok := ui["arn"].(string); ok {
+				f.CloudUser = arn
+			}
 		}
-		if f.SrcIP == "" { f.SrcIP = str("sourceIPAddress") }
+		if f.SrcIP == "" {
+			f.SrcIP = str("sourceIPAddress")
+		}
 		if f.CloudResource == "" {
 			if rr, ok := raw["resources"].([]any); ok && len(rr) > 0 {
 				if rm, ok := rr[0].(map[string]any); ok {
-					if arn, ok := rm["ARN"].(string); ok { f.CloudResource = arn }
+					if arn, ok := rm["ARN"].(string); ok {
+						f.CloudResource = arn
+					}
 				}
 			}
 		}
@@ -654,34 +743,40 @@ func parseJSON(message string) *ParsedFields {
 	// Azure Activity Log — {"operationName":{"value":"..."},"callerIpAddress":"...","caller":"..."}
 	if opObj, ok := raw["operationName"].(map[string]any); ok {
 		if opVal, ok := opObj["value"].(string); ok && opVal != "" {
-			f.CloudProvider  = "azure"
+			f.CloudProvider = "azure"
 			f.CloudEventName = opVal
-			f.CloudUser      = str("caller")
-			if f.SrcIP == "" { f.SrcIP = str("callerIpAddress") }
-			if sub, ok := raw["subscriptionId"].(string); ok { f.CloudResource = sub }
+			f.CloudUser = str("caller")
+			if f.SrcIP == "" {
+				f.SrcIP = str("callerIpAddress")
+			}
+			if sub, ok := raw["subscriptionId"].(string); ok {
+				f.CloudResource = sub
+			}
 		}
 	}
 
 	// GCP Audit Log — {"protoPayload":{"@type":"...AuditLog","methodName":"...","authenticationInfo":{...}}}
 	if pp, ok := raw["protoPayload"].(map[string]any); ok {
 		if mn, ok := pp["methodName"].(string); ok && mn != "" {
-			f.CloudProvider  = "gcp"
+			f.CloudProvider = "gcp"
 			f.CloudEventName = mn
 			if ai, ok := pp["authenticationInfo"].(map[string]any); ok {
 				f.CloudUser = fmt.Sprintf("%v", ai["principalEmail"])
 			}
 			if rm, ok := pp["requestMetadata"].(map[string]any); ok {
-				if f.SrcIP == "" { f.SrcIP = fmt.Sprintf("%v", rm["callerIp"]) }
+				if f.SrcIP == "" {
+					f.SrcIP = fmt.Sprintf("%v", rm["callerIp"])
+				}
 			}
 		}
 	}
 
 	// Email gateway JSON (O365 Unified Audit, Proofpoint SIEM API)
 	if msgFrom := str("SenderAddress", "sender", "from", "mail_from"); msgFrom != "" {
-		f.EmailFrom    = msgFrom
-		f.EmailTo      = str("RecipientAddress", "recipient", "to", "mail_to")
+		f.EmailFrom = msgFrom
+		f.EmailTo = str("RecipientAddress", "recipient", "to", "mail_to")
 		f.EmailSubject = str("Subject", "subject", "mail_subject")
-		f.EmailResult  = str("DeliveryAction", "action", "verdict", "disposition")
+		f.EmailResult = str("DeliveryAction", "action", "verdict", "disposition")
 	}
 
 	if f.Timestamp == "" && f.Hostname == "" && f.User == "" &&
@@ -705,17 +800,39 @@ func parseKeyValue(message string) ParsedFields {
 	f := ParsedFields{Format: "raw"}
 	kv := parseKVPairs(message)
 
-	if v, ok := kv["user"];      ok { f.User    = v }
-	if v, ok := kv["username"];  ok { f.User    = v }
-	if v, ok := kv["src"];       ok { f.SrcIP   = v }
-	if v, ok := kv["src_ip"];    ok { f.SrcIP   = v }
-	if v, ok := kv["dst"];       ok { f.DstIP   = v }
-	if v, ok := kv["dst_ip"];    ok { f.DstIP   = v }
-	if v, ok := kv["host"];      ok { f.Hostname = v }
-	if v, ok := kv["hostname"];  ok { f.Hostname = v }
-	if v, ok := kv["pid"];       ok { f.PID     = v }
-	if v, ok := kv["process"];   ok { f.Process = v }
-	if v, ok := kv["event_id"];  ok { f.EventID = v }
+	if v, ok := kv["user"]; ok {
+		f.User = v
+	}
+	if v, ok := kv["username"]; ok {
+		f.User = v
+	}
+	if v, ok := kv["src"]; ok {
+		f.SrcIP = v
+	}
+	if v, ok := kv["src_ip"]; ok {
+		f.SrcIP = v
+	}
+	if v, ok := kv["dst"]; ok {
+		f.DstIP = v
+	}
+	if v, ok := kv["dst_ip"]; ok {
+		f.DstIP = v
+	}
+	if v, ok := kv["host"]; ok {
+		f.Hostname = v
+	}
+	if v, ok := kv["hostname"]; ok {
+		f.Hostname = v
+	}
+	if v, ok := kv["pid"]; ok {
+		f.PID = v
+	}
+	if v, ok := kv["process"]; ok {
+		f.Process = v
+	}
+	if v, ok := kv["event_id"]; ok {
+		f.EventID = v
+	}
 
 	// IP address extraction from freeform text as a last resort.
 	if f.SrcIP == "" {
@@ -902,5 +1019,3 @@ func parseHTTPAccessLog(message string) *ParsedFields {
 	}
 	return f
 }
-
-

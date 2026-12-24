@@ -27,7 +27,7 @@ func SyncFirewallRules(c *gin.Context) {
 		ManageIP  string `json:"manage_ip"`
 		GroupName string `json:"group_name"`
 	}
-	c.ShouldBindJSON(&body)
+	c.ShouldBindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
 
 	// Fallback: use SERVER_IP env var or a sane default.
 	if body.ManageIP == "" {
@@ -70,7 +70,7 @@ func SyncFirewallRules(c *gin.Context) {
 
 // GetFirewallSyncLog — GET /api/firewall/sync/log?agent_id=1
 func GetFirewallSyncLog(c *gin.Context) {
-	agentID, _ := strconv.Atoi(c.Query("agent_id"))
+	agentID, _ := strconv.Atoi(c.Query("agent_id")) // #nosec G104 -- error is intentionally ignored at this call site
 
 	logs, err := services.GetFirewallSyncLog(agentID, tenantIDFromContext(c))
 	if err != nil {

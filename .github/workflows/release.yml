@@ -22,12 +22,12 @@ jobs:
       backend: ${{ steps.images.outputs.backend }}@${{ steps.backend.outputs.digest }}
       frontend: ${{ steps.images.outputs.frontend }}@${{ steps.frontend.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
         with:
           platforms: arm64
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -39,7 +39,7 @@ jobs:
             printf '%s=%s-%s\n' "$name" "$prefix" "$name" >> "$GITHUB_OUTPUT"
           done
       - id: backend
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: xcloak-platform/backend
           platforms: linux/amd64,linux/arm64
@@ -50,7 +50,7 @@ jobs:
           provenance: true
           sbom: true
       - id: frontend
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: xcloak-platform/frontend
           platforms: linux/amd64,linux/arm64
@@ -59,7 +59,7 @@ jobs:
           cache-from: type=gha,scope=frontend
           provenance: true
           sbom: true
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: xcloak-agent-desktop
           platforms: linux/amd64,linux/arm64
@@ -98,10 +98,10 @@ jobs:
     needs: [verify-backend, build-release-images]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: xcloak-agent-desktop/go.mod
 
@@ -164,13 +164,13 @@ jobs:
           )
 
       - name: Set up Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           java-version: '21'
           distribution: 'temurin'
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: '3.44.4'
           channel: 'stable'
@@ -197,7 +197,7 @@ jobs:
           flutter build apk --release --no-pub
 
       - name: Set up Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           version: v3.17.0
 
@@ -209,7 +209,7 @@ jobs:
           helm package charts/xcloak --version "${CHART_VERSION}" --app-version "${GITHUB_REF_NAME}" --destination .
 
       - name: Generate CycloneDX 1.5 SBOM
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
         with:
           path: .
           format: cyclonedx-json
@@ -217,7 +217,7 @@ jobs:
           upload-artifact: false
 
       - name: Generate SPDX 2.3 SBOM
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
         with:
           path: .
           format: spdx-json
@@ -271,7 +271,7 @@ jobs:
             --pub dist/checksums/release-signing.pub
 
       - name: Attest SLSA build provenance (Sigstore)
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: |
             xcloak-agent-desktop/xcloak-agent-*
@@ -286,13 +286,13 @@ jobs:
             dist/checksums/SHA256SUMS.txt
 
       - name: Attest CycloneDX SBOM (Sigstore)
-        uses: actions/attest-sbom@v2
+        uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2
         with:
           subject-path: dist/checksums/SHA256SUMS.txt
           sbom-path: dist/sbom/xcloak-${{ github.ref_name }}-sbom.cdx.json
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: true
           fail_on_unmatched_files: true
@@ -405,9 +405,9 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: xcloak-agent-desktop/go.mod
 
@@ -510,12 +510,12 @@ jobs:
       contents: write   # push to gh-pages branch
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0   # chart-releaser needs full history to detect changes
 
       - name: Set up Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           version: v3.17.0
 
@@ -535,7 +535,7 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
       - name: Run chart-releaser
-        uses: helm/chart-releaser-action@v1.7.0
+        uses: helm/chart-releaser-action@cae68fefc6b5f367a0275617c9f83181ba54714f # v1.7.0
         with:
           charts_dir: charts
         env:

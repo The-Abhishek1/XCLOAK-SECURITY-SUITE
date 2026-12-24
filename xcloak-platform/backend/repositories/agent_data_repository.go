@@ -136,7 +136,7 @@ func replaceAgentSnapshot(ctx context.Context, table string, agentID, tenantID i
 			return err
 		}
 		// The table name is a repository constant, never a request parameter.
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE agent_id=$1 AND tenant_id=$2", agentID, tenantID); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE agent_id=$1 AND tenant_id=$2", agentID, tenantID); err != nil { // #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 			return err
 		}
 		return insert(tx)

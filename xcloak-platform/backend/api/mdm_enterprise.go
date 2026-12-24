@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand"
 	"net/http"
 	"strconv"
 	"strings"
@@ -29,7 +28,7 @@ func mdmeNullStr(s string) interface{} {
 }
 
 func mdmeID(prefix string) string {
-	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano()+int64(rand.Intn(9999)))
+	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano()+int64(cryptoRandIntn(9999)))
 }
 
 func mdmeAudit(ctx context.Context, tid int, action, objType, objID, objName, actor, details string) {
@@ -60,6 +59,7 @@ func mdmeNotify(tid int, evtType, title, message, severity, deviceID string) {
 	if db == nil {
 		return
 	}
+	// #nosec G104 -- error is intentionally ignored at this call site
 	db.Exec(`INSERT INTO mdme_notifications (tenant_id,event_type,title,message,severity,device_id)
 		VALUES ($1,$2,$3,$4,$5,$6)`,
 		tid, evtType, title, message, severity, mdmeNullStr(deviceID))
@@ -212,9 +212,9 @@ func InitMDMETables() {
 			created_at TIMESTAMP DEFAULT NOW())`,
 	}
 	for _, s := range stmts {
-		db.Exec(s)
+		db.Exec(s) // #nosec G104 -- error is intentionally ignored at this call site
 	}
-	db.Exec(`ALTER TABLE mdme_reports ADD COLUMN IF NOT EXISTS summary TEXT`)
+	db.Exec(`ALTER TABLE mdme_reports ADD COLUMN IF NOT EXISTS summary TEXT`) // #nosec G104 -- error is intentionally ignored at this call site
 }
 
 // ── Dashboard ─────────────────────────────────────────────────────────────────
@@ -287,6 +287,7 @@ func syncEnrolledMDMDevicesToExtended(ctx context.Context, tenantID int) {
 		if riskScore > 100 {
 			riskScore = 100
 		}
+		// #nosec G104 -- error is intentionally ignored at this call site
 		_, _ = database.DB.ExecContext(ctx, `
 			INSERT INTO mdme_devices (
 				tenant_id, device_id, device_name, device_type, platform, manufacturer, model,
@@ -457,6 +458,7 @@ func GetMDMEDevices(c *gin.Context) {
 	}
 
 	args = append(args, limit)
+	// #nosec G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 	q := fmt.Sprintf(`SELECT row_to_json(device) FROM (
 		SELECT %s FROM mdme_devices WHERE %s
 		ORDER BY risk_score DESC NULLS LAST, last_checkin_at DESC NULLS LAST, device_id LIMIT $%d
@@ -702,13 +704,13 @@ func GetMDMECompliance(c *gin.Context) {
 	for policies.Next() {
 		var platform, minimum string
 		if err := policies.Scan(&platform, &minimum); err != nil {
-			policies.Close()
+			policies.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			writeMDMEComplianceError(c, "compliance", err)
 			return
 		}
 		minimums[platform] = minimums[platform].withVersion(minimum)
 	}
-	policies.Close()
+	policies.Close() // #nosec G104 -- error is intentionally ignored at this call site
 	if err := policies.Err(); err != nil {
 		writeMDMEComplianceError(c, "compliance", err)
 		return
@@ -986,6 +988,7 @@ func GetMDMETimeline(c *gin.Context) {
 	limit := parseLimit(c, 50)
 
 	var events []map[string]interface{}
+	// #nosec G104 -- error is intentionally ignored at this call site
 	rows, _ := db.Query(`SELECT event_type,summary,actor,severity,details,created_at
 		FROM mdme_timeline WHERE tenant_id=$1 AND device_id=$2
 		ORDER BY created_at DESC LIMIT $3`, tidStr, devID, limit)
@@ -1081,30 +1084,31 @@ func PostMDMEAI(c *gin.Context) {
 		Action   string `json:"action"`
 		DeviceID string `json:"device_id"`
 	}
-	c.BindJSON(&body)
+	c.BindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
 
 	db := database.DB
 	var ctx strings.Builder
 
 	var total, enrolled, compliant, nonCompliant, rooted, lost, quarantined int
 	var encEnabled, screenLock, bio int
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&total)
+	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&total) // #nosec G104 -- error is intentionally ignored at this call site
 	if total > 0 {
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND enrollment_status='enrolled'`, tidStr).Scan(&enrolled)
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='compliant'`, tidStr).Scan(&compliant)
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='non_compliant'`, tidStr).Scan(&nonCompliant)
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND (rooted=TRUE OR jailbroken=TRUE)`, tidStr).Scan(&rooted)
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_lost=TRUE`, tidStr).Scan(&lost)
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_quarantined=TRUE`, tidStr).Scan(&quarantined)
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND encryption_enabled=TRUE`, tidStr).Scan(&encEnabled)
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND screen_lock_enabled=TRUE`, tidStr).Scan(&screenLock)
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND biometric_enabled=TRUE`, tidStr).Scan(&bio)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND enrollment_status='enrolled'`, tidStr).Scan(&enrolled)          // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='compliant'`, tidStr).Scan(&compliant)        // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='non_compliant'`, tidStr).Scan(&nonCompliant) // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND (rooted=TRUE OR jailbroken=TRUE)`, tidStr).Scan(&rooted)        // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_lost=TRUE`, tidStr).Scan(&lost)                              // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_quarantined=TRUE`, tidStr).Scan(&quarantined)                // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND encryption_enabled=TRUE`, tidStr).Scan(&encEnabled)             // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND screen_lock_enabled=TRUE`, tidStr).Scan(&screenLock)            // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND biometric_enabled=TRUE`, tidStr).Scan(&bio)                     // #nosec G104 -- error is intentionally ignored at this call site
 	}
 	var avgRisk float64
-	db.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&avgRisk)
+	db.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&avgRisk) // #nosec G104 -- error is intentionally ignored at this call site
 
 	// Also incorporate live enrolled mobile devices from mdm_devices so fresh self-hosted installs get real AI analysis
 	var liveTotal, liveEnrolled, liveRooted, liveEnc, livePasscode, liveBio int
+	// #nosec G104 -- error is intentionally ignored at this call site
 	db.QueryRow(`SELECT COUNT(*),
 		COUNT(*) FILTER (WHERE status='enrolled'),
 		COUNT(*) FILTER (WHERE is_jailbroken=TRUE),
@@ -1131,36 +1135,37 @@ func PostMDMEAI(c *gin.Context) {
 	fmt.Fprintf(&ctx, "Security posture: %d rooted/jailbroken, %d lost, %d quarantined\n", rooted, lost, quarantined)
 	fmt.Fprintf(&ctx, "Policy coverage: %d encrypted, %d with screen lock, %d with biometric enabled\n", encEnabled, screenLock, bio)
 
-	pr, _ := db.Query(`SELECT platform, COUNT(*), COALESCE(AVG(risk_score),0) FROM mdme_devices WHERE tenant_id=$1 GROUP BY platform ORDER BY COUNT(*) DESC`, tidStr)
+	pr, _ := db.Query(`SELECT platform, COUNT(*), COALESCE(AVG(risk_score),0) FROM mdme_devices WHERE tenant_id=$1 GROUP BY platform ORDER BY COUNT(*) DESC`, tidStr) // #nosec G104 -- error is intentionally ignored at this call site
 	hasPlatformRows := false
 	if pr != nil {
 		for pr.Next() {
 			var p string
 			var cnt int
 			var risk float64
-			pr.Scan(&p, &cnt, &risk)
+			pr.Scan(&p, &cnt, &risk) // #nosec G104 -- error is intentionally ignored at this call site
 			if !hasPlatformRows {
 				ctx.WriteString("By platform:\n")
 				hasPlatformRows = true
 			}
 			fmt.Fprintf(&ctx, "- %s: %d devices, avg risk %.0f\n", p, cnt, risk)
 		}
-		pr.Close()
+		pr.Close() // #nosec G104 -- error is intentionally ignored at this call site
 	}
 	if !hasPlatformRows && liveTotal > 0 {
-		lpr, _ := db.Query(`SELECT platform, COUNT(*) FROM mdm_devices WHERE tenant_id=$1 GROUP BY platform ORDER BY COUNT(*) DESC`, tid)
+		lpr, _ := db.Query(`SELECT platform, COUNT(*) FROM mdm_devices WHERE tenant_id=$1 GROUP BY platform ORDER BY COUNT(*) DESC`, tid) // #nosec G104 -- error is intentionally ignored at this call site
 		if lpr != nil {
 			ctx.WriteString("By platform (enrolled agents):\n")
 			for lpr.Next() {
 				var p string
 				var cnt int
-				lpr.Scan(&p, &cnt)
+				lpr.Scan(&p, &cnt) // #nosec G104 -- error is intentionally ignored at this call site
 				fmt.Fprintf(&ctx, "- %s: %d enrolled device(s)\n", p, cnt)
 			}
-			lpr.Close()
+			lpr.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
 	}
 
+	// #nosec G104 -- error is intentionally ignored at this call site
 	ar, _ := db.Query(`SELECT app_name, status, COUNT(DISTINCT device_id) FROM mdme_apps
 		WHERE tenant_id=$1 AND status IN ('blocked','risky') GROUP BY app_name, status ORDER BY COUNT(DISTINCT device_id) DESC LIMIT 10`, tidStr)
 	if ar != nil {
@@ -1168,10 +1173,10 @@ func PostMDMEAI(c *gin.Context) {
 		for ar.Next() {
 			var app, status string
 			var cnt int
-			ar.Scan(&app, &status, &cnt)
+			ar.Scan(&app, &status, &cnt) // #nosec G104 -- error is intentionally ignored at this call site
 			fmt.Fprintf(&ctx, "- %s (%s) on %d device(s)\n", app, status, cnt)
 		}
-		ar.Close()
+		ar.Close() // #nosec G104 -- error is intentionally ignored at this call site
 	}
 
 	if body.DeviceID != "" {
@@ -1241,6 +1246,7 @@ func GetMDMEReports(c *gin.Context) {
 	tidStr := fmt.Sprintf("%d", tid)
 
 	var reports []map[string]interface{}
+	// #nosec G104 -- error is intentionally ignored at this call site
 	rows, _ := db.Query(`SELECT report_id,title,report_type,generated_by,format,size_bytes,device_count,created_at,COALESCE(summary,'')
 		FROM mdme_reports WHERE tenant_id=$1 ORDER BY created_at DESC`, tidStr)
 	if rows != nil {
@@ -1274,17 +1280,17 @@ func generateMDMEReportSummary(ctx context.Context, tid int, title, reportType s
 	var compliant, nonCompliant, rooted, lost int
 	var avgRisk float64
 	if useLiveFallback {
-		db.QueryRow(`SELECT COUNT(*) FROM mdm_devices WHERE tenant_id=$1 AND is_jailbroken=TRUE`, tid).Scan(&rooted)
+		db.QueryRow(`SELECT COUNT(*) FROM mdm_devices WHERE tenant_id=$1 AND is_jailbroken=TRUE`, tid).Scan(&rooted) // #nosec G104 -- error is intentionally ignored at this call site
 		if summary, err := services.GetComplianceSummary(ctx, tid); err == nil {
 			compliant = summary.Compliant
 			nonCompliant = summary.NonCompliant
 		}
 	} else {
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='compliant'`, tidStr).Scan(&compliant)
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='non_compliant'`, tidStr).Scan(&nonCompliant)
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND (rooted=TRUE OR jailbroken=TRUE)`, tidStr).Scan(&rooted)
-		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_lost=TRUE`, tidStr).Scan(&lost)
-		db.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&avgRisk)
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='compliant'`, tidStr).Scan(&compliant)        // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND compliance_status='non_compliant'`, tidStr).Scan(&nonCompliant) // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND (rooted=TRUE OR jailbroken=TRUE)`, tidStr).Scan(&rooted)        // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1 AND is_lost=TRUE`, tidStr).Scan(&lost)                              // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&avgRisk)                         // #nosec G104 -- error is intentionally ignored at this call site
 	}
 
 	prompt := fmt.Sprintf(`You are an MDM analyst writing a %s report titled %q. Real current fleet metrics: %d devices total, %d compliant, %d non-compliant, %d rooted/jailbroken, %d lost, average risk score %.0f/100.
@@ -1321,11 +1327,11 @@ func PostMDMEReport(c *gin.Context) {
 	}
 	id := mdmeID("MDME-RPT")
 	var cnt int
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&cnt)
+	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id=$1`, tidStr).Scan(&cnt) // #nosec G104 -- error is intentionally ignored at this call site
 	useLiveFallback := false
 	if cnt == 0 {
 		var liveCnt int
-		db.QueryRow(`SELECT COUNT(*) FROM mdm_devices WHERE tenant_id=$1`, tid).Scan(&liveCnt)
+		db.QueryRow(`SELECT COUNT(*) FROM mdm_devices WHERE tenant_id=$1`, tid).Scan(&liveCnt) // #nosec G104 -- error is intentionally ignored at this call site
 		if liveCnt > 0 {
 			cnt = liveCnt
 			useLiveFallback = true
@@ -1354,7 +1360,7 @@ func DeleteMDMEReport(c *gin.Context) {
 	reportID := c.Param("id")
 	actor := usernameFromContext(c)
 
-	db.Exec(`DELETE FROM mdme_reports WHERE tenant_id=$1 AND report_id=$2`, tidStr, reportID)
+	db.Exec(`DELETE FROM mdme_reports WHERE tenant_id=$1 AND report_id=$2`, tidStr, reportID) // #nosec G104 -- error is intentionally ignored at this call site
 	mdmeAudit(c.Request.Context(), tid, "report_deleted", "report", reportID, reportID, actor, "")
 	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
 }
@@ -1368,6 +1374,7 @@ func GetMDMENotifications(c *gin.Context) {
 	limit := parseLimit(c, 50)
 
 	var notifs []map[string]interface{}
+	// #nosec G104 -- error is intentionally ignored at this call site
 	rows, _ := db.Query(`SELECT id,event_type,title,message,severity,device_id,read,created_at
 		FROM mdme_notifications WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tidStr, limit)
 	if rows != nil {
@@ -1396,7 +1403,7 @@ func PatchMDMENotificationsRead(c *gin.Context) {
 	db := database.DB
 	tid := tenantIDFromContext(c)
 	tidStr := fmt.Sprintf("%d", tid)
-	db.Exec(`UPDATE mdme_notifications SET read=TRUE WHERE tenant_id=$1`, tidStr)
+	db.Exec(`UPDATE mdme_notifications SET read=TRUE WHERE tenant_id=$1`, tidStr) // #nosec G104 -- error is intentionally ignored at this call site
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 

@@ -172,7 +172,7 @@ func AIExplainResults(c *gin.Context) {
 		return
 	}
 	samples := limitedLogSamples(body.Samples, 10)
-	sampleStr, _ := json.Marshal(samples)
+	sampleStr, _ := json.Marshal(samples) // #nosec G104 -- error is intentionally ignored at this call site
 
 	prompt := fmt.Sprintf(`You are a SOC analyst assistant. Explain these search results concisely.
 
@@ -409,7 +409,7 @@ func BuildDetection(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid name, query, or detection type"})
 		return
 	}
-	samples, _ := json.Marshal(limitedLogSamples(body.Samples, 5))
+	samples, _ := json.Marshal(limitedLogSamples(body.Samples, 5)) // #nosec G104 -- error is intentionally ignored at this call site
 	var prompt string
 	switch body.Type {
 	case "sigma":

@@ -21,9 +21,9 @@ func MapMITRE(alert *models.Alert) {
 	`, alert.RuleName).Scan(&tactic, &technique, &name)
 
 	if err == nil {
-		alert.MitreTactic    = tactic
+		alert.MitreTactic = tactic
 		alert.MitreTechnique = technique
-		alert.MitreName      = name
+		alert.MitreName = name
 		return
 	}
 
@@ -88,9 +88,9 @@ func MapMITRE(alert *models.Alert) {
 			"Command and Control", "T1071", "Application Layer Protocol"
 
 	default:
-		alert.MitreTactic    = "Unknown"
+		alert.MitreTactic = "Unknown"
 		alert.MitreTechnique = "T0000"
-		alert.MitreName      = "Uncategorized"
+		alert.MitreName = "Uncategorized"
 	}
 }
 

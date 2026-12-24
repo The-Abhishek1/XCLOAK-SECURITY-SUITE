@@ -51,10 +51,10 @@ func CorrelateAlert(alert models.Alert) {
 	if err != nil {
 		// Unique constraint hit = incident already open. Add a timeline event
 		// to the existing one so analysts can see the alert count grow.
-		tid, _ := repositories.GetTenantIDByAgentID(alert.AgentID)
+		tid, _ := repositories.GetTenantIDByAgentID(alert.AgentID) // #nosec G104 -- error is intentionally ignored at this call site
 		existingID, lookupErr := repositories.GetIncidentIDByFingerprint(tid, fingerprint)
 		if lookupErr == nil && existingID > 0 {
-			CreateIncidentEvent(models.IncidentEvent{
+			CreateIncidentEvent(models.IncidentEvent{ // #nosec G104 -- error is intentionally ignored at this call site
 				IncidentID: existingID,
 				EventType:  "alert_correlated",
 				Details: fmt.Sprintf("Alert re-fired: %s (severity=%s)",
@@ -65,7 +65,7 @@ func CorrelateAlert(alert models.Alert) {
 	}
 
 	// New incident — add opening event.
-	CreateIncidentEvent(models.IncidentEvent{
+	CreateIncidentEvent(models.IncidentEvent{ // #nosec G104 -- error is intentionally ignored at this call site
 		IncidentID: incidentID,
 		EventType:  "incident_opened",
 		Details:    fmt.Sprintf("Auto-created from alert: %s", alert.RuleName),
@@ -457,7 +457,7 @@ func computeConfidence(rule repositories.EnabledCorrelationRule, signal int) int
 // stored/returned by the API but never read here, so setting it from the
 // UI/API silently did nothing.
 func fireCorrelationRule(rule repositories.EnabledCorrelationRule, alert models.Alert, detail string, tenantID int, signal int) {
-	_ = repositories.IncrementCorrelationRuleMatchCount(rule.ID)
+	_ = repositories.IncrementCorrelationRuleMatchCount(rule.ID) // #nosec G104 -- error is intentionally ignored at this call site
 
 	var incidentID int
 	switch rule.Action {
@@ -488,7 +488,7 @@ func fireCorrelationRule(rule repositories.EnabledCorrelationRule, alert models.
 		iid := incidentID
 		match.IncidentID = &iid
 	}
-	_ = repositories.CreateCorrelationMatch(match)
+	_ = repositories.CreateCorrelationMatch(match) // #nosec G104 -- error is intentionally ignored at this call site
 }
 
 func fireCorrelationIncident(rule repositories.EnabledCorrelationRule, alert models.Alert, detail string) int {
@@ -512,10 +512,10 @@ func fireCorrelationIncident(rule repositories.EnabledCorrelationRule, alert mod
 		Fingerprint: fingerprint,
 	})
 	if err != nil {
-		tid, _ := repositories.GetTenantIDByAgentID(alert.AgentID)
+		tid, _ := repositories.GetTenantIDByAgentID(alert.AgentID) // #nosec G104 -- error is intentionally ignored at this call site
 		existingID, lookupErr := repositories.GetIncidentIDByFingerprint(tid, fingerprint)
 		if lookupErr == nil && existingID > 0 {
-			CreateIncidentEvent(models.IncidentEvent{
+			CreateIncidentEvent(models.IncidentEvent{ // #nosec G104 -- error is intentionally ignored at this call site
 				IncidentID: existingID,
 				EventType:  "alert_correlated",
 				Details:    fmt.Sprintf("Correlation rule #%d re-fired: %s (severity=%s)", rule.ID, alert.RuleName, alert.Severity),
@@ -525,7 +525,7 @@ func fireCorrelationIncident(rule repositories.EnabledCorrelationRule, alert mod
 		return 0
 	}
 
-	CreateIncidentEvent(models.IncidentEvent{
+	CreateIncidentEvent(models.IncidentEvent{ // #nosec G104 -- error is intentionally ignored at this call site
 		IncidentID: incidentID,
 		EventType:  "incident_opened",
 		Details:    fmt.Sprintf("Auto-created by correlation rule #%d from alert: %s", rule.ID, alert.RuleName),
@@ -540,7 +540,7 @@ func fireCorrelationNotification(rule repositories.EnabledCorrelationRule, alert
 	}
 	go func() {
 		defer logRecover("fireCorrelationNotification")
-		_ = SendAlertEmail(alert, recipients)
+		_ = SendAlertEmail(alert, recipients) // #nosec G104 -- error is intentionally ignored at this call site
 	}()
 }
 

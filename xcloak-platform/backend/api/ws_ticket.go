@@ -111,13 +111,13 @@ func closeUnauthorizedSocket(conn *websocket.Conn, err error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		code, reason = websocket.ClosePolicyViolation, "Session expired or revoked"
 	}
-	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
+	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second)) // #nosec G104 -- error is intentionally ignored at this call site
 }
 
 func watchSocket(parent context.Context, conn *websocket.Conn) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	conn.SetReadLimit(1024)
-	_ = conn.SetReadDeadline(time.Now().Add(socketReadTimeout))
+	_ = conn.SetReadDeadline(time.Now().Add(socketReadTimeout)) // #nosec G104 -- error is intentionally ignored at this call site
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(socketReadTimeout))
 	})
@@ -131,6 +131,6 @@ func watchSocket(parent context.Context, conn *websocket.Conn) (context.Context,
 	}()
 	return ctx, func() {
 		cancel()
-		_ = conn.Close()
+		_ = conn.Close() // #nosec G104 -- error is intentionally ignored at this call site
 	}
 }

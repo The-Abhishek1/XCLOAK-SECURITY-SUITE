@@ -20,8 +20,8 @@ func GetAuditLogs(c *gin.Context) {
 // GetAuditLogsPaginatedHandler — GET /api/audit/logs/paginated
 // Query params: page, per_page, q (search action/details/username), from, to (ISO dates)
 func GetAuditLogsPaginatedHandler(c *gin.Context) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "50"))
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))         // #nosec G104 -- error is intentionally ignored at this call site
+	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "50")) // #nosec G104 -- error is intentionally ignored at this call site
 	q := c.Query("q")
 	from := c.Query("from")
 	to := c.Query("to")

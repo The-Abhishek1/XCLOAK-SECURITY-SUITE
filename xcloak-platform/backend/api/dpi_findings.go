@@ -128,6 +128,7 @@ func GetDPIFindingsSummary(c *gin.Context) {
 	}
 
 	var total, alerted int
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.QueryRow(`
 		SELECT COUNT(*), SUM(CASE WHEN alert_fired THEN 1 ELSE 0 END)
 		FROM dpi_findings

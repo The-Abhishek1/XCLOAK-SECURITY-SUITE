@@ -13,7 +13,8 @@ import (
 
 // PublishAgentRelease — POST /api/platform/agent-releases (platform admin only)
 // Body: { "platform": "linux_amd64", "version": "1.2.3", "sha256": "...",
-//         "signature": "<base64url ed25519>", "download_url": "..." }
+//
+//	"signature": "<base64url ed25519>", "download_url": "..." }
 //
 // When AGENT_RELEASE_REQUIRE_SIGNATURE=true the signature field is mandatory
 // and is verified against AGENT_RELEASE_PUBLIC_KEY before the row is stored.

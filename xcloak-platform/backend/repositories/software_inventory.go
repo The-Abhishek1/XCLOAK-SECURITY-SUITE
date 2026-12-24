@@ -43,6 +43,7 @@ type sourceInventoryStorage struct {
 func saveSourceInventory[T any](ctx context.Context, agentID, tenantID int, survey models.SourceInventorySurvey[T], storage sourceInventoryStorage) error {
 	return database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
 		var raw []byte
+		// #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 		if err := tx.QueryRowContext(ctx, `
 		    SELECT `+storage.healthColumn+` FROM agents
 		    WHERE id=$1 AND tenant_id=$2 FOR UPDATE`, agentID, tenantID).Scan(&raw); err != nil {
@@ -63,6 +64,7 @@ func saveSourceInventory[T any](ctx context.Context, agentID, tenantID int, surv
 			status := health[source.Source]
 			status.State, status.CheckedAt = source.State, now
 			if source.State == "collected" {
+				// #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 				if _, err := tx.ExecContext(ctx, `DELETE FROM `+storage.table+`
 				    WHERE agent_id=$1 AND tenant_id=$2 AND source=$3`, agentID, tenantID, source.Source); err != nil {
 					return err
@@ -83,6 +85,7 @@ func saveSourceInventory[T any](ctx context.Context, agentID, tenantID int, surv
 		if err != nil {
 			return err
 		}
+		// #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 		_, err = tx.ExecContext(ctx, `UPDATE agents SET `+storage.healthColumn+`=$3::jsonb,
 		    `+storage.receiptColumn+`=COALESCE($4::timestamptz,`+storage.receiptColumn+`)
 		    WHERE id=$1 AND tenant_id=$2`, agentID, tenantID, string(encoded), receivedAt)

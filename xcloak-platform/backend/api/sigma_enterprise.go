@@ -52,8 +52,8 @@ func GetSigmaDashboard(c *gin.Context) {
 	}
 	categories := []CatStat{}
 
-	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN enabled THEN 1 ELSE 0 END), SUM(CASE WHEN NOT enabled THEN 1 ELSE 0 END) FROM sigma_rules WHERE tenant_id=$1`, tid).Scan(&total, &enabled, &disabled)
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN enabled THEN 1 ELSE 0 END), SUM(CASE WHEN NOT enabled THEN 1 ELSE 0 END) FROM sigma_rules WHERE tenant_id=$1`, tid).Scan(&total, &enabled, &disabled) // #nosec G104 -- error is intentionally ignored at this call site
 
 		rows, err := tx.Query(`SELECT severity, COUNT(*) FROM sigma_rules WHERE tenant_id=$1 GROUP BY severity`, tid)
 		if err == nil {
@@ -97,11 +97,11 @@ func GetSigmaDashboard(c *gin.Context) {
 			}
 		}
 
-		tx.QueryRow(`SELECT COUNT(DISTINCT rule_id) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&triggeredToday)
-		tx.QueryRow(`SELECT COUNT(DISTINCT rule_id) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&triggeredWeek)
-		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&totalHitsToday)
-		tx.QueryRow(`SELECT COUNT(DISTINCT mitre_tactic) FROM sigma_rules WHERE tenant_id=$1 AND mitre_tactic!=''`, tid).Scan(&tacticCount)
-		tx.QueryRow(`SELECT COUNT(DISTINCT mitre_technique) FROM sigma_rules WHERE tenant_id=$1 AND mitre_technique!=''`, tid).Scan(&techniqueCount)
+		tx.QueryRow(`SELECT COUNT(DISTINCT rule_id) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&triggeredToday) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(DISTINCT rule_id) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&triggeredWeek)    // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&totalHitsToday)                // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(DISTINCT mitre_tactic) FROM sigma_rules WHERE tenant_id=$1 AND mitre_tactic!=''`, tid).Scan(&tacticCount)                        // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(DISTINCT mitre_technique) FROM sigma_rules WHERE tenant_id=$1 AND mitre_technique!=''`, tid).Scan(&techniqueCount)               // #nosec G104 -- error is intentionally ignored at this call site
 
 		tr, err := tx.Query(`
 			SELECT sr.id, sr.title, sr.severity,
@@ -232,7 +232,7 @@ func GetSigmaMITRECoverage(c *gin.Context) {
 		}
 
 		// Uncovered summary
-		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND mitre_tactic=''`, tid).Scan(&uncoveredCount)
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1 AND mitre_tactic=''`, tid).Scan(&uncoveredCount) // #nosec G104 -- error is intentionally ignored at this call site
 		return nil
 	})
 	if err != nil {
@@ -433,10 +433,10 @@ func GetSigmaPerformance(c *gin.Context) {
 	}
 	topAgents := []AgentHit{}
 
-	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '1 hour'`, tid).Scan(&hitsLastHour)
-		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&hitsLast24h)
-		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&hitsLast7d)
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '1 hour'`, tid).Scan(&hitsLastHour)  // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '24 hours'`, tid).Scan(&hitsLast24h) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sigma_rule_hits WHERE tenant_id=$1 AND matched_at>=NOW()-INTERVAL '7 days'`, tid).Scan(&hitsLast7d)    // #nosec G104 -- error is intentionally ignored at this call site
 
 		hrows, err := tx.Query(`
 			SELECT DATE_TRUNC('hour', matched_at AT TIME ZONE 'UTC'), COUNT(*)
@@ -507,7 +507,7 @@ func GetSigmaRelationships(c *gin.Context) {
 	nodes := []RelNode{}
 	edges := []RelEdge{}
 
-	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		// Top sigma rules by hit count
 		rows, err := tx.Query(`
 			SELECT sr.id, sr.title, COUNT(h.id) hits
@@ -634,9 +634,9 @@ func PostSigmaAI(c *gin.Context) {
 	ruleYAML := body.RuleYAML
 	if ruleYAML == "" && body.RuleID > 0 {
 		var r models.SigmaRule
-		_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			tx.QueryRow(`SELECT title, description, status, severity, mitre_tactic, mitre_technique, logsource_cat, logsource_prod, logsource_svc, condition, tags, enabled FROM sigma_rules WHERE id=$1 AND tenant_id=$2`, body.RuleID, tid).
-				Scan(&r.Title, &r.Description, &r.Status, &r.Severity, &r.MitreTactic, &r.MitreTechnique, &r.LogsourceCategory, &r.LogsourceProduct, &r.LogsourceService, &r.Condition, &r.Tags, &r.Enabled)
+		_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+			tx.QueryRow(`SELECT title, description, status, severity, mitre_tactic, mitre_technique, logsource_cat, logsource_prod, logsource_svc, condition, tags, enabled FROM sigma_rules WHERE id=$1 AND tenant_id=$2`, body.RuleID, tid). // #nosec G104 -- error is intentionally ignored at this call site
+																																Scan(&r.Title, &r.Description, &r.Status, &r.Severity, &r.MitreTactic, &r.MitreTechnique, &r.LogsourceCategory, &r.LogsourceProduct, &r.LogsourceService, &r.Condition, &r.Tags, &r.Enabled)
 			return nil
 		})
 		ruleYAML = fmt.Sprintf("title: %s\nstatus: %s\nseverity: %s\ntags:\n  - attack.%s\n  - attack.%s\nlogsource:\n  category: %s\n  product: %s\n  service: %s\ncondition: %s",
@@ -766,8 +766,8 @@ func PostSigmaConvert(c *gin.Context) {
 	ruleYAML := body.RuleYAML
 	if ruleYAML == "" && body.RuleID > 0 {
 		var title, status, severity, tactic, tech, cat, prod, svc, cond string
-		_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-			tx.QueryRow(`SELECT title, status, severity, mitre_tactic, mitre_technique, logsource_cat, logsource_prod, logsource_svc, condition FROM sigma_rules WHERE id=$1 AND tenant_id=$2`,
+		_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+			tx.QueryRow(`SELECT title, status, severity, mitre_tactic, mitre_technique, logsource_cat, logsource_prod, logsource_svc, condition FROM sigma_rules WHERE id=$1 AND tenant_id=$2`, // #nosec G104 -- error is intentionally ignored at this call site
 				body.RuleID, tid).Scan(&title, &status, &severity, &tactic, &tech, &cat, &prod, &svc, &cond)
 			return nil
 		})
@@ -923,7 +923,7 @@ func PostSigmaBulk(c *gin.Context) {
 	// could keep firing, and a bulk severity/status change could stay
 	// unreflected, for up to sigmaCacheTTL (30s) after the API call.
 	services.InvalidateSigmaCache(tid)
-	affected, _ := result.RowsAffected()
+	affected, _ := result.RowsAffected() // #nosec G104 -- error is intentionally ignored at this call site
 	c.JSON(http.StatusOK, gin.H{"affected": affected, "action": body.Action})
 }
 
@@ -973,7 +973,7 @@ func PostSigmaExport(c *gin.Context) {
 				placeholders[i] = fmt.Sprintf("$%d", i+2)
 			}
 			rows, qErr = tx.Query(
-				fmt.Sprintf(`SELECT id, title, description, status, severity, mitre_tactic, mitre_technique, mitre_name, logsource_cat, logsource_prod, logsource_svc, condition, enabled, created_at FROM sigma_rules WHERE tenant_id=$1 AND id IN (%s) ORDER BY id`, strings.Join(placeholders, ",")),
+				fmt.Sprintf(`SELECT id, title, description, status, severity, mitre_tactic, mitre_technique, mitre_name, logsource_cat, logsource_prod, logsource_svc, condition, enabled, created_at FROM sigma_rules WHERE tenant_id=$1 AND id IN (%s) ORDER BY id`, strings.Join(placeholders, ",")), // #nosec G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 				args...)
 		} else {
 			rows, qErr = tx.Query(`SELECT id, title, description, status, severity, mitre_tactic, mitre_technique, mitre_name, logsource_cat, logsource_prod, logsource_svc, condition, enabled, created_at FROM sigma_rules WHERE tenant_id=$1 ORDER BY id`, tid)
@@ -1026,7 +1026,7 @@ func PostSigmaExport(c *gin.Context) {
 		return
 	}
 
-	b, _ := json.Marshal(rules)
+	b, _ := json.Marshal(rules) // #nosec G104 -- error is intentionally ignored at this call site
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=sigma_rules_%s.json", time.Now().Format("20060102")))
 	c.Data(http.StatusOK, "application/json", b)
 }

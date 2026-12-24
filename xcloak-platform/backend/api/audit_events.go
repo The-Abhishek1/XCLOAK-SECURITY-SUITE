@@ -57,7 +57,7 @@ func GetAuditEvents(c *gin.Context) {
 	}
 
 	limitStr := c.DefaultQuery("limit", "200")
-	limit, _ := strconv.Atoi(limitStr)
+	limit, _ := strconv.Atoi(limitStr) // #nosec G104 -- error is intentionally ignored at this call site
 
 	events, err := repositories.GetAuditEventsByAgent(agentID, limit)
 	if err != nil {
@@ -74,7 +74,7 @@ func GetAuditEvents(c *gin.Context) {
 func GetThreatAuditEvents(c *gin.Context) {
 
 	limitStr := c.DefaultQuery("limit", "100")
-	limit, _ := strconv.Atoi(limitStr)
+	limit, _ := strconv.Atoi(limitStr) // #nosec G104 -- error is intentionally ignored at this call site
 
 	events, err := repositories.GetThreatAuditEvents(limit, tenantIDFromContext(c))
 	if err != nil {

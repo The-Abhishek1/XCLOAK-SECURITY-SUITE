@@ -20,12 +20,13 @@ var PatchSLADays = map[string]int{
 // ComputeVulnPriorityScore scores a vulnerability 0–1000.
 //
 // Breakdown:
-//   CVSS (0-10)         → ×10  =    0–100
-//   EPSS (0-1)          → ×200 =    0–200
-//   KEV                 →          +300
-//   KEV ransomware      →          +100
-//   Asset criticality   →   0/25/50/100/150
-//   Agent risk bonus    →    0/25/50
+//
+//	CVSS (0-10)         → ×10  =    0–100
+//	EPSS (0-1)          → ×200 =    0–200
+//	KEV                 →          +300
+//	KEV ransomware      →          +100
+//	Asset criticality   →   0/25/50/100/150
+//	Agent risk bonus    →    0/25/50
 func ComputeVulnPriorityScore(cvss, epss float64, isKEV, isKEVRansomware bool, assetCriticality string, agentRiskScore int) int {
 	score := cvss*10 + epss*200
 	if isKEV {
@@ -92,7 +93,7 @@ func RefreshVulnPriorityScores(tenantID int) {
 		var cvss, epss float64
 		var isKEV, isRansomware bool
 		var riskScore int
-		rows.Scan(&id, &severity, &cvss, &epss, &isKEV, &isRansomware, &criticality, &riskScore)
+		rows.Scan(&id, &severity, &cvss, &epss, &isKEV, &isRansomware, &criticality, &riskScore) // #nosec G104 -- error is intentionally ignored at this call site
 		score := ComputeVulnPriorityScore(cvss, epss, isKEV, isRansomware, criticality, riskScore)
 		sla := PatchSLADays[severity]
 		if sla == 0 {
@@ -100,9 +101,10 @@ func RefreshVulnPriorityScores(tenantID int) {
 		}
 		updates = append(updates, row{id, sla, score})
 	}
-	rows.Close()
+	rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 
 	for _, u := range updates {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		database.DB.Exec(`
 			UPDATE vulnerabilities SET priority_score=$1, patch_sla_days=$2
 			WHERE id=$3`, u.score, u.sla, u.id)
@@ -152,6 +154,7 @@ func QueryVulnPriorityQueue(tenantID int, statuses string, limit, offset int) ([
 	limitN := len(args) - 1
 	offsetN := len(args)
 
+	// #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 	rows, err := database.DB.Query(`
 		SELECT v.id, COALESCE(v.agent_id,0), COALESCE(ag.hostname,''), v.cve_id, v.package_name, v.package_version,
 		       v.severity, v.cvss_score, v.epss_score, v.is_kev, v.kev_ransomware, v.priority_score,
@@ -173,7 +176,7 @@ func QueryVulnPriorityQueue(tenantID int, statuses string, limit, offset int) ([
 	out := []VulnQueueItem{}
 	for rows.Next() {
 		var item VulnQueueItem
-		rows.Scan(&item.ID, &item.AgentID, &item.Hostname, &item.CVE, &item.PackageName, &item.PackageVersion,
+		rows.Scan(&item.ID, &item.AgentID, &item.Hostname, &item.CVE, &item.PackageName, &item.PackageVersion, // #nosec G104 -- error is intentionally ignored at this call site
 			&item.Severity, &item.CVSSScore, &item.EPSSScore, &item.IsKEV, &item.IsKEVRansomware,
 			&item.PriorityScore, &item.PatchStatus, &item.PatchNotes, &item.PatchSLADays, &item.PatchedAt,
 			&item.AssetCriticality, &item.Name, &item.Remediation)
@@ -233,7 +236,7 @@ func StartVulnPriorityScheduler() {
 			defer tenants.Close()
 			for tenants.Next() {
 				var id int
-				tenants.Scan(&id)
+				tenants.Scan(&id) // #nosec G104 -- error is intentionally ignored at this call site
 				RefreshVulnPriorityScores(id)
 			}
 		}

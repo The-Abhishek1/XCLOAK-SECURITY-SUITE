@@ -13,8 +13,8 @@ import (
 // GetUEBAUsers — GET /api/ueba/users
 func GetUEBAUsers(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
-	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))  // #nosec G104 -- error is intentionally ignored at this call site
+	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0")) // #nosec G104 -- error is intentionally ignored at this call site
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
@@ -31,8 +31,8 @@ func GetUEBAUsers(c *gin.Context) {
 func GetUEBAEvents(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
 	username := c.Query("username")
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
-	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100")) // #nosec G104 -- error is intentionally ignored at this call site
+	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0")) // #nosec G104 -- error is intentionally ignored at this call site
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}

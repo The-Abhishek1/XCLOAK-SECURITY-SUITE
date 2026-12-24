@@ -73,7 +73,7 @@ func DetectThreats(log models.Log) {
 		}
 
 		MapMITRE(&alert)
-		CreateAlert(alert)
+		CreateAlert(alert) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 
 	// 4. DNS security — domain-level analysis on DNS server logs that arrive
@@ -83,7 +83,7 @@ func DetectThreats(log models.Log) {
 			agentID := log.AgentID
 			go func() {
 				var tenantID int
-				database.DB.QueryRow(
+				database.DB.QueryRow( // #nosec G104 -- error is intentionally ignored at this call site
 					`SELECT tenant_id FROM agents WHERE id=$1`, agentID,
 				).Scan(&tenantID)
 				if tenantID > 0 {

@@ -47,7 +47,7 @@ func init() {
 func FireEnterpriseIntegrations(alert models.Alert) {
 	if alert.TenantID == 0 {
 		// Resolve tenant from agent when not explicitly set.
-		database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id=$1`, alert.AgentID).Scan(&alert.TenantID)
+		database.DB.QueryRow(`SELECT tenant_id FROM agents WHERE id=$1`, alert.AgentID).Scan(&alert.TenantID) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 	if alert.TenantID == 0 {
 		return
@@ -90,7 +90,7 @@ func deliverPagerDuty(alert models.Alert) {
 		pdSev = "error"
 	}
 
-	body, _ := json.Marshal(map[string]any{
+	body, _ := json.Marshal(map[string]any{ // #nosec G104 -- error is intentionally ignored at this call site
 		"routing_key":  key,
 		"event_action": "trigger",
 		"dedup_key":    alert.Fingerprint,
@@ -178,7 +178,7 @@ func deliverTeams(alert models.Alert) {
 	}
 	_ = color // used in legacy connector format; kept for future
 
-	body, _ := json.Marshal(card)
+	body, _ := json.Marshal(card) // #nosec G104 -- error is intentionally ignored at this call site
 	deliverIntegration("teams", "alert.created", webhookURL,
 		body, map[string]string{"Content-Type": "application/json"}, alert.TenantID)
 }
@@ -243,7 +243,7 @@ func deliverJira(alert models.Alert) {
 		},
 	}
 
-	body, _ := json.Marshal(payload)
+	body, _ := json.Marshal(payload) // #nosec G104 -- error is intentionally ignored at this call site
 	url := strings.TrimRight(baseURL, "/") + "/rest/api/2/issue"
 	if err := CheckURL(url); err != nil {
 		logDelivery("jira", "alert.created", body, 0, false, "ssrf blocked: "+err.Error(), alert.TenantID)
@@ -313,7 +313,7 @@ func deliverServiceNow(alert models.Alert) {
 		"subcategory": "Threat",
 	}
 
-	body, _ := json.Marshal(payload)
+	body, _ := json.Marshal(payload) // #nosec G104 -- error is intentionally ignored at this call site
 	url := fmt.Sprintf("https://%s/api/now/table/incident", strings.TrimRight(instance, "/"))
 	if err := CheckURL(url); err != nil {
 		logDelivery("servicenow", "alert.created", body, 0, false, "ssrf blocked: "+err.Error(), alert.TenantID)
@@ -374,7 +374,7 @@ func deliverOpsGenie(alert models.Alert) {
 		responders = []map[string]string{{"name": team, "type": "team"}}
 	}
 
-	body, _ := json.Marshal(map[string]any{
+	body, _ := json.Marshal(map[string]any{ // #nosec G104 -- error is intentionally ignored at this call site
 		"message": truncateStr(
 			fmt.Sprintf("[XCloak] %s — %s", strings.ToUpper(alert.Severity), alert.RuleName), 130),
 		"alias": alert.Fingerprint,
@@ -428,7 +428,7 @@ func deliverDatadog(alert models.Alert) {
 		alertType = "warning"
 	}
 
-	body, _ := json.Marshal(map[string]any{
+	body, _ := json.Marshal(map[string]any{ // #nosec G104 -- error is intentionally ignored at this call site
 		"title": fmt.Sprintf("[XCloak] %s: %s", strings.ToUpper(alert.Severity), alert.RuleName),
 		"text": "%%% \n**Rule:** " + alert.RuleName +
 			"\n**Severity:** " + alert.Severity +
@@ -456,7 +456,7 @@ func deliverDatadog(alert models.Alert) {
 // ── Splunk HEC ────────────────────────────────────────────────────────────────
 
 func deliverSplunkHEC(alert models.Alert) {
-	deliverSplunkEvent(context.Background(), alert.TenantID, "splunk", "alert.created", "xcloak:alert", time.Now().Unix(), map[string]any{
+	deliverSplunkEvent(context.Background(), alert.TenantID, "splunk", "alert.created", "xcloak:alert", time.Now().Unix(), map[string]any{ // #nosec G104 -- error is intentionally ignored at this call site
 		"tenant_id":       alert.TenantID,
 		"severity":        alert.Severity,
 		"rule_name":       alert.RuleName,

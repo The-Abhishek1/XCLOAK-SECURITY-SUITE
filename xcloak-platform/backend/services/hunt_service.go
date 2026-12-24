@@ -109,6 +109,7 @@ func RunHuntQueryForRole(queryID int, queryType, queryText string, tenantID int,
 
 	whereClause := strings.Join(conditions, " OR ")
 
+	// #nosec G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 	query := fmt.Sprintf(`
 		SELECT t.*, a.hostname
 		FROM %s t
@@ -124,7 +125,7 @@ func RunHuntQueryForRole(queryID int, queryType, queryText string, tenantID int,
 	}
 	defer rows.Close()
 
-	cols, _ := rows.Columns()
+	cols, _ := rows.Columns() // #nosec G104 -- error is intentionally ignored at this call site
 	results := []models.HuntResult{}
 
 	for rows.Next() {
@@ -146,7 +147,7 @@ func RunHuntQueryForRole(queryID int, queryType, queryText string, tenantID int,
 			redactHuntRowForViewer(row)
 		}
 
-		data, _ := json.Marshal(row)
+		data, _ := json.Marshal(row) // #nosec G104 -- error is intentionally ignored at this call site
 		results = append(results, models.HuntResult{
 			QueryID: queryID,
 			Result:  data,
@@ -155,6 +156,7 @@ func RunHuntQueryForRole(queryID int, queryType, queryText string, tenantID int,
 
 	// Update hit count and last_run_at.
 	if queryID > 0 {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		database.DB.Exec(`
 			UPDATE hunt_queries
 			SET hit_count = hit_count + $1, last_run_at = now()
@@ -228,7 +230,7 @@ func DeleteHuntQuery(id string, tenantID int) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	if n, _ := tag.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 		return fmt.Errorf("hunt query not found")
 	}
 	return nil

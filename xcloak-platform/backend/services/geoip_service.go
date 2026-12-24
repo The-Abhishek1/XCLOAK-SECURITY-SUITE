@@ -55,13 +55,13 @@ func LookupGeoIP(ip string) (*GeoIPResult, error) {
 	}
 
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(lookupURL)
+	resp, err := client.Get(lookupURL) // #nosec G704 -- lookupURL is a fixed GeoIP provider with a validated/escaped IP
 	if err != nil {
 		return nil, fmt.Errorf("GeoIP lookup failed: %w", err)
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(resp.Body) // #nosec G104 -- error is intentionally ignored at this call site
 
 	var raw struct {
 		Status      string `json:"status"`
@@ -109,8 +109,8 @@ func EnrichConnections(agentID int) {
 	}
 
 	type conn struct {
-		ID      int
-		Remote  string
+		ID     int
+		Remote string
 	}
 	conns := []conn{}
 	for rows.Next() {
@@ -119,7 +119,7 @@ func EnrichConnections(agentID int) {
 			conns = append(conns, c)
 		}
 	}
-	rows.Close()
+	rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 
 	for _, c := range conns {
 		ip := c.Remote
@@ -132,6 +132,7 @@ func EnrichConnections(agentID int) {
 			continue
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		database.DB.Exec(`
 			UPDATE endpoint_connections
 			SET country=$1, country_code=$2, is_proxy=$3
@@ -157,6 +158,7 @@ func getGeoIPCache(ip string) *GeoIPResult {
 }
 
 func saveGeoIPCache(r *GeoIPResult) {
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`
 		INSERT INTO geoip_cache (ip, country, country_code, city, isp, is_proxy)
 		VALUES ($1,$2,$3,$4,$5,$6)

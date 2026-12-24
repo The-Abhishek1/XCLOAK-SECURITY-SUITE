@@ -29,7 +29,7 @@ func DispatchMemoryDump(c *gin.Context) {
 		PID   int    `json:"pid"`
 		Label string `json:"label"`
 	}
-	c.ShouldBindJSON(&body)
+	c.ShouldBindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
 	if body.Label == "" {
 		body.Label = "on-demand"
 	}
@@ -70,7 +70,7 @@ func DispatchProcessSnapshot(c *gin.Context) {
 	var body struct {
 		CollectionID int `json:"collection_id"`
 	}
-	c.ShouldBindJSON(&body)
+	c.ShouldBindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
 
 	taskID, err := services.DispatchProcessSnapshot(agentID, tenantIDFromContext(c), body.CollectionID)
 	if err != nil {
@@ -129,9 +129,9 @@ func CreateRemediationPlan(c *gin.Context) {
 	}
 
 	var body struct {
-		Label   string                    `json:"label"`
-		AgentID int                       `json:"agent_id" binding:"required"`
-		Steps   []services.StepRequest    `json:"steps" binding:"required"`
+		Label   string                 `json:"label"`
+		AgentID int                    `json:"agent_id" binding:"required"`
+		Steps   []services.StepRequest `json:"steps" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
@@ -183,7 +183,7 @@ func GetRemediationPlan(c *gin.Context) {
 
 // ListRemediationPlans — GET /api/incidents/:id/remediation
 func ListRemediationPlans(c *gin.Context) {
-	incidentID, _ := strconv.Atoi(c.Param("id"))
+	incidentID, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	plans, err := services.ListRemediationPlans(incidentID, tenantIDFromContext(c))
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})

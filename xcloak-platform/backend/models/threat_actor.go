@@ -3,21 +3,21 @@ package models
 import "time"
 
 type ThreatActor struct {
-	ID               int        `json:"id"`
-	TenantID         int        `json:"tenant_id"`
-	Name             string     `json:"name"`
-	Aliases          []string   `json:"aliases"`
-	OriginCountry    string     `json:"origin_country"`
-	Motivation       string     `json:"motivation"`
-	Sophistication   string     `json:"sophistication"`
-	Description      string     `json:"description"`
-	TargetedSectors  []string   `json:"targeted_sectors"`
-	MitreTechniques  []string   `json:"mitre_techniques"`
-	IsBuiltin        bool       `json:"is_builtin"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ID              int       `json:"id"`
+	TenantID        int       `json:"tenant_id"`
+	Name            string    `json:"name"`
+	Aliases         []string  `json:"aliases"`
+	OriginCountry   string    `json:"origin_country"`
+	Motivation      string    `json:"motivation"`
+	Sophistication  string    `json:"sophistication"`
+	Description     string    `json:"description"`
+	TargetedSectors []string  `json:"targeted_sectors"`
+	MitreTechniques []string  `json:"mitre_techniques"`
+	IsBuiltin       bool      `json:"is_builtin"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 	// Joined fields
-	RecentAlertCount int        `json:"recent_alert_count,omitempty"`
+	RecentAlertCount int `json:"recent_alert_count,omitempty"`
 }
 
 type ActorAlertTag struct {

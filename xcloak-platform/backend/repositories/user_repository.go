@@ -181,6 +181,7 @@ func GetActiveAccessSession(ctx context.Context, userID, tenantID int, version i
 
 func findActiveUserSession(ctx context.Context, sessionCondition string, args ...any) (models.User, error) {
 	var user models.User
+	// #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 	err := database.DB.QueryRowContext(ctx, `
 		SELECT u.id, u.username, u.role, u.tenant_id, u.is_platform_admin,
 		       COALESCE(u.totp_enabled, FALSE), u.session_version, COALESCE(p.mfa_required, FALSE)

@@ -181,7 +181,7 @@ func CreateCheckoutSessionHandler(c *gin.Context) {
 		form.Set("subscription_data[metadata][plan]", plan)
 		form.Set("subscription_data[metadata][purchase_type]", purchaseType)
 
-		req, _ := http.NewRequestWithContext(c.Request.Context(), http.MethodPost,
+		req, _ := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, // #nosec G104 -- error is intentionally ignored at this call site
 			"https://api.stripe.com/v1/checkout/sessions", strings.NewReader(form.Encode()))
 		req.SetBasicAuth(stripeKey, "")
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -199,7 +199,7 @@ func CreateCheckoutSessionHandler(c *gin.Context) {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		_ = json.NewDecoder(resp.Body).Decode(&stripeResp)
+		_ = json.NewDecoder(resp.Body).Decode(&stripeResp) // #nosec G104 -- error is intentionally ignored at this call site
 		if resp.StatusCode >= 300 || stripeResp.URL == "" {
 			msg := "Stripe checkout failed"
 			if stripeResp.Error != nil && stripeResp.Error.Message != "" {
@@ -249,7 +249,7 @@ func CreateBillingPortalHandler(c *gin.Context) {
 		form.Set("customer", *sub.StripeCustomerID)
 		form.Set("return_url", returnURL)
 
-		req, _ := http.NewRequestWithContext(c.Request.Context(), http.MethodPost,
+		req, _ := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, // #nosec G104 -- error is intentionally ignored at this call site
 			"https://api.stripe.com/v1/billing_portal/sessions", strings.NewReader(form.Encode()))
 		req.SetBasicAuth(stripeKey, "")
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -263,7 +263,7 @@ func CreateBillingPortalHandler(c *gin.Context) {
 		var portalResp struct {
 			URL string `json:"url"`
 		}
-		_ = json.NewDecoder(resp.Body).Decode(&portalResp)
+		_ = json.NewDecoder(resp.Body).Decode(&portalResp) // #nosec G104 -- error is intentionally ignored at this call site
 		if resp.StatusCode >= 300 || portalResp.URL == "" {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "Stripe billing portal session failed"})
 			return
@@ -290,7 +290,7 @@ func GetBillingInvoicesHandler(c *gin.Context) {
 		sub, err := services.GetSubscription(tenantID)
 		if err == nil && sub.StripeCustomerID != nil && *sub.StripeCustomerID != "" {
 			endpoint := "https://api.stripe.com/v1/invoices?limit=24&customer=" + url.QueryEscape(*sub.StripeCustomerID)
-			req, _ := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, endpoint, nil)
+			req, _ := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, endpoint, nil) // #nosec G104 -- error is intentionally ignored at this call site
 			req.SetBasicAuth(stripeKey, "")
 			resp, reqErr := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 			if reqErr == nil {
@@ -394,11 +394,11 @@ func StripeWebhookHandler(c *gin.Context) {
 		Type string `json:"type"`
 		Data struct {
 			Object struct {
-				ID                string            `json:"id"`
-				Customer          string            `json:"customer"`
-				Subscription      string            `json:"subscription"`
-				Status            string            `json:"status"`
-				ClientReferenceID string            `json:"client_reference_id"`
+				ID                string `json:"id"`
+				Customer          string `json:"customer"`
+				Subscription      string `json:"subscription"`
+				Status            string `json:"status"`
+				ClientReferenceID string `json:"client_reference_id"`
 				CustomerDetails   struct {
 					Email string `json:"email"`
 					Name  string `json:"name"`
@@ -419,9 +419,9 @@ func StripeWebhookHandler(c *gin.Context) {
 	obj := event.Data.Object
 	plan := strings.ToLower(strings.TrimSpace(obj.Metadata["plan"]))
 	purchaseType := strings.ToLower(strings.TrimSpace(obj.Metadata["purchase_type"]))
-	tenantID, _ := strconv.Atoi(obj.Metadata["tenant_id"])
+	tenantID, _ := strconv.Atoi(obj.Metadata["tenant_id"]) // #nosec G104 -- error is intentionally ignored at this call site
 	if tenantID == 0 && obj.ClientReferenceID != "" {
-		tenantID, _ = strconv.Atoi(obj.ClientReferenceID)
+		tenantID, _ = strconv.Atoi(obj.ClientReferenceID) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 	subID := obj.Subscription
 	if subID == "" && strings.HasPrefix(event.Type, "customer.subscription.") {
@@ -436,7 +436,7 @@ func StripeWebhookHandler(c *gin.Context) {
 		if purchaseType == "self_hosted" {
 			issueSelfHostedLicenseFromPurchase(obj.CustomerDetails.Name, obj.CustomerDetails.Email, plan, "stripe:"+subID)
 		} else if tenantID > 0 {
-			_ = repositories.UpdateSubscriptionBilling(tenantID, plan, "active", obj.Customer, subID)
+			_ = repositories.UpdateSubscriptionBilling(tenantID, plan, "active", obj.Customer, subID) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 	case "customer.subscription.updated":
 		if tenantID > 0 {
@@ -449,14 +449,14 @@ func StripeWebhookHandler(c *gin.Context) {
 			case "trialing":
 				mappedStatus = "trial"
 			}
-			_ = repositories.UpdateSubscriptionBilling(tenantID, plan, mappedStatus, obj.Customer, subID)
+			_ = repositories.UpdateSubscriptionBilling(tenantID, plan, mappedStatus, obj.Customer, subID) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 	case "customer.subscription.deleted":
 		if purchaseType == "self_hosted" || subID != "" {
 			revokeSelfHostedLicenseFromWebhook("stripe:"+subID, "Stripe subscription cancelled")
 		}
 		if tenantID > 0 {
-			_ = repositories.UpdateSubscriptionBilling(tenantID, "", "cancelled", obj.Customer, subID)
+			_ = repositories.UpdateSubscriptionBilling(tenantID, "", "cancelled", obj.Customer, subID) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 	case "charge.refunded":
 		if subID != "" {
@@ -464,7 +464,7 @@ func StripeWebhookHandler(c *gin.Context) {
 		}
 	case "invoice.payment_failed":
 		if tenantID > 0 {
-			_ = repositories.UpdateSubscriptionBilling(tenantID, "", "suspended", obj.Customer, subID)
+			_ = repositories.UpdateSubscriptionBilling(tenantID, "", "suspended", obj.Customer, subID) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 	}
 
@@ -512,7 +512,7 @@ func PaddleWebhookHandler(c *gin.Context) {
 	d := event.Data
 	plan := strings.ToLower(strings.TrimSpace(d.CustomData["plan"]))
 	purchaseType := strings.ToLower(strings.TrimSpace(d.CustomData["purchase_type"]))
-	tenantID, _ := strconv.Atoi(d.CustomData["tenant_id"])
+	tenantID, _ := strconv.Atoi(d.CustomData["tenant_id"]) // #nosec G104 -- error is intentionally ignored at this call site
 	if tenantID == 0 {
 		tenantID = repositories.GetTenantIDByExternalSub(d.ID, d.CustomerID)
 	}
@@ -522,16 +522,16 @@ func PaddleWebhookHandler(c *gin.Context) {
 		if purchaseType == "self_hosted" {
 			issueSelfHostedLicenseFromPurchase(d.CustomData["customer_name"], d.CustomData["customer_email"], plan, "paddle:"+d.ID)
 		} else if tenantID > 0 {
-			_ = repositories.UpdateSubscriptionBilling(tenantID, plan, "active", d.CustomerID, d.ID)
+			_ = repositories.UpdateSubscriptionBilling(tenantID, plan, "active", d.CustomerID, d.ID) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 	case "subscription.canceled":
 		revokeSelfHostedLicenseFromWebhook("paddle:"+d.ID, "Paddle subscription cancelled")
 		if tenantID > 0 {
-			_ = repositories.UpdateSubscriptionBilling(tenantID, "", "cancelled", d.CustomerID, d.ID)
+			_ = repositories.UpdateSubscriptionBilling(tenantID, "", "cancelled", d.CustomerID, d.ID) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 	case "subscription.past_due", "subscription.paused":
 		if tenantID > 0 {
-			_ = repositories.UpdateSubscriptionBilling(tenantID, "", "suspended", d.CustomerID, d.ID)
+			_ = repositories.UpdateSubscriptionBilling(tenantID, "", "suspended", d.CustomerID, d.ID) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 	}
 

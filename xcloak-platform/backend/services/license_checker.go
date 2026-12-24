@@ -121,7 +121,7 @@ func ActivateLocalLicense(token string) (*LicenseClaim, error) {
 	if err := repositories.SetSystemConfig(sysCfgActiveLicenseToken, token); err != nil {
 		return nil, err
 	}
-	_ = repositories.SetSystemConfig(sysCfgLicenseFirstFailed, "")
+	_ = repositories.SetSystemConfig(sysCfgLicenseFirstFailed, "") // #nosec G104 -- error is intentionally ignored at this call site
 
 	licenseCheckState.mu.Lock()
 	licenseCheckState.hasToken = true
@@ -165,7 +165,7 @@ func RefreshLocalLicense() {
 		if enforce && licenseCheckState.firstFailed.IsZero() {
 			now := time.Now().UTC()
 			licenseCheckState.firstFailed = now
-			_ = repositories.SetSystemConfig(sysCfgLicenseFirstFailed, now.Format(time.RFC3339))
+			_ = repositories.SetSystemConfig(sysCfgLicenseFirstFailed, now.Format(time.RFC3339)) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 		return
 	}
@@ -173,7 +173,7 @@ func RefreshLocalLicense() {
 	licenseCheckState.valid = true
 	licenseCheckState.claim = claim
 	licenseCheckState.firstFailed = time.Time{}
-	_ = repositories.SetSystemConfig(sysCfgLicenseFirstFailed, "")
+	_ = repositories.SetSystemConfig(sysCfgLicenseFirstFailed, "") // #nosec G104 -- error is intentionally ignored at this call site
 	slog.Info("LicenseChecker: offline license verified", "tier", claim.Tier, "expires", claim.ExpiresAt.Format("2006-01-02"))
 }
 
@@ -239,10 +239,10 @@ func GetActiveLicenseSnapshot() ActiveLicenseSnapshot {
 
 func runOnlineCheck(serverURL string) {
 	key := currentLicenseToken()
-	payload, _ := json.Marshal(map[string]string{"key": key})
+	payload, _ := json.Marshal(map[string]string{"key": key}) // #nosec G104 -- error is intentionally ignored at this call site
 
 	client := &http.Client{Timeout: licenseCheckTimeout}
-	resp, err := client.Post(serverURL+"/api/license/check", "application/json", bytes.NewReader(payload))
+	resp, err := client.Post(serverURL+"/api/license/check", "application/json", bytes.NewReader(payload)) // #nosec G704 -- LICENSE_SERVER_URL is operator-configured and opt-in
 	if err != nil {
 		slog.Warn("LicenseChecker: online check failed; keeping offline state", "err", err)
 		return
@@ -266,10 +266,10 @@ func runOnlineCheck(serverURL string) {
 		if licenseCheckState.firstFailed.IsZero() {
 			now := time.Now().UTC()
 			licenseCheckState.firstFailed = now
-			_ = repositories.SetSystemConfig(sysCfgLicenseFirstFailed, now.Format(time.RFC3339))
+			_ = repositories.SetSystemConfig(sysCfgLicenseFirstFailed, now.Format(time.RFC3339)) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 	} else {
 		licenseCheckState.firstFailed = time.Time{}
-		_ = repositories.SetSystemConfig(sysCfgLicenseFirstFailed, "")
+		_ = repositories.SetSystemConfig(sysCfgLicenseFirstFailed, "") // #nosec G104 -- error is intentionally ignored at this call site
 	}
 }

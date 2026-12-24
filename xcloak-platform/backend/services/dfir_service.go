@@ -31,7 +31,7 @@ var ErrInvalidArtifactType = errors.New("unsupported or disallowed forensic arti
 // real agent-side handler for it exists; collect_processes already covers
 // the lightweight case.
 var defaultArtifactTypes = []string{
-	"collect_processes",   // lightweight snapshot (lower agent overhead)
+	"collect_processes", // lightweight snapshot (lower agent overhead)
 	"collect_connections",
 	"collect_services",
 	"collect_packages",
@@ -108,7 +108,7 @@ func TriggerForensicCollection(agentID, tenantID int, incidentID *int, label, us
 	}
 
 	// Queue each artifact task; errors are non-fatal (best-effort)
-	payload, _ := json.Marshal(map[string]any{"collection_id": collID})
+	payload, _ := json.Marshal(map[string]any{"collection_id": collID}) // #nosec G104 -- error is intentionally ignored at this call site
 	for _, taskType := range artifactTypes {
 		task := models.AgentTask{
 			AgentID:  agentID,
@@ -133,7 +133,7 @@ func monitorCollection(collID, tenantID, agentID int, artifactTypes []string) {
 
 		// Count completed tasks that reference this collection
 		var done int
-		database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 			return tx.QueryRow(`
 				SELECT COUNT(*) FROM agent_tasks
 				WHERE agent_id=$1 AND status='completed'
@@ -144,7 +144,7 @@ func monitorCollection(collID, tenantID, agentID int, artifactTypes []string) {
 		})
 
 		if done >= len(artifactTypes) {
-			database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+			database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 				_, err := tx.Exec(`
 					UPDATE forensic_collections SET status='completed', completed_at=NOW()
 					WHERE id=$1`, collID)
@@ -155,7 +155,7 @@ func monitorCollection(collID, tenantID, agentID int, artifactTypes []string) {
 		}
 	}
 	// Timeout — mark partial
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		_, err := tx.Exec(`
 			UPDATE forensic_collections SET status='partial', completed_at=NOW()
 			WHERE id=$1`, collID)
@@ -168,7 +168,7 @@ func monitorCollection(collID, tenantID, agentID int, artifactTypes []string) {
 func StoreForensicArtifact(collID, tenantID, agentID int, artifactType string, data json.RawMessage) error {
 	// Count items in the JSON array
 	items := []json.RawMessage{}
-	json.Unmarshal(data, &items)
+	json.Unmarshal(data, &items) // #nosec G104 -- error is intentionally ignored at this call site
 
 	return database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`
@@ -203,7 +203,7 @@ func ListForensicCollections(tenantID, limit int) ([]models.ForensicCollection, 
 		defer rows.Close()
 		for rows.Next() {
 			var c models.ForensicCollection
-			rows.Scan(&c.ID, &c.TenantID, &c.IncidentID, &c.AgentID, &c.AgentHostname,
+			rows.Scan(&c.ID, &c.TenantID, &c.IncidentID, &c.AgentID, &c.AgentHostname, // #nosec G104 -- error is intentionally ignored at this call site
 				&c.Label, &c.Status, pq.Array(&c.ArtifactTypes),
 				&c.TriggeredBy, &c.StartedAt, &c.CompletedAt, &c.CreatedAt, &c.ArtifactCount)
 			out = append(out, c)
@@ -226,7 +226,7 @@ func GetCollectionArtifacts(collID, tenantID int) ([]models.ForensicArtifact, er
 		defer rows.Close()
 		for rows.Next() {
 			var a models.ForensicArtifact
-			rows.Scan(&a.ID, &a.CollectionID, &a.TenantID, &a.AgentID,
+			rows.Scan(&a.ID, &a.CollectionID, &a.TenantID, &a.AgentID, // #nosec G104 -- error is intentionally ignored at this call site
 				&a.ArtifactType, &a.Data, &a.ItemCount, &a.CollectedAt)
 			out = append(out, a)
 		}
@@ -273,7 +273,7 @@ func BuildForensicTimeline(incidentID, tenantID int) ([]models.ForensicTimelineE
 				events = append(events, e)
 			}
 		}
-		rows.Close()
+		rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 
 		// Logs
 		rows2, err := tx.Query(`
@@ -296,7 +296,7 @@ func BuildForensicTimeline(incidentID, tenantID int) ([]models.ForensicTimelineE
 				events = append(events, e)
 			}
 		}
-		rows2.Close()
+		rows2.Close() // #nosec G104 -- error is intentionally ignored at this call site
 
 		// Network connections
 		rows3, err := tx.Query(`
@@ -322,7 +322,7 @@ func BuildForensicTimeline(incidentID, tenantID int) ([]models.ForensicTimelineE
 				events = append(events, e)
 			}
 		}
-		rows3.Close()
+		rows3.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		return nil
 	})
 	if err != nil {

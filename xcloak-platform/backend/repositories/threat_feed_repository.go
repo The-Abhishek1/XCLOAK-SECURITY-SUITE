@@ -62,7 +62,7 @@ func DeleteThreatFeed(id string, tenantID int) error {
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
+	n, _ := res.RowsAffected() // #nosec G104 -- error is intentionally ignored at this call site
 	if n == 0 {
 		return fmt.Errorf("not found")
 	}

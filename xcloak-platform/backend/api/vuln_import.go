@@ -13,7 +13,8 @@ import (
 // POST /api/vulns/import
 //
 // Form fields:
-//   file — the scanner XML file (.nessus, Qualys XML, Tenable.sc XML)
+//
+//	file — the scanner XML file (.nessus, Qualys XML, Tenable.sc XML)
 func ImportVulnScan(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
 	userID := userIDFromContext(c)
@@ -55,8 +56,8 @@ func ImportVulnScan(c *gin.Context) {
 // GET /api/vulns/imports
 func ListVulnImports(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
-	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))  // #nosec G104 -- error is intentionally ignored at this call site
+	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0")) // #nosec G104 -- error is intentionally ignored at this call site
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}

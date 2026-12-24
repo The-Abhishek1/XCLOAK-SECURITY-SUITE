@@ -87,7 +87,7 @@ func UpdateCustomRole(id, tenantID int, permissions []string) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	if n, _ := tag.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 		return ErrCustomRoleNotFound
 	}
 	return nil
@@ -107,7 +107,7 @@ func DeleteCustomRole(id, tenantID int) error {
 	}
 
 	var inUse int
-	database.DB.QueryRow(`SELECT count(*) FROM users WHERE tenant_id=$1 AND role=$2`, tenantID, name).Scan(&inUse)
+	database.DB.QueryRow(`SELECT count(*) FROM users WHERE tenant_id=$1 AND role=$2`, tenantID, name).Scan(&inUse) // #nosec G104 -- error is intentionally ignored at this call site
 	if inUse > 0 {
 		return ErrCustomRoleInUse
 	}

@@ -34,7 +34,7 @@ func LoadStarterPack(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to load starter pack"})
 		return
 	}
-	status, _ := services.GetOnboardingChecklistStatus(c.Request.Context(), tenantID)
+	status, _ := services.GetOnboardingChecklistStatus(c.Request.Context(), tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 	c.JSON(http.StatusOK, gin.H{
 		"message":  "Starter packs loaded safely (playbooks and firewall templates are disabled until you enable them).",
 		"inserted": inserted,

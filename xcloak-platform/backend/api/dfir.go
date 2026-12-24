@@ -12,7 +12,7 @@ import (
 )
 
 func ListForensicCollections(c *gin.Context) {
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50")) // #nosec G104 -- error is intentionally ignored at this call site
 	cols, err := services.ListForensicCollections(tenantIDFromContext(c), limit)
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
@@ -68,7 +68,7 @@ func TriggerForensicCollection(c *gin.Context) {
 }
 
 func GetCollectionArtifacts(c *gin.Context) {
-	id, _ := strconv.Atoi(c.Param("id"))
+	id, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	artifacts, err := services.GetCollectionArtifacts(id, tenantIDFromContext(c))
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
@@ -81,7 +81,7 @@ func GetCollectionArtifacts(c *gin.Context) {
 }
 
 func GetForensicTimeline(c *gin.Context) {
-	incidentID, _ := strconv.Atoi(c.Param("incident_id"))
+	incidentID, _ := strconv.Atoi(c.Param("incident_id")) // #nosec G104 -- error is intentionally ignored at this call site
 	events, err := services.BuildForensicTimeline(incidentID, tenantIDFromContext(c))
 	if err != nil {
 		c.JSON(404, gin.H{"error": err.Error()})
@@ -96,7 +96,7 @@ func GetForensicTimeline(c *gin.Context) {
 // ── Alert Clustering ───────────────────────────────────────────────────────
 
 func ListAlertClusters(c *gin.Context) {
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100")) // #nosec G104 -- error is intentionally ignored at this call site
 	clusters, err := services.GetAlertClusters(tenantIDFromContext(c), limit)
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})

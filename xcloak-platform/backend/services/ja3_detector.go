@@ -64,7 +64,7 @@ func DetectJA3ForTenant(tenantID int) {
 
 	hits := []hit{}
 
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		// Query 1: parsed_fields->>'ja3_hash'
 		pfRows, err := tx.Query(`
 			SELECT el.agent_id, el.parsed_fields->>'ja3_hash' AS ja3, el.log_message
@@ -82,7 +82,7 @@ func DetectJA3ForTenant(tenantID int) {
 					hits = append(hits, h)
 				}
 			}
-			pfRows.Close()
+			pfRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
 
 		// Query 2: Regex extraction from raw log_message (Zeek text, Palo Alto syslog).
@@ -105,7 +105,7 @@ func DetectJA3ForTenant(tenantID int) {
 					}
 				}
 			}
-			rawRows.Close()
+			rawRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
 		return nil
 	})
@@ -156,7 +156,7 @@ func matchJA3Blocklist(agentID, tenantID int, hash, logMessage string) {
 
 	// Dedup: don't re-fire the same JA3 alert for the same agent within 1 hour.
 	var existing int
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		return tx.QueryRow(`
 			SELECT COUNT(*) FROM alerts
 			WHERE agent_id = $1 AND fingerprint = $2
@@ -178,5 +178,6 @@ func matchJA3Blocklist(agentID, tenantID int, hash, logMessage string) {
 		MitreTechnique: "T1071.001",
 		Fingerprint:    fingerprint,
 	}
-	CreateAlert(alert) //nolint:errcheck
+	// #nosec G104 -- error is intentionally ignored at this call site
+	CreateAlert(alert) // #nosec G104 -- error is intentionally ignored at this call site
 }

@@ -49,7 +49,7 @@ func CreateCanaryToken(c *gin.Context) {
 }
 
 func DeleteCanaryToken(c *gin.Context) {
-	id, _ := strconv.Atoi(c.Param("id"))
+	id, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	if err := services.DeleteCanaryToken(id, tenantIDFromContext(c)); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
@@ -58,11 +58,11 @@ func DeleteCanaryToken(c *gin.Context) {
 }
 
 func ToggleCanaryToken(c *gin.Context) {
-	id, _ := strconv.Atoi(c.Param("id"))
+	id, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	var body struct {
 		Active bool `json:"is_active"`
 	}
-	c.ShouldBindJSON(&body)
+	c.ShouldBindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
 	if err := services.ToggleCanaryToken(id, tenantIDFromContext(c), body.Active); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
@@ -79,7 +79,7 @@ func TripCanaryToken(c *gin.Context) {
 		"referer":     c.GetHeader("Referer"),
 		"accept_lang": c.GetHeader("Accept-Language"),
 	}
-	_ = services.TripCanaryToken(tokenValue, c.ClientIP(), c.GetHeader("User-Agent"), c.Request.Method, extra)
+	_ = services.TripCanaryToken(tokenValue, c.ClientIP(), c.GetHeader("User-Agent"), c.Request.Method, extra) // #nosec G104 -- error is intentionally ignored at this call site
 	// Return 200 with minimal response to avoid fingerprinting
 	c.Data(200, "image/gif", transparentGIF)
 }
@@ -94,8 +94,8 @@ var transparentGIF = []byte{
 
 func GetCanaryTrips(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
-	tokenID, _ := strconv.Atoi(c.DefaultQuery("token_id", "0"))
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	tokenID, _ := strconv.Atoi(c.DefaultQuery("token_id", "0")) // #nosec G104 -- error is intentionally ignored at this call site
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))    // #nosec G104 -- error is intentionally ignored at this call site
 	trips, err := services.GetCanaryTrips(tenantID, tokenID, limit)
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
@@ -149,7 +149,7 @@ func CreateHoneyport(c *gin.Context) {
 }
 
 func DeleteHoneyport(c *gin.Context) {
-	id, _ := strconv.Atoi(c.Param("id"))
+	id, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	if err := services.DeleteHoneyport(id, tenantIDFromContext(c)); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return

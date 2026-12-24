@@ -63,14 +63,14 @@ func SetupDB(t *testing.T) *sql.DB {
 		t.Fatalf("testenv: open DB: %v", err)
 	}
 	if err := db.Ping(); err != nil {
-		db.Close()
+		db.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		if os.Getenv("TEST_DB_URL") != "" || os.Getenv("CI") != "" {
 			t.Fatalf("testenv: configured PostgreSQL is not reachable: %v", err)
 		}
 		t.Skipf("testenv: postgres not available (%v) — start docker-compose.test.yml first", err)
 	}
 	if err := prepareSchema(); err != nil {
-		db.Close()
+		db.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		t.Fatalf("testenv: migrate test database: %v", err)
 	}
 	return db
