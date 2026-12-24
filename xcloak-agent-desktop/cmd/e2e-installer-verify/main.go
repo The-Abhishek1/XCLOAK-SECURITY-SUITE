@@ -241,9 +241,41 @@ func sha256File(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func windowsPowerShellEnv() []string {
+	systemRoot := os.Getenv("SystemRoot")
+	if systemRoot == "" {
+		systemRoot = `C:\Windows`
+	}
+	programFiles := os.Getenv("ProgramFiles")
+	if programFiles == "" {
+		programFiles = `C:\Program Files`
+	}
+	userProfile := os.Getenv("USERPROFILE")
+	modulePath := strings.Join([]string{
+		filepath.Join(userProfile, "Documents", "WindowsPowerShell", "Modules"),
+		filepath.Join(programFiles, "WindowsPowerShell", "Modules"),
+		filepath.Join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "Modules"),
+	}, string(os.PathListSeparator))
+
+	env := os.Environ()
+	filtered := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if strings.HasPrefix(strings.ToUpper(entry), "PSMODULEPATH=") {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return append(filtered, "PSModulePath="+modulePath)
+}
+
 func runCmd(stdin string, name string, args ...string) error {
 	fmt.Printf("[e2e] exec: %s %s\n", name, strings.Join(args, " "))
 	cmd := exec.Command(name, args...)
+	if runtime.GOOS == "windows" && strings.EqualFold(filepath.Base(name), "powershell.exe") {
+		// Keep Windows PowerShell on its inbox modules. A pwsh parent can leak
+		// PowerShell 7's PSModulePath and break Get-AuthenticodeSignature.
+		cmd.Env = windowsPowerShellEnv()
+	}
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -392,15 +424,15 @@ func main() {
 		if err != nil {
 			fatalf("windows installer failed: %v", err)
 		}
-		// Verify token scrubbed from .env.
-		envBytes, err := os.ReadFile(`C:\Program Files\XcloakAgent\.env`)
+		// Verify token scrubbed from the privileged agent.env the process loads.
+		envBytes, err := os.ReadFile(`C:\ProgramData\XCloak\agent.env`)
 		if err != nil {
-			fatalf("read installed .env: %v", err)
+			fatalf("read installed agent.env: %v", err)
 		}
 		if strings.Contains(string(envBytes), "XCLOAK_INSTALL_TOKEN") {
-			fatalf("one-time install token was NOT scrubbed from .env!")
+			fatalf("one-time install token was NOT scrubbed from agent.env!")
 		}
-		fmt.Println("[e2e] verified: one-time token scrubbed from C:\\Program Files\\XcloakAgent\\.env")
+		fmt.Println("[e2e] verified: one-time token scrubbed from C:\\ProgramData\\XCloak\\agent.env")
 
 	case "darwin":
 		rawScript, err := os.ReadFile(*installerPath)

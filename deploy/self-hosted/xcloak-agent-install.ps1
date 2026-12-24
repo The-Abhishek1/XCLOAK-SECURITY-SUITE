@@ -30,6 +30,10 @@ $ErrorActionPreference = 'Stop'
 $TaskName = 'XcloakSecurityAgent'
 # Pinned Ed25519 release signing public key (matches release-signing.pub)
 $ReleaseSigningPublicKey = 'w1NeO95MlptoW6eCHteySWZ755_nMb6EEk2c_jAEO5s'
+# The agent loads only this privileged path (or XCLOAK_ENV_FILE). It no longer
+# reads a working-directory .env, so the scheduled task must write here.
+$ConfigDir = Join-Path $env:ProgramData 'XCloak'
+$PrivilegedEnvPath = Join-Path $ConfigDir 'agent.env'
 
 if ($Uninstall) {
   foreach ($name in @($TaskName, 'XCloakSecurityAgent')) {
@@ -42,6 +46,9 @@ if ($Uninstall) {
   Start-Sleep -Seconds 1
   if (Test-Path $InstallDir) {
     Remove-Item -Recurse -Force $InstallDir
+  }
+  if (Test-Path $PrivilegedEnvPath) {
+    Remove-Item -Force $PrivilegedEnvPath
   }
   Write-Host 'Xcloak Windows agent removed.'
   exit 0
@@ -102,7 +109,8 @@ switch ($osArch) {
 
 $ExePath = Join-Path $InstallDir $AssetName
 $TmpExe  = Join-Path $InstallDir "$AssetName.new"
-$EnvPath = Join-Path $InstallDir '.env'
+$EnvPath = $PrivilegedEnvPath
+$LegacyEnvPath = Join-Path $InstallDir '.env'
 
 Write-Host "Downloading $AssetName ..."
 Invoke-WebRequest -Uri "$DownloadBase/$AssetName" -OutFile $TmpExe -UseBasicParsing
@@ -139,7 +147,16 @@ try {
   throw "Failed to verify SHA-256 checksum for ${AssetName}: $($_.Exception.Message)"
 }
 
-# Verify Authenticode signature if present (fail closed on tampered/untrusted signatures)
+# Verify Authenticode signature if present (fail closed on tampered/untrusted signatures).
+# Load the inbox Microsoft.PowerShell.Security module from $PSHOME. GitHub's
+# pwsh parent process can prepend PowerShell 7 module paths, which makes
+# Windows PowerShell find Get-AuthenticodeSignature and then fail to load it.
+$securityModule = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'
+if (Test-Path -LiteralPath $securityModule) {
+  Import-Module -Name $securityModule -ErrorAction Stop
+} else {
+  Import-Module -Name Microsoft.PowerShell.Security -ErrorAction Stop
+}
 $authSig = Get-AuthenticodeSignature -FilePath $TmpExe
 if ($authSig.Status -eq 'Valid') {
   Write-Host "Authenticode signature verified ($($authSig.SignerCertificate.Subject))."
@@ -210,6 +227,11 @@ $MonitorOnly = if ($Mode -eq 'monitor-only') { 'true' } else { 'false' }
 
 function Write-AgentEnv {
   param([string]$OneTimeToken)
+  New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
+  icacls $ConfigDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)(F)" "Administrators:(OI)(CI)(F)" | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    throw "Failed to restrict directory ACLs on $ConfigDir."
+  }
   $lines = @(
     "SERVER_URL=$ServerUrl"
     "XCLOAK_MONITOR_ONLY=$MonitorOnly"
@@ -223,6 +245,9 @@ function Write-AgentEnv {
   }
   $lines | Set-Content -Path $EnvPath -Encoding ASCII
   icacls $EnvPath /inheritance:r /grant:r "SYSTEM:(R,W)" "Administrators:(F)" | Out-Null
+  if (Test-Path $LegacyEnvPath) {
+    Remove-Item -Force $LegacyEnvPath
+  }
 }
 
 foreach ($name in @($TaskName, 'XCloakSecurityAgent')) {
