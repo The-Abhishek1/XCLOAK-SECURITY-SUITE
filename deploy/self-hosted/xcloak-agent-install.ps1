@@ -139,7 +139,16 @@ try {
   throw "Failed to verify SHA-256 checksum for ${AssetName}: $($_.Exception.Message)"
 }
 
-# Verify Authenticode signature if present (fail closed on tampered/untrusted signatures)
+# Verify Authenticode signature if present (fail closed on tampered/untrusted signatures).
+# Load the inbox Microsoft.PowerShell.Security module from $PSHOME. GitHub's
+# pwsh parent process can prepend PowerShell 7 module paths, which makes
+# Windows PowerShell find Get-AuthenticodeSignature and then fail to load it.
+$securityModule = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'
+if (Test-Path -LiteralPath $securityModule) {
+  Import-Module -Name $securityModule -ErrorAction Stop
+} else {
+  Import-Module -Name Microsoft.PowerShell.Security -ErrorAction Stop
+}
 $authSig = Get-AuthenticodeSignature -FilePath $TmpExe
 if ($authSig.Status -eq 'Valid') {
   Write-Host "Authenticode signature verified ($($authSig.SignerCertificate.Subject))."

@@ -23,6 +23,8 @@ Technical release posts and deep-dives at [blog.xcloak.tech](https://blog.xcloak
 
 ### Fixed
 - Console routes now have root `error`, `global-error`, `not-found`, and `loading` UI.
+- Operator workflow tests isolate `/api/mdm/self-enroll` clients so the existing 10 requests/minute enrollment rate limit is not exhausted by the suite.
+- The Windows agent installer loads the inbox `Microsoft.PowerShell.Security` module before Authenticode verification, including when PowerShell 7 is on `PSModulePath`.
 
 ---
 

@@ -223,6 +223,17 @@ func TestOperatorWorkflows(t *testing.T) {
 		return requestFrom(t, "", method, path, credential, payload, expected, out)
 	}
 
+	// /api/mdm/self-enroll uses RateLimitAuth (10 req/min per client IP). The
+	// suite enrolls more devices than that from one process, so each enrollment
+	// uses its own TEST-NET peer. Production rate limiting stays unchanged.
+	enrollPeerSeq := 0
+	enrollRequest := func(t *testing.T, payload string, expected int, out any) *httptest.ResponseRecorder {
+		t.Helper()
+		enrollPeerSeq++
+		peer := fmt.Sprintf("198.51.100.%d:%d", (enrollPeerSeq%250)+1, 20000+enrollPeerSeq)
+		return requestFrom(t, peer, http.MethodPost, "/api/mdm/self-enroll", "", payload, expected, out)
+	}
+
 	t.Run("framework compliance records scoped control assessments", func(t *testing.T) {
 		const frameworks = "/api/fce/frameworks"
 		const controls = "/api/fce/controls"
@@ -6446,7 +6457,7 @@ func TestOperatorWorkflows(t *testing.T) {
 			ID    int    `json:"device_id"`
 			Token string `json:"agent_token"`
 		}
-		request(t, http.MethodPost, "/api/mdm/self-enroll", "", fmt.Sprintf(
+		enrollRequest(t, fmt.Sprintf(
 			`{"enroll_token":%q,"device_identity":%q,"device_name":"Posture fixture Android"}`,
 			grant.Token, mobileIdentity("android-root-observation")), 200, &device)
 		deviceKey := fmt.Sprintf("android:%d", device.ID)
@@ -7018,7 +7029,7 @@ func TestOperatorWorkflows(t *testing.T) {
 			ID    int    `json:"device_id"`
 			Token string `json:"agent_token"`
 		}
-		request(t, http.MethodPost, "/api/mdm/self-enroll", "", fmt.Sprintf(
+		enrollRequest(t, fmt.Sprintf(
 			`{"enroll_token":%q,"device_identity":%q,"device_name":"Posture Android","os_version":"Android 16"}`,
 			grant.Token, mobileIdentity("mdm-posture-refresh")), 200, &device)
 		devicePath := fmt.Sprintf("/api/mdm/devices/%d", device.ID)
@@ -7065,7 +7076,7 @@ func TestOperatorWorkflows(t *testing.T) {
 			ID    int    `json:"device_id"`
 			Token string `json:"agent_token"`
 		}
-		request(t, http.MethodPost, "/api/mdm/self-enroll", "", fmt.Sprintf(
+		enrollRequest(t, fmt.Sprintf(
 			`{"enroll_token":%q,"device_identity":%q,"device_name":"Android inventory QA","os_version":"Android 16"}`,
 			grant.Token, mobileIdentity("mdm-app-inventory")), 200, &device)
 		path := fmt.Sprintf("/api/mdm/devices/%d/apps", device.ID)
@@ -7249,7 +7260,7 @@ func TestOperatorWorkflows(t *testing.T) {
 			ID    int    `json:"device_id"`
 			Token string `json:"agent_token"`
 		}
-		request(t, http.MethodPost, "/api/mdm/self-enroll", "", fmt.Sprintf(
+		enrollRequest(t, fmt.Sprintf(
 			`{"enroll_token":%q,"device_identity":%q,"device_name":"Compliance Android","os_version":"Android 16"}`, grant.Token, mobileIdentity("mdm-compliance-android")), 200, &device)
 		devicePath := fmt.Sprintf("/api/mdm/devices/%d", device.ID)
 		summaryPath := "/api/mdm/compliance/summary"
@@ -7375,7 +7386,7 @@ func TestOperatorWorkflows(t *testing.T) {
 			request(t, http.MethodPost, grantPath, otherAdmin,
 				`{"label":"Mobile lifecycle fixture","platform":"android","max_uses":1,"expires_in":600}`, 201, &grant)
 			var result enrollment
-			request(t, http.MethodPost, "/api/mdm/self-enroll", "",
+			enrollRequest(t,
 				fmt.Sprintf(`{"enroll_token":%q,"device_identity":%q,"device_name":"Lifecycle Android","push_token":"unused-push-fixture"}`, grant.Token, deviceIdentity),
 				200, &result)
 			return result
@@ -7573,6 +7584,12 @@ func TestOperatorWorkflows(t *testing.T) {
 		mobileBody := func(token, endpoint string) string {
 			return fmt.Sprintf(`{"enroll_token":%q,"device_identity":%q,"build_version":"same-build","device_name":"Digest mobile fixture"}`, token, mobileIdentity(endpoint))
 		}
+		enrollMobile := func(payload string, expected int, out any) *httptest.ResponseRecorder {
+			t.Helper()
+			enrollPeerSeq++
+			peer := fmt.Sprintf("198.51.100.%d:%d", (enrollPeerSeq%250)+1, 20000+enrollPeerSeq)
+			return requestFrom(t, peer, http.MethodPost, selfEnroll, "", payload, expected, out)
+		}
 		issueMobile := func(platform string) grant {
 			t.Helper()
 			var issued grant
@@ -7590,7 +7607,7 @@ func TestOperatorWorkflows(t *testing.T) {
 		}
 		const device = "credential-digest-mobile"
 		wrongPlatform := issueMobile("ios")
-		request(t, http.MethodPost, selfEnroll, "", mobileBody(wrongPlatform.Token, device), http.StatusUnauthorized, nil)
+		enrollMobile(mobileBody(wrongPlatform.Token, device), http.StatusUnauthorized, nil)
 		assertUnused(wrongPlatform)
 
 		// A legacy build identifier must not claim an existing desktop agent.
@@ -7599,7 +7616,7 @@ func TestOperatorWorkflows(t *testing.T) {
 			`{"install_token":%q,"machine_id":"digest-mobile-tenant-desktop","hostname":"desktop","os":"Linux"}`,
 			issuedDesktopForMobileTenant.Token), http.StatusOK, nil)
 		wrongChannel := issueMobile("android")
-		request(t, http.MethodPost, selfEnroll, "", fmt.Sprintf(`{"enroll_token":%q,"udid":"digest-mobile-tenant-desktop"}`, wrongChannel.Token), http.StatusBadRequest, nil)
+		enrollMobile(fmt.Sprintf(`{"enroll_token":%q,"udid":"digest-mobile-tenant-desktop"}`, wrongChannel.Token), http.StatusBadRequest, nil)
 		assertUnused(wrongChannel)
 
 		mobileGrant := issueMobile("android")
@@ -7621,20 +7638,20 @@ func TestOperatorWorkflows(t *testing.T) {
 			t.Fatal("the enrollment status response leaked its grant")
 		}
 		var enrolled, recovered credential
-		response := request(t, http.MethodPost, selfEnroll, "", mobileBody(mobileGrant.Token, device), http.StatusOK, &enrolled)
+		response := enrollMobile(mobileBody(mobileGrant.Token, device), http.StatusOK, &enrolled)
 		if response.Header().Get("Cache-Control") != "no-store" || enrolled.DeviceID <= 0 || enrolled.AgentID <= 0 {
 			t.Fatal("mobile enrollment omitted its endpoint or did not protect the response from caching")
 		}
 		assertDigest(enrolled.AgentID, enrolled.MobileToken)
 
-		request(t, http.MethodPost, selfEnroll, "", mobileBody(mobileGrant.Token, "different-udid"), http.StatusUnauthorized, nil)
+		enrollMobile(mobileBody(mobileGrant.Token, "different-udid"), http.StatusUnauthorized, nil)
 		duplicateGrant := issueMobile("any")
-		request(t, http.MethodPost, selfEnroll, "", mobileBody(duplicateGrant.Token, device), http.StatusConflict, nil)
+		enrollMobile(mobileBody(duplicateGrant.Token, device), http.StatusConflict, nil)
 		assertUnused(duplicateGrant)
 		request(t, http.MethodGet, identity, enrolled.MobileToken, "", http.StatusOK, nil)
 
 		var secondDevice credential
-		request(t, http.MethodPost, selfEnroll, "", mobileBody(duplicateGrant.Token, "another-phone-same-build"), http.StatusOK, &secondDevice)
+		enrollMobile(mobileBody(duplicateGrant.Token, "another-phone-same-build"), http.StatusOK, &secondDevice)
 		if secondDevice.AgentID == enrolled.AgentID || secondDevice.DeviceID == enrolled.DeviceID {
 			t.Fatal("two phones running the same build shared an enrollment")
 		}
@@ -7656,12 +7673,12 @@ func TestOperatorWorkflows(t *testing.T) {
 			t.Fatal("grant inventory did not distinguish usable and superseded recovery grants")
 		}
 
-		request(t, http.MethodPost, selfEnroll, "", mobileBody(obsoleteGrant.Token, "replacement-phone"), http.StatusConflict, nil)
+		enrollMobile(mobileBody(obsoleteGrant.Token, "replacement-phone"), http.StatusConflict, nil)
 		assertUnused(obsoleteGrant)
-		request(t, http.MethodPost, selfEnroll, "", mobileBody(recoveryGrant.Token, "another-phone-same-build"), http.StatusConflict, nil)
+		enrollMobile(mobileBody(recoveryGrant.Token, "another-phone-same-build"), http.StatusConflict, nil)
 		assertUnused(recoveryGrant)
-		request(t, http.MethodPost, selfEnroll, "", mobileBody(recoveryGrant.Token, "replacement-phone"), http.StatusOK, &recovered)
-		request(t, http.MethodPost, selfEnroll, "", mobileBody(recoveryGrant.Token, "replacement-phone"), http.StatusUnauthorized, nil)
+		enrollMobile(mobileBody(recoveryGrant.Token, "replacement-phone"), http.StatusOK, &recovered)
+		enrollMobile(mobileBody(recoveryGrant.Token, "replacement-phone"), http.StatusUnauthorized, nil)
 		if recovered.AgentID != enrolled.AgentID || recovered.DeviceID != enrolled.DeviceID || recovered.MobileToken == enrolled.MobileToken {
 			t.Fatal("mobile recovery did not preserve the device link and rotate its credential")
 		}
@@ -7675,7 +7692,7 @@ func TestOperatorWorkflows(t *testing.T) {
 			t.Fatal(err)
 		}
 		blockedGrant := issueMobile("android")
-		request(t, http.MethodPost, selfEnroll, "", mobileBody(blockedGrant.Token, "replacement-phone"), http.StatusConflict, nil)
+		enrollMobile(mobileBody(blockedGrant.Token, "replacement-phone"), http.StatusConflict, nil)
 		assertUnused(blockedGrant)
 		var mobileMachine string
 		if err := owner.QueryRow(`SELECT machine_id FROM agents WHERE id=$1`, recovered.AgentID).Scan(&mobileMachine); err != nil {
@@ -7692,14 +7709,22 @@ func TestOperatorWorkflows(t *testing.T) {
 			t.Fatalf("an enrollment or check-in changed a blocked device: status=%q err=%v", status, err)
 		}
 
+		ratePeer := "203.0.113.50:45000"
+		for i := 0; i < 10; i++ {
+			requestFrom(t, ratePeer, http.MethodPost, selfEnroll, "", `{"enroll_token":"rate-limit-probe"}`, http.StatusBadRequest, nil)
+		}
+		requestFrom(t, ratePeer, http.MethodPost, selfEnroll, "", `{"enroll_token":"rate-limit-probe"}`, http.StatusTooManyRequests, nil)
+
 		raceGrant := issueMobile("android")
 		app.SetMaxOpenConns(2)
 		defer app.SetMaxOpenConns(1)
 		ready := make(chan struct{})
 		results := make(chan int, 2)
-		for _, machine := range []string{"mobile-use-limit-first", "mobile-use-limit-second"} {
+		for i, machine := range []string{"mobile-use-limit-first", "mobile-use-limit-second"} {
+			peer := fmt.Sprintf("203.0.113.%d:45010", 60+i)
 			go func() {
 				req := httptest.NewRequest(http.MethodPost, selfEnroll, strings.NewReader(mobileBody(raceGrant.Token, machine)))
+				req.RemoteAddr = peer
 				req.Header.Set("Content-Type", "application/json")
 				w := httptest.NewRecorder()
 				<-ready
@@ -7719,9 +7744,11 @@ func TestOperatorWorkflows(t *testing.T) {
 		}
 		firstClaim, secondClaim := issueMobile("android"), issueMobile("android")
 		ready = make(chan struct{})
-		for _, claim := range []grant{firstClaim, secondClaim} {
+		for i, claim := range []grant{firstClaim, secondClaim} {
+			peer := fmt.Sprintf("203.0.113.%d:45020", 70+i)
 			go func() {
 				req := httptest.NewRequest(http.MethodPost, selfEnroll, strings.NewReader(mobileBody(claim.Token, "same-device-parallel-grants")))
+				req.RemoteAddr = peer
 				req.Header.Set("Content-Type", "application/json")
 				response := httptest.NewRecorder()
 				<-ready
