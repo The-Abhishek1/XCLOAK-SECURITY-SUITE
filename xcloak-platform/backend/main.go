@@ -401,7 +401,7 @@ func main() {
 }
 
 // Copyright (c) 2025-2026 Abhishek N. All rights reserved.
-// Community core licensed under the Business Source License 1.1 (BUSL-1.1),
-// up to 10 endpoints and 3 users; converts to AGPL-3.0 on the Change Date.
+// Community core licensed under the Xcloak Community License,
+// free forever, up to 10 endpoints and 3 users. The limit does not expire.
 // Commercial/enterprise features require a valid Xcloak commercial license.
-// See LICENSE in the project root. BUSL-1.1 is not an open source license.
+// See LICENSE in the project root. This license is not an open source license.

@@ -1,8 +1,8 @@
-# Contributing to XCloak
+# Contributing to Xcloak
 
 **[xcloak.tech](https://xcloak.tech)** · [docs.xcloak.tech](https://docs.xcloak.tech) · [blog.xcloak.tech](https://blog.xcloak.tech)
 
-First off — thank you. Every contribution matters, whether it's a bug report, a new Sigma rule, or a full feature. Community editions released after this change are under the Business Source License 1.1 (BUSL-1.1), which is not an open source license and converts to AGPL-3.0 on the Change Date.
+First off — thank you. Every contribution matters, whether it's a bug report, a new Sigma rule, or a full feature. Community editions released after this change are under the Xcloak Community License, which is not an open source license. Community use is free forever, limited to 10 endpoints and 3 users.
 
 ---
 

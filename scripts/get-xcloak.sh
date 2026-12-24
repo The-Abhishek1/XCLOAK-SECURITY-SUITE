@@ -283,7 +283,7 @@ fi
 if [[ -n "$LICENSE_KEY" ]]; then
   printf '  Edition:     Commercial License configured (offline Ed25519 verified)\n'
 else
-  printf '  Edition:     Community (BUSL-1.1, up to 10 endpoints & 3 users; converts to AGPL-3.0 on the Change Date)\n'
+  printf '  Edition:     Community (Xcloak Community License, free forever, up to 10 endpoints & 3 users)\n'
   printf '  Upgrade:     Activate a commercial key anytime in Settings -> Billing & License\n'
 fi
 printf '\n'

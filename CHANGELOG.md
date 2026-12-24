@@ -1,8 +1,8 @@
 # Changelog
 
-All notable changes to XCloak are documented here.
+All notable changes to Xcloak are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
-XCloak uses [semantic versioning](https://semver.org/).
+Xcloak uses [semantic versioning](https://semver.org/).
 
 Technical release posts and deep-dives at [blog.xcloak.tech](https://blog.xcloak.tech).
 
@@ -15,7 +15,7 @@ Technical release posts and deep-dives at [blog.xcloak.tech](https://blog.xcloak
 - `scripts/get-xcloak.sh` now matches the website installer: `umask 077`, HTTPS-only downloads, and Ed25519 release-signature verification.
 
 ### Changed
-- Community licensing for versions released after this change moves from GNU AGPL-3.0 to the Business Source License 1.1 (BUSL-1.1), with production use limited to 10 endpoints and 3 users. BUSL-1.1 converts to AGPL-3.0 on the Change Date. Versions already released, including v1.2.0, remain under AGPL-3.0.
+- Community licensing for versions released after this change uses the Xcloak Community License. Community use is free forever, limited to 10 endpoints and 3 users, and that limit does not expire. Use above those limits requires a commercial license. The Xcloak Community License is not an open source license and does not convert to AGPL or any other open source license. Versions already released, including v1.2.0, remain under AGPL-3.0.
 - Helm chart metadata is `1.2.0` / `v1.2.0`. Bundled Helm Postgres remains vanilla PostgreSQL 16; Compose continues to use TimescaleDB.
 - Production starter packs ship **102** Sigma rules (migrations `000056` + `000059`).
 - Installer fallback version stays `v1.2.0` until a `v1.2.1` release is published.
