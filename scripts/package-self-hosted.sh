@@ -23,7 +23,7 @@ trap 'rm -rf -- "$temp"' EXIT
 name="xcloak-selfhost-$version"
 package="$temp/$name"
 mkdir "$package"
-install -m 644 -- "$root/deploy/self-hosted/"{compose.yaml,Caddyfile} "$root/LICENSE" "$package/"
+install -m 644 -- "$root/deploy/self-hosted/"{compose.yaml,Caddyfile} "$root/LICENSE-COMMUNITY.md" "$package/"
 install -m 755 -- "$root/deploy/self-hosted/"{xcloak-setup,init-role.sh} "$package/"
 docs_url="https://github.com/$repository/blob/$version/docs"
 sed -e "s|(deployment-guide.md#|($docs_url/deployment-guide.md#|g" \

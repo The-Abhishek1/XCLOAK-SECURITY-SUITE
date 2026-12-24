@@ -5,7 +5,7 @@ Copyright (c) 2025-2026 Xcloak. All rights reserved.
 Xcloak Security Suite is dual-licensed:
 
 1. **Community Edition (Xcloak Community License)**
-   The Community edition in this repository is licensed under the Xcloak Community License (see `LICENSE`). This is a source-available license, not an open source license. Production self-hosting is free forever, with no end date, only while total use stays within 10 endpoints and 3 users. Use above those limits requires an Xcloak Commercial License.
+   The Community edition in this repository is licensed under the Xcloak Community License (see `LICENSE-COMMUNITY.md`). This is a source-available license, not an open source license. Production self-hosting is free forever, with no end date, only while total use stays within 10 endpoints and 3 users. Use above those limits requires an Xcloak Commercial License.
 
 2. **Xcloak Commercial License (`Starter`, `Growth`, `Pro`, `Enterprise`)**
    Organizations that purchase a commercial subscription receive a cryptographically signed Ed25519 license key (`xlk_v1.*`) that grants:

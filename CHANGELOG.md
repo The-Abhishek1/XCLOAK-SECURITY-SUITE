@@ -15,6 +15,7 @@ Technical release posts and deep-dives at [blog.xcloak.tech](https://blog.xcloak
 - `scripts/get-xcloak.sh` now matches the website installer: `umask 077`, HTTPS-only downloads, and Ed25519 release-signature verification.
 
 ### Changed
+- The Community license file is now `LICENSE-COMMUNITY.md`, formatted as Markdown to match `LICENSE-COMMERCIAL.md`. The license terms are unchanged.
 - Community licensing for versions released after this change uses the Xcloak Community License. Community use is free forever, limited to 10 endpoints and 3 users, and that limit does not expire. Use above those limits requires an Xcloak Commercial License. The Xcloak Community License is not an open source license and does not convert to AGPL or any other open source license. Paid editions use the Xcloak Commercial License. Versions already released, including v1.2.0, remain under AGPL-3.0.
 - Helm chart metadata is `1.2.0` / `v1.2.0`. Bundled Helm Postgres remains vanilla PostgreSQL 16; Compose continues to use TimescaleDB.
 - Production starter packs ship **102** Sigma rules (migrations `000056` + `000059`).
