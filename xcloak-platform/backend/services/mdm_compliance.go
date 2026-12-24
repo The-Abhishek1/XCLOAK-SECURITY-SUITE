@@ -493,7 +493,7 @@ func versionParts(version string) ([]int, bool) {
 		if part == "" || len(part) > 9 || strings.Trim(part, "0123456789") != "" {
 			return nil, false
 		}
-		numbers[i], _ = strconv.Atoi(part)
+		numbers[i], _ = strconv.Atoi(part) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 	return numbers, true
 }

@@ -84,8 +84,8 @@ func fetchEPSSFromAPI(cveID string) (float64, float64, error) {
 		return 0, 0, nil
 	}
 
-	score, _ := strconv.ParseFloat(parsed.Data[0].EPSS, 64)
-	percentile, _ := strconv.ParseFloat(parsed.Data[0].Percentile, 64)
+	score, _ := strconv.ParseFloat(parsed.Data[0].EPSS, 64)            // #nosec G104 -- error is intentionally ignored at this call site
+	percentile, _ := strconv.ParseFloat(parsed.Data[0].Percentile, 64) // #nosec G104 -- error is intentionally ignored at this call site
 	return score, percentile, nil
 }
 
@@ -99,6 +99,7 @@ func getEPSSFromCache(cveID string) (score, percentile float64, fetchedAt time.T
 }
 
 func saveEPSSToCache(cveID string, score, percentile float64) {
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`
 		INSERT INTO epss_cache (cve_id, epss_score, percentile, fetched_at)
 		VALUES ($1,$2,$3,now())

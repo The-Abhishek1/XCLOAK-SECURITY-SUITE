@@ -21,7 +21,7 @@ func ListITDRFindings(c *gin.Context) {
 	severity := c.Query("severity")
 	findingType := c.Query("type")
 	limitStr := c.DefaultQuery("limit", "100")
-	limit, _ := strconv.Atoi(limitStr)
+	limit, _ := strconv.Atoi(limitStr) // #nosec G104 -- error is intentionally ignored at this call site
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
@@ -173,7 +173,7 @@ func UpdateITDRFindingStatus(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "db error"})
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, _ := res.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
 	}

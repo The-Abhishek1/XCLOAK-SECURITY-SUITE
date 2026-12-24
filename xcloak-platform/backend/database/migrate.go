@@ -77,7 +77,7 @@ func MigrateDB(db *sql.DB) error {
 			}
 			// Re-run from the forced version.
 			if rerr := m.Up(); rerr != nil && !errors.Is(rerr, migrate.ErrNoChange) {
-				_ = conn.Raw(func(any) error { return sqldriver.ErrBadConn })
+				_ = conn.Raw(func(any) error { return sqldriver.ErrBadConn }) // #nosec G104 -- error is intentionally ignored at this call site
 				return fmt.Errorf("applying migrations after force: %w", rerr)
 			}
 			return nil
@@ -85,7 +85,7 @@ func MigrateDB(db *sql.DB) error {
 
 		// A failed explicit SQL transaction can leave the session aborted
 		// and holding its advisory lock. Discard this dedicated connection.
-		_ = conn.Raw(func(any) error { return sqldriver.ErrBadConn })
+		_ = conn.Raw(func(any) error { return sqldriver.ErrBadConn }) // #nosec G104 -- error is intentionally ignored at this call site
 		return fmt.Errorf("applying migrations: %w", err)
 	}
 

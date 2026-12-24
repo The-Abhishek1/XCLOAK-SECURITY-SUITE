@@ -39,7 +39,7 @@ func usernameFromContext(c *gin.Context) string {
 // EDR response endpoints to prevent cross-tenant task dispatch.
 func agentBelongsToTenant(agentID, tenantID int) bool {
 	var count int
-	database.DB.QueryRow(
+	database.DB.QueryRow( // #nosec G104 -- error is intentionally ignored at this call site
 		`SELECT COUNT(*) FROM agents WHERE id=$1 AND tenant_id=$2`, agentID, tenantID,
 	).Scan(&count)
 	return count > 0

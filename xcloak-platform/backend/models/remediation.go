@@ -9,16 +9,16 @@ import (
 // on one agent. Steps are executed in sequence; any failure marks the plan
 // as "partial" rather than aborting the remaining steps.
 type RemediationPlan struct {
-	ID          int        `json:"id"`
-	IncidentID  *int       `json:"incident_id,omitempty"`
-	TenantID    int        `json:"tenant_id"`
-	AgentID     int        `json:"agent_id"`
-	Label       string     `json:"label"`
-	CreatedBy   string     `json:"created_by"`
-	Status      string     `json:"status"`
+	ID          int               `json:"id"`
+	IncidentID  *int              `json:"incident_id,omitempty"`
+	TenantID    int               `json:"tenant_id"`
+	AgentID     int               `json:"agent_id"`
+	Label       string            `json:"label"`
+	CreatedBy   string            `json:"created_by"`
+	Status      string            `json:"status"`
 	Steps       []RemediationStep `json:"steps,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	CreatedAt   time.Time         `json:"created_at"`
+	CompletedAt *time.Time        `json:"completed_at,omitempty"`
 }
 
 // RemediationStep is one atomic cleanup action within a plan. It maps 1:1 to
@@ -51,13 +51,13 @@ type MemoryDumpResult struct {
 // than a standard collect_processes entry: it includes the parent PID, full
 // command line, loaded libraries/maps, and open file handles.
 type ProcessSnapshotEntry struct {
-	PID         int      `json:"pid"`
-	PPID        int      `json:"ppid"`
-	Name        string   `json:"name"`
-	CmdLine     string   `json:"cmdline"`
-	User        string   `json:"user"`
-	ExePath     string   `json:"exe_path"`
-	Hashes      struct {
+	PID     int    `json:"pid"`
+	PPID    int    `json:"ppid"`
+	Name    string `json:"name"`
+	CmdLine string `json:"cmdline"`
+	User    string `json:"user"`
+	ExePath string `json:"exe_path"`
+	Hashes  struct {
 		MD5    string `json:"md5,omitempty"`
 		SHA256 string `json:"sha256,omitempty"`
 	} `json:"hashes,omitempty"`

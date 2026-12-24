@@ -165,4 +165,3 @@ func TestDeleteCorrelationRule_CrossTenant(t *testing.T) {
 		t.Error("cross-tenant delete must not remove the original rule")
 	}
 }
-

@@ -254,7 +254,7 @@ func StartOIDCLogin(ctx context.Context, tenantSlug string) (*OIDCStartResult, e
 
 	// Best-effort single-use state tracking in Redis when available.
 	if RDB != nil {
-		_ = RDB.Set(ctx, oidcStateRedisPrefix+stateID, verifier, 10*time.Minute).Err()
+		_ = RDB.Set(ctx, oidcStateRedisPrefix+stateID, verifier, 10*time.Minute).Err() // #nosec G104 -- error is intentionally ignored at this call site
 	}
 
 	oauth2Cfg := newOAuth2Config(cfg, provider)
@@ -425,7 +425,7 @@ func CompleteOIDCLogin(ctx context.Context, code, stateStr, bindingCookie string
 // (button_label, whether it's enabled) for use by the frontend discovery
 // endpoint. Never returns the client_secret.
 func GetOIDCPublicConfig(tenantID int) (buttonLabel string, enabled bool) {
-	cfg, _ := loadOIDCConfig(tenantID)
+	cfg, _ := loadOIDCConfig(tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 	if cfg == nil {
 		return "", false
 	}

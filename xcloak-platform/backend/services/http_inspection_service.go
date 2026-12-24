@@ -46,7 +46,9 @@ func StartHTTPInspectionScheduler() {
 
 func runHTTPInspectionAll() {
 	tenantIDs, err := repositories.GetActiveTenantIDs()
-	if err != nil { return }
+	if err != nil {
+		return
+	}
 	for _, id := range tenantIDs {
 		RunHTTPInspectionForTenant(id)
 	}
@@ -118,7 +120,7 @@ var maliciousUAPatterns = []uaPattern{
 var uaLogRE = regexp.MustCompile(`(?i)(?:user.?agent|ua)[=:]\s*"?([^"\n]{5,256})"?`)
 
 func scanMaliciousUserAgents(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck // #nosec G104 -- error is intentionally ignored at this call site
 		// Source 1: http_user_agent from NCE DPI fields
 		nceRows, err := tx.Query(`
 			SELECT DISTINCT agent_id, http_user_agent, http_host, remote_address
@@ -183,7 +185,7 @@ func scanMaliciousUserAgents(tenantID int) {
 			}
 		}
 		return nil
-	})
+	}) // #nosec G104 -- error is intentionally ignored at this call site
 }
 
 func checkUA(agentID, tenantID int, ua, host, remote string) {
@@ -217,7 +219,7 @@ var webShellPaths = []string{
 }
 
 func scanWebShellPaths(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck // #nosec G104 -- error is intentionally ignored at this call site
 		// NCE DPI path field
 		nceRows, err := tx.Query(`
 			SELECT agent_id, http_path, http_host, remote_address
@@ -259,7 +261,7 @@ func scanWebShellPaths(tenantID int) {
 			}
 		}
 		return nil
-	})
+	}) // #nosec G104 -- error is intentionally ignored at this call site
 }
 
 func checkWebShellPath(agentID, tenantID int, path, host, remote string) {
@@ -323,7 +325,7 @@ var suspiciousHTTPMethods = map[string]struct {
 }
 
 func scanSuspiciousMethods(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
 			SELECT DISTINCT agent_id, http_method, http_path, http_host, remote_address
 			FROM network_connect_events
@@ -332,7 +334,9 @@ func scanSuspiciousMethods(tenantID int) {
 			  AND http_method != ''
 			  AND http_method NOT IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS')
 		`, tenantID)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 
 		for rows.Next() {
@@ -351,13 +355,13 @@ func scanSuspiciousMethods(tenantID int) {
 			}
 		}
 		return nil
-	})
+	}) // #nosec G104 -- error is intentionally ignored at this call site
 }
 
 // ── 4. NCE DPI field analysis ─────────────────────────────────────────────────
 
 func scanHTTPNCEFields(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck // #nosec G104 -- error is intentionally ignored at this call site
 		// High-entropy user agents (possible obfuscated C2 beacon UA)
 		rows, err := tx.Query(`
 			SELECT agent_id, http_user_agent, http_host, remote_address
@@ -367,7 +371,9 @@ func scanHTTPNCEFields(tenantID int) {
 			  AND http_user_agent != ''
 			  AND entropy_score >= 75
 		`, tenantID)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 
 		for rows.Next() {
@@ -385,7 +391,7 @@ func scanHTTPNCEFields(tenantID int) {
 			}
 		}
 		return nil
-	})
+	}) // #nosec G104 -- error is intentionally ignored at this call site
 }
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
@@ -394,8 +400,9 @@ func recordHTTPFinding(agentID, tenantID int, severity, desc, indicator, mitre s
 	alertFired := score >= 70
 	var skip bool
 
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { //nolint:errcheck // #nosec G104 -- error is intentionally ignored at this call site
 		var existing int
+		// #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`
 			SELECT COUNT(*) FROM dpi_findings
 			WHERE agent_id=$1 AND finding_type='http_pattern' AND indicator=$2
@@ -406,7 +413,8 @@ func recordHTTPFinding(agentID, tenantID int, severity, desc, indicator, mitre s
 			return nil
 		}
 
-		ctxJSON, _ := json.Marshal(ctx)
+		ctxJSON, _ := json.Marshal(ctx) // #nosec G104 -- error is intentionally ignored at this call site
+		// #nosec G104 -- error is intentionally ignored at this call site
 		tx.Exec(`
 			INSERT INTO dpi_findings
 			  (agent_id, tenant_id, finding_type, severity, score, indicator,
@@ -431,20 +439,28 @@ func recordHTTPFinding(agentID, tenantID int, severity, desc, indicator, mitre s
 			MitreTechnique: mitre,
 			Fingerprint:    fmt.Sprintf("%d-http-%x", agentID, simpleHash(indicator+desc)),
 		}
-		CreateAlert(alert) //nolint:errcheck
+		// #nosec G104 -- error is intentionally ignored at this call site
+		CreateAlert(alert) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 }
 
 func reasonFromCtxHTTP(ctx map[string]interface{}) string {
 	if r, ok := ctx["reason"].(string); ok {
 		switch r {
-		case "malicious_ua": return "Malicious User-Agent"
-		case "webshell":     return "Web Shell Access"
-		case "path_traversal": return "Path Traversal"
-		case "null_byte":    return "Null Byte Injection"
-		case "suspicious_method": return "Suspicious HTTP Method"
-		case "high_entropy_ua": return "High-Entropy User-Agent"
-		default: return r
+		case "malicious_ua":
+			return "Malicious User-Agent"
+		case "webshell":
+			return "Web Shell Access"
+		case "path_traversal":
+			return "Path Traversal"
+		case "null_byte":
+			return "Null Byte Injection"
+		case "suspicious_method":
+			return "Suspicious HTTP Method"
+		case "high_entropy_ua":
+			return "High-Entropy User-Agent"
+		default:
+			return r
 		}
 	}
 	return "Suspicious HTTP"

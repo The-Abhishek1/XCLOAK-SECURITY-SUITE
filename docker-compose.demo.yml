@@ -34,7 +34,7 @@ services:
   # ── Infrastructure ────────────────────────────────────────────
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.10-alpine
     container_name: xcloak-demo-postgres
     restart: unless-stopped
     environment:
@@ -56,7 +56,7 @@ services:
           memory: 256m
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.7-alpine
     container_name: xcloak-demo-redis
     restart: unless-stopped
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"]
@@ -172,7 +172,7 @@ services:
   # ── Observability ─────────────────────────────────────────────
 
   prometheus:
-    image: prom/prometheus:v2.52.0
+    image: prom/prometheus:v3.17.0
     container_name: xcloak-demo-prometheus
     restart: unless-stopped
     volumes:
@@ -193,7 +193,7 @@ services:
           memory: 128m
 
   grafana:
-    image: grafana/grafana:11.0.0
+    image: grafana/grafana:12.4.18
     container_name: xcloak-demo-grafana
     restart: unless-stopped
     depends_on:

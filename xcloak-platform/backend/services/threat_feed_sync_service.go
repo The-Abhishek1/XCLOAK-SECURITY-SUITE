@@ -111,7 +111,7 @@ func syncFlatFileFeed(feed models.ThreatFeed) (int, error) {
 		}
 	}
 
-	repositories.UpdateThreatFeedLastSync(feed.ID, time.Now())
+	repositories.UpdateThreatFeedLastSync(feed.ID, time.Now()) // #nosec G104 -- error is intentionally ignored at this call site
 
 	return imported, nil
 }

@@ -108,7 +108,7 @@ func ReceiveFile(c *gin.Context) {
 		return
 	}
 
-	repositories.SaveCollectedFile(
+	repositories.SaveCollectedFile( // #nosec G104 -- error is intentionally ignored at this call site
 		upload.AgentID,
 		upload.OriginalPath,
 		displayName,

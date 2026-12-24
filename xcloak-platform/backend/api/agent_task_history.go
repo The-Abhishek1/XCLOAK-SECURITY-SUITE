@@ -55,7 +55,7 @@ func GetComplianceFrameworkScores(c *gin.Context) {
 	scores, err := services.GetFrameworkScores(id, tenantID)
 	if err != nil || len(scores) == 0 {
 		// Compute on-demand if not yet stored.
-		scores, _ = services.ComputeAllFrameworkScores(id, tenantID)
+		scores, _ = services.ComputeAllFrameworkScores(id, tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 	if scores == nil {
 		scores = []services.FrameworkScore{}

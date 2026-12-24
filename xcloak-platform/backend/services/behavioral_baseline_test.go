@@ -95,12 +95,12 @@ func emptyBaseline() *models.AgentBaseline { return &models.AgentBaseline{Sample
 
 func establishedBaseline() *models.AgentBaseline {
 	return &models.AgentBaseline{
-		SampleCount:  100,
-		AvgLogCount:  100, VarLogCount: 25,
+		SampleCount: 100,
+		AvgLogCount: 100, VarLogCount: 25,
 		AvgLoginFail: 0, VarLoginFail: 0,
 		AvgConnCount: 0, VarConnCount: 0,
 		AvgProcCount: 0, VarProcCount: 0,
-		AvgPrivEsc:   0, VarPrivEsc:   0,
+		AvgPrivEsc: 0, VarPrivEsc: 0,
 	}
 }
 
@@ -167,12 +167,12 @@ func TestComputeScore_ClampedTo100(t *testing.T) {
 func TestComputeScore_NormalActivity_LowScore(t *testing.T) {
 	// Activity right at the baseline mean should produce a near-zero score.
 	b := &models.AgentBaseline{
-		SampleCount:  200,
-		AvgLogCount:  120, VarLogCount: 100, // mean=120/hr, σ=10
+		SampleCount: 200,
+		AvgLogCount: 120, VarLogCount: 100, // mean=120/hr, σ=10
 		AvgLoginFail: 0, VarLoginFail: 0,
 		AvgConnCount: 0, VarConnCount: 0,
 		AvgProcCount: 0, VarProcCount: 0,
-		AvgPrivEsc:   0, VarPrivEsc:   0,
+		AvgPrivEsc: 0, VarPrivEsc: 0,
 	}
 	// 10 events/5-min = 120/hr → exactly at baseline.
 	m := agentWindowMetrics{LogCount: 10}

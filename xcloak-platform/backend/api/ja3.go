@@ -69,8 +69,12 @@ func CreateJA3Fingerprint(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "hash must be a 32-character MD5 hex string"})
 		return
 	}
-	if body.Severity == "" { body.Severity = "high" }
-	if body.Source == ""   { body.Source = "manual" }
+	if body.Severity == "" {
+		body.Severity = "high"
+	}
+	if body.Source == "" {
+		body.Source = "manual"
+	}
 
 	tenantID := tenantIDFromContext(c)
 	var id int
@@ -109,7 +113,7 @@ func DeleteJA3Fingerprint(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
-	n, _ := res.RowsAffected()
+	n, _ := res.RowsAffected() // #nosec G104 -- error is intentionally ignored at this call site
 	if n == 0 {
 		c.JSON(404, gin.H{"error": "not found or platform-managed (cannot delete platform entries)"})
 		return

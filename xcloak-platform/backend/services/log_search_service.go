@@ -110,7 +110,7 @@ func SearchLogs(p LogSearchParams) (*LogSearchResult, error) {
 	// Count (for pagination).
 	var total int
 	var snapshotID int64
-	countSQL := "SELECT COUNT(*), COALESCE(MAX(l.id), 0) " + baseQuery
+	countSQL := "SELECT COUNT(*), COALESCE(MAX(l.id), 0) " + baseQuery // #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 	if p.CountOnly {
 		countSQL = "SELECT COUNT(*), 0 " + baseQuery
 	}
@@ -118,6 +118,7 @@ func SearchLogs(p LogSearchParams) (*LogSearchResult, error) {
 	// Results.
 	offset := int64(p.Page) * int64(p.Limit)
 	args = append(args, p.Limit, offset)
+	// #nosec G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 	dataSQL := fmt.Sprintf(`
 		SELECT l.id, COALESCE(l.agent_id, 0), COALESCE(l.log_source, ''), COALESCE(l.log_message, ''),
 		       COALESCE(l.parsed_fields::text, '{}'), l.collected_at AT TIME ZONE 'UTC'
@@ -215,7 +216,7 @@ func encodeLogCSV(logs []models.Log) ([]byte, error) {
 	}
 	for _, l := range logs {
 		var fields map[string]any
-		_ = json.Unmarshal([]byte(l.ParsedFields), &fields)
+		_ = json.Unmarshal([]byte(l.ParsedFields), &fields) // #nosec G104 -- error is intentionally ignored at this call site
 		row := []string{fmt.Sprint(l.ID), fmt.Sprint(l.AgentID), l.LogSource, l.CollectedAt.Format(time.RFC3339Nano), l.LogMessage}
 		for _, key := range []string{"user", "src_ip", "dst_ip", "event_id", "severity"} {
 			value, _ := fields[key].(string)
@@ -255,12 +256,14 @@ func GetLogStats(tenantID int) (*LogStats, error) {
 		HourlyVolume: []map[string]interface{}{},
 	}
 
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	if err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 		// Total count.
-		tx.QueryRow(`
+		if err := tx.QueryRow(`
 			SELECT COUNT(*) FROM endpoint_logs l
 			JOIN agents a ON a.id = l.agent_id WHERE a.tenant_id = $1
-		`, tenantID).Scan(&stats.TotalLogs)
+		`, tenantID).Scan(&stats.TotalLogs); err != nil {
+			return err
+		}
 
 		// By agent (top 10).
 		if rows, err := tx.Query(`
@@ -281,7 +284,7 @@ func GetLogStats(tenantID int) (*LogStats, error) {
 					})
 				}
 			}
-			rows.Close()
+			rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
 
 		// By log source (top 10).
@@ -325,11 +328,15 @@ func GetLogStats(tenantID int) (*LogStats, error) {
 		}
 
 		// Retention policy.
-		tx.QueryRow(`
+		if err := tx.QueryRow(`
 			SELECT COALESCE(retention_days, 90) FROM log_retention_policies WHERE tenant_id = $1
-		`, tenantID).Scan(&stats.RetentionDays)
+		`, tenantID).Scan(&stats.RetentionDays); err != nil && stats.RetentionDays == 0 {
+			stats.RetentionDays = 90
+		}
 		return nil
-	})
+	}); err != nil {
+		return stats, err
+	}
 	if stats.RetentionDays == 0 {
 		stats.RetentionDays = 90
 	}
@@ -488,11 +495,13 @@ func GetSavedLogSearchByID(id string, tenantID int) (*SavedLogSearch, error) {
 
 func GetRetentionDays(tenantID int) int {
 	var days int
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	if err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 		return tx.QueryRow(`
 			SELECT retention_days FROM log_retention_policies WHERE tenant_id=$1
 		`, tenantID).Scan(&days)
-	})
+	}); err != nil {
+		return 0
+	}
 	if days == 0 {
 		return 90
 	}
@@ -566,7 +575,7 @@ func applyRetentionForTenant(tenantID, days int) {
 			var affected int64
 			err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 				r, err := tx.Exec(
-					`DELETE FROM `+tbl+` WHERE ctid IN (`+
+					`DELETE FROM `+tbl+` WHERE ctid IN (`+ // #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 						`SELECT ctid FROM `+tbl+
 						` WHERE tenant_id = $1`+
 						` AND `+col+` < NOW() - ($2 * INTERVAL '1 day')`+
@@ -619,16 +628,22 @@ func dropEndpointLogsPartitionsBefore(tenantID int, cutoff time.Time, batchSize 
 			}
 			partNames = append(partNames, partName)
 		}
-		rows.Close()
+		if err := rows.Close(); err != nil {
+			return
+		}
 	}
 
 	if len(partNames) > 0 {
-		database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+		if err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 			for _, partName := range partNames {
-				tx.Exec(`DELETE FROM `+partName+` WHERE tenant_id = $1`, tenantID)
+				if _, err := tx.Exec(`DELETE FROM `+partName+` WHERE tenant_id = $1`, tenantID); err != nil { // #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
+					return err
+				}
 			}
 			return nil
-		})
+		}); err != nil {
+			return
+		}
 	}
 
 	// Batched DELETE fallback for the legacy/default partition and any rows
@@ -728,7 +743,7 @@ func dropEmptyEndpointLogsPartition(partName string) error {
 	}
 
 	var hasRows bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM public.` + partName + `)`).Scan(&hasRows); err != nil || hasRows {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM public.` + partName + `)`).Scan(&hasRows); err != nil || hasRows { // #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 		return err
 	}
 	if _, err := tx.Exec(`DROP TABLE public.` + partName); err != nil {

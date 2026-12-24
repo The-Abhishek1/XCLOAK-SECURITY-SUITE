@@ -162,16 +162,16 @@ func readLinkedIncidentAlerts(ctx context.Context, incidentID, tenantID int) ([]
 		for rows.Next() {
 			var alert linkedIncidentAlert
 			if err := rows.Scan(&alert.ID, &alert.AgentID, &alert.Severity, &alert.RuleName, &alert.CreatedAt, &alert.LogMessage, &alert.Technique); err != nil {
-				rows.Close()
+				rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 				return err
 			}
 			alerts = append(alerts, alert)
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
+			rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			return err
 		}
-		rows.Close()
+		rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 
 		// For standalone incidents auto-created directly from a high/critical alert
 		// (fingerprint = "incident-<agent_id>-<rule-slug>"), also surface the

@@ -40,6 +40,7 @@ func readInventorySnapshot[T any](ctx context.Context, agentID, tenantID int, qu
 	offset := int64(query.Page-1) * int64(query.Limit)
 	err := database.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
 		var raw, details []byte
+		// #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 		err := tx.QueryRowContext(ctx, `
 			WITH receipt AS (
 			    SELECT a.id, `+source.receipt+` AS received_at, `+source.details+` AS source_details,

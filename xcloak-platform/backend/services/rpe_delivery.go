@@ -281,7 +281,7 @@ func processRPEReport(tid int, d rpeDelivery) {
 	} else if d.method == "email" {
 		// Delivery is separate from the download artifact; persist the
 		// execution ID even when no SMTP acceptance can be confirmed.
-		recipients, _ := ReportRecipients(d.addresses)
+		recipients, _ := ReportRecipients(d.addresses) // #nosec G104 -- error is intentionally ignored at this call site
 		cfg, configErr := resolveTenantSMTP(ctx, tid)
 		switch {
 		case configErr != nil:

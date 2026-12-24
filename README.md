@@ -64,11 +64,11 @@ curl -fsSL https://xcloak.tech/install.sh | sudo bash -s -- --local
 
 ## Community vs. Commercial Editions
 
-Xcloak Security Suite uses an **open-core dual license** — the same compiled binaries and multi-arch (`amd64`/`arm64`) Docker images power both Community and Commercial editions.
+Xcloak Security Suite uses a **source-available dual license** — the same compiled binaries and multi-arch (`amd64`/`arm64`) Docker images power both Community and Commercial editions. Community is BUSL-1.1, which is not an open source license, and converts to AGPL-3.0 on the Change Date.
 
 | Feature | Community (Free) | Starter (`$149/mo`) | Growth (`$399/mo`) | Pro (`$999/mo`) |
 | --- | :---: | :---: | :---: | :---: |
-| **License** | GNU AGPL-3.0 | Commercial | Commercial | Commercial |
+| **License** | BUSL-1.1 (up to 10 endpoints and 3 users; converts to AGPL-3.0 on the Change Date) | Commercial | Commercial | Commercial |
 | **Endpoints** | Up to 10 | Up to 25 | Up to 100 | Up to 500 |
 | **Console Users** | Up to 3 | Up to 5 | Up to 15 | Up to 50 |
 | **Log Retention** | 30 days | 90 days | 180 days | 365 days |
@@ -132,6 +132,8 @@ helm install xcloak oci://ghcr.io/the-abhishek1/charts/xcloak --version 1.2.0 \
 
 ### Local development from source
 
+The repo-root `install.sh` is a **local source-build helper**. It is not the production installer (`scripts/get-xcloak.sh` / `https://xcloak.tech/install.sh`) and does not accept `--host`, `--local`, or `--version`.
+
 ```bash
 git clone --depth 1 https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE.git
 cd XCLOAK-SECURITY-SUITE
@@ -157,4 +159,4 @@ Open `http://localhost:3000/setup` to create your first admin account. Manage th
 
 ## License
 
-Dual-licensed under [GNU AGPL v3.0](LICENSE) (Community Edition) and the [Xcloak Commercial License](LICENSE-COMMERCIAL.md) (Starter, Growth, Pro, and Enterprise editions).
+Dual-licensed under the [Business Source License 1.1](LICENSE) (Community Edition, up to 10 endpoints and 3 users; converts to AGPL-3.0 on the Change Date) and the [Xcloak Commercial License](LICENSE-COMMERCIAL.md) (Starter, Growth, Pro, and Enterprise editions). BUSL-1.1 is not an open source license.

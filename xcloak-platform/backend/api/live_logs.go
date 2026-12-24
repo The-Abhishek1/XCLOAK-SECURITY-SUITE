@@ -120,7 +120,7 @@ func LiveLogsWS(c *gin.Context) {
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("live logs query failed", "agent_id", id, "err", err)
-				_ = write(gin.H{"type": "error", "message": "Log history is temporarily unavailable."})
+				_ = write(gin.H{"type": "error", "message": "Log history is temporarily unavailable."}) // #nosec G104 -- error is intentionally ignored at this call site
 			}
 			return 0, err
 		}

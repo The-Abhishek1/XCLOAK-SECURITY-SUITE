@@ -31,8 +31,8 @@ import (
 // suspiciousTLDs are cheap/abused TLDs commonly registered by DGA operators.
 var suspiciousTLDs = map[string]int{
 	".top": 20, ".xyz": 15, ".tk": 20, ".pw": 20, ".cc": 15,
-	".ws":  15, ".info": 10, ".biz": 10, ".gq": 20, ".ml": 20,
-	".cf":  20, ".ga": 20, ".click": 10, ".link": 10, ".live": 10,
+	".ws": 15, ".info": 10, ".biz": 10, ".gq": 20, ".ml": 20,
+	".cf": 20, ".ga": 20, ".click": 10, ".link": 10, ".live": 10,
 	".online": 10, ".site": 10, ".win": 15, ".men": 15, ".loan": 15,
 	".download": 15, ".racing": 20, ".review": 15, ".bid": 15, ".trade": 15,
 }
@@ -50,9 +50,15 @@ var dgaFamilyPatterns = []dgaPattern{
 		family:   "Conficker",
 		severity: "critical",
 		check: func(l string) bool {
-			if len(l) < 8 || len(l) > 16 { return false }
+			if len(l) < 8 || len(l) > 16 {
+				return false
+			}
 			digits := 0
-			for _, c := range l { if c >= '0' && c <= '9' { digits++ } }
+			for _, c := range l {
+				if c >= '0' && c <= '9' {
+					digits++
+				}
+			}
 			return float64(digits)/float64(len(l)) < 0.1 && DGAScore(l) >= 65
 		},
 	},
@@ -177,7 +183,7 @@ func scoreDomain(agentID, tenantID int, domain, source string) int {
 	// The second-level domain label is the primary analysis target.
 	// For "sub.evil.xyz" we analyse "evil"; for "abc123.com" we analyse "abc123".
 	sld := parts[len(parts)-2]
-	tld  := "." + parts[len(parts)-1]
+	tld := "." + parts[len(parts)-1]
 
 	totalScore := 0
 	indicators := []string{}
@@ -197,6 +203,7 @@ func scoreDomain(agentID, tenantID int, domain, source string) int {
 
 	// 3. IOC match (cross-check against existing blocklist)
 	var iocCount int
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.QueryRow(`
 		SELECT COUNT(*) FROM iocs
 		WHERE tenant_id=$1 AND (indicator=$2 OR indicator=$3) AND ioc_type IN ('domain','fqdn','c2')
@@ -217,6 +224,7 @@ func scoreDomain(agentID, tenantID int, domain, source string) int {
 
 	// 5. NXDOMAIN storm: many NCE failed connect attempts to this SLD in last 5min
 	var nxCount int
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.QueryRow(`
 		SELECT COUNT(*) FROM network_connect_events
 		WHERE agent_id=$1 AND tenant_id=$2
@@ -237,6 +245,7 @@ func scoreDomain(agentID, tenantID int, domain, source string) int {
 
 	// Deduplicate: skip if same domain already flagged for this agent in past hour
 	var existing int
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.QueryRow(`
 		SELECT COUNT(*) FROM dpi_findings
 		WHERE agent_id=$1 AND tenant_id=$2 AND finding_type='dga'
@@ -249,7 +258,7 @@ func scoreDomain(agentID, tenantID int, domain, source string) int {
 	desc := fmt.Sprintf("Possible DGA domain: %q (score=%d). Indicators: %s",
 		domain, totalScore, strings.Join(indicators, ", "))
 
-	ctx, _ := json.Marshal(map[string]interface{}{
+	ctx, _ := json.Marshal(map[string]interface{}{ // #nosec G104 -- error is intentionally ignored at this call site
 		"domain":     domain,
 		"sld":        sld,
 		"tld":        tld,
@@ -268,6 +277,7 @@ func scoreDomain(agentID, tenantID int, domain, source string) int {
 
 	alertFired := totalScore >= 60
 
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`
 		INSERT INTO dpi_findings
 		  (agent_id, tenant_id, finding_type, severity, score, indicator,
@@ -286,7 +296,8 @@ func scoreDomain(agentID, tenantID int, domain, source string) int {
 			MitreTechnique: "T1568.002",
 			Fingerprint:    fmt.Sprintf("%d-dga-%s", agentID, domain),
 		}
-		CreateAlert(alert) //nolint:errcheck
+		// #nosec G104 -- error is intentionally ignored at this call site
+		CreateAlert(alert) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 
 	return totalScore

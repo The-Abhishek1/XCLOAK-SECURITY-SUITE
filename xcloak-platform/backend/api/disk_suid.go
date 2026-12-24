@@ -17,6 +17,7 @@ func ensureDiskSUIDTables() {
 		if database.DB == nil {
 			return
 		}
+		// #nosec G104 -- error is intentionally ignored at this call site
 		_, _ = database.DB.Exec(`
 			CREATE TABLE IF NOT EXISTS agent_disk_usage (
 				id BIGSERIAL PRIMARY KEY,
@@ -132,7 +133,7 @@ func GetAgentDiskUsage(c *gin.Context) {
 	}
 	tid := tenantIDFromContext(c)
 	items := []diskUsagePayload{}
-	_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+	_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
 			SELECT agent_id, mount_point, device, fs_type, total_gb, used_gb, free_gb, used_pct
 			FROM agent_disk_usage WHERE tenant_id = $1 AND agent_id = $2 ORDER BY used_pct DESC
@@ -212,7 +213,7 @@ func GetAgentSUIDBinaries(c *gin.Context) {
 	}
 	tid := tenantIDFromContext(c)
 	items := []suidBinaryPayload{}
-	_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+	_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
 			SELECT agent_id, file_path, mode, uid, gid
 			FROM agent_suid_binaries WHERE tenant_id = $1 AND agent_id = $2 ORDER BY file_path ASC

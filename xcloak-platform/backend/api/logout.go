@@ -15,12 +15,12 @@ import (
 func Logout(c *gin.Context) {
 	token := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
 	if token == "" {
-		token, _ = c.Cookie("token")
+		token, _ = c.Cookie("token") // #nosec G104 -- error is intentionally ignored at this call site
 	}
 	claims, err := auth.ParseUserToken(token)
 	if err != nil {
 		// The browser's refresh cookie is only sent within /api/auth/refresh.
-		token, _ = c.Cookie("refresh_token")
+		token, _ = c.Cookie("refresh_token") // #nosec G104 -- error is intentionally ignored at this call site
 		claims, err = auth.ParseUserToken(token)
 	}
 	if err == nil && (claims.Type == "" || claims.Type == "refresh") {

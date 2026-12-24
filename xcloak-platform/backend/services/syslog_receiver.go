@@ -34,8 +34,13 @@ func SyslogStatus() (udp, tcp SyslogListenerStatus) {
 }
 
 func setSyslogStatus(target *atomic.Pointer[SyslogListenerStatus], addr, status string) {
-	_, portText, _ := net.SplitHostPort(addr)
-	port, _ := strconv.Atoi(portText)
+	_, portText, splitErr := net.SplitHostPort(addr)
+	port := 0
+	if splitErr == nil {
+		if parsed, convErr := strconv.Atoi(portText); convErr == nil {
+			port = parsed
+		}
+	}
 	target.Store(&SyslogListenerStatus{Status: status, Port: port})
 }
 
@@ -108,7 +113,9 @@ func listenTCP(addr string) {
 
 func handleTCPConn(conn net.Conn) {
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(5 * time.Minute)) //nolint:errcheck
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Minute)); err != nil {
+		return
+	}
 	srcIP := extractIP(conn.RemoteAddr().String())
 
 	scanner := bufio.NewScanner(conn)

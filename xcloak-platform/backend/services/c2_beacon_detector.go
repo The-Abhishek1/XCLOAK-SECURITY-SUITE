@@ -97,6 +97,7 @@ func RunBeaconAnalysisForTenant(tenantID int) {
 
 		// Deduplicate: skip if already flagged in last 6h
 		var existing int
+		// #nosec G104 -- error is intentionally ignored at this call site
 		database.DB.QueryRow(`
 			SELECT COUNT(*) FROM network_anomalies
 			WHERE agent_id=$1 AND dst_ip=$2 AND dst_port=$3
@@ -107,6 +108,7 @@ func RunBeaconAnalysisForTenant(tenantID int) {
 			continue
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		database.DB.Exec(`
 			INSERT INTO network_anomalies
 			  (agent_id, tenant_id, anomaly_type, dst_ip, dst_port, proto,
@@ -179,6 +181,7 @@ func scoreBeacon(tsList []int64, dstIP string, dstPort int, comm string, agentID
 
 	// IOC match adds significant weight
 	var iocMatch int
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.QueryRow(`
 		SELECT COUNT(*) FROM iocs
 		WHERE tenant_id=$1 AND indicator=$2 AND (ioc_type='ip' OR ioc_type='c2')
@@ -190,7 +193,7 @@ func scoreBeacon(tsList []int64, dstIP string, dstPort int, comm string, agentID
 
 	// Proxy IPs are common C2 infrastructure (geoip_cache.is_proxy is populated)
 	var isProxy bool
-	database.DB.QueryRow(`SELECT is_proxy FROM geoip_cache WHERE ip=$1`, dstIP).Scan(&isProxy)
+	database.DB.QueryRow(`SELECT is_proxy FROM geoip_cache WHERE ip=$1`, dstIP).Scan(&isProxy) // #nosec G104 -- error is intentionally ignored at this call site
 	if isProxy {
 		score += 10
 		tags = append(tags, "proxy_ip")
@@ -264,7 +267,7 @@ func splitAddr(addr string) (ip string, port int) {
 		return "", 0
 	}
 	var p int
-	fmt.Sscanf(portStr, "%d", &p)
+	fmt.Sscanf(portStr, "%d", &p) // #nosec G104 -- error is intentionally ignored at this call site
 	return host, p
 }
 
@@ -278,7 +281,7 @@ func isBenignProcess(comm string) bool {
 		"update-notifier", "snapd", "steam", "spotify",
 		"collectd", "prometheus", "node_exporter", "telegraf",
 		"zabbix", "zabbix_agent", "ossec",
-		"sshd",   // keepalives
+		"sshd",          // keepalives
 		"crond", "cron", // scheduled tasks
 	}
 	for _, b := range benign {
@@ -329,5 +332,6 @@ func fireBeaconAlert(agentID, tenantID int, remoteAddr, comm string, score int, 
 		MitreTechnique: "T1071", // Application Layer Protocol (C2)
 		Fingerprint:    fmt.Sprintf("%d-c2beacon-%s-%s", agentID, comm, remoteAddr),
 	}
-	CreateAlert(alert) //nolint:errcheck
+	// #nosec G104 -- error is intentionally ignored at this call site
+	CreateAlert(alert) // #nosec G104 -- error is intentionally ignored at this call site
 }

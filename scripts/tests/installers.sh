@@ -228,4 +228,15 @@ XCLOAK_STATE_DIR="$scratch/autoupdate-state" XCLOAK_SYSTEMD_DIR="$scratch/autoup
 XCLOAK_STATE_DIR="$scratch/autoupdate-state" XCLOAK_SYSTEMD_DIR="$scratch/autoupdate-systemd" \
   "$root/deploy/self-hosted/xcloak-setup" auto-update status | grep -Fq 'disabled'
 
+# Production installer source must stay aligned with the website installer.
+grep -Fq 'umask 077' "$root/scripts/get-xcloak.sh"
+grep -Fq 'RELEASE_SIGNING_PUBKEY_PEM=' "$root/scripts/get-xcloak.sh"
+grep -Fq 'verify_ed25519' "$root/scripts/get-xcloak.sh"
+grep -Fq -- "--proto '=https'" "$root/scripts/get-xcloak.sh"
+default_version=$(tr -d '[:space:]' < "$root/scripts/DEFAULT_INSTALL_VERSION")
+grep -Fq "DEFAULT_VERSION=\"${default_version}\"" "$root/scripts/get-xcloak.sh"
+grep -Fq 'Local source-build' "$root/install.sh"
+bash -n "$root/scripts/get-xcloak.sh"
+bash -n "$root/install.sh"
+
 printf 'Installer regression checks passed.\n'

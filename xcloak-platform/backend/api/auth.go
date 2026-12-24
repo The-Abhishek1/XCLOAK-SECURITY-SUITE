@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -50,14 +51,22 @@ func Login(c *gin.Context) {
 	// exactly what GetUserByUsernameOrEmail's auth_find_user() bypass
 	// exists for; a plain SELECT against the RLS-protected users table
 	// can't do this pre-auth lookup at all.
-	preAuthUser, _ := repositories.GetUserByUsernameOrEmail(req.Username)
+	preAuthUser, lookupErr := repositories.GetUserByUsernameOrEmail(req.Username)
+	if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
+		c.JSON(500, gin.H{"error": "login temporarily unavailable"})
+		return
+	}
 	var policyTenantID int
 	loginKey := strings.ToLower(strings.TrimSpace(req.Username))
 	if preAuthUser != nil {
 		policyTenantID = preAuthUser.TenantID
 		loginKey = preAuthUser.Username
 	}
-	policy, _ := repositories.GetSecurityPolicy(policyTenantID)
+	policy, policyErr := repositories.GetSecurityPolicy(policyTenantID)
+	if policyErr != nil {
+		c.JSON(500, gin.H{"error": "login temporarily unavailable"})
+		return
+	}
 
 	if allowlist, err := services.ParseIPAllowlist(policy.IPAllowlist); err == nil && !services.IsIPAllowed(c.ClientIP(), allowlist) {
 		go repositories.CreateAuditLog("login_denied_ip_allowlist", "ip:"+c.ClientIP(), req.Username)
@@ -214,7 +223,11 @@ func Register(c *gin.Context) {
 	// No tenant exists yet at self-registration time (this is the bootstrap
 	// "first user becomes admin" path) — validate against the built-in
 	// default policy rather than a real tenant's configured one.
-	defaultPolicy, _ := repositories.GetSecurityPolicy(0)
+	defaultPolicy, policyErr := repositories.GetSecurityPolicy(0)
+	if policyErr != nil {
+		c.JSON(500, gin.H{"error": "registration temporarily unavailable"})
+		return
+	}
 	if err := services.ValidatePasswordComplexity(user.Password, defaultPolicy); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
@@ -241,7 +254,9 @@ func ForgotPassword(c *gin.Context) {
 	}
 
 	// Always return success — prevents email enumeration
-	services.RequestPasswordReset(body.Email)
+	if err := services.RequestPasswordReset(body.Email); err != nil {
+		slog.Warn("password reset request failed", "err", err)
+	}
 	c.JSON(200, gin.H{
 		"message": "If password reset is available for that email address, a link will arrive shortly.",
 	})

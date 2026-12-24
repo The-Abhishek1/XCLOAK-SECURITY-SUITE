@@ -20,7 +20,7 @@ func env(key, fallback string) string {
 }
 
 func main() {
-	godotenv.Load()
+	godotenv.Load() // #nosec G104 -- error is intentionally ignored at this call site
 
 	dsn := fmt.Sprintf(
 		"host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",

@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
-# Start or manage the local source-based evaluation stack.
+# Local source-build / Quickstart helper for developers.
+#
+# This is NOT the production one-line installer. Production and trial installs
+# use the signed release bundle:
+#   curl -fsSL https://xcloak.tech/install.sh | sudo bash
+#   # repository source: scripts/get-xcloak.sh
+#
+# Flags here are incompatible with the website installer (--host/--local/--version).
+# Commands: install | start | stop | status | logs | setup-code
 set -euo pipefail
 umask 077
 
@@ -9,6 +17,7 @@ case "$command_name" in
   install|start|stop|status|logs|setup-code) ;;
   -h|--help|help)
     printf 'Usage: bash install.sh [install|start|stop|status|logs|setup-code]\n'
+    printf 'Local source-build helper only. Production installs use scripts/get-xcloak.sh or https://xcloak.tech/install.sh.\n'
     exit ;;
   *) fail "Unknown command: $command_name. Run bash install.sh --help." ;;
 esac

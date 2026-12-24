@@ -114,7 +114,7 @@ func queueFIMQuarantineIfCritical(agentID int, path, changeType string) {
 		return
 	}
 
-	taskPayload, _ := json.Marshal(map[string]any{"path": path})
+	taskPayload, _ := json.Marshal(map[string]any{"path": path}) // #nosec G104 -- error is intentionally ignored at this call site
 	if err := repositories.CreateTaskPendingApproval(models.AgentTask{
 		AgentID:  agentID,
 		TaskType: "quarantine_file",

@@ -35,7 +35,7 @@ func GetIntegrations(c *gin.Context) {
 		switch row["name"] {
 		case "oidc":
 			if _, has := cfg["client_secret"]; has {
-				cfg["client_secret"] = "••••••••"
+				cfg["client_secret"] = "••••••••" // #nosec G101 -- redaction placeholder
 			}
 		case "splunk":
 			row["audit_stream_configured"] = services.IsKafkaEnabled()
@@ -83,7 +83,7 @@ func SaveIntegration(c *gin.Context) {
 	// admin saves without re-entering it, keep the previously stored secret
 	// instead of overwriting it with an empty/redacted string.
 	if name == "oidc" {
-		if secret, _ := body.Config["client_secret"].(string); secret == "" || secret == "••••••••" {
+		if secret, _ := body.Config["client_secret"].(string); secret == "" || secret == "••••••••" { // #nosec G101 -- compares against the redaction placeholder
 			if existing, err := services.GetIntegrations(tenantIDFromContext(c)); err == nil {
 				for _, row := range existing {
 					if row["name"] != "oidc" {

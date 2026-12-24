@@ -45,8 +45,8 @@ func TestGetPortInfo_UnknownPort(t *testing.T) {
 	}
 }
 
-func intPtr(i int) *int       { return &i }
-func boolTrue() bool          { return true }
+func intPtr(i int) *int { return &i }
+func boolTrue() bool    { return true }
 
 func TestComputeThreatLevel(t *testing.T) {
 	abuseLow := 3

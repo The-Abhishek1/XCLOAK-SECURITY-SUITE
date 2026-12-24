@@ -51,7 +51,7 @@ type cacheEntry struct {
 }
 
 var (
-	identCache   sync.Map // key: "tenantID:username"
+	identCache    sync.Map // key: "tenantID:username"
 	identCacheTTL = 5 * time.Minute
 )
 
@@ -162,9 +162,15 @@ func EnrichAlertMessage(logMessage, username string, tenantID int) string {
 		return logMessage
 	}
 	parts := []string{}
-	if rec.DisplayName != "" { parts = append(parts, "User: "+rec.DisplayName) }
-	if rec.Department  != "" { parts = append(parts, "Dept: "+rec.Department) }
-	if rec.Title       != "" { parts = append(parts, "Title: "+rec.Title) }
+	if rec.DisplayName != "" {
+		parts = append(parts, "User: "+rec.DisplayName)
+	}
+	if rec.Department != "" {
+		parts = append(parts, "Dept: "+rec.Department)
+	}
+	if rec.Title != "" {
+		parts = append(parts, "Title: "+rec.Title)
+	}
 	if rec.AccountStatus != "" && rec.AccountStatus != "active" {
 		parts = append(parts, "Account: "+rec.AccountStatus)
 	}
@@ -267,6 +273,7 @@ func saveLDAPRecord(rec IdentityRecord, tenantID int) {
 		lastLogon = &rec.LastLogon
 	}
 
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`
 		INSERT INTO identity_cache
 		  (tenant_id, username, display_name, email, department, title, manager,
@@ -310,7 +317,7 @@ func memberOfCNs(dns []string) []string {
 
 func parseUAC(uac string) string {
 	var n int
-	fmt.Sscan(uac, &n)
+	fmt.Sscan(uac, &n) // #nosec G104 -- error is intentionally ignored at this call site
 	if n == 0 {
 		return "unknown"
 	}

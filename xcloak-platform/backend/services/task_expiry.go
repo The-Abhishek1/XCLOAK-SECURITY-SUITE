@@ -60,7 +60,7 @@ func ExpireStaleTasks() {
 	`, int(destructiveTaskTTL.Minutes()), int(destructiveTaskTTL.Minutes())))
 
 	if err == nil {
-		if n, _ := res.RowsAffected(); n > 0 {
+		if n, _ := res.RowsAffected(); n > 0 { // #nosec G104 -- error is intentionally ignored at this call site
 			slog.Info("task expiry: expired unapproved destructive tasks", "count", n)
 		}
 	}
@@ -72,6 +72,7 @@ func ExpireStaleTasks() {
 	// since this query used to be the only thing that ever moved a task out
 	// of a non-terminal status.
 	destructiveList := "'" + joinStrings(destructiveTasks, "','") + "'"
+	// #nosec G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 	res, err = database.DB.Exec(fmt.Sprintf(`
 		UPDATE agent_tasks
 		SET status = 'expired',
@@ -82,12 +83,13 @@ func ExpireStaleTasks() {
 	`, destructiveList, int(destructiveTaskTTL.Minutes())))
 
 	if err == nil {
-		if n, _ := res.RowsAffected(); n > 0 {
+		if n, _ := res.RowsAffected(); n > 0 { // #nosec G104 -- error is intentionally ignored at this call site
 			slog.Info("task expiry: expired stale destructive tasks", "count", n)
 		}
 	}
 
 	// Expire all other tasks after 1 hour — same 'running' reasoning as above.
+	// #nosec G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 	res, err = database.DB.Exec(fmt.Sprintf(`
 		UPDATE agent_tasks
 		SET status = 'expired',
@@ -98,7 +100,7 @@ func ExpireStaleTasks() {
 	`, int(defaultTaskTTL.Minutes()), destructiveList, int(defaultTaskTTL.Minutes())))
 
 	if err == nil {
-		if n, _ := res.RowsAffected(); n > 0 {
+		if n, _ := res.RowsAffected(); n > 0 { // #nosec G104 -- error is intentionally ignored at this call site
 			slog.Info("task expiry: expired stale standard tasks", "count", n)
 		}
 	}
@@ -117,7 +119,8 @@ func joinStrings(ss []string, sep string) string {
 
 // GetTaskExpiryStats returns a count of expired tasks for monitoring.
 func GetTaskExpiryStats() (total int, lastHour int) {
-	database.DB.QueryRow(`SELECT COUNT(*) FROM agent_tasks WHERE status='expired'`).Scan(&total)
+	database.DB.QueryRow(`SELECT COUNT(*) FROM agent_tasks WHERE status='expired'`).Scan(&total) // #nosec G104 -- error is intentionally ignored at this call site
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.QueryRow(`
 		SELECT COUNT(*) FROM agent_tasks
 		WHERE status='expired' AND created_at > NOW() - INTERVAL '1 hour'

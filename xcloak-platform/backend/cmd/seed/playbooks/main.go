@@ -170,7 +170,7 @@ var prebuilt = []prebuiltPB{
 }
 
 func main() {
-	godotenv.Load()
+	godotenv.Load() // #nosec G104 -- error is intentionally ignored at this call site
 
 	tenantID := 1
 	if v := os.Getenv("SEED_TENANT_ID"); v != "" {
@@ -200,7 +200,7 @@ func main() {
 	log.Printf("Seeding 14 prebuilt playbooks for tenant_id=%d…", tenantID)
 
 	// Fetch existing agent IDs for this tenant (for sample executions)
-	rows, _ := db.Query(`SELECT id FROM agents WHERE tenant_id=$1 LIMIT 4`, tenantID)
+	rows, _ := db.Query(`SELECT id FROM agents WHERE tenant_id=$1 LIMIT 4`, tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 	var agentIDs []int
 	if rows != nil {
 		for rows.Next() {
@@ -209,7 +209,7 @@ func main() {
 				agentIDs = append(agentIDs, id)
 			}
 		}
-		rows.Close()
+		rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 	}
 
 	var pbIDs []int

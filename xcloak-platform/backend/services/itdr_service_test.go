@@ -12,8 +12,8 @@ func TestIsPrivilegedGroup(t *testing.T) {
 		"Administrators",
 		"Account Operators",
 		"Backup Operators",
-		"domain admins",   // lowercase
-		"DOMAIN ADMINS",   // uppercase
+		"domain admins", // lowercase
+		"DOMAIN ADMINS", // uppercase
 	}
 	for _, g := range shouldMatch {
 		if !isPrivilegedGroup(g) {

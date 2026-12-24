@@ -291,7 +291,7 @@ export const PAGE_GUIDE: Record<string, PageGuideEntry> = {
     title: 'Sigma Rules',
     category: 'library',
     summary: 'Industry-standard YAML detection rules evaluated in real time against normalized endpoint and collector logs.',
-    dataSource: 'Preloaded with 94+ production Sigma rules out of the box; supports custom YAML rules and toggles.',
+    dataSource: 'Preloaded with 102 production Sigma rules out of the box; supports custom YAML rules and toggles.',
     emptyTitle: 'No Sigma rules found',
     emptyBody: 'Create a custom Sigma rule or reload the starter library from Settings.',
     ctaLabel: 'Load Starter Packs',

@@ -9,12 +9,12 @@ func TestDetectHashType(t *testing.T) {
 		hash     string
 		expected string
 	}{
-		{"d41d8cd98f00b204e9800998ecf8427e", "md5"},                                // 32 hex
-		{"da39a3ee5e6b4b0d3255bfef95601890afd80709", "sha1"},                       // 40 hex
+		{"d41d8cd98f00b204e9800998ecf8427e", "md5"},                                    // 32 hex
+		{"da39a3ee5e6b4b0d3255bfef95601890afd80709", "sha1"},                           // 40 hex
 		{"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "sha256"}, // 64 hex
-		{"DEADBEEF", ""},          // uppercase not accepted
-		{"xyz", ""},               // invalid
-		{"abcdef1234567890", ""},  // 16 chars — not a valid hash length
+		{"DEADBEEF", ""},         // uppercase not accepted
+		{"xyz", ""},              // invalid
+		{"abcdef1234567890", ""}, // 16 chars — not a valid hash length
 	}
 	for _, c := range cases {
 		got := detectHashType(c.hash)

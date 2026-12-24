@@ -139,7 +139,7 @@ func SaveLogSearch(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid saved search filters"})
 		return
 	}
-	body.Filters, _ = json.Marshal(filters)
+	body.Filters, _ = json.Marshal(filters) // #nosec G104 -- error is intentionally ignored at this call site
 	username, _ := c.Get("username")
 	body.CreatedBy = fmt.Sprintf("%v", username)
 

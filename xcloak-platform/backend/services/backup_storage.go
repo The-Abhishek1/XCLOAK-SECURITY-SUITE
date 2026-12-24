@@ -243,7 +243,7 @@ func UploadBackupToCloud(ctx context.Context, cfg BackupCloudConfig, filename st
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512)) // #nosec G104 -- error is intentionally ignored at this call site
 			return "", fmt.Errorf("cloud upload rejected (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 		}
 		scheme := "s3"
@@ -275,7 +275,7 @@ func UploadBackupToCloud(ctx context.Context, cfg BackupCloudConfig, filename st
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512)) // #nosec G104 -- error is intentionally ignored at this call site
 			return "", fmt.Errorf("Azure Blob upload rejected (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 		}
 		return fmt.Sprintf("azure://%s%s", u.Host, u.Path), nil

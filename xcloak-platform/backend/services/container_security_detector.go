@@ -180,8 +180,8 @@ func runContainerSecurityDetection() {
 }
 
 func detectContainerThreats(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(el.log_message)                   AS msg,
 		       el.parsed_fields->>'src_ip'              AS src_ip,
@@ -202,55 +202,55 @@ func detectContainerThreats(tenantID int) {
 		  )
 		LIMIT 2000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var msg, srcIP, actor string
-		if rows.Scan(&agentID, &msg, &srcIP, &actor) != nil {
-			continue
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
 
-		for _, sig := range containerSigs {
-			allMatch := true
-			for _, frag := range sig.fragments {
-				if !strings.Contains(msg, frag) {
-					allMatch = false
-					break
-				}
-			}
-			if !allMatch {
+		for rows.Next() {
+			var agentID int
+			var msg, srcIP, actor string
+			if rows.Scan(&agentID, &msg, &srcIP, &actor) != nil {
 				continue
 			}
 
-			// deduplicate on first fragment per (tenant, rule)
-			key := fmt.Sprintf("%d:container:%s:%s", tenantID, sig.ruleName, actor)
-			if containerDedup.touched(key) {
+			for _, sig := range containerSigs {
+				allMatch := true
+				for _, frag := range sig.fragments {
+					if !strings.Contains(msg, frag) {
+						allMatch = false
+						break
+					}
+				}
+				if !allMatch {
+					continue
+				}
+
+				// deduplicate on first fragment per (tenant, rule)
+				key := fmt.Sprintf("%d:container:%s:%s", tenantID, sig.ruleName, actor)
+				if containerDedup.touched(key) {
+					break
+				}
+				containerDedup.touch(key)
+
+				fullMsg := fmt.Sprintf("%s — actor='%s' src_ip='%s' context='%s'",
+					sig.ruleName, actor, srcIP, truncateLog(msg, 200))
+				log.Printf("[Container] %s", fullMsg)
+
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+					AgentID:        agentID,
+					TenantID:       tenantID,
+					Severity:       sig.severity,
+					RuleName:       sig.ruleName,
+					LogMessage:     fullMsg,
+					MitreTactic:    sig.tactic,
+					MitreTechnique: sig.mitre,
+					MitreName:      sig.mitreName,
+					Fingerprint:    fmt.Sprintf("container-%s-%d", sig.mitre, tenantID),
+				})
 				break
 			}
-			containerDedup.touch(key)
-
-			fullMsg := fmt.Sprintf("%s — actor='%s' src_ip='%s' context='%s'",
-				sig.ruleName, actor, srcIP, truncateLog(msg, 200))
-			log.Printf("[Container] %s", fullMsg)
-
-			CreateAlert(models.Alert{
-				AgentID:        agentID,
-				TenantID:       tenantID,
-				Severity:       sig.severity,
-				RuleName:       sig.ruleName,
-				LogMessage:     fullMsg,
-				MitreTactic:    sig.tactic,
-				MitreTechnique: sig.mitre,
-				MitreName:      sig.mitreName,
-				Fingerprint:    fmt.Sprintf("container-%s-%d", sig.mitre, tenantID),
-			})
-			break
 		}
-	}
-	return nil
+		return nil
 	})
 }

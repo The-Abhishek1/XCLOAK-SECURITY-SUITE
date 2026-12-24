@@ -87,8 +87,8 @@ var portInfoMap = map[string]PortInfo{
 // ── IP Enrichment ─────────────────────────────────────────────────────────────
 
 type IPEnrichment struct {
-	IP      string `json:"ip"`
-	IsPrivate bool  `json:"is_private"`
+	IP        string `json:"ip"`
+	IsPrivate bool   `json:"is_private"`
 
 	// ip-api.com (free, no key)
 	Country     string `json:"country,omitempty"`
@@ -123,16 +123,16 @@ type IPEnrichment struct {
 	GNName           string   `json:"gn_name,omitempty"`           // actor name if known
 	GNTags           []string `json:"gn_tags,omitempty"`           // attack tags
 	GNLastSeen       string   `json:"gn_last_seen,omitempty"`
-	GNNoise          bool     `json:"gn_noise"`   // true = mass scanner
-	GNRiot           bool     `json:"gn_riot"`    // true = known-benign
+	GNNoise          bool     `json:"gn_noise"` // true = mass scanner
+	GNRiot           bool     `json:"gn_riot"`  // true = known-benign
 
 	// Shodan (env: SHODAN_KEY) — internet exposure context for the attacker's IP.
-	ShodanPorts    []int             `json:"shodan_ports,omitempty"`
-	ShodanVulns    []string          `json:"shodan_vulns,omitempty"`    // CVE IDs
-	ShodanHostname string            `json:"shodan_hostname,omitempty"`
-	ShodanISP      string            `json:"shodan_isp,omitempty"`
-	ShodanOS       string            `json:"shodan_os,omitempty"`
-	ShodanBanners  []ShodanService   `json:"shodan_banners,omitempty"`
+	ShodanPorts    []int           `json:"shodan_ports,omitempty"`
+	ShodanVulns    []string        `json:"shodan_vulns,omitempty"` // CVE IDs
+	ShodanHostname string          `json:"shodan_hostname,omitempty"`
+	ShodanISP      string          `json:"shodan_isp,omitempty"`
+	ShodanOS       string          `json:"shodan_os,omitempty"`
+	ShodanBanners  []ShodanService `json:"shodan_banners,omitempty"`
 
 	// Computed
 	ThreatLevel string   `json:"threat_level"` // none | low | medium | high | critical
@@ -520,8 +520,8 @@ func fetchVirusTotal(ip, key string) *vtResult {
 // ── Greynoise ─────────────────────────────────────────────────────────────────
 
 type gnResult struct {
-	Noise          bool     `json:"-"`
-	Riot           bool     `json:"-"`
+	Noise          bool `json:"-"`
+	Riot           bool `json:"-"`
 	Classification string
 	Name           string
 	Tags           []string
@@ -547,14 +547,14 @@ func fetchGreynoise(ip, key string) *gnResult {
 	}
 
 	var out struct {
-		IP             string   `json:"ip"`
-		Noise          bool     `json:"noise"`
-		Riot           bool     `json:"riot"`
-		Classification string   `json:"classification"`
-		Name           string   `json:"name"`
-		Link           string   `json:"link"`
-		LastSeen       string   `json:"last_seen"`
-		Message        string   `json:"message"`
+		IP             string `json:"ip"`
+		Noise          bool   `json:"noise"`
+		Riot           bool   `json:"riot"`
+		Classification string `json:"classification"`
+		Name           string `json:"name"`
+		Link           string `json:"link"`
+		LastSeen       string `json:"last_seen"`
+		Message        string `json:"message"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil
@@ -621,24 +621,24 @@ type shodanResult struct {
 
 func fetchShodan(ip, key string) *shodanResult {
 	client := &http.Client{Timeout: 10 * time.Second}
-	req, err := http.NewRequest("GET",
+	req, err := http.NewRequest("GET", // #nosec G704 -- destination host is the fixed Shodan API; ip/key are path/query only
 		fmt.Sprintf("https://api.shodan.io/shodan/host/%s?key=%s", ip, key), nil)
 	if err != nil {
 		return nil
 	}
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) // #nosec G704 -- request URL is the fixed Shodan API host
 	if err != nil || resp.StatusCode != 200 {
 		return nil
 	}
 	defer resp.Body.Close()
 
 	var out struct {
-		Ports    []int    `json:"ports"`
-		Vulns    []string `json:"vulns"`
-		ISP      string   `json:"isp"`
-		OS       string   `json:"os"`
+		Ports     []int    `json:"ports"`
+		Vulns     []string `json:"vulns"`
+		ISP       string   `json:"isp"`
+		OS        string   `json:"os"`
 		Hostnames []string `json:"hostnames"`
-		Data     []struct {
+		Data      []struct {
 			Port    int    `json:"port"`
 			Proto   string `json:"transport"`
 			Product string `json:"product"`

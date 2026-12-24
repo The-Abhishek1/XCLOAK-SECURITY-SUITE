@@ -148,8 +148,8 @@ func runDefenseEvasionDetection() {
 }
 
 func detectEvasionSigs(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(coalesce(el.parsed_fields->>'command_line', el.log_message)) AS cmdline,
 		       coalesce(el.parsed_fields->>'user','') AS user,
@@ -169,57 +169,57 @@ func detectEvasionSigs(tenantID int) {
 		  )
 		LIMIT 2000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var cmdline, user, srcIP, logMsg string
-		if rows.Scan(&agentID, &cmdline, &user, &srcIP, &logMsg) != nil {
-			continue
+		if err != nil {
+			return err
 		}
-		for _, sig := range evasionSigs {
-			allMatch := true
-			for _, frag := range sig.fragments {
-				if !strings.Contains(cmdline, frag) {
-					allMatch = false
-					break
-				}
-			}
-			if !allMatch {
+		defer rows.Close()
+
+		for rows.Next() {
+			var agentID int
+			var cmdline, user, srcIP, logMsg string
+			if rows.Scan(&agentID, &cmdline, &user, &srcIP, &logMsg) != nil {
 				continue
 			}
-			key := fmt.Sprintf("%d:evade:%s:%s", tenantID, sig.mitre, user)
-			if evadeDedup.touched(key) {
+			for _, sig := range evasionSigs {
+				allMatch := true
+				for _, frag := range sig.fragments {
+					if !strings.Contains(cmdline, frag) {
+						allMatch = false
+						break
+					}
+				}
+				if !allMatch {
+					continue
+				}
+				key := fmt.Sprintf("%d:evade:%s:%s", tenantID, sig.mitre, user)
+				if evadeDedup.touched(key) {
+					break
+				}
+				evadeDedup.touch(key)
+				msg := fmt.Sprintf("%s — user='%s' src_ip='%s' cmd='%s'",
+					sig.ruleName, user, srcIP, truncateLog(logMsg, 200))
+				log.Printf("[Evade] %s", msg)
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+					AgentID:        agentID,
+					TenantID:       tenantID,
+					Severity:       sig.severity,
+					RuleName:       sig.ruleName,
+					LogMessage:     msg,
+					MitreTactic:    "Defense Evasion",
+					MitreTechnique: sig.mitre,
+					MitreName:      sig.mitreName,
+					Fingerprint:    fmt.Sprintf("evade-%s-%d-%s", sig.mitre, tenantID, user),
+				})
 				break
 			}
-			evadeDedup.touch(key)
-			msg := fmt.Sprintf("%s — user='%s' src_ip='%s' cmd='%s'",
-				sig.ruleName, user, srcIP, truncateLog(logMsg, 200))
-			log.Printf("[Evade] %s", msg)
-			CreateAlert(models.Alert{
-				AgentID:        agentID,
-				TenantID:       tenantID,
-				Severity:       sig.severity,
-				RuleName:       sig.ruleName,
-				LogMessage:     msg,
-				MitreTactic:    "Defense Evasion",
-				MitreTechnique: sig.mitre,
-				MitreName:      sig.mitreName,
-				Fingerprint:    fmt.Sprintf("evade-%s-%d-%s", sig.mitre, tenantID, user),
-			})
-			break
 		}
-	}
-	return nil
+		return nil
 	})
 }
 
 func detectEvasionEventIDs(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'event_id' AS eid,
 		       coalesce(el.parsed_fields->>'user','') AS user,
@@ -230,39 +230,39 @@ func detectEvasionEventIDs(tenantID int) {
 		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 100
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var agentID int
-		var eid, user, logMsg string
-		if rows.Scan(&agentID, &eid, &user, &logMsg) != nil {
-			continue
+		if err != nil {
+			return err
 		}
-		def, ok := evasionEventIDs[eid]
-		if !ok {
-			continue
+		defer rows.Close()
+		for rows.Next() {
+			var agentID int
+			var eid, user, logMsg string
+			if rows.Scan(&agentID, &eid, &user, &logMsg) != nil {
+				continue
+			}
+			def, ok := evasionEventIDs[eid]
+			if !ok {
+				continue
+			}
+			key := fmt.Sprintf("%d:evade-eid:%s:%s", tenantID, eid, user)
+			if evadeDedup.touched(key) {
+				continue
+			}
+			evadeDedup.touch(key)
+			msg := fmt.Sprintf("%s — user='%s' context='%s'", def.rule, user, truncateLog(logMsg, 200))
+			log.Printf("[Evade] %s", msg)
+			CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+				AgentID:        agentID,
+				TenantID:       tenantID,
+				Severity:       def.severity,
+				RuleName:       def.rule,
+				LogMessage:     msg,
+				MitreTactic:    "Defense Evasion",
+				MitreTechnique: def.mitre,
+				MitreName:      def.name,
+				Fingerprint:    fmt.Sprintf("evade-eid-%s-%d", eid, tenantID),
+			})
 		}
-		key := fmt.Sprintf("%d:evade-eid:%s:%s", tenantID, eid, user)
-		if evadeDedup.touched(key) {
-			continue
-		}
-		evadeDedup.touch(key)
-		msg := fmt.Sprintf("%s — user='%s' context='%s'", def.rule, user, truncateLog(logMsg, 200))
-		log.Printf("[Evade] %s", msg)
-		CreateAlert(models.Alert{
-			AgentID:        agentID,
-			TenantID:       tenantID,
-			Severity:       def.severity,
-			RuleName:       def.rule,
-			LogMessage:     msg,
-			MitreTactic:    "Defense Evasion",
-			MitreTechnique: def.mitre,
-			MitreName:      def.name,
-			Fingerprint:    fmt.Sprintf("evade-eid-%s-%d", eid, tenantID),
-		})
-	}
-	return nil
+		return nil
 	})
 }

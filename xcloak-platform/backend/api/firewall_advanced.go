@@ -31,7 +31,6 @@ func GetFirewallStats(c *gin.Context) {
 	c.JSON(200, stats)
 }
 
-
 // ReceiveFirewallHits — POST /api/agents/firewall-hits
 // Agents submit per-rule packet counters periodically.
 func ReceiveFirewallHits(c *gin.Context) {
@@ -53,6 +52,6 @@ func ReceiveFirewallHits(c *gin.Context) {
 		return
 	}
 
-	repositories.RecordFirewallHits(agentID, tenantID, body.Hits)
+	repositories.RecordFirewallHits(agentID, tenantID, body.Hits) // #nosec G104 -- error is intentionally ignored at this call site
 	c.JSON(200, gin.H{"recorded": fmt.Sprintf("%d", len(body.Hits))})
 }

@@ -5,7 +5,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/jung-kurt/gofpdf"
+	"github.com/lvillar/gofpdf"
 	"xcloak-platform/models"
 )
 

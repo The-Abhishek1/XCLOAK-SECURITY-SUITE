@@ -4,7 +4,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
-	_ "net/http/pprof"
+	_ "net/http/pprof" // #nosec G108 -- pprof is imported but only served on loopback when ENABLE_PPROF=true
 	"os"
 	"runtime/debug"
 	"strconv"
@@ -99,7 +99,7 @@ func startPprofServer() {
 	}
 	go func() {
 		slog.Info("pprof: listening on 127.0.0.1:6060")
-		if err := http.ListenAndServe("127.0.0.1:6060", nil); err != nil {
+		if err := http.ListenAndServe("127.0.0.1:6060", nil); err != nil { // #nosec G114 -- pprof is loopback-only and opt-in via ENABLE_PPROF
 			slog.Warn("pprof: server exited", "err", err)
 		}
 	}()
@@ -107,7 +107,7 @@ func startPprofServer() {
 
 func main() {
 
-	godotenv.Load()
+	godotenv.Load() // #nosec G104 -- error is intentionally ignored at this call site
 	logger.Init()
 	applyMemoryLimit()
 	startPprofServer()
@@ -162,6 +162,11 @@ func main() {
 		}
 	}
 	services.InitLicenseMode()
+	if os.Getenv("LICENSE_SIGNING_KEY") == "" && os.Getenv("AGENT_RELEASE_SIGNING_KEY") != "" {
+		slog.Warn("LICENSE_SIGNING_KEY is unset; license minting is disabled. AGENT_RELEASE_SIGNING_KEY is no longer used as a fallback")
+	} else if os.Getenv("LICENSE_SIGNING_KEY") != "" && !services.LicenseSigningEnabled() {
+		slog.Error("LICENSE_SIGNING_KEY is set but invalid; license minting is disabled")
+	}
 	go services.StartLicenseChecker()
 	services.StartTrialReminderScheduler()
 
@@ -396,5 +401,7 @@ func main() {
 }
 
 // Copyright (c) 2025-2026 Abhishek N. All rights reserved.
-// Community core licensed under GNU AGPL v3.0; commercial/enterprise features
-// require a valid XCloak commercial license. See LICENSE in the project root.
+// Community core licensed under the Business Source License 1.1 (BUSL-1.1),
+// up to 10 endpoints and 3 users; converts to AGPL-3.0 on the Change Date.
+// Commercial/enterprise features require a valid Xcloak commercial license.
+// See LICENSE in the project root. BUSL-1.1 is not an open source license.

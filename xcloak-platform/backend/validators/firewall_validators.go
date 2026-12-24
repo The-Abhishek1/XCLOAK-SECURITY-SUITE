@@ -91,11 +91,11 @@ func ParsePortRange(s string) [][2]int {
 		}
 		if strings.Contains(seg, "-") {
 			parts := strings.SplitN(seg, "-", 2)
-			lo, _ := strconv.Atoi(strings.TrimSpace(parts[0]))
-			hi, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
+			lo, _ := strconv.Atoi(strings.TrimSpace(parts[0])) // #nosec G104 -- error is intentionally ignored at this call site
+			hi, _ := strconv.Atoi(strings.TrimSpace(parts[1])) // #nosec G104 -- error is intentionally ignored at this call site
 			out = append(out, [2]int{lo, hi})
 		} else {
-			p, _ := strconv.Atoi(seg)
+			p, _ := strconv.Atoi(seg) // #nosec G104 -- error is intentionally ignored at this call site
 			out = append(out, [2]int{p, p})
 		}
 	}

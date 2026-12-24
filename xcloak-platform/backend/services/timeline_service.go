@@ -252,7 +252,7 @@ func GetTenantTimeline(ctx context.Context, tenantID int, f TimelineFilter) ([]m
 		n++
 	}
 
-	q := timelineUnionSQL + " WHERE " + strings.Join(where, " AND ")
+	q := timelineUnionSQL + " WHERE " + strings.Join(where, " AND ") // #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 	args = append(args, f.Limit, f.Offset)
 	q += fmt.Sprintf(" ORDER BY created_at DESC, event_type, id DESC LIMIT $%d OFFSET $%d", n, n+1)
 

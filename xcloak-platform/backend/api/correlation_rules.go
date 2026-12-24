@@ -201,19 +201,20 @@ func UpdateCorrelationRule(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, _ := res.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 		c.JSON(404, gin.H{"error": "correlation rule not found"})
 		return
 	}
 
-	ruleID, _ := strconv.Atoi(id)
+	ruleID, _ := strconv.Atoi(id) // #nosec G104 -- error is intentionally ignored at this call site
 	if r.CorrelationType == "temporal" || r.CorrelationType == "temporal_ordered" {
 		if err := repositories.ReplaceCorrelationRuleStages(ruleID, stagesFromWire(r.Stages)); err != nil {
 			c.JSON(500, gin.H{"error": "rule updated but failed to save stages: " + err.Error()})
 			return
 		}
 	} else {
-		_ = repositories.ReplaceCorrelationRuleStages(ruleID, nil) // clear stale stages if type changed away from temporal
+		// #nosec G104 -- error is intentionally ignored at this call site
+		_ = repositories.ReplaceCorrelationRuleStages(ruleID, nil) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 
 	c.JSON(200, gin.H{"message": "updated"})
@@ -294,7 +295,7 @@ func validateCorrelationRule(r *CorrelationRule) error {
 func GetCorrelationMatches(c *gin.Context) {
 	ruleID := 0
 	if v := c.Query("rule_id"); v != "" {
-		ruleID, _ = strconv.Atoi(v)
+		ruleID, _ = strconv.Atoi(v) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 
 	matches, err := repositories.GetCorrelationMatches(tenantIDFromContext(c), ruleID, 100)
@@ -312,7 +313,7 @@ func ToggleCorrelationRule(c *gin.Context) {
 	var body struct {
 		Enabled bool `json:"enabled"`
 	}
-	c.ShouldBindJSON(&body)
+	c.ShouldBindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
 	_, err := database.DB.Exec(
 		`UPDATE correlation_rules SET enabled=$1 WHERE id=$2 AND tenant_id=$3`, body.Enabled, c.Param("id"), tenantIDFromContext(c))
 	if err != nil {

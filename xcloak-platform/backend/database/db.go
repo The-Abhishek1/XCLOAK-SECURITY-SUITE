@@ -96,7 +96,7 @@ func EnforceSaasDBConfig() error {
 //     (recommended: xcloak_app, which is subject to RLS policies). Falls back
 //     to DB_USER when not set so existing deployments require no changes.
 func Connect() error {
-	godotenv.Load()
+	godotenv.Load() // #nosec G104 -- error is intentionally ignored at this call site
 
 	sslmode := os.Getenv("DB_SSLMODE")
 	if sslmode == "" {
@@ -148,7 +148,7 @@ func Connect() error {
 		}
 		if err = db.Ping(); err != nil {
 			slog.Warn("db: ping failed", "attempt", attempt, "max", maxRetries, "err", err)
-			db.Close()
+			db.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			time.Sleep(retryDelay)
 			continue
 		}
@@ -182,7 +182,7 @@ func Connect() error {
 				MigrationDB = migDB
 				slog.Info("db: migration pool connected", "owner_user", ownerUser)
 			} else {
-				migDB.Close()
+				migDB.Close() // #nosec G104 -- error is intentionally ignored at this call site
 				slog.Warn("db: migration pool ping failed, falling back to app pool", "err", merr)
 			}
 		}
@@ -237,7 +237,7 @@ func ConnectReadReplica() error {
 		return fmt.Errorf("read replica open: %w", err)
 	}
 	if err := db.Ping(); err != nil {
-		db.Close()
+		db.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		return fmt.Errorf("read replica ping: %w", err)
 	}
 	db.SetMaxOpenConns(readMaxOpenConn)

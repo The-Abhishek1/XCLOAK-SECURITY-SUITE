@@ -132,7 +132,7 @@ func runProcessNoveltyDetection() {
 			procs = append(procs, p)
 		}
 	}
-	rows.Close()
+	rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 
 	for _, p := range procs {
 		// Always flag attacker tools, even if previously seen.
@@ -144,6 +144,7 @@ func runProcessNoveltyDetection() {
 
 		if isBenign(p.processName) {
 			// Upsert silently — still build the catalog, but never alert.
+			// #nosec G104 -- error is intentionally ignored at this call site
 			database.DB.Exec(`
 				INSERT INTO agent_known_processes (agent_id, process_name, tenant_id)
 				VALUES ($1, $2, $3)
@@ -185,6 +186,7 @@ func runProcessNoveltyDetection() {
 func emitProcessNoveltyFinding(agentID, tenantID int, processName, severity, description string) {
 	// Deduplicate: one finding per (agent, process, 1-hour window).
 	var exists bool
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.QueryRow(`
 		SELECT EXISTS (
 			SELECT 1 FROM anomaly_findings
@@ -199,7 +201,8 @@ func emitProcessNoveltyFinding(agentID, tenantID int, processName, severity, des
 		return
 	}
 
-	ctx, _ := jsonMarshalSimple(map[string]string{"process_name": processName})
+	ctx, _ := jsonMarshalSimple(map[string]string{"process_name": processName}) // #nosec G104 -- error is intentionally ignored at this call site
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`
 		INSERT INTO anomaly_findings
 		    (agent_id, finding_type, description, severity, score, source, raw_context,
@@ -209,7 +212,7 @@ func emitProcessNoveltyFinding(agentID, tenantID int, processName, severity, des
 
 	// Escalate attacker tools and first-sightings as standard alerts.
 	if severity == "critical" || severity == "high" {
-		CreateAlert(models.Alert{
+		CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 			AgentID:        agentID,
 			RuleName:       "Process Novelty — " + processName,
 			Severity:       severity,

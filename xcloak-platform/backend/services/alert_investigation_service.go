@@ -133,7 +133,7 @@ func BuildInvestigationContext(alertID, tenantID int) (InvestigationContext, err
 				}
 				ctx.SimilarAlerts = append(ctx.SimilarAlerts, s)
 			}
-			simRows.Close()
+			simRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
 
 		// ── Suggested cases (same severity + open status + same agent) ─────────
@@ -151,7 +151,7 @@ func BuildInvestigationContext(alertID, tenantID int) (InvestigationContext, err
 					ctx.SuggestedCases = append(ctx.SuggestedCases, s)
 				}
 			}
-			caseRows.Close()
+			caseRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
 
 		// ── Correlated rules that match this agent recently ─────────────────────
@@ -199,10 +199,11 @@ func BuildInvestigationContext(alertID, tenantID int) (InvestigationContext, err
 
 	// ── Persist to cache ────────────────────────────────────────────────────
 	go func() {
-		iocJSON, _ := json.Marshal(ctx.IOCHits)
-		simJSON, _ := json.Marshal(ctx.SimilarAlerts)
-		mitreJSON, _ := json.Marshal(ctx.MITREContext)
-		caseJSON, _ := json.Marshal(ctx.SuggestedCases)
+		iocJSON, _ := json.Marshal(ctx.IOCHits)         // #nosec G104 -- error is intentionally ignored at this call site
+		simJSON, _ := json.Marshal(ctx.SimilarAlerts)   // #nosec G104 -- error is intentionally ignored at this call site
+		mitreJSON, _ := json.Marshal(ctx.MITREContext)  // #nosec G104 -- error is intentionally ignored at this call site
+		caseJSON, _ := json.Marshal(ctx.SuggestedCases) // #nosec G104 -- error is intentionally ignored at this call site
+		// #nosec G104 -- error is intentionally ignored at this call site
 		database.DB.Exec(`
 			INSERT INTO alert_investigation_cache
 				(alert_id, tenant_id, ioc_hits, similar_alerts, mitre_context, suggested_cases, enriched_at)

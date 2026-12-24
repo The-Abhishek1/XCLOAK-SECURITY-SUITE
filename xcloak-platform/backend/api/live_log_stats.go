@@ -55,7 +55,7 @@ func GetLiveLogStats(c *gin.Context) {
 
 		top := func(field string) ([]logNameCount, error) {
 			// Field expressions are supplied by the fixed list below.
-			rows, err := tx.QueryContext(ctx, "SELECT "+field+" AS name, COUNT(*) AS cnt"+scope+
+			rows, err := tx.QueryContext(ctx, "SELECT "+field+" AS name, COUNT(*) AS cnt"+scope+ // #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 				" AND "+field+" IS NOT NULL GROUP BY name ORDER BY cnt DESC, name LIMIT 10", tenantID, agentID)
 			if err != nil {
 				return nil, err

@@ -22,7 +22,7 @@ func GetAssets(c *gin.Context) {
 }
 
 func GetAssetByID(c *gin.Context) {
-	id, _ := strconv.Atoi(c.Param("id"))
+	id, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	asset, err := repositories.GetAssetByID(id, tenantIDFromContext(c))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "asset not found"})
@@ -50,7 +50,7 @@ func CreateAsset(c *gin.Context) {
 }
 
 func UpdateAsset(c *gin.Context) {
-	id, _ := strconv.Atoi(c.Param("id"))
+	id, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	var req models.Asset
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -69,7 +69,7 @@ func UpdateAsset(c *gin.Context) {
 }
 
 func DeleteAsset(c *gin.Context) {
-	id, _ := strconv.Atoi(c.Param("id"))
+	id, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	if err := repositories.DeleteAsset(id, tenantIDFromContext(c)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

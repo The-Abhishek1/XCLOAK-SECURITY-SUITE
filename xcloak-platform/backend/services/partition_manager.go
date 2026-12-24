@@ -42,7 +42,7 @@ func EnsureEndpointLogPartitions() {
 
 		// Partition name contains only digits and underscores — safe to embed.
 		// IF NOT EXISTS makes this idempotent (PostgreSQL 14+, we target PG 16).
-		sql := fmt.Sprintf(
+		sql := fmt.Sprintf( // #nosec G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 			`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s
 			 FOR VALUES FROM ('%s') TO ('%s')`,
 			partName,
@@ -64,14 +64,14 @@ func EnsureEndpointLogPartitions() {
 				} else if !exists {
 					_, err = tx.Exec(sql)
 					if err == nil {
-						_, err = tx.Exec("REVOKE SELECT, INSERT, UPDATE, DELETE ON " + partName + " FROM xcloak_app")
+						_, err = tx.Exec("REVOKE SELECT, INSERT, UPDATE, DELETE ON " + partName + " FROM xcloak_app") // #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 					}
 				}
 			}
 			if err == nil {
 				err = tx.Commit()
 			} else {
-				_ = tx.Rollback()
+				_ = tx.Rollback() // #nosec G104 -- error is intentionally ignored at this call site
 			}
 		}
 		if err != nil {
@@ -142,7 +142,7 @@ func DropOldEndpointLogPartitions(retainMonths int) {
 // connected PostgreSQL instance. Used only for startup logging.
 func hasTimescaleDB() bool {
 	var exists bool
-	_ = database.DB.QueryRow(
+	_ = database.DB.QueryRow( // #nosec G104 -- error is intentionally ignored at this call site
 		`SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'timescaledb')`,
 	).Scan(&exists)
 	return exists

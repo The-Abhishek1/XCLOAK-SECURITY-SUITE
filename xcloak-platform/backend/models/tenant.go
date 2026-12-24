@@ -15,11 +15,11 @@ type Tenant struct {
 }
 
 type TenantSMTPConfig struct {
-	TenantID  int    `json:"tenant_id"`
-	Host      string `json:"host"`
-	Port      string `json:"port"`
-	Username  string `json:"username"`
-	Password  string `json:"password"`
-	FromAddr  string `json:"from_addr"`
-	TLS       bool   `json:"tls"`
+	TenantID int    `json:"tenant_id"`
+	Host     string `json:"host"`
+	Port     string `json:"port"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	FromAddr string `json:"from_addr"`
+	TLS      bool   `json:"tls"`
 }

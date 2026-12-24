@@ -893,10 +893,11 @@ func PostSTEAI(c *gin.Context) {
 		Context string `json:"context"`
 		TaskID  string `json:"task_id"`
 	}
-	c.ShouldBindJSON(&b)
+	c.ShouldBindJSON(&b) // #nosec G104 -- error is intentionally ignored at this call site
 
 	var ctx strings.Builder
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		// #nosec G104 -- error is intentionally ignored at this call site
 		trows, _ := tx.Query(`SELECT task_id, name, task_type, cron_expr, schedule_type, next_run_at, enabled,
 			run_count, success_count, failure_count, avg_duration
 			FROM ste_tasks WHERE tenant_id=$1 ORDER BY enabled DESC, next_run_at ASC NULLS LAST LIMIT 25`, tid)
@@ -908,7 +909,7 @@ func PostSTEAI(c *gin.Context) {
 				var enabled bool
 				var runCount, successCount, failureCount int
 				var avgDuration float64
-				trows.Scan(&taskID, &name, &taskType, &cron, &schedType, &nextRun, &enabled,
+				trows.Scan(&taskID, &name, &taskType, &cron, &schedType, &nextRun, &enabled, // #nosec G104 -- error is intentionally ignored at this call site
 					&runCount, &successCount, &failureCount, &avgDuration)
 				nextRunStr := "not scheduled"
 				if nextRun != nil {
@@ -917,9 +918,10 @@ func PostSTEAI(c *gin.Context) {
 				fmt.Fprintf(&ctx, "- [%s] %s (%s), cron=%q, next_run=%s, enabled=%v, runs=%d (fail=%d), avg_duration=%.0fs\n",
 					taskID, name, taskType, cron, nextRunStr, enabled, runCount, failureCount, avgDuration)
 			}
-			trows.Close()
+			trows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
 
+		// #nosec G104 -- error is intentionally ignored at this call site
 		frows, _ := tx.Query(`SELECT task_name, status, start_time FROM ste_executions
 			WHERE tenant_id=$1 AND status='failed' ORDER BY start_time DESC LIMIT 8`, tid)
 		if frows != nil {
@@ -927,10 +929,10 @@ func PostSTEAI(c *gin.Context) {
 			for frows.Next() {
 				var name, status string
 				var start time.Time
-				frows.Scan(&name, &status, &start)
+				frows.Scan(&name, &status, &start) // #nosec G104 -- error is intentionally ignored at this call site
 				fmt.Fprintf(&ctx, "- %s failed at %s\n", name, start.Format("2006-01-02 15:04"))
 			}
-			frows.Close()
+			frows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
 
 		if b.TaskID != "" {

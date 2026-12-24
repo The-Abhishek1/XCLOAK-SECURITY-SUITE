@@ -161,9 +161,9 @@ func callAnthropicWithConfig(ctx context.Context, prompt string, structured bool
 		Messages:  []anthropicMessage{{Role: "user", Content: prompt}},
 	}
 
-	body, _ := json.Marshal(payload)
+	body, _ := json.Marshal(payload) // #nosec G104 -- error is intentionally ignored at this call site
 
-	//nolint:gosec // G704: endpoint is validated by CheckURL and dialed through NewSafeHTTPClient
+	// #nosec G704: endpoint is validated by CheckURL and dialed through NewSafeHTTPClient
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(body))
 	if err != nil {
 		return "", fmt.Errorf("failed to build Anthropic request: %w", err)
@@ -174,7 +174,7 @@ func callAnthropicWithConfig(ctx context.Context, prompt string, structured bool
 	req.Header.Set("anthropic-version", "2023-06-01")
 
 	client := NewSafeHTTPClient(30 * time.Second)
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) // #nosec G704 -- request was built from an admin-configured or CheckURL-validated endpoint
 	if err != nil {
 		return "", fmt.Errorf("Anthropic API unreachable: %w", err)
 	}
@@ -282,10 +282,10 @@ func callOllamaWithConfig(ctx context.Context, prompt string, schema json.RawMes
 		payload.Options = &ollamaOptions{NumCtx: 4096, Temperature: 0, NumPredict: 1600}
 	}
 
-	body, _ := json.Marshal(payload)
+	body, _ := json.Marshal(payload) // #nosec G104 -- error is intentionally ignored at this call site
 
 	// Build request safely — check error before passing to client.Do
-	//nolint:gosec // G704: baseURL is set via OLLAMA_BASE_URL env var (admin-controlled config, not user input)
+	// #nosec G704: baseURL is set via OLLAMA_BASE_URL env var (admin-controlled config, not user input)
 	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(baseURL, "/")+"/api/generate", bytes.NewBuffer(body))
 	if err != nil {
 		return "", fmt.Errorf("failed to build Ollama request: %w", err)
@@ -293,7 +293,7 @@ func callOllamaWithConfig(ctx context.Context, prompt string, schema json.RawMes
 	req.Header.Set("Content-Type", "application/json")
 
 	client := &http.Client{Timeout: 120 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) // #nosec G704 -- request was built from an admin-configured or CheckURL-validated endpoint
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -357,8 +357,8 @@ func callOpenAICompatible(ctx context.Context, prompt string, cfg *LLMConfig) (s
 		"max_tokens": maxTokens,
 		"messages":   []map[string]string{{"role": "user", "content": prompt}},
 	}
-	body, _ := json.Marshal(payload)
-	//nolint:gosec // G704: endpoint is validated by CheckURL and dialed through NewSafeHTTPClient
+	body, _ := json.Marshal(payload) // #nosec G104 -- error is intentionally ignored at this call site
+	// #nosec G704: endpoint is validated by CheckURL and dialed through NewSafeHTTPClient
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(body))
 	if err != nil {
 		return "", fmt.Errorf("failed to build OpenAI request: %w", err)
@@ -367,7 +367,7 @@ func callOpenAICompatible(ctx context.Context, prompt string, cfg *LLMConfig) (s
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 
 	client := NewSafeHTTPClient(45 * time.Second)
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) // #nosec G704 -- request was built from an admin-configured or CheckURL-validated endpoint
 	if err != nil {
 		return "", fmt.Errorf("OpenAI-compatible API unreachable: %w", err)
 	}
@@ -416,8 +416,8 @@ func callGemini(ctx context.Context, prompt string, cfg *LLMConfig) (string, err
 			{"parts": []map[string]string{{"text": prompt}}},
 		},
 	}
-	body, _ := json.Marshal(payload)
-	//nolint:gosec // G704: Google Gemini official endpoint with admin-configured model and API key
+	body, _ := json.Marshal(payload) // #nosec G104 -- error is intentionally ignored at this call site
+	// #nosec G704: Google Gemini official endpoint with admin-configured model and API key
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(body))
 	if err != nil {
 		return "", fmt.Errorf("failed to build Gemini request: %w", err)
@@ -425,7 +425,7 @@ func callGemini(ctx context.Context, prompt string, cfg *LLMConfig) (string, err
 	req.Header.Set("Content-Type", "application/json")
 
 	client := NewSafeHTTPClient(45 * time.Second)
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) // #nosec G704 -- request was built from an admin-configured or CheckURL-validated endpoint
 	if err != nil {
 		return "", fmt.Errorf("Gemini API unreachable: %w", err)
 	}

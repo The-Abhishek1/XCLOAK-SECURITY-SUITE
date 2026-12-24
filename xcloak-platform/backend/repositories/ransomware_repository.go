@@ -34,6 +34,7 @@ type FIMCandidate struct {
 // volume in the last window. cryptoExtSQL is the SQL fragment built by
 // services.cryptoExtSQL() and passed in to avoid a cross-package import.
 func GetFIMRansomwareCandidates(tenantID, threshold int, cryptoExtSQL string) ([]FIMCandidate, error) {
+	// #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 	rows, err := database.DB.Query(`
 		SELECT fa.agent_id,
 		       COUNT(*)                                              AS total_changes,

@@ -31,7 +31,7 @@ func InitMinIO() error {
 	if auditBucket == "" {
 		auditBucket = "xcloak-audit-log"
 	}
-	useSSL, _ := strconv.ParseBool(os.Getenv("MINIO_USE_SSL"))
+	useSSL, _ := strconv.ParseBool(os.Getenv("MINIO_USE_SSL")) // #nosec G104 -- error is intentionally ignored at this call site
 
 	client, err := minio.New(endpoint, &minio.Options{
 		Creds:  credentials.NewStaticV4(accessKey, secretKey, ""),

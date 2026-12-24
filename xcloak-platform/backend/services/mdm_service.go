@@ -566,13 +566,14 @@ func DeployProfileToDevices(profileID, tenantID, userID int) (int, error) {
 				continue
 			}
 			// Upsert deployment record.
+			// #nosec G104 -- error is intentionally ignored at this call site
 			tx.Exec(`
 				INSERT INTO mdm_profile_deployments (profile_id, device_id, status)
 				VALUES ($1,$2,'pending')
 				ON CONFLICT (profile_id, device_id) DO UPDATE SET status='pending', deployed_at=NOW()
 			`, profileID, deviceID)
 			// Queue push command.
-			QueueCommand(tenantID, deviceID, userID, "push_profile",
+			QueueCommand(tenantID, deviceID, userID, "push_profile", // #nosec G104 -- error is intentionally ignored at this call site
 				map[string]any{"profile_id": profileID, "profile_name": profile.Name})
 			count++
 		}

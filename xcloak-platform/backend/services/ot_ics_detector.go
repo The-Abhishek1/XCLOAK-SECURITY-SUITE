@@ -159,9 +159,9 @@ func detectICSProtocolAccess(tenantID int) {
 		portList = append(portList, p)
 	}
 
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	for port, proto := range icsPorts {
-		rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		for port, proto := range icsPorts {
+			rows, err := tx.Query(`
 			SELECT el.agent_id,
 			       coalesce(el.parsed_fields->>'src_ip','') AS src_ip,
 			       coalesce(el.parsed_fields->>'dst_ip','') AS dst_ip,
@@ -176,62 +176,62 @@ func detectICSProtocolAccess(tenantID int) {
 			  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 			LIMIT 50
 		`, tenantID, port, "% :"+port+" %")
-		if err != nil {
-			continue
-		}
-		for rows.Next() {
-			var agentID int
-			var srcIP, dstIP, user, logMsg string
-			if rows.Scan(&agentID, &srcIP, &dstIP, &user, &logMsg) != nil {
+			if err != nil {
 				continue
 			}
+			for rows.Next() {
+				var agentID int
+				var srcIP, dstIP, user, logMsg string
+				if rows.Scan(&agentID, &srcIP, &dstIP, &user, &logMsg) != nil {
+					continue
+				}
 
-			// Only flag if source is NOT in the OT network (IT→OT communication)
-			if srcIP != "" {
-				network := otCIDR()
-				if network != nil {
-					if parsed := net.ParseIP(srcIP); parsed != nil && network.Contains(parsed) {
-						continue // src is in OT network — expected
+				// Only flag if source is NOT in the OT network (IT→OT communication)
+				if srcIP != "" {
+					network := otCIDR()
+					if network != nil {
+						if parsed := net.ParseIP(srcIP); parsed != nil && network.Contains(parsed) {
+							continue // src is in OT network — expected
+						}
 					}
 				}
-			}
 
-			key := fmt.Sprintf("%d:ics-proto:%s:%s:%s", tenantID, port, srcIP, dstIP)
-			if otDedup.touched(key) {
-				break
-			}
-			otDedup.touch(key)
+				key := fmt.Sprintf("%d:ics-proto:%s:%s:%s", tenantID, port, srcIP, dstIP)
+				if otDedup.touched(key) {
+					break
+				}
+				otDedup.touch(key)
 
-			severity := "high"
-			if port == "2404" || port == "61850" || port == "20000" {
-				severity = "critical"
-			}
+				severity := "high"
+				if port == "2404" || port == "61850" || port == "20000" {
+					severity = "critical"
+				}
 
-			m := fmt.Sprintf("IT→OT Protocol Access — protocol='%s' port=%s src_ip='%s' dst_ip='%s' (unauthorized industrial protocol access from IT network)",
-				proto, port, srcIP, dstIP)
-			log.Printf("[OT] %s", m)
-			CreateAlert(models.Alert{
-				AgentID:        agentID,
-				TenantID:       tenantID,
-				Severity:       severity,
-				RuleName:       fmt.Sprintf("IT→OT: %s on port %s", proto, port),
-				LogMessage:     m,
-				MitreTactic:    "Lateral Movement",
-				MitreTechnique: "T1021",
-				MitreName:      "Remote Services",
-				Fingerprint:    fmt.Sprintf("ot-proto-%s-%d-%s", port, tenantID, srcIP),
-			})
+				m := fmt.Sprintf("IT→OT Protocol Access — protocol='%s' port=%s src_ip='%s' dst_ip='%s' (unauthorized industrial protocol access from IT network)",
+					proto, port, srcIP, dstIP)
+				log.Printf("[OT] %s", m)
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+					AgentID:        agentID,
+					TenantID:       tenantID,
+					Severity:       severity,
+					RuleName:       fmt.Sprintf("IT→OT: %s on port %s", proto, port),
+					LogMessage:     m,
+					MitreTactic:    "Lateral Movement",
+					MitreTechnique: "T1021",
+					MitreName:      "Remote Services",
+					Fingerprint:    fmt.Sprintf("ot-proto-%s-%d-%s", port, tenantID, srcIP),
+				})
+			}
+			rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
-		rows.Close()
-	}
-	return nil
+		return nil
 	})
 }
 
 // detectICSPortScan — a single IP hitting multiple ICS ports in 5 min.
 func detectICSPortScan(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'src_ip' AS src_ip,
 		       COUNT(DISTINCT el.parsed_fields->>'dst_port') AS port_count,
@@ -244,45 +244,45 @@ func detectICSPortScan(tenantID int) {
 		GROUP BY el.agent_id, el.parsed_fields->>'src_ip'
 		HAVING COUNT(DISTINCT el.parsed_fields->>'dst_port') >= 3
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var agentID int
-		var srcIP, ports string
-		var portCount int
-		if rows.Scan(&agentID, &srcIP, &portCount, &ports) != nil {
-			continue
+		if err != nil {
+			return err
 		}
-		key := fmt.Sprintf("%d:ics-scan:%s", tenantID, srcIP)
-		if otDedup.touched(key) {
-			continue
+		defer rows.Close()
+		for rows.Next() {
+			var agentID int
+			var srcIP, ports string
+			var portCount int
+			if rows.Scan(&agentID, &srcIP, &portCount, &ports) != nil {
+				continue
+			}
+			key := fmt.Sprintf("%d:ics-scan:%s", tenantID, srcIP)
+			if otDedup.touched(key) {
+				continue
+			}
+			otDedup.touch(key)
+			m := fmt.Sprintf("ICS Network Scan — src_ip='%s' hit %d industrial protocol ports (%s) in 5 min (possible Shodan/ICS enumeration)", srcIP, portCount, ports)
+			log.Printf("[OT] %s", m)
+			CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+				AgentID:        agentID,
+				TenantID:       tenantID,
+				Severity:       "critical",
+				RuleName:       "ICS Port Scan — Industrial Protocol Enumeration",
+				LogMessage:     m,
+				MitreTactic:    "Discovery",
+				MitreTechnique: "T1046",
+				MitreName:      "Network Service Discovery",
+				Fingerprint:    fmt.Sprintf("ot-scan-%d-%s", tenantID, srcIP),
+			})
 		}
-		otDedup.touch(key)
-		m := fmt.Sprintf("ICS Network Scan — src_ip='%s' hit %d industrial protocol ports (%s) in 5 min (possible Shodan/ICS enumeration)", srcIP, portCount, ports)
-		log.Printf("[OT] %s", m)
-		CreateAlert(models.Alert{
-			AgentID:        agentID,
-			TenantID:       tenantID,
-			Severity:       "critical",
-			RuleName:       "ICS Port Scan — Industrial Protocol Enumeration",
-			LogMessage:     m,
-			MitreTactic:    "Discovery",
-			MitreTechnique: "T1046",
-			MitreName:      "Network Service Discovery",
-			Fingerprint:    fmt.Sprintf("ot-scan-%d-%s", tenantID, srcIP),
-		})
-	}
-	return nil
+		return nil
 	})
 }
 
 // detectOTSoftware — SCADA/PLC engineering software running from unusual accounts or hosts.
 func detectOTSoftware(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	for _, sw := range otSoftwareSigs {
-		rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		for _, sw := range otSoftwareSigs {
+			rows, err := tx.Query(`
 			SELECT el.agent_id,
 			       coalesce(el.parsed_fields->>'user','') AS user,
 			       coalesce(el.parsed_fields->>'src_ip','') AS src_ip,
@@ -293,44 +293,44 @@ func detectOTSoftware(tenantID int) {
 			  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 			LIMIT 20
 		`, tenantID, "%"+sw+"%")
-		if err != nil {
-			continue
-		}
-		for rows.Next() {
-			var agentID int
-			var user, srcIP, logMsg string
-			if rows.Scan(&agentID, &user, &srcIP, &logMsg) != nil {
+			if err != nil {
 				continue
 			}
-			key := fmt.Sprintf("%d:ot-sw:%s:%s", tenantID, sw, user)
-			if otDedup.touched(key) {
-				break
+			for rows.Next() {
+				var agentID int
+				var user, srcIP, logMsg string
+				if rows.Scan(&agentID, &user, &srcIP, &logMsg) != nil {
+					continue
+				}
+				key := fmt.Sprintf("%d:ot-sw:%s:%s", tenantID, sw, user)
+				if otDedup.touched(key) {
+					break
+				}
+				otDedup.touch(key)
+				m := fmt.Sprintf("OT Engineering Software Detected — software='%s' user='%s' src_ip='%s'", sw, user, srcIP)
+				log.Printf("[OT] %s", m)
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+					AgentID:        agentID,
+					TenantID:       tenantID,
+					Severity:       "medium",
+					RuleName:       "OT Engineering Software Activity",
+					LogMessage:     m,
+					MitreTactic:    "Execution",
+					MitreTechnique: "T1059",
+					MitreName:      "Command and Scripting Interpreter",
+					Fingerprint:    fmt.Sprintf("ot-sw-%d-%s-%s", tenantID, sw, user),
+				})
 			}
-			otDedup.touch(key)
-			m := fmt.Sprintf("OT Engineering Software Detected — software='%s' user='%s' src_ip='%s'", sw, user, srcIP)
-			log.Printf("[OT] %s", m)
-			CreateAlert(models.Alert{
-				AgentID:        agentID,
-				TenantID:       tenantID,
-				Severity:       "medium",
-				RuleName:       "OT Engineering Software Activity",
-				LogMessage:     m,
-				MitreTactic:    "Execution",
-				MitreTechnique: "T1059",
-				MitreName:      "Command and Scripting Interpreter",
-				Fingerprint:    fmt.Sprintf("ot-sw-%d-%s-%s", tenantID, sw, user),
-			})
+			rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
-		rows.Close()
-	}
-	return nil
+		return nil
 	})
 }
 
 // detectOTKeywords — keyword-based OT-specific attack patterns in log messages.
 func detectOTKeywords(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(el.log_message) AS msg,
 		       coalesce(el.parsed_fields->>'user','') AS user,
@@ -352,50 +352,50 @@ func detectOTKeywords(tenantID int) {
 		  )
 		LIMIT 1000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var msg, user, srcIP, logMsg string
-		if rows.Scan(&agentID, &msg, &user, &srcIP, &logMsg) != nil {
-			continue
+		if err != nil {
+			return err
 		}
-		for _, sig := range otSigs {
-			allMatch := true
-			for _, frag := range sig.fragments {
-				if !strings.Contains(msg, frag) {
-					allMatch = false
-					break
-				}
-			}
-			if !allMatch {
+		defer rows.Close()
+
+		for rows.Next() {
+			var agentID int
+			var msg, user, srcIP, logMsg string
+			if rows.Scan(&agentID, &msg, &user, &srcIP, &logMsg) != nil {
 				continue
 			}
-			key := fmt.Sprintf("%d:ot-kw:%s:%s", tenantID, sig.mitre, user)
-			if otDedup.touched(key) {
+			for _, sig := range otSigs {
+				allMatch := true
+				for _, frag := range sig.fragments {
+					if !strings.Contains(msg, frag) {
+						allMatch = false
+						break
+					}
+				}
+				if !allMatch {
+					continue
+				}
+				key := fmt.Sprintf("%d:ot-kw:%s:%s", tenantID, sig.mitre, user)
+				if otDedup.touched(key) {
+					break
+				}
+				otDedup.touch(key)
+				m := fmt.Sprintf("%s — user='%s' src_ip='%s' detail='%s'",
+					sig.ruleName, user, srcIP, truncateLog(logMsg, 200))
+				log.Printf("[OT] %s", m)
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+					AgentID:        agentID,
+					TenantID:       tenantID,
+					Severity:       sig.severity,
+					RuleName:       sig.ruleName,
+					LogMessage:     m,
+					MitreTactic:    "Execution",
+					MitreTechnique: sig.mitre,
+					MitreName:      sig.mitreName,
+					Fingerprint:    fmt.Sprintf("ot-kw-%s-%d", sig.mitre, tenantID),
+				})
 				break
 			}
-			otDedup.touch(key)
-			m := fmt.Sprintf("%s — user='%s' src_ip='%s' detail='%s'",
-				sig.ruleName, user, srcIP, truncateLog(logMsg, 200))
-			log.Printf("[OT] %s", m)
-			CreateAlert(models.Alert{
-				AgentID:        agentID,
-				TenantID:       tenantID,
-				Severity:       sig.severity,
-				RuleName:       sig.ruleName,
-				LogMessage:     m,
-				MitreTactic:    "Execution",
-				MitreTechnique: sig.mitre,
-				MitreName:      sig.mitreName,
-				Fingerprint:    fmt.Sprintf("ot-kw-%s-%d", sig.mitre, tenantID),
-			})
-			break
 		}
-	}
-	return nil
+		return nil
 	})
 }

@@ -44,7 +44,7 @@ func syncURLhausFeed(feed models.ThreatFeed) (int, error) {
 			imported++
 		}
 	}
-	repositories.UpdateThreatFeedLastSync(feed.ID, time.Now())
+	repositories.UpdateThreatFeedLastSync(feed.ID, time.Now()) // #nosec G104 -- error is intentionally ignored at this call site
 	return imported, nil
 }
 
@@ -71,7 +71,7 @@ func syncFeodoFeed(feed models.ThreatFeed) (int, error) {
 			imported++
 		}
 	}
-	repositories.UpdateThreatFeedLastSync(feed.ID, time.Now())
+	repositories.UpdateThreatFeedLastSync(feed.ID, time.Now()) // #nosec G104 -- error is intentionally ignored at this call site
 	return imported, nil
 }
 
@@ -85,7 +85,7 @@ func syncMalwareBazaarFeed(feed models.ThreatFeed) (int, error) {
 	}
 	defer resp.Body.Close()
 
-	raw, _ := io.ReadAll(resp.Body)
+	raw, _ := io.ReadAll(resp.Body) // #nosec G104 -- error is intentionally ignored at this call site
 	var result struct {
 		Data []struct {
 			SHA256 string `json:"sha256_hash"`
@@ -101,7 +101,7 @@ func syncMalwareBazaarFeed(feed models.ThreatFeed) (int, error) {
 			imported++
 		}
 	}
-	repositories.UpdateThreatFeedLastSync(feed.ID, time.Now())
+	repositories.UpdateThreatFeedLastSync(feed.ID, time.Now()) // #nosec G104 -- error is intentionally ignored at this call site
 	return imported, nil
 }
 

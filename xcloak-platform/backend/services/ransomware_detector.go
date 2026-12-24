@@ -28,9 +28,9 @@ import (
 )
 
 const (
-	ransomFIMThreshold   = 20 // file changes per agent in window
-	ransomFIMWindow      = "10 minutes"
-	ransomDedupTTL       = 20 * time.Minute
+	ransomFIMThreshold = 20 // file changes per agent in window
+	ransomFIMWindow    = "10 minutes"
+	ransomDedupTTL     = 20 * time.Minute
 )
 
 var ransomDedup = newTTLMap(ransomDedupTTL)
@@ -152,7 +152,7 @@ func detectFIMRansomware(tenantID int) {
 			c.AgentID, c.TotalChanges, c.DirsHit, ransomFIMWindow, c.CryptoCount,
 		)
 		slog.Warn("ransomware detected", "msg", msg)
-		CreateAlert(models.Alert{
+		CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 			AgentID:        c.AgentID,
 			TenantID:       tenantID,
 			Severity:       severity,
@@ -199,7 +199,7 @@ func detectKillChainCommands(tenantID int) {
 			msg := fmt.Sprintf("Ransomware kill-chain — %s detected on agent %d: %s",
 				pat.ruleName, row.AgentID, truncateLog(row.LogMessage, 300))
 			slog.Warn("ransomware detected", "msg", msg)
-			CreateAlert(models.Alert{
+			CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 				AgentID:        row.AgentID,
 				TenantID:       tenantID,
 				Severity:       pat.severity,
@@ -237,7 +237,7 @@ func detectSecurityServiceKill(tenantID int) {
 			msg := fmt.Sprintf("Security service '%s' killed on agent %d (ransomware evasion pattern): %s",
 				svc, row.AgentID, truncateLog(row.LogMessage, 300))
 			slog.Warn("ransomware detected", "msg", msg)
-			CreateAlert(models.Alert{
+			CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 				AgentID:        row.AgentID,
 				TenantID:       tenantID,
 				Severity:       "critical",

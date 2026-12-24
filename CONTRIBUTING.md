@@ -2,7 +2,7 @@
 
 **[xcloak.tech](https://xcloak.tech)** · [docs.xcloak.tech](https://docs.xcloak.tech) · [blog.xcloak.tech](https://blog.xcloak.tech)
 
-First off — thank you. XCloak is open source and every contribution matters, whether it's a bug report, a new Sigma rule, or a full feature.
+First off — thank you. Every contribution matters, whether it's a bug report, a new Sigma rule, or a full feature. Community editions released after this change are under the Business Source License 1.1 (BUSL-1.1), which is not an open source license and converts to AGPL-3.0 on the Change Date.
 
 ---
 
@@ -36,8 +36,8 @@ If you're new to the codebase, these areas are well-scoped and documented:
 
 | Tool | Version | Purpose |
 |------|---------|---------|
-| Go | 1.25+ | Backend + agent |
-| Node.js | 18+ | Frontend |
+| Go | 1.26.12+ | Backend + agent (`go.mod`) |
+| Node.js | 22+ | Frontend (`.nvmrc`) |
 | PostgreSQL | 16 | Primary database |
 | Redis | 7+ | Rate limiting + sessions |
 | Docker | 24+ | Observability stack |

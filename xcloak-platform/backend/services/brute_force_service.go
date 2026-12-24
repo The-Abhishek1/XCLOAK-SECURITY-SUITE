@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	bruteForceThreshold = 5               // failures before alert
-	bruteForceWindow    = 2 * time.Minute // rolling window
+	bruteForceThreshold     = 5               // failures before alert
+	bruteForceWindow        = 2 * time.Minute // rolling window
 	bruteForceAlertCooldown = 10 * time.Minute
 )
 
@@ -33,6 +33,7 @@ func TrackFailedLogin(agentID int, logMessage string) {
 
 	if err != nil {
 		// No record yet — insert initial state.
+		// #nosec G104 -- error is intentionally ignored at this call site
 		database.DB.Exec(`
 			INSERT INTO brute_force_state (agent_id, fail_count, window_start)
 			VALUES ($1, 1, $2)
@@ -42,12 +43,13 @@ func TrackFailedLogin(agentID int, logMessage string) {
 
 	// Reset counter if outside the rolling window.
 	if now.Sub(windowStart) > bruteForceWindow {
-		failCount   = 0
+		failCount = 0
 		windowStart = now
 	}
 
 	failCount++
 
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`
 		UPDATE brute_force_state
 		SET fail_count = $1, window_start = $2
@@ -58,7 +60,7 @@ func TrackFailedLogin(agentID int, logMessage string) {
 	if failCount >= bruteForceThreshold {
 		inCooldown := lastAlert != nil && now.Sub(*lastAlert) < bruteForceAlertCooldown
 		if !inCooldown {
-			CreateAlert(models.Alert{
+			CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
 				AgentID:        agentID,
 				Severity:       "high",
 				RuleName:       "Brute Force Attack",
@@ -68,6 +70,7 @@ func TrackFailedLogin(agentID int, logMessage string) {
 				MitreName:      "Brute Force",
 				Fingerprint:    fmt.Sprintf("bruteforce-%d", agentID),
 			})
+			// #nosec G104 -- error is intentionally ignored at this call site
 			database.DB.Exec(`
 				UPDATE brute_force_state SET last_alert = $1, fail_count = 0 WHERE agent_id = $2
 			`, now, agentID)
@@ -77,6 +80,7 @@ func TrackFailedLogin(agentID int, logMessage string) {
 
 // ResetBruteForceState clears the counter on successful login.
 func ResetBruteForceState(agentID int) {
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`
 		UPDATE brute_force_state SET fail_count = 0, window_start = now() WHERE agent_id = $1
 	`, agentID)

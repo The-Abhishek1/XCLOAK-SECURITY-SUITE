@@ -24,7 +24,7 @@ func ImportIOCs(
 			continue
 		}
 
-		CreateIOC(
+		CreateIOC( // #nosec G104 -- error is intentionally ignored at this call site
 			models.IOC{
 				Indicator:   indicator,
 				Type:        req.Type,

@@ -15,6 +15,7 @@ var ErrAPIKeyNotFound = errors.New("api key not found")
 var ErrAPIKeyRoleNotFound = errors.New("choose a built-in role or an existing custom role in this organization")
 
 // apiKeyRoleUnavailable rejects deleted custom roles, even if their name is reused.
+// #nosec G101 -- SQL predicate, not a credential
 const apiKeyRoleUnavailable = `(k.role NOT IN ('admin', 'analyst', 'viewer') AND
 	NOT EXISTS (SELECT 1 FROM custom_roles r WHERE r.id = k.custom_role_id
 		AND r.tenant_id = k.tenant_id AND r.name = k.role))`
@@ -119,6 +120,7 @@ func recordAPIKeyAudit(tx *sql.Tx, tenantID int, action, details, actor string) 
 }
 
 func TouchAPIKeyLastUsed(id int) {
+	// #nosec G104 -- error is intentionally ignored at this call site
 	_, _ = database.DB.Exec(`
 		UPDATE api_keys SET last_used_at = NOW()
 		WHERE id = $1 AND revoked_at IS NULL

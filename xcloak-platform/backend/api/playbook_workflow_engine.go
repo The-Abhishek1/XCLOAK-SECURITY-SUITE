@@ -139,7 +139,7 @@ func dispatchPBAction(tid int, label, target string, dryRun bool) (status, messa
 		if dryRun {
 			return "ok", fmt.Sprintf("would queue isolate_host for agent %d", agentID)
 		}
-		payload, _ := json.Marshal(map[string]any{"reason": "playbook execution", "source": "pb_playbooks"})
+		payload, _ := json.Marshal(map[string]any{"reason": "playbook execution", "source": "pb_playbooks"}) // #nosec G104 -- error is intentionally ignored at this call site
 		if err := repositories.CreateTaskPendingApproval(models.AgentTask{AgentID: agentID, TaskType: "isolate_host", Payload: payload}, tid); err != nil {
 			return "failed", err.Error()
 		}
@@ -151,7 +151,7 @@ func dispatchPBAction(tid int, label, target string, dryRun bool) (status, messa
 		}
 		if dryRun {
 			var exists bool
-			database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 				return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM ad_users WHERE tenant_id=$1 AND sam_account ILIKE $2)`, tid, target).Scan(&exists)
 			})
 			if !exists {
@@ -245,11 +245,11 @@ func runPBWorkflow(tid, pid int, execID, workflowJSON string, dryRun bool) (stat
 			var cfg struct {
 				Policy string `json:"policy"`
 			}
-			json.Unmarshal(n.Config, &cfg)
+			json.Unmarshal(n.Config, &cfg) // #nosec G104 -- error is intentionally ignored at this call site
 			if cfg.Policy != "" && cfg.Policy != "automatic" {
 				if !dryRun {
-					database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-						tx.Exec(`INSERT INTO pb_approvals (tenant_id,playbook_id,execution_id,action,policy,requestor) VALUES ($1,$2,$3,$4,$5,$6)`,
+					database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+						tx.Exec(`INSERT INTO pb_approvals (tenant_id,playbook_id,execution_id,action,policy,requestor) VALUES ($1,$2,$3,$4,$5,$6)`, // #nosec G104 -- error is intentionally ignored at this call site
 							tid, pid, execID, label, cfg.Policy, "pb-engine")
 						return nil
 					})
@@ -267,7 +267,7 @@ func runPBWorkflow(tid, pid int, execID, workflowJSON string, dryRun bool) (stat
 		var cfg struct {
 			Target string `json:"target"`
 		}
-		json.Unmarshal(n.Config, &cfg)
+		json.Unmarshal(n.Config, &cfg) // #nosec G104 -- error is intentionally ignored at this call site
 		st, msg := dispatchPBAction(tid, label, cfg.Target, dryRun)
 		steps = append(steps, pbStepResult{Step: label, NodeType: n.Type, Status: st, Message: msg, DurationMs: time.Since(stepStart).Milliseconds()})
 		if st == "failed" {

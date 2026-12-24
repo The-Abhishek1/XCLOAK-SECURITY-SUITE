@@ -10,10 +10,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"time"
 	"xcloak-platform/database"
 	"xcloak-platform/repositories"
 	"xcloak-platform/services"
-	"time"
 )
 
 func networkMapRouter(tenantID int) *gin.Engine {

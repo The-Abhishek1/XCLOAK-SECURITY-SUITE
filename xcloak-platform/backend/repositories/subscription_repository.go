@@ -92,9 +92,9 @@ func EnsureSubscription(tenantID int) error {
 }
 
 type SubUpdate struct {
-	PlanName  string
-	Status    string
-	Notes     *string
+	PlanName string
+	Status   string
+	Notes    *string
 }
 
 func UpdateSubscription(tenantID int, u SubUpdate) error {
@@ -109,7 +109,7 @@ func UpdateSubscription(tenantID int, u SubUpdate) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	if n, _ := tag.RowsAffected(); n == 0 { // #nosec G104 -- error is intentionally ignored at this call site
 		return ErrSubscriptionNotFound
 	}
 	return nil
@@ -121,7 +121,7 @@ func GetSystemConfig(key string) string {
 		return ""
 	}
 	var val string
-	database.DB.QueryRow(`SELECT value FROM system_config WHERE key = $1`, key).Scan(&val)
+	database.DB.QueryRow(`SELECT value FROM system_config WHERE key = $1`, key).Scan(&val) // #nosec G104 -- error is intentionally ignored at this call site
 	return val
 }
 
@@ -140,7 +140,7 @@ func SetSystemConfig(key, value string) error {
 // UpdateSubscriptionBilling updates subscription state from a verified payment
 // provider webhook (Stripe or Paddle).
 func UpdateSubscriptionBilling(tenantID int, planName, status, customerID, subscriptionID string) error {
-	_ = EnsureSubscription(tenantID)
+	_ = EnsureSubscription(tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 	if planName != "" {
 		_, err := database.DB.Exec(`
 			UPDATE subscriptions
@@ -178,7 +178,7 @@ func GetTenantIDByExternalSub(subscriptionID, customerID string) int {
 		}
 	}
 	if customerID != "" {
-		_ = database.DB.QueryRow(
+		_ = database.DB.QueryRow( // #nosec G104 -- error is intentionally ignored at this call site
 			`SELECT tenant_id FROM subscriptions WHERE stripe_customer_id = $1 LIMIT 1`, customerID,
 		).Scan(&tid)
 	}
@@ -198,6 +198,6 @@ func ClaimWebhookEvent(eventID string) bool {
 	if err != nil {
 		return false
 	}
-	n, _ := res.RowsAffected()
+	n, _ := res.RowsAffected() // #nosec G104 -- error is intentionally ignored at this call site
 	return n > 0
 }

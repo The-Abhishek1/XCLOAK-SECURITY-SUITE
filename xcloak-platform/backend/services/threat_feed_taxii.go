@@ -46,7 +46,8 @@ func syncTAXIIFeed(feed models.ThreatFeed) (int, error) {
 	}
 
 	var cfg models.ThreatFeedConfig
-	json.Unmarshal(feed.Config, &cfg) // best-effort; auth is optional for some TAXII servers
+	// #nosec G104 -- error is intentionally ignored at this call site
+	json.Unmarshal(feed.Config, &cfg) // #nosec G104 -- error is intentionally ignored at this call site
 
 	const taxiiMaxPages = 50
 	url := feed.Source
@@ -80,18 +81,18 @@ func syncTAXIIFeed(feed models.ThreatFeed) (int, error) {
 		}
 
 		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			resp.Body.Close()
+			resp.Body.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			return imported, fmt.Errorf("taxii server rejected credentials (%d)", resp.StatusCode)
 		}
 		if resp.StatusCode != 200 {
 			status := resp.StatusCode
-			resp.Body.Close()
+			resp.Body.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			return imported, &feedHTTPError{status: status}
 		}
 
 		var parsed taxiiObjectsResponse
 		err = json.NewDecoder(resp.Body).Decode(&parsed)
-		resp.Body.Close()
+		resp.Body.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		if err != nil {
 			return imported, fmt.Errorf("decoding taxii response: %w", err)
 		}

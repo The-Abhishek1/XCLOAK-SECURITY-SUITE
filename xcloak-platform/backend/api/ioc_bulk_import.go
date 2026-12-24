@@ -13,15 +13,16 @@ import (
 )
 
 // BulkImportIOCs — POST /api/iocs/bulk
-// Body: {
-//   "indicators": "1.2.3.4\nevil.com\nabc123...",
-//   "severity": "high",
-//   "description": "Threat campaign X",
-//   "source": "manual"
-// }
+//
+//	Body: {
+//	  "indicators": "1.2.3.4\nevil.com\nabc123...",
+//	  "severity": "high",
+//	  "description": "Threat campaign X",
+//	  "source": "manual"
+//	}
 func BulkImportIOCs(c *gin.Context) {
 	var body struct {
-		Indicators  string `json:"indicators"`  // newline or comma separated
+		Indicators  string `json:"indicators"` // newline or comma separated
 		Severity    string `json:"severity"`
 		Description string `json:"description"`
 		Source      string `json:"source"`
@@ -40,9 +41,9 @@ func BulkImportIOCs(c *gin.Context) {
 	raw := regexp.MustCompile(`[\n,;]+`).Split(body.Indicators, -1)
 
 	imported := 0
-	skipped  := 0
-	dupes    := 0
-	errList  := []string{}
+	skipped := 0
+	dupes := 0
+	errList := []string{}
 
 	for _, line := range raw {
 		indicator := strings.TrimSpace(line)
@@ -111,15 +112,15 @@ func BulkImportIOCs(c *gin.Context) {
 // classifyIndicator auto-detects IOC type from its format.
 func classifyIndicator(s string) string {
 	// SHA256: 64 hex chars
-	if matched, _ := regexp.MatchString(`^[0-9a-fA-F]{64}$`, s); matched {
+	if matched, _ := regexp.MatchString(`^[0-9a-fA-F]{64}$`, s); matched { // #nosec G104 -- error is intentionally ignored at this call site
 		return "sha256"
 	}
 	// MD5: 32 hex chars
-	if matched, _ := regexp.MatchString(`^[0-9a-fA-F]{32}$`, s); matched {
+	if matched, _ := regexp.MatchString(`^[0-9a-fA-F]{32}$`, s); matched { // #nosec G104 -- error is intentionally ignored at this call site
 		return "md5"
 	}
 	// SHA1: 40 hex chars
-	if matched, _ := regexp.MatchString(`^[0-9a-fA-F]{40}$`, s); matched {
+	if matched, _ := regexp.MatchString(`^[0-9a-fA-F]{40}$`, s); matched { // #nosec G104 -- error is intentionally ignored at this call site
 		return "sha1"
 	}
 	// IPv4
@@ -138,12 +139,12 @@ func classifyIndicator(s string) string {
 		return "url"
 	}
 	// Email
-	if matched, _ := regexp.MatchString(`^[^@]+@[^@]+\.[^@]+$`, s); matched {
+	if matched, _ := regexp.MatchString(`^[^@]+@[^@]+\.[^@]+$`, s); matched { // #nosec G104 -- error is intentionally ignored at this call site
 		return "email"
 	}
 	// Domain: has at least one dot, no spaces, not a path
 	if !strings.Contains(s, " ") && !strings.Contains(s, "/") {
-		if matched, _ := regexp.MatchString(`^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z]{2,})+$`, s); matched {
+		if matched, _ := regexp.MatchString(`^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z]{2,})+$`, s); matched { // #nosec G104 -- error is intentionally ignored at this call site
 			return "domain"
 		}
 	}

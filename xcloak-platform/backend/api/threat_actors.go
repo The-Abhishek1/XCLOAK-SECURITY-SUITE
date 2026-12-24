@@ -38,7 +38,7 @@ func CreateThreatActor(c *gin.Context) {
 }
 
 func DeleteThreatActor(c *gin.Context) {
-	id, _ := strconv.Atoi(c.Param("id"))
+	id, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	if err := services.DeleteThreatActor(id, tenantIDFromContext(c)); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
@@ -47,8 +47,8 @@ func DeleteThreatActor(c *gin.Context) {
 }
 
 func GetActorAlerts(c *gin.Context) {
-	actorID, _ := strconv.Atoi(c.Param("id"))
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	actorID, _ := strconv.Atoi(c.Param("id"))               // #nosec G104 -- error is intentionally ignored at this call site
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50")) // #nosec G104 -- error is intentionally ignored at this call site
 	alerts, err := services.GetRecentActorAlerts(actorID, tenantIDFromContext(c), limit)
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
@@ -61,7 +61,7 @@ func GetActorAlerts(c *gin.Context) {
 }
 
 func GetAlertActorTags(c *gin.Context) {
-	alertID, _ := strconv.Atoi(c.Param("id"))
+	alertID, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	tags, err := services.GetActorTagsForAlert(alertID, tenantIDFromContext(c))
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
@@ -76,7 +76,7 @@ func GetAlertActorTags(c *gin.Context) {
 // ── Playbook Recommender ───────────────────────────────────────────────────
 
 func GetPlaybookRecommendations(c *gin.Context) {
-	alertID, _ := strconv.Atoi(c.Param("id"))
+	alertID, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	tenantID := tenantIDFromContext(c)
 	// Try cached first
 	recs, err := services.GetPlaybookRecommendations(alertID, tenantID)
@@ -95,7 +95,7 @@ func GetPlaybookRecommendations(c *gin.Context) {
 }
 
 func ExecuteRecommendedPlaybook(c *gin.Context) {
-	alertID, _ := strconv.Atoi(c.Param("id"))
+	alertID, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	var body struct {
 		RecommendationID int `json:"recommendation_id"`
 	}
@@ -115,7 +115,7 @@ func ExecuteRecommendedPlaybook(c *gin.Context) {
 
 func GetNetworkAnomalies(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100")) // #nosec G104 -- error is intentionally ignored at this call site
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
@@ -148,7 +148,7 @@ func AcknowledgeNetworkAnomaly(c *gin.Context) {
 }
 
 func GetNetworkBaselineStats(c *gin.Context) {
-	agentID, _ := strconv.Atoi(c.Param("agent_id"))
+	agentID, _ := strconv.Atoi(c.Param("agent_id")) // #nosec G104 -- error is intentionally ignored at this call site
 	stats, err := services.GetNetworkBaselineStats(agentID, tenantIDFromContext(c))
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})

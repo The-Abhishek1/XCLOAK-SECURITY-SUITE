@@ -10,7 +10,18 @@ Technical release posts and deep-dives at [blog.xcloak.tech](https://blog.xcloak
 
 ## [Unreleased]
 
-Nothing pending — see [roadmap.md](roadmap.md) for planned work.
+### Security
+- License minting now requires `LICENSE_SIGNING_KEY`. `AGENT_RELEASE_SIGNING_KEY` is no longer accepted as a fallback.
+- `scripts/get-xcloak.sh` now matches the website installer: `umask 077`, HTTPS-only downloads, and Ed25519 release-signature verification.
+
+### Changed
+- Community licensing for versions released after this change moves from GNU AGPL-3.0 to the Business Source License 1.1 (BUSL-1.1), with production use limited to 10 endpoints and 3 users. BUSL-1.1 converts to AGPL-3.0 on the Change Date. Versions already released, including v1.2.0, remain under AGPL-3.0.
+- Helm chart metadata is `1.2.0` / `v1.2.0`. Bundled Helm Postgres remains vanilla PostgreSQL 16; Compose continues to use TimescaleDB.
+- Production starter packs ship **102** Sigma rules (migrations `000056` + `000059`).
+- Installer fallback version stays `v1.2.0` until a `v1.2.1` release is published.
+
+### Fixed
+- Console routes now have root `error`, `global-error`, `not-found`, and `loading` UI.
 
 ---
 
@@ -20,7 +31,7 @@ Nothing pending — see [roadmap.md](roadmap.md) for planned work.
 - **First-Run Interactive Onboarding Guide & Getting Started Checklist:** New self-hosted installs now land on the Dashboard with a replayable **6-step spotlight onboarding tour** (`Tour.tsx`) and a live-tracked **Getting Started** checklist (`GET /api/settings/onboarding-status`) that auto-checks milestones as endpoints enroll, starter packs load, and SMTP/AI are configured.
 - **Built-in Production Starter Security Packs (~215+ Items Out of the Box):** Automatically seeded on `/setup` (and idempotently re-syncable anytime via **Settings → Load / Sync Starter Packs** / `POST /api/settings/load-starter-pack`):
   - **25** cross-platform pure-Go YARA rules (Linux ELF/LD_PRELOAD/BPFDoor, macOS AppleScript/LaunchDaemon, Windows Mimikatz/LSASS/AMSI, Sliver/Havoc/Cobalt Strike/Meterpreter C2, LockBit/Akira/WannaCry ransomware, PHP/ASPX/JSP webshells, Chisel/Ligolo-ng, Cloud/SSH stealers, Log4Shell).
-  - **15** multi-stage Correlation rules, **18** MITRE ATT&CK Threat Actor profiles, **8** zero-API-key Public Threat Feeds (honest `ioc_count=0` until synced), and **16** cross-platform Threat Hunting templates (alongside **94+** Sigma rules and **10+** JA3 fingerprints).
+  - **15** multi-stage Correlation rules, **18** MITRE ATT&CK Threat Actor profiles, **8** zero-API-key Public Threat Feeds (honest `ioc_count=0` until synced), and **16** cross-platform Threat Hunting templates (alongside **102** Sigma rules and **10+** JA3 fingerprints).
   - **12** SOAR Playbook templates and **16** cloud/VPS Firewall hardening baselines seeded **disabled by default** (`enabled=false`) so nothing blocks traffic or isolates hosts until explicitly enabled.
 - **56-Page `?` Help Menu & Actionable Empty States:** Added a central `pageGuide.ts` covering all 56 console routes with a top-bar **`?`** popover explaining what each module does, where its data comes from, and direct links to docs and setup steps; upgraded `EmptyState`, `DataTable`, `MetricCard`, and date/time utilities to eliminate `null`, `NaN`, and zero-timestamp renders.
 - **Offline Self-Hosted Password Reset CLI:** Added `sudo xcloak-setup reset-password <username>` to mint a one-time 1-hour reset link directly in the server terminal when SMTP is not configured.

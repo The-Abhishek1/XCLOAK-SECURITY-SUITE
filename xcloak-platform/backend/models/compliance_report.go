@@ -19,20 +19,20 @@ type ComplianceReport struct {
 
 // ComplianceSummary is the structured body stored in Summary JSONB.
 type ComplianceSummary struct {
-	TotalAgents      int                      `json:"total_agents"`
-	OnlineAgents     int                      `json:"online_agents"`
-	TotalAlerts      int                      `json:"total_alerts"`
-	CriticalAlerts   int                      `json:"critical_alerts"`
-	OpenIncidents    int                      `json:"open_incidents"`
-	TotalVulns       int                      `json:"total_vulns"`
-	CriticalVulns    int                      `json:"critical_vulns"`
-	TotalIOCs        int                      `json:"total_iocs"`
-	SigmaRules       int                      `json:"sigma_rules"`
-	YaraRules        int                      `json:"yara_rules"`
-	TopRiskAgents    []AgentRiskEntry         `json:"top_risk_agents"`
-	VulnsBySeverity  map[string]int           `json:"vulns_by_severity"`
-	AlertsBySeverity map[string]int           `json:"alerts_by_severity"`
-	RecentIncidents  []IncidentSummaryEntry   `json:"recent_incidents"`
+	TotalAgents      int                    `json:"total_agents"`
+	OnlineAgents     int                    `json:"online_agents"`
+	TotalAlerts      int                    `json:"total_alerts"`
+	CriticalAlerts   int                    `json:"critical_alerts"`
+	OpenIncidents    int                    `json:"open_incidents"`
+	TotalVulns       int                    `json:"total_vulns"`
+	CriticalVulns    int                    `json:"critical_vulns"`
+	TotalIOCs        int                    `json:"total_iocs"`
+	SigmaRules       int                    `json:"sigma_rules"`
+	YaraRules        int                    `json:"yara_rules"`
+	TopRiskAgents    []AgentRiskEntry       `json:"top_risk_agents"`
+	VulnsBySeverity  map[string]int         `json:"vulns_by_severity"`
+	AlertsBySeverity map[string]int         `json:"alerts_by_severity"`
+	RecentIncidents  []IncidentSummaryEntry `json:"recent_incidents"`
 }
 
 type AgentRiskEntry struct {

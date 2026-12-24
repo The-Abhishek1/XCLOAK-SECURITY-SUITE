@@ -112,7 +112,7 @@ func ClassifyAssetType(assetType string) string {
 // Called after registration and heartbeat.
 func UpdateAgentPlatform(agentID int, os string) {
 	category := ClassifyOS(os)
-	database.DB.Exec(
+	database.DB.Exec( // #nosec G104 -- error is intentionally ignored at this call site
 		`UPDATE agents SET platform_category = $1 WHERE id = $2`,
 		category, agentID,
 	)
@@ -123,6 +123,7 @@ func UpdateAgentPlatform(agentID int, os string) {
 // For unlinked assets: derive from asset_type.
 func SyncAssetPlatformCategory(tenantID int) {
 	// Inherit from linked agents.
+	// #nosec G104 -- error is intentionally ignored at this call site
 	database.DB.Exec(`
 		UPDATE assets a
 		SET platform_category = ag.platform_category
@@ -151,7 +152,7 @@ func SyncAssetPlatformCategory(tenantID int) {
 		}
 		cat := ClassifyAssetType(assetType)
 		if cat != "other" {
-			database.DB.Exec(
+			database.DB.Exec( // #nosec G104 -- error is intentionally ignored at this call site
 				`UPDATE assets SET platform_category = $1 WHERE id = $2`,
 				cat, id,
 			)

@@ -19,6 +19,34 @@ This is a living document. Items are not promises — they represent current pri
 
 ## Shipped
 
+Items below are taken from [CHANGELOG.md](CHANGELOG.md) and tagged releases. Anything not listed in those sources is omitted rather than guessed.
+
+**v1.2.0 — December 2026**
+✅ First-run onboarding tour and Getting Started checklist
+✅ Production starter packs, including 102 seeded Sigma rules
+✅ 56-page `?` help menu and offline `xcloak-setup reset-password` CLI
+✅ SMTP From-header fix and Xcloak branding cleanup
+
+**v1.1.1 — December 2026**
+✅ Native Windows ARM64 agent
+✅ Live Windows and macOS installer E2E CI
+
+**v1.1.0 — December 2026**
+✅ Native macOS desktop agent and signed macOS/Windows installers
+✅ Guided multi-OS onboarding wizard
+✅ iOS identity groundwork; App Store release remains unsupported
+
+**v1.0.3 — December 2026**
+✅ Ubuntu OSV scanning, pure-Go YARA fallback, Android camera QR enrollment
+✅ Day-1 tenant seeding and live MDM fleet sync
+
+**v1.0.2 — December 2026**
+✅ Enterprise console redesign, one-command upgrades, encrypted offsite backups
+
+**v1.0.0 / v1.0.1 — December 2026**
+✅ Offline Ed25519 commercial licensing and Helm chart packaging
+✅ Self-hosted installer and signed Android release builds
+
 **v0.4.0 — August 2026**
 ✅ 4 GitHub Actions workflows fixed (a job-level `if:` bug that broke every push and every prior release; missing test services; CI scoped to the right test suite)
 ✅ Helm chart published to GitHub Pages — `helm repo add xcloak https://the-abhishek1.github.io/XCLOAK-SECURITY-SUITE`
@@ -48,7 +76,9 @@ See [CHANGELOG.md](CHANGELOG.md) for full per-release detail.
 
 ---
 
-## Next — targeting v0.5.0
+## Next
+
+The product has already shipped v1.0.0 through v1.2.0. The checklist below is retained from the 2026-12-16 pilot notes; it is **not** a new v0.5.0 plan. Remaining items stay marked with their original status. Unverified pilot evidence is still required where the notes say so.
 
 ### Company pilot release checks
 
@@ -136,8 +166,8 @@ See [CHANGELOG.md](CHANGELOG.md) for full per-release detail.
 
 📋 **Repository-layer test coverage** — currently 5% (3 of 56 files), vs. 18% for services/ — this is the layer where a missing `tenant_id` clause would land
 📋 **gosec HIGH-severity findings promoted to a blocking CI gate** — currently advisory (`continue-on-error: true`); 22 HIGH findings identified in the technical audit need triage first
-📋 **macOS agent** — port heartbeat, packages (`brew`), processes, connections, FIM to macOS
-📋 **iOS mobile agent** — minimal posture + MDM check-in (Android feature-parity is the target)
+✅ **macOS agent** — shipped in v1.1.0 (heartbeat, packages, processes, connections, FIM, signed installer)
+📋 **iOS mobile agent** — identity groundwork shipped in v1.1.0; App Store / full agent remains unsupported
 📋 **Agent fleet health dashboard** — backend overview of agent version distribution, offline count, disk/battery critical
 
 ---
@@ -195,6 +225,6 @@ These are the current honest limitations of the platform:
 
 ---
 
-*Last updated: 2026-12-16*
+*Last updated: 2026-12-24. Shipped sections follow CHANGELOG.md; remaining checklist items keep their earlier status and are not new commitments.*
 
 *Maintainer: Abhishek N — abhishekn1003@gmail.com · [xcloak.tech](https://xcloak.tech)*

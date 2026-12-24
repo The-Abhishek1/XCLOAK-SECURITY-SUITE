@@ -20,7 +20,7 @@ func CreateCase(req models.Case, userID int, username string) (models.Case, erro
 		return c, err
 	}
 
-	repositories.AddCaseComment(models.CaseComment{
+	repositories.AddCaseComment(models.CaseComment{ // #nosec G104 -- error is intentionally ignored at this call site
 		CaseID:   c.ID,
 		Username: "system",
 		Body:     fmt.Sprintf("Case created by %s. SLA: %dh (breach at %s).", username, req.SLAHours, t.Format(time.RFC3339)),
@@ -47,7 +47,7 @@ func UpdateCase(req models.Case, username string) error {
 	// System comment on status/phase change
 	if old.Status != req.Status || old.Phase != req.Phase {
 		msg := fmt.Sprintf("%s changed status to %q (phase: %s).", username, req.Status, req.Phase)
-		repositories.AddCaseComment(models.CaseComment{
+		repositories.AddCaseComment(models.CaseComment{ // #nosec G104 -- error is intentionally ignored at this call site
 			CaseID:   req.ID,
 			Username: "system",
 			Body:     msg,
@@ -67,8 +67,8 @@ func StartSLAChecker() {
 			continue
 		}
 		for _, c := range cases {
-			repositories.MarkCaseSLABreached(c.ID)
-			repositories.AddCaseComment(models.CaseComment{
+			repositories.MarkCaseSLABreached(c.ID)          // #nosec G104 -- error is intentionally ignored at this call site
+			repositories.AddCaseComment(models.CaseComment{ // #nosec G104 -- error is intentionally ignored at this call site
 				CaseID:   c.ID,
 				Username: "system",
 				Body:     fmt.Sprintf("⚠ SLA BREACH: %s case exceeded %dh SLA threshold.", c.Severity, repositories.SLAHoursForSeverity(c.Severity)),

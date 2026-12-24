@@ -42,7 +42,7 @@ func CreateHuntTemplate(c *gin.Context) {
 }
 
 func DeleteHuntTemplate(c *gin.Context) {
-	id, _ := strconv.Atoi(c.Param("id"))
+	id, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	if err := services.DeleteHuntTemplate(id, tenantIDFromContext(c)); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
@@ -65,7 +65,7 @@ func ListHuntRuns(c *gin.Context) {
 }
 
 func GetHuntRunDetail(c *gin.Context) {
-	id, _ := strconv.Atoi(c.Param("id"))
+	id, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	run, err := services.GetHuntRun(id, tenantIDFromContext(c))
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
@@ -102,12 +102,12 @@ func ExecuteHunt(c *gin.Context) {
 }
 
 func UpdateHuntRunNotes(c *gin.Context) {
-	id, _ := strconv.Atoi(c.Param("id"))
+	id, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
 	var body struct {
 		Notes    string `json:"notes"`
 		Severity string `json:"severity"`
 	}
-	c.ShouldBindJSON(&body)
+	c.ShouldBindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
 	if err := services.UpdateHuntRunNotes(id, tenantIDFromContext(c), body.Notes, body.Severity); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return

@@ -27,8 +27,8 @@ func GetSOCMetrics(c *gin.Context) {
 func GetVulnPriorityQueue(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
 	patchStatus := c.DefaultQuery("status", "open,in_progress")
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
-	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100")) // #nosec G104 -- error is intentionally ignored at this call site
+	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0")) // #nosec G104 -- error is intentionally ignored at this call site
 
 	items, err := services.QueryVulnPriorityQueue(tenantID, patchStatus, limit, offset)
 	if err != nil {

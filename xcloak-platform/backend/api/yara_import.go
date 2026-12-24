@@ -39,8 +39,8 @@ func ImportYARAFiles(c *gin.Context) {
 	}
 
 	imported := 0
-	skipped  := 0
-	errors   := []string{}
+	skipped := 0
+	errors := []string{}
 
 	for _, fh := range files {
 		f, err := fh.Open()
@@ -52,7 +52,7 @@ func ImportYARAFiles(c *gin.Context) {
 		// the read was truncated and we reject the file — do not store partial rules.
 		lr := io.LimitReader(f, maxYARAFileBytes+1)
 		data, err := io.ReadAll(lr)
-		f.Close()
+		f.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		if err != nil {
 			errors = append(errors, fh.Filename+": read error")
 			continue

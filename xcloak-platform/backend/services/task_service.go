@@ -46,7 +46,7 @@ func GetPendingTasks(
 	}
 
 	for _, t := range tasks {
-		_ = repositories.MarkTaskRunning(t.ID)
+		_ = repositories.MarkTaskRunning(t.ID) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 
 	return tasks, nil

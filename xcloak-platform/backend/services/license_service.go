@@ -6,11 +6,13 @@ package services
 //   - OFF (default): zero enforcement, full access for everyone.
 //     Self-hosted users enjoy the full product.
 //   - ON: self-hosted instances must present a valid license key.
-//     Flip this on your server; all phoning-home instances see it immediately.
+//     Flip this on the license-authority server; customer instances read
+//     their own LICENSE_MODE / stored setting. There is no phone-home.
 //
 // License key format: xlk_v1.<base64url(json_claim)>.<base64url(ed25519_sig)>
 // Signing key: LICENSE_SIGNING_KEY env var (base64url 32-byte ed25519 seed).
-// Falls back to AGENT_RELEASE_SIGNING_KEY so a fresh deployment needs only one key.
+// License signing requires this dedicated key. AGENT_RELEASE_SIGNING_KEY is
+// only for agent/release artifacts and is never used as a fallback.
 
 import (
 	"crypto/ed25519"
@@ -225,18 +227,18 @@ func CheckLicense(token string) LicenseCheckResponse {
 	if !enforcement {
 		return LicenseCheckResponse{
 			Enforcement: false,
-			Valid:        false,
-			Message:      "License enforcement is not yet active. Full access granted.",
-			GraceDays:    0,
+			Valid:       false,
+			Message:     "License enforcement is not yet active. Full access granted.",
+			GraceDays:   0,
 		}
 	}
 
 	if token == "" {
 		return LicenseCheckResponse{
 			Enforcement: true,
-			Valid:        false,
-			Message:      "No license key provided. Set XCLOAK_LICENSE_KEY in your environment.",
-			GraceDays:    30,
+			Valid:       false,
+			Message:     "No license key provided. Set XCLOAK_LICENSE_KEY in your environment.",
+			GraceDays:   30,
 		}
 	}
 
@@ -244,9 +246,9 @@ func CheckLicense(token string) LicenseCheckResponse {
 	if err != nil {
 		return LicenseCheckResponse{
 			Enforcement: true,
-			Valid:        false,
-			Message:      err.Error(),
-			GraceDays:    30,
+			Valid:       false,
+			Message:     err.Error(),
+			GraceDays:   30,
 		}
 	}
 
@@ -254,18 +256,18 @@ func CheckLicense(token string) LicenseCheckResponse {
 	if isRevoked(claim.KeyID) {
 		return LicenseCheckResponse{
 			Enforcement: true,
-			Valid:        false,
-			Message:      "License key has been revoked. Contact support.",
-			GraceDays:    0,
+			Valid:       false,
+			Message:     "License key has been revoked. Contact support.",
+			GraceDays:   0,
 		}
 	}
 
 	return LicenseCheckResponse{
 		Enforcement: true,
-		Valid:        true,
-		Claim:        claim,
-		Message:      "License valid.",
-		GraceDays:    0,
+		Valid:       true,
+		Claim:       claim,
+		Message:     "License valid.",
+		GraceDays:   0,
 	}
 }
 
@@ -305,7 +307,10 @@ func RevokeLicenseKey(keyID, reason string) error {
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
 	if n == 0 {
 		return errors.New("license key not found or already revoked")
 	}
@@ -403,13 +408,16 @@ func signLicenseClaim(claim LicenseClaim) (string, error) {
 		base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
+// LicenseSigningEnabled reports whether this process can mint license keys.
+func LicenseSigningEnabled() bool {
+	_, err := licensePrivateKey()
+	return err == nil
+}
+
 func licensePrivateKey() ([]byte, error) {
 	k := os.Getenv("LICENSE_SIGNING_KEY")
 	if k == "" {
-		k = os.Getenv("AGENT_RELEASE_SIGNING_KEY") // fall back for simple setups
-	}
-	if k == "" {
-		return nil, errors.New("LICENSE_SIGNING_KEY not set")
+		return nil, errors.New("LICENSE_SIGNING_KEY not set; license signing is disabled (AGENT_RELEASE_SIGNING_KEY is not a fallback)")
 	}
 	b, err := base64.RawURLEncoding.DecodeString(k)
 	if err != nil || len(b) != ed25519.SeedSize {
@@ -446,7 +454,11 @@ func licensePublicKey() ([]byte, error) {
 
 func isRevoked(keyID string) bool {
 	var revokedAt *time.Time
-	database.DB.QueryRow(`SELECT revoked_at FROM license_keys WHERE key_id = $1`, keyID).Scan(&revokedAt)
+	err := database.DB.QueryRow(`SELECT revoked_at FROM license_keys WHERE key_id = $1`, keyID).Scan(&revokedAt)
+	if err != nil {
+		// Fail closed: a lookup error must not treat a key as valid.
+		return true
+	}
 	return revokedAt != nil
 }
 

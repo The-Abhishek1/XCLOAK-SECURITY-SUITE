@@ -44,9 +44,9 @@ var (
 	lastReplicaFailure time.Time
 	cbMu               sync.RWMutex
 
-	failThreshold    = 3
-	probeInterval    = 15 * time.Second
-	monitorInterval  = 30 * time.Second
+	failThreshold   = 3
+	probeInterval   = 15 * time.Second
+	monitorInterval = 30 * time.Second
 )
 
 func init() {

@@ -222,6 +222,7 @@ func readAnomalyState(ctx context.Context, tx *sql.Tx, tenantID, agentID int, lo
 	var state models.AnomalyAssessmentState
 	var raw []byte
 	var now time.Time
+	// #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 	err := tx.QueryRowContext(ctx, `SELECT anomaly_assessment, clock_timestamp()
 		FROM agents WHERE id=$1 AND tenant_id=$2 `+lock, agentID, tenantID).Scan(&raw, &now)
 	if err == nil && raw != nil {
@@ -241,6 +242,7 @@ func writeAnomalyState(ctx context.Context, tx *sql.Tx, tenantID, agentID int, s
 }
 
 func readAnomalyFindings(ctx context.Context, tx *sql.Tx, where string, args ...any) ([]models.AnomalyFinding, error) {
+	// #nosec G202 -- SQL concatenation uses internal clause builders; user values stay parameterized
 	rows, err := tx.QueryContext(ctx, `SELECT id, agent_id, COALESCE(finding_type,''), COALESCE(description,''), COALESCE(severity,'unknown'),
 		COALESCE(score,0), COALESCE(acknowledged,false), COALESCE(source,'ai'), COALESCE(raw_context,'null'::jsonb),
 		created_at, COALESCE(assessment_id::text,'') FROM anomaly_findings `+where, args...)

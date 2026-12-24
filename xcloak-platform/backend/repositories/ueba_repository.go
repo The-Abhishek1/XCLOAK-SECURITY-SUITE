@@ -41,7 +41,7 @@ func GetUserRiskProfiles(tenantID, limit, offset int) ([]models.UserRiskProfile,
 	var total int
 	out := []models.UserRiskProfile{}
 	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-		tx.QueryRow(`SELECT COUNT(*) FROM user_risk_profiles WHERE tenant_id=$1`, tenantID).Scan(&total)
+		tx.QueryRow(`SELECT COUNT(*) FROM user_risk_profiles WHERE tenant_id=$1`, tenantID).Scan(&total) // #nosec G104 -- error is intentionally ignored at this call site
 
 		rows, err := tx.Query(`
 			SELECT id, tenant_id, username, source, risk_score, total_events, failed_logins,
@@ -112,9 +112,9 @@ func GetUEBAEvents(tenantID int, username string, limit, offset int) ([]models.U
 	out := []models.UEBAEvent{}
 	err := database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
 		if username != "" {
-			tx.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND username=$2`, tenantID, username).Scan(&total)
+			tx.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1 AND username=$2`, tenantID, username).Scan(&total) // #nosec G104 -- error is intentionally ignored at this call site
 		} else {
-			tx.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1`, tenantID).Scan(&total)
+			tx.QueryRow(`SELECT COUNT(*) FROM ueba_events WHERE tenant_id=$1`, tenantID).Scan(&total) // #nosec G104 -- error is intentionally ignored at this call site
 		}
 
 		q := `SELECT id, tenant_id, username, event_type, severity, description,
@@ -138,7 +138,7 @@ func GetUEBAEvents(tenantID int, username string, limit, offset int) ([]models.U
 		for rows.Next() {
 			var e models.UEBAEvent
 			var agentID sql.NullInt64
-			rows.Scan(&e.ID, &e.TenantID, &e.Username, &e.EventType, &e.Severity, &e.Description,
+			rows.Scan(&e.ID, &e.TenantID, &e.Username, &e.EventType, &e.Severity, &e.Description, // #nosec G104 -- error is intentionally ignored at this call site
 				&e.SourceIP, &agentID, &e.RawLog, &e.DetectedAt)
 			if agentID.Valid {
 				id := int(agentID.Int64)
@@ -174,7 +174,7 @@ func GetFeedSyncLog(feedID, tenantID, limit int) ([]models.FeedSyncLog, error) {
 		defer rows.Close()
 		for rows.Next() {
 			var l models.FeedSyncLog
-			rows.Scan(&l.ID, &l.FeedID, &l.TenantID, &l.Status, &l.IOCsAdded, &l.ErrorMessage, &l.SyncedAt)
+			rows.Scan(&l.ID, &l.FeedID, &l.TenantID, &l.Status, &l.IOCsAdded, &l.ErrorMessage, &l.SyncedAt) // #nosec G104 -- error is intentionally ignored at this call site
 			out = append(out, l)
 		}
 		return nil

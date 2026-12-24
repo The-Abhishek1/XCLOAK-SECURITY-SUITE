@@ -11,9 +11,9 @@ import (
 
 func TestShouldCreateIncident(t *testing.T) {
 	tests := []struct {
-		name     string
-		alert    models.Alert
-		want     bool
+		name  string
+		alert models.Alert
+		want  bool
 	}{
 		{"critical — always create", models.Alert{Severity: "critical", RuleName: "Any Rule"}, true},
 		{"Critical uppercase — case insensitive", models.Alert{Severity: "Critical", RuleName: "Any Rule"}, true},
@@ -158,8 +158,8 @@ func TestComputeConfidence_Simple(t *testing.T) {
 
 func TestComputeConfidence_EventCount(t *testing.T) {
 	rule := repositories.EnabledCorrelationRule{CorrelationType: "event_count"}
-	c0 := computeConfidence(rule, 0)  // exactly at threshold
-	c5 := computeConfidence(rule, 5)  // 5 above threshold
+	c0 := computeConfidence(rule, 0)   // exactly at threshold
+	c5 := computeConfidence(rule, 5)   // 5 above threshold
 	c20 := computeConfidence(rule, 20) // 20 above threshold (should cap)
 
 	if c0 >= c5 {
@@ -198,16 +198,16 @@ func TestVulnerabilityMatchesPattern(t *testing.T) {
 		pattern string
 		want    bool
 	}{
-		{"", true},                // blank matches everything
-		{"kev", true},             // IsKEV flag
-		{"epss>=0.5", true},       // above threshold
-		{"epss>=0.9", false},      // below threshold
-		{"epss>=0.85", true},      // exact threshold (>= is inclusive)
-		{"cve-2023-12345", true},  // full CVE ID lowercased
-		{"cve-2023", true},        // partial CVE ID
-		{"openssl", true},         // package name
-		{"log4j", false},          // not present
-		{"epss>=invalid", false},  // malformed float — no panic
+		{"", true},               // blank matches everything
+		{"kev", true},            // IsKEV flag
+		{"epss>=0.5", true},      // above threshold
+		{"epss>=0.9", false},     // below threshold
+		{"epss>=0.85", true},     // exact threshold (>= is inclusive)
+		{"cve-2023-12345", true}, // full CVE ID lowercased
+		{"cve-2023", true},       // partial CVE ID
+		{"openssl", true},        // package name
+		{"log4j", false},         // not present
+		{"epss>=invalid", false}, // malformed float — no panic
 	}
 
 	for _, tc := range tests {
@@ -230,15 +230,15 @@ func TestNetworkConnectMatchesPattern(t *testing.T) {
 		pattern string
 		want    bool
 	}{
-		{external, "", true},            // blank matches any real connection
-		{external, "external", true},    // external IP
-		{external, "internal", false},   // not internal
-		{internal, "internal", true},    // RFC1918
+		{external, "", true},          // blank matches any real connection
+		{external, "external", true},  // external IP
+		{external, "internal", false}, // not internal
+		{internal, "internal", true},  // RFC1918
 		{internal, "external", false},
-		{listen, "", false},             // listen placeholder excluded
+		{listen, "", false}, // listen placeholder excluded
 		{listen, "external", false},
-		{external, "8.8.8.8", true},     // substring match
-		{external, "1.1.1.1", false},    // substring miss
+		{external, "8.8.8.8", true},  // substring match
+		{external, "1.1.1.1", false}, // substring miss
 	}
 
 	for _, tc := range tests {

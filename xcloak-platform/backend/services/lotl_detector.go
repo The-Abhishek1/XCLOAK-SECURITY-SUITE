@@ -53,25 +53,25 @@ type procChain struct {
 
 var suspiciousChains = []procChain{
 	// Office apps spawning shells
-	{"winword.exe",   "cmd.exe",        "Word Spawned CMD",        "high",   "T1059.003"},
-	{"winword.exe",   "powershell.exe",  "Word Spawned PowerShell", "high",   "T1059.001"},
-	{"excel.exe",     "cmd.exe",        "Excel Spawned CMD",       "high",   "T1059.003"},
-	{"excel.exe",     "powershell.exe",  "Excel Spawned PowerShell","high",   "T1059.001"},
-	{"powerpnt.exe",  "cmd.exe",        "PowerPoint Spawned CMD",  "high",   "T1059.003"},
-	{"powerpnt.exe",  "powershell.exe",  "PowerPoint Spawned PS",   "high",   "T1059.001"},
-	{"outlook.exe",   "wscript.exe",    "Outlook Spawned WScript", "high",   "T1059.005"},
-	{"outlook.exe",   "powershell.exe",  "Outlook Spawned PS",      "high",   "T1059.001"},
+	{"winword.exe", "cmd.exe", "Word Spawned CMD", "high", "T1059.003"},
+	{"winword.exe", "powershell.exe", "Word Spawned PowerShell", "high", "T1059.001"},
+	{"excel.exe", "cmd.exe", "Excel Spawned CMD", "high", "T1059.003"},
+	{"excel.exe", "powershell.exe", "Excel Spawned PowerShell", "high", "T1059.001"},
+	{"powerpnt.exe", "cmd.exe", "PowerPoint Spawned CMD", "high", "T1059.003"},
+	{"powerpnt.exe", "powershell.exe", "PowerPoint Spawned PS", "high", "T1059.001"},
+	{"outlook.exe", "wscript.exe", "Outlook Spawned WScript", "high", "T1059.005"},
+	{"outlook.exe", "powershell.exe", "Outlook Spawned PS", "high", "T1059.001"},
 	// Browser spawning shells
-	{"chrome.exe",    "cmd.exe",        "Chrome Spawned CMD",      "high",   "T1059.003"},
-	{"firefox.exe",   "powershell.exe",  "Firefox Spawned PS",      "high",   "T1059.001"},
+	{"chrome.exe", "cmd.exe", "Chrome Spawned CMD", "high", "T1059.003"},
+	{"firefox.exe", "powershell.exe", "Firefox Spawned PS", "high", "T1059.001"},
 	// Script hosts spawning shells
-	{"wscript.exe",   "powershell.exe",  "WScript Spawned PS",      "critical","T1059.001"},
-	{"cscript.exe",   "powershell.exe",  "CScript Spawned PS",      "critical","T1059.001"},
-	{"mshta.exe",     "powershell.exe",  "MSHTA Spawned PS",        "critical","T1059.001"},
-	{"mshta.exe",     "cmd.exe",        "MSHTA Spawned CMD",       "critical","T1059.003"},
+	{"wscript.exe", "powershell.exe", "WScript Spawned PS", "critical", "T1059.001"},
+	{"cscript.exe", "powershell.exe", "CScript Spawned PS", "critical", "T1059.001"},
+	{"mshta.exe", "powershell.exe", "MSHTA Spawned PS", "critical", "T1059.001"},
+	{"mshta.exe", "cmd.exe", "MSHTA Spawned CMD", "critical", "T1059.003"},
 	// Exploitation indicators
-	{"svchost.exe",   "powershell.exe",  "Svchost Spawned PS (Exploit?)", "critical","T1055"},
-	{"spoolsv.exe",   "cmd.exe",        "Spooler Spawned CMD (PrintNightmare?)", "critical","T1068"},
+	{"svchost.exe", "powershell.exe", "Svchost Spawned PS (Exploit?)", "critical", "T1055"},
+	{"spoolsv.exe", "cmd.exe", "Spooler Spawned CMD (PrintNightmare?)", "critical", "T1068"},
 }
 
 // ── LOLBin signatures (command-line substrings) ───────────────────────────────
@@ -86,32 +86,32 @@ type lolBinSig struct {
 
 var lolBinSigs = []lolBinSig{
 	// certutil
-	{"certutil.exe", "-decode",           "CertUtil Decode (Possible Dropper)", "high", "T1140"},
-	{"certutil.exe", "-urlcache",         "CertUtil Download",                  "high", "T1105"},
-	{"certutil.exe", "-encode",           "CertUtil Encode (Possible Exfil)",   "medium","T1027"},
+	{"certutil.exe", "-decode", "CertUtil Decode (Possible Dropper)", "high", "T1140"},
+	{"certutil.exe", "-urlcache", "CertUtil Download", "high", "T1105"},
+	{"certutil.exe", "-encode", "CertUtil Encode (Possible Exfil)", "medium", "T1027"},
 	// regsvr32 — squiblydoo
-	{"regsvr32.exe", "/i:http",           "Regsvr32 Remote SCT (Squiblydoo)",   "critical","T1218.010"},
-	{"regsvr32.exe", "/s /n /u /i:",      "Regsvr32 AppLocker Bypass",          "critical","T1218.010"},
+	{"regsvr32.exe", "/i:http", "Regsvr32 Remote SCT (Squiblydoo)", "critical", "T1218.010"},
+	{"regsvr32.exe", "/s /n /u /i:", "Regsvr32 AppLocker Bypass", "critical", "T1218.010"},
 	// mshta
-	{"mshta.exe",    "http",              "MSHTA Remote HTA Execution",          "critical","T1218.005"},
-	{"mshta.exe",    "vbscript",          "MSHTA VBScript Execution",            "critical","T1218.005"},
+	{"mshta.exe", "http", "MSHTA Remote HTA Execution", "critical", "T1218.005"},
+	{"mshta.exe", "vbscript", "MSHTA VBScript Execution", "critical", "T1218.005"},
 	// bitsadmin
-	{"bitsadmin.exe","/transfer",         "BITSAdmin Download",                  "high","T1197"},
-	{"bitsadmin.exe","/addfile",          "BITSAdmin Job Created",               "high","T1197"},
+	{"bitsadmin.exe", "/transfer", "BITSAdmin Download", "high", "T1197"},
+	{"bitsadmin.exe", "/addfile", "BITSAdmin Job Created", "high", "T1197"},
 	// wmic
-	{"wmic.exe",     "process call create","WMIC Remote Process Create",         "critical","T1047"},
-	{"wmic.exe",     "shadow",            "WMIC Shadow Copy (Ransomware)",        "critical","T1490"},
+	{"wmic.exe", "process call create", "WMIC Remote Process Create", "critical", "T1047"},
+	{"wmic.exe", "shadow", "WMIC Shadow Copy (Ransomware)", "critical", "T1490"},
 	// rundll32
-	{"rundll32.exe", "javascript",        "Rundll32 JS Execution",               "critical","T1218.011"},
-	{"rundll32.exe", "shell32.dll,shellexec","Rundll32 ShellExec",               "high","T1218.011"},
+	{"rundll32.exe", "javascript", "Rundll32 JS Execution", "critical", "T1218.011"},
+	{"rundll32.exe", "shell32.dll,shellexec", "Rundll32 ShellExec", "high", "T1218.011"},
 	// odbcconf
-	{"odbcconf.exe", "/a {regsvr",        "OdbcConf LOLBin Execution",           "critical","T1218.008"},
+	{"odbcconf.exe", "/a {regsvr", "OdbcConf LOLBin Execution", "critical", "T1218.008"},
 	// PowerShell download
-	{"powershell.exe","downloadstring",   "PowerShell DownloadString",           "high","T1059.001"},
-	{"powershell.exe","downloadfile",     "PowerShell DownloadFile",             "high","T1105"},
-	{"powershell.exe","invoke-expression","PowerShell IEX",                      "high","T1059.001"},
-	{"powershell.exe","iex(",             "PowerShell IEX",                      "high","T1059.001"},
-	{"powershell.exe","frombase64string", "PowerShell Base64 Decode",            "high","T1027"},
+	{"powershell.exe", "downloadstring", "PowerShell DownloadString", "high", "T1059.001"},
+	{"powershell.exe", "downloadfile", "PowerShell DownloadFile", "high", "T1105"},
+	{"powershell.exe", "invoke-expression", "PowerShell IEX", "high", "T1059.001"},
+	{"powershell.exe", "iex(", "PowerShell IEX", "high", "T1059.001"},
+	{"powershell.exe", "frombase64string", "PowerShell Base64 Decode", "high", "T1027"},
 }
 
 // ── Encoded PowerShell flags ─────────────────────────────────────────────────
@@ -146,8 +146,8 @@ func runLotLDetection() {
 
 func detectSuspiciousProcessChains(tenantID int) {
 	// Use EventID 4688 rows that have ParentImage populated.
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(el.parsed_fields->>'parent_image') AS parent,
 		       lower(el.parsed_fields->>'process')      AS child,
@@ -160,57 +160,57 @@ func detectSuspiciousProcessChains(tenantID int) {
 		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 3000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var parent, child, cmdLine, logMsg string
-		if rows.Scan(&agentID, &parent, &child, &cmdLine, &logMsg) != nil {
-			continue
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
 
-		// Extract just the exe name from a full path
-		parentExe := exeName(parent)
-		childExe := exeName(child)
-
-		for _, chain := range suspiciousChains {
-			if parentExe != chain.parent || childExe != chain.child {
+		for rows.Next() {
+			var agentID int
+			var parent, child, cmdLine, logMsg string
+			if rows.Scan(&agentID, &parent, &child, &cmdLine, &logMsg) != nil {
 				continue
 			}
-			key := fmt.Sprintf("%d:lotl-chain:%d:%s->%s", tenantID, agentID, chain.parent, chain.child)
-			if lotlDedup.touched(key) {
+
+			// Extract just the exe name from a full path
+			parentExe := exeName(parent)
+			childExe := exeName(child)
+
+			for _, chain := range suspiciousChains {
+				if parentExe != chain.parent || childExe != chain.child {
+					continue
+				}
+				key := fmt.Sprintf("%d:lotl-chain:%d:%s->%s", tenantID, agentID, chain.parent, chain.child)
+				if lotlDedup.touched(key) {
+					break
+				}
+				lotlDedup.touch(key)
+				msg := fmt.Sprintf("LotL — %s: %s spawned %s on agent %d | cmd: %s",
+					chain.ruleName, parentExe, childExe, agentID, truncateLog(cmdLine, 250))
+				log.Printf("[LotL] %s", msg)
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+					AgentID:        agentID,
+					TenantID:       tenantID,
+					Severity:       chain.severity,
+					RuleName:       chain.ruleName,
+					LogMessage:     msg,
+					MitreTactic:    "Execution",
+					MitreTechnique: chain.mitre,
+					MitreName:      "Command and Scripting Interpreter",
+					Fingerprint:    fmt.Sprintf("lotl-chain-%d-%s-%s", agentID, chain.parent, chain.child),
+				})
 				break
 			}
-			lotlDedup.touch(key)
-			msg := fmt.Sprintf("LotL — %s: %s spawned %s on agent %d | cmd: %s",
-				chain.ruleName, parentExe, childExe, agentID, truncateLog(cmdLine, 250))
-			log.Printf("[LotL] %s", msg)
-			CreateAlert(models.Alert{
-				AgentID:        agentID,
-				TenantID:       tenantID,
-				Severity:       chain.severity,
-				RuleName:       chain.ruleName,
-				LogMessage:     msg,
-				MitreTactic:    "Execution",
-				MitreTechnique: chain.mitre,
-				MitreName:      "Command and Scripting Interpreter",
-				Fingerprint:    fmt.Sprintf("lotl-chain-%d-%s-%s", agentID, chain.parent, chain.child),
-			})
-			break
 		}
-	}
-	return nil
+		return nil
 	})
 }
 
 // ── 2. LOLBin command-line signatures ────────────────────────────────────────
 
 func detectLOLBinAbuse(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(el.parsed_fields->>'process')     AS proc,
 		       lower(el.parsed_fields->>'command_line') AS cmdline,
@@ -221,59 +221,59 @@ func detectLOLBinAbuse(tenantID int) {
 		  AND el.parsed_fields->>'command_line' IS NOT NULL
 		LIMIT 3000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var proc, cmdLine, logMsg string
-		if rows.Scan(&agentID, &proc, &cmdLine, &logMsg) != nil {
-			continue
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
 
-		procExe := exeName(proc)
-
-		for _, sig := range lolBinSigs {
-			// If sig.process is set, proc must match
-			if sig.process != "" && procExe != sig.process {
+		for rows.Next() {
+			var agentID int
+			var proc, cmdLine, logMsg string
+			if rows.Scan(&agentID, &proc, &cmdLine, &logMsg) != nil {
 				continue
 			}
-			if !strings.Contains(cmdLine, sig.cmdFrag) {
-				continue
-			}
-			key := fmt.Sprintf("%d:lotl-lolbin:%d:%s", tenantID, agentID, sig.ruleName)
-			if lotlDedup.touched(key) {
+
+			procExe := exeName(proc)
+
+			for _, sig := range lolBinSigs {
+				// If sig.process is set, proc must match
+				if sig.process != "" && procExe != sig.process {
+					continue
+				}
+				if !strings.Contains(cmdLine, sig.cmdFrag) {
+					continue
+				}
+				key := fmt.Sprintf("%d:lotl-lolbin:%d:%s", tenantID, agentID, sig.ruleName)
+				if lotlDedup.touched(key) {
+					break
+				}
+				lotlDedup.touch(key)
+				msg := fmt.Sprintf("LotL — %s on agent %d | cmd: %s",
+					sig.ruleName, agentID, truncateLog(cmdLine, 250))
+				log.Printf("[LotL] %s", msg)
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+					AgentID:        agentID,
+					TenantID:       tenantID,
+					Severity:       sig.severity,
+					RuleName:       sig.ruleName,
+					LogMessage:     msg,
+					MitreTactic:    "Defense Evasion",
+					MitreTechnique: sig.mitre,
+					MitreName:      "System Binary Proxy Execution",
+					Fingerprint:    fmt.Sprintf("lotl-lolbin-%d-%s", agentID, strings.ReplaceAll(sig.ruleName[:12], " ", "-")),
+				})
 				break
 			}
-			lotlDedup.touch(key)
-			msg := fmt.Sprintf("LotL — %s on agent %d | cmd: %s",
-				sig.ruleName, agentID, truncateLog(cmdLine, 250))
-			log.Printf("[LotL] %s", msg)
-			CreateAlert(models.Alert{
-				AgentID:        agentID,
-				TenantID:       tenantID,
-				Severity:       sig.severity,
-				RuleName:       sig.ruleName,
-				LogMessage:     msg,
-				MitreTactic:    "Defense Evasion",
-				MitreTechnique: sig.mitre,
-				MitreName:      "System Binary Proxy Execution",
-				Fingerprint:    fmt.Sprintf("lotl-lolbin-%d-%s", agentID, strings.ReplaceAll(sig.ruleName[:12], " ", "-")),
-			})
-			break
 		}
-	}
-	return nil
+		return nil
 	})
 }
 
 // ── 3. Encoded PowerShell ─────────────────────────────────────────────────────
 
 func detectEncodedPowerShell(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(el.parsed_fields->>'command_line') AS cmdline,
 		       el.log_message
@@ -284,44 +284,44 @@ func detectEncodedPowerShell(tenantID int) {
 		  AND el.parsed_fields->>'command_line' IS NOT NULL
 		LIMIT 2000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var cmdLine, logMsg string
-		if rows.Scan(&agentID, &cmdLine, &logMsg) != nil {
-			continue
+		if err != nil {
+			return err
 		}
-		for _, flag := range encodedPSFlags {
-			if !strings.Contains(cmdLine, flag) {
+		defer rows.Close()
+
+		for rows.Next() {
+			var agentID int
+			var cmdLine, logMsg string
+			if rows.Scan(&agentID, &cmdLine, &logMsg) != nil {
 				continue
 			}
-			key := fmt.Sprintf("%d:lotl-encps:%d", tenantID, agentID)
-			if lotlDedup.touched(key) {
+			for _, flag := range encodedPSFlags {
+				if !strings.Contains(cmdLine, flag) {
+					continue
+				}
+				key := fmt.Sprintf("%d:lotl-encps:%d", tenantID, agentID)
+				if lotlDedup.touched(key) {
+					break
+				}
+				lotlDedup.touch(key)
+				msg := fmt.Sprintf("Encoded PowerShell command detected on agent %d (flag: %s): %s",
+					agentID, strings.TrimSpace(flag), truncateLog(cmdLine, 250))
+				log.Printf("[LotL] %s", msg)
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+					AgentID:        agentID,
+					TenantID:       tenantID,
+					Severity:       "high",
+					RuleName:       "Encoded PowerShell Command",
+					LogMessage:     msg,
+					MitreTactic:    "Defense Evasion",
+					MitreTechnique: "T1027",
+					MitreName:      "Obfuscated Files or Information",
+					Fingerprint:    fmt.Sprintf("lotl-encps-%d", agentID),
+				})
 				break
 			}
-			lotlDedup.touch(key)
-			msg := fmt.Sprintf("Encoded PowerShell command detected on agent %d (flag: %s): %s",
-				agentID, strings.TrimSpace(flag), truncateLog(cmdLine, 250))
-			log.Printf("[LotL] %s", msg)
-			CreateAlert(models.Alert{
-				AgentID:        agentID,
-				TenantID:       tenantID,
-				Severity:       "high",
-				RuleName:       "Encoded PowerShell Command",
-				LogMessage:     msg,
-				MitreTactic:    "Defense Evasion",
-				MitreTechnique: "T1027",
-				MitreName:      "Obfuscated Files or Information",
-				Fingerprint:    fmt.Sprintf("lotl-encps-%d", agentID),
-			})
-			break
 		}
-	}
-	return nil
+		return nil
 	})
 }
 

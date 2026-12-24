@@ -88,12 +88,12 @@ func SyncSTEExecutions(tid int, ids []int) {
 		for rows.Next() {
 			var p pending
 			if err := rows.Scan(&p.id, &p.taskID, &p.taskName, &p.links); err != nil {
-				rows.Close()
+				rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 				return err
 			}
 			list = append(list, p)
 		}
-		rows.Close()
+		rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		if err := rows.Err(); err != nil {
 			return err
 		}

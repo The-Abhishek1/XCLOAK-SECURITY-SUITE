@@ -57,7 +57,7 @@ func TestParseSTIXPattern(t *testing.T) {
 		{`[email-addr:value = 'phish@evil.example.com']`, "phish@evil.example.com", "email"},
 		{`[file:hashes.'MD5' = 'd41d8cd98f00b204e9800998ecf8427e']`, "d41d8cd98f00b204e9800998ecf8427e", "md5"},
 		{`[file:hashes.'SHA-256' = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855']`, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "sha256"},
-		{`[mutex:name = 'Global\\foo']`, "", ""},                                      // unsupported object type
+		{`[mutex:name = 'Global\\foo']`, "", ""},                                             // unsupported object type
 		{`[ipv4-addr:value = '1.2.3.4'] AND [domain-name:value = 'x.com']`, "1.2.3.4", "ip"}, // only first comparison extracted
 		{`not a stix pattern at all`, "", ""},
 	}

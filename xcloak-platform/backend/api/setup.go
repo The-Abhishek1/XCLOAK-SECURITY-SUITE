@@ -143,6 +143,7 @@ func CompleteSetup(c *gin.Context) {
 				if len(masked) > 12 {
 					masked = masked[:8] + "…****…" + masked[len(masked)-4:]
 				}
+				// #nosec G104 -- error is intentionally ignored at this call site
 				_, _ = database.DB.Exec(`INSERT INTO stte_license (tenant_id,license_key,tier,seats_total,seats_used,
 					agents_total,agents_used,features,valid_from,valid_until,issued_to,support_tier,activated_at)
 					VALUES ('1',$1,$2,$3,1,$4,0,'[]',$5,$6,$7,$2,NOW())

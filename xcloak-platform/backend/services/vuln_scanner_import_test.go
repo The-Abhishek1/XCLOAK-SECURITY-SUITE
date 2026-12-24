@@ -333,8 +333,11 @@ func TestDetectAndParse_UnknownFormat(t *testing.T) {
 // ── Severity mapping functions ────────────────────────────────────────────────
 
 func TestNessusSeverity(t *testing.T) {
-	cases := []struct{ in int; want string }{
-		{0, ""},    // handled by the skip-before-map logic; function itself returns "low"
+	cases := []struct {
+		in   int
+		want string
+	}{
+		{0, ""}, // handled by the skip-before-map logic; function itself returns "low"
 		{1, "low"},
 		{2, "medium"},
 		{3, "high"},
@@ -353,7 +356,10 @@ func TestNessusSeverity(t *testing.T) {
 }
 
 func TestQualysSeverity(t *testing.T) {
-	cases := []struct{ in int; want string }{
+	cases := []struct {
+		in   int
+		want string
+	}{
 		{0, ""},
 		{1, "low"},
 		{2, "low"},

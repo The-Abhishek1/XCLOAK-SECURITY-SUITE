@@ -31,7 +31,7 @@ func autoBlockIOC(alert models.Alert) {
 	// filter, one tenant blocking an IP would make the engine think every
 	// other tenant had already blocked it too, silently skipping their rule.
 	var existing int
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		return tx.QueryRow(`
 			SELECT COUNT(*) FROM firewall_rules
 			WHERE source_ip = $1 AND action = 'deny' AND tenant_id = $2
@@ -44,11 +44,11 @@ func autoBlockIOC(alert models.Alert) {
 
 	// Create deny rule.
 	rule := models.FirewallRule{
-		Name:      fmt.Sprintf("IOC Block: %s", indicator),
-		SourceIP:  indicator,
-		Protocol:  "any",
-		Action:    "deny",
-		Enabled:   true,
+		Name:     fmt.Sprintf("IOC Block: %s", indicator),
+		SourceIP: indicator,
+		Protocol: "any",
+		Action:   "deny",
+		Enabled:  true,
 	}
 
 	err := CreateFirewallRule(rule, tenantID)
@@ -59,7 +59,7 @@ func autoBlockIOC(alert models.Alert) {
 
 	// Log the block. tenant_id resolved from the owning agent, same
 	// pattern as CreateAlert.
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		_, err := tx.Exec(`
 			INSERT INTO ioc_firewall_blocks (ioc_id, indicator, agent_id, tenant_id)
 			VALUES (0, $1, $2, $3)

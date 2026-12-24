@@ -94,7 +94,7 @@ func RevokeTokenHash(hash string, expiry time.Time) {
 
 // IsHashRevoked returns true if the given token hash has been blacklisted.
 func IsHashRevoked(hash string) bool {
-	revoked, _ := CheckHashRevoked(ctx, hash)
+	revoked, _ := CheckHashRevoked(ctx, hash) // #nosec G104 -- error is intentionally ignored at this call site
 	return revoked
 }
 

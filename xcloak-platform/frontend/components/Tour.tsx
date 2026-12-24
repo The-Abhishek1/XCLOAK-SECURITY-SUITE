@@ -36,7 +36,7 @@ const ONBOARDING_STEPS: Step[] = [
   },
   {
     title: '2. Preloaded Detection & Response Rules',
-    body: 'Xcloak ships with 94+ Sigma rules, YARA malware signatures, correlation rules, MITRE threat actors, and public threat feeds. SOAR Playbooks and Firewall baselines are seeded disabled for safety — review and enable them whenever you are ready.',
+    body: 'Xcloak ships with 102 Sigma rules, YARA malware signatures, correlation rules, MITRE threat actors, and public threat feeds. SOAR Playbooks and Firewall baselines are seeded disabled for safety — review and enable them whenever you are ready.',
     path: '/sigma-rules', selector: '[data-tour="sigma-rules"]', side: 'right',
   },
   {

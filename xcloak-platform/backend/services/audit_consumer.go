@@ -79,7 +79,7 @@ func processAuditEvent(raw []byte, ts int64) {
 		return
 	}
 
-	deliverSplunkEvent(context.Background(), payload.TenantID, "splunk_audit", "audit."+payload.Action, "xcloak:audit", ts, map[string]any{
+	deliverSplunkEvent(context.Background(), payload.TenantID, "splunk_audit", "audit."+payload.Action, "xcloak:audit", ts, map[string]any{ // #nosec G104 -- error is intentionally ignored at this call site
 		"tenant_id": payload.TenantID,
 		"action":    payload.Action,
 		"details":   payload.Details,

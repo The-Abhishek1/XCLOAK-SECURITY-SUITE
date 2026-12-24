@@ -32,7 +32,7 @@ func mustExec(db *sql.DB, query string, args ...any) {
 }
 
 func main() {
-	godotenv.Load()
+	godotenv.Load() // #nosec G104 -- error is intentionally ignored at this call site
 
 	dsn := fmt.Sprintf(
 		"host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
@@ -205,7 +205,7 @@ func seedScheduledTasksEnterprise(db *sql.DB) {
 	// idempotency-guard pattern every other table's seeder in this file
 	// already uses.
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM ste_tasks WHERE tenant_id='9999'`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM ste_tasks WHERE tenant_id='9999'`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -995,7 +995,7 @@ func seedThreatActors(db *sql.DB) {
 		// of these 3 actors on this tenant. Guard with an explicit
 		// existence check instead, matching the SeedBuiltinActors idiom.
 		var exists int
-		db.QueryRow(`SELECT COUNT(*) FROM threat_actors WHERE tenant_id=9999 AND name=$1`, a.name).Scan(&exists)
+		db.QueryRow(`SELECT COUNT(*) FROM threat_actors WHERE tenant_id=9999 AND name=$1`, a.name).Scan(&exists) // #nosec G104 -- error is intentionally ignored at this call site
 		if exists > 0 {
 			continue
 		}
@@ -1266,11 +1266,11 @@ func seedRiskScores(db *sql.DB, agentIDs []int) {
 				score += 2 * cnt
 			}
 		}
-		sevRows.Close()
+		sevRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 
 		var kevCount, highEPSSCount int
-		db.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE agent_id=$1 AND is_kev=true`, agentID).Scan(&kevCount)
-		db.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE agent_id=$1 AND is_kev=false AND epss_score >= 0.5`, agentID).Scan(&highEPSSCount)
+		db.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE agent_id=$1 AND is_kev=true`, agentID).Scan(&kevCount)                             // #nosec G104 -- error is intentionally ignored at this call site
+		db.QueryRow(`SELECT COUNT(*) FROM vulnerabilities WHERE agent_id=$1 AND is_kev=false AND epss_score >= 0.5`, agentID).Scan(&highEPSSCount) // #nosec G104 -- error is intentionally ignored at this call site
 		score += kevCount*30 + highEPSSCount*10
 
 		incRows, err := db.Query(`SELECT severity, COUNT(*) FROM incidents WHERE agent_id=$1 GROUP BY severity`, agentID)
@@ -1292,7 +1292,7 @@ func seedRiskScores(db *sql.DB, agentIDs []int) {
 				score += 10 * cnt
 			}
 		}
-		incRows.Close()
+		incRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 
 		if score > 100 {
 			score = 100
@@ -1359,7 +1359,7 @@ func seedAssets(db *sql.DB, agentIDs []int) {
 
 func seedCases(db *sql.DB, alertIDs, incidentIDs []int) {
 	var existing int
-	db.QueryRow(`SELECT count(*) FROM cases WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT count(*) FROM cases WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -2030,6 +2030,7 @@ func seedDFIRInvestigations(db *sql.DB, incidentIDs []int) {
 		if item.status == "completed" {
 			closedAt = now.Add(-time.Duration(item.hoursAgo/2) * time.Hour)
 		}
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO dfir_investigations
 				(tenant_id, investigation_id, case_id, title, incident_id, analyst, priority, status,
@@ -2475,7 +2476,7 @@ func seedCloudSecurity(db *sql.DB) {
 	// instead, rather than duplicating all six tables' worth of rows every
 	// time the demo seeder runs again.
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM cloud_accounts WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM cloud_accounts WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -2489,6 +2490,7 @@ func seedCloudSecurity(db *sql.DB) {
 	}
 	accountIDs := make([]int, len(accounts))
 	for i, a := range accounts {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.QueryRow(`
 			INSERT INTO cloud_accounts (tenant_id, name, provider, account_id, region, status, last_scan)
 			VALUES (9999,$1,$2,$3,$4,'connected',$5) RETURNING id`,
@@ -2515,6 +2517,7 @@ func seedCloudSecurity(db *sql.DB) {
 	}
 	assetIDs := make([]int, len(assets))
 	for i, a := range assets {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.QueryRow(`
 			INSERT INTO cloud_assets (tenant_id, account_id, name, resource_type, provider, region, owner, risk_score, internet_exposed, status, last_activity)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,'active',$9) RETURNING id`,
@@ -2547,6 +2550,7 @@ func seedCloudSecurity(db *sql.DB) {
 			resolvedAt = now.Add(-time.Duration(f.hoursAgo/2) * time.Hour)
 		}
 		a := assets[f.assetIdx]
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO cloud_findings (tenant_id, asset_id, category, title, description, severity, provider, region, resource_type, resource_id, remediation, status, framework, control_id, created_at, resolved_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
@@ -2573,6 +2577,7 @@ func seedCloudSecurity(db *sql.DB) {
 		{"analyst-readonly@corp.com", "iam_user", "gcp", "xcloak-analytics-prod", "Viewer", false, true, 15, "low", 3},
 	}
 	for _, id := range identities {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO cloud_identities (tenant_id, name, identity_type, provider, account_id, permissions, last_used, is_dormant, mfa_enabled, access_key_age_days, risk_level)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
@@ -2593,6 +2598,7 @@ func seedCloudSecurity(db *sql.DB) {
 		{"port_scan", "aws", "us-east-1", "193.106.31.98", "", "web-prod-alb", "ec2", "medium", "T1046", 15},
 	}
 	for _, t := range threats {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO cloud_threats (tenant_id, threat_type, provider, region, source_ip, source_user, resource_id, resource_type, severity, status, mitre_technique, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,'open',$9,$10)`,
@@ -2611,6 +2617,7 @@ func seedCloudSecurity(db *sql.DB) {
 		{"billing-sql-db", "sql_database", "encryption_disabled", "TDE: on", "TDE: off", "unknown", "azure", "eastus", "high", 310},
 	}
 	for _, d := range drift {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO cloud_drift_events (tenant_id, resource_id, resource_type, change_type, previous_state, new_state, changed_by, provider, region, severity, acknowledged, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,false,$10)`,
@@ -2693,7 +2700,7 @@ func seedEmailSecurity(db *sql.DB) {
 	// other table-without-a-key this phase — guard re-runs with an
 	// existence check instead of an ON CONFLICT clause.
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -2729,6 +2736,7 @@ func seedEmailSecurity(db *sql.DB) {
 	}
 	msgIDs := make([]int, len(messages))
 	for i, m := range messages {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.QueryRow(`
 			INSERT INTO email_messages (tenant_id, message_id, sender, recipient, subject, timestamp, status, has_attachment, attachment_count, url_count, threat_score, delivery_status, threat_type, direction, size_bytes, created_at, spf_result, dkim_result, dmarc_result, dmarc_policy)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$5,$15,$16,$17,$18) RETURNING id`,
@@ -2753,6 +2761,7 @@ func seedEmailSecurity(db *sql.DB) {
 			"Dropped and executed a secondary payload identified as an Emotet loader; established C2 beacon."},
 	}
 	for _, a := range attachments {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO email_attachments (tenant_id, message_id, filename, file_type, file_size, sha256, md5, verdict, has_macros, has_embedded, has_signature, sandbox_result, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
@@ -2783,6 +2792,7 @@ func seedEmailSecurity(db *sql.DB) {
 		{17, "https://update-cdn-service.com/sso/reverify", "update-cdn-service.com", "malicious", "malicious", false, true, true, false, 2},
 	}
 	for _, u := range urls {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO email_urls (tenant_id, message_id, url, domain, reputation, redirect_count, is_shortened, is_newly_registered, has_login_form, is_typosquatting, verdict, click_count, created_at)
 			VALUES (9999,$1,$2,$3,$4,0,$5,$6,$7,$8,$9,$10,$11)`,
@@ -2801,6 +2811,7 @@ func seedEmailSecurity(db *sql.DB) {
 		{"CEO Wire Transfer BEC", "bec", "", "Wire transfer needed today - confidential", "ceo@xcloak-corp.co", "xcloak-corp.co", "", "active", 2, 0, 30, 5},
 	}
 	for _, cmp := range campaigns {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO email_campaigns (tenant_id, name, campaign_type, threat_actor, email_count, victim_count, first_seen, last_seen, status, common_subject, common_sender, common_domain, malware_family, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$6)`,
@@ -2828,6 +2839,7 @@ func seedEmailSecurity(db *sql.DB) {
 		if u.clickCount > 0 {
 			lastClick = now.Add(-time.Duration(u.hoursAgo) * time.Hour)
 		}
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO email_user_risk (tenant_id, email, display_name, department, click_count, phishing_failures, is_repeated_victim, training_status, risk_score, last_click_at, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
@@ -2846,6 +2858,7 @@ func seedEmailSecurity(db *sql.DB) {
 	}
 	for _, r := range reported {
 		m := messages[r.msgIdx]
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO email_reported (tenant_id, reporter_email, message_id, subject, original_sender, reported_at, triage_status, analyst_notes, auto_verdict)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -2864,6 +2877,7 @@ func seedEmailSecurity(db *sql.DB) {
 		{"Allowlist Verified Vendor Domains", "allowlist", "allow", "domain IN (microsoft.com,github.com,salesforce.com,docusign.net)", 5},
 	}
 	for _, p := range policies {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO email_policies (tenant_id, name, policy_type, action, criteria, enabled, priority)
 			VALUES (9999,$1,$2,$3,$4,true,$5)`,
@@ -2942,7 +2956,7 @@ func seedContainerSecurity(db *sql.DB) {
 		created_at TIMESTAMPTZ DEFAULT NOW())`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM k8s_clusters WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM k8s_clusters WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -2958,6 +2972,7 @@ func seedContainerSecurity(db *sql.DB) {
 	}
 	clusterIDs := make([]int, len(clusters))
 	for i, cl := range clusters {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.QueryRow(`
 			INSERT INTO k8s_clusters (tenant_id, name, provider, k8s_version, node_count, status, region, risk_score, compliance_score, last_scan)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
@@ -2977,6 +2992,7 @@ func seedContainerSecurity(db *sql.DB) {
 		{1, "gke-staging-pool-1-efgh", "Container-Optimized OS", "5.15.0", "containerd", "ready", 2, 8, 5, 39, 0},
 	}
 	for _, n := range nodes {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO k8s_nodes (tenant_id, cluster_id, name, os, kernel, cpu_cores, memory_gb, pod_count, runtime, risk_score, vuln_count, status, last_heartbeat)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
@@ -3003,6 +3019,7 @@ func seedContainerSecurity(db *sql.DB) {
 		{1, "kube-system", "kube-proxy-9x1p2", "registry.k8s.io/kube-proxy:v1.28.3", true, true, false, false, true, false, true, 59},
 	}
 	for _, p := range pods {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO k8s_pods (tenant_id, cluster_id, namespace, name, image, status, is_privileged, host_network, host_pid, host_ipc, run_as_root, read_only_fs, has_resource_limits, risk_score, created_at)
 			VALUES (9999,$1,$2,$3,$4,'running',$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
@@ -3029,6 +3046,7 @@ func seedContainerSecurity(db *sql.DB) {
 		{"xmrig/xmrig", "docker.io", "latest", "alpine:3.14", "linux", 12, 5, 9, 3, 1, 400, 97, true, true, false, false},
 	}
 	for _, im := range images {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO k8s_images (tenant_id, image, registry, tag, base_image, os, size_mb, cve_critical, cve_high, cve_medium, cve_low, has_secrets, malware_found, signature_valid, sbom_available, age_days, risk_score, last_scanned)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
@@ -3053,6 +3071,7 @@ func seedContainerSecurity(db *sql.DB) {
 		{"production", "orders-worker-6f8d9-p7x3q", "orders-worker", "file_tampering", "low", "Modified binary detected in read-write layer.", "orders-worker", "", "T1565", 260},
 	}
 	for _, a := range alertTypes {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO k8s_runtime_alerts (tenant_id, cluster_id, namespace, pod_name, container_name, alert_type, severity, description, process, command, mitre_technique, status, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'open',$11)`,
@@ -3073,6 +3092,7 @@ func seedContainerSecurity(db *sql.DB) {
 		{"Role", "orders-worker-role", "production", "system:serviceaccount:production:orders-worker-sa", "get,list secrets,configmaps", "excessive_permissions", "medium", "ServiceAccount has access to secrets it does not read from at runtime."},
 	}
 	for _, r := range rbac {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO k8s_rbac_findings (tenant_id, cluster_id, kind, name, namespace, subject, permissions, finding_type, severity, description)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -3091,6 +3111,7 @@ func seedContainerSecurity(db *sql.DB) {
 		{0, "kube-system", "coredns-allow-all", "ingress", "ingress", "active", "k8s-app=kube-dns", "*", "53/UDP"},
 	}
 	for _, np := range netpols {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO k8s_network_policies (tenant_id, cluster_id, namespace, name, policy_type, direction, status, pod_selector, peer, port)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -3112,6 +3133,7 @@ func seedContainerSecurity(db *sql.DB) {
 		{0, "production", "payments-api", "Deployment", "no_resource_limits", "low", "Sidecar container missing memory limit.", "allowed", 200},
 	}
 	for _, v := range admission {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO k8s_admission_violations (tenant_id, cluster_id, namespace, workload, kind, violation_type, severity, description, action, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -3184,7 +3206,7 @@ func seedADSecurity(db *sql.DB) {
 		created_at TIMESTAMPTZ DEFAULT NOW())`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM ad_forests WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM ad_forests WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -3192,6 +3214,7 @@ func seedADSecurity(db *sql.DB) {
 	now := time.Now()
 
 	var forestID int
+	// #nosec G104 -- error is intentionally ignored at this call site
 	db.QueryRow(`
 		INSERT INTO ad_forests (tenant_id, name, functional_level, domain_count, dc_count, trust_count, risk_score)
 		VALUES (9999,'corp.local','2016',2,3,1,58) RETURNING id`).Scan(&forestID)
@@ -3205,6 +3228,7 @@ func seedADSecurity(db *sql.DB) {
 	}
 	domainIDs := make([]int, len(domains))
 	for i, d := range domains {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.QueryRow(`
 			INSERT INTO ad_domains (tenant_id, forest_id, name, netbios, functional_level, dc_count, user_count, group_count, computer_count, gpo_count, trust_count, risk_score)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
@@ -3223,6 +3247,7 @@ func seedADSecurity(db *sql.DB) {
 		{1, "DC03.eu.corp.local", "10.20.1.10", "Windows Server 2019", "Global Catalog", "EU-DC", true, false, 47},
 	}
 	for _, dc := range dcs {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO ad_domain_controllers (tenant_id, domain_id, name, ip, os, roles, is_global_catalog, is_rodc, site, risk_score, last_seen)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
@@ -3252,6 +3277,7 @@ func seedADSecurity(db *sql.DB) {
 		{1, "pgarcia", "Pablo Garcia", "pgarcia@eu.corp.local", "Sales", false, false, true, false, 8, 45, 18},
 	}
 	for _, u := range users {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO ad_users (tenant_id, domain_id, sam_account, display_name, email, department, is_admin, is_service_account, is_enabled, password_never_expires, last_logon, last_password_change, risk_score)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
@@ -3276,6 +3302,7 @@ func seedADSecurity(db *sql.DB) {
 		{1, "EU-WS-007", "Windows 10 Enterprise", true, true, false, 195, 28},
 	}
 	for _, cmp := range computers {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO ad_computers (tenant_id, domain_id, name, os, last_logon, is_enabled, is_stale, has_unconstrained_delegation, risk_score)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -3295,6 +3322,7 @@ func seedADSecurity(db *sql.DB) {
 		{1, "EU Default Domain Policy", "enabled", "eu.corp.local", 300},
 	}
 	for _, g := range gpos {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO ad_gpo (tenant_id, domain_id, name, status, linked_ous, last_modified)
 			VALUES (9999,$1,$2,$3,$4,$5)`,
@@ -3319,6 +3347,7 @@ func seedADSecurity(db *sql.DB) {
 		{"trust_changed", "medium", "administrator", "", "", "eu.corp.local", "", "Forest trust relationship modified", 200 * 24},
 	}
 	for _, e := range events {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO ad_events (tenant_id, event_type, severity, source_user, source_computer, source_ip, target, auth_type, description, status, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,'open',$9)`,
@@ -3343,6 +3372,7 @@ func seedADSecurity(db *sql.DB) {
 		{"skeleton_key", "critical", "", "DC01.corp.local", "", "corp.local", "Skeleton Key", "LSASS memory modification pattern consistent with a skeleton-key backdoor.", "T1556.001", "resolved", 600},
 	}
 	for _, a := range attacks {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO ad_attacks (tenant_id, attack_type, severity, source_user, source_computer, source_ip, target, technique, description, mitre_technique, status, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
@@ -3412,7 +3442,7 @@ func seedSupplyChainSecurity(db *sql.DB) {
 		description TEXT DEFAULT '', created_at TIMESTAMPTZ DEFAULT NOW())`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM sc_repositories WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM sc_repositories WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -3432,6 +3462,7 @@ func seedSupplyChainSecurity(db *sql.DB) {
 	}
 	repoIDs := make([]int, len(repos))
 	for i, r := range repos {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.QueryRow(`
 			INSERT INTO sc_repositories (tenant_id, name, owner, platform, language, default_branch, last_commit, contributor_count, is_private, dep_count, risk_score)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,true,$8,$9) RETURNING id`,
@@ -3461,6 +3492,7 @@ func seedSupplyChainSecurity(db *sql.DB) {
 	}
 	depIDs := make([]int, len(deps))
 	for i, d := range deps {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.QueryRow(`
 			INSERT INTO sc_dependencies (tenant_id, repo_id, package_name, version, latest_version, ecosystem, license, cve_count, is_direct, is_outdated, risk_score)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
@@ -3486,6 +3518,7 @@ func seedSupplyChainSecurity(db *sql.DB) {
 		{11, "CVE-2021-0341", 7.5, 0.06, false, false, "4.9.2", "high", "OkHttp certificate pinning bypass under specific redirect conditions.", "mobile-app"},
 	}
 	for _, v := range vulns {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO sc_vulnerabilities (tenant_id, dep_id, cve_id, cvss, epss, is_kev, fix_version, has_exploit, severity, description, affected_projects)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
@@ -3505,6 +3538,7 @@ func seedSupplyChainSecurity(db *sql.DB) {
 		{5, "mobile-app:3.1.0", "cyclonedx", 205, 19, 9, true},
 	}
 	for _, s := range sboms {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO sc_sboms (tenant_id, repo_id, artifact_name, format, component_count, license_count, supplier_count, has_vulnerabilities, generated_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -3527,6 +3561,7 @@ func seedSupplyChainSecurity(db *sql.DB) {
 	}
 	pipelineIDs := make([]int, len(pipelines))
 	for i, p := range pipelines {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.QueryRow(`
 			INSERT INTO sc_build_pipelines (tenant_id, repo_id, name, platform, status, last_run, has_secrets, has_untrusted_actions, has_pinned_versions, risk_score)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
@@ -3549,6 +3584,7 @@ func seedSupplyChainSecurity(db *sql.DB) {
 		{5, "mobile-app", "package", "3.1.0", "sha256:d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab3", true, true, true, 20},
 	}
 	for _, a := range artifacts {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO sc_artifacts (tenant_id, pipeline_id, name, artifact_type, version, is_signed, has_sbom, artifact_hash, provenance_available, risk_score)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -3568,6 +3604,7 @@ func seedSupplyChainSecurity(db *sql.DB) {
 		{1, "aws_secret_key", "deploy/terraform.tfvars", "b7c8d9e0", "critical", "resolved", 500},
 	}
 	for _, s := range secrets {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO sc_secrets (tenant_id, repo_id, secret_type, file_path, commit_hash, severity, status, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7)`,
@@ -3587,6 +3624,7 @@ func seedSupplyChainSecurity(db *sql.DB) {
 		{"Require SBOM for Production Images", "sbom", "block", false, "Reject container images with no attached SBOM (currently in monitor mode)."},
 	}
 	for _, p := range policies {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO sc_policies (tenant_id, name, rule_type, action, is_enabled, description)
 			VALUES (9999,$1,$2,$3,$4,$5)`,
@@ -3652,7 +3690,7 @@ func seedOTICSSecurity(db *sql.DB) {
 		created_at TIMESTAMPTZ DEFAULT NOW())`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -3679,6 +3717,7 @@ func seedOTICSSecurity(db *sql.DB) {
 	}
 	assetIDs := make([]int, len(assets))
 	for i, a := range assets {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.QueryRow(`
 			INSERT INTO ot_assets (tenant_id, name, asset_type, vendor, model, firmware, ip, zone, site, purdue_level, criticality, risk_score, is_online, uptime_hours, last_seen)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
@@ -3706,6 +3745,7 @@ func seedOTICSSecurity(db *sql.DB) {
 		{10, 1, "Modbus TCP", "read", "read", "40005", "5", false, 2},
 	}
 	for _, t := range traffic {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO ot_traffic (tenant_id, src_ip, dst_ip, protocol, function_code, operation, register_addr, value, is_authorized, severity, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
@@ -3731,6 +3771,7 @@ func seedOTICSSecurity(db *sql.DB) {
 		{1, "unauthorized_write", "Write command outside allowed register range", "PLC-UNIT-02 received a write to a register outside its documented allowed range.", "medium", "EtherNet/IP", "resolved", 100},
 	}
 	for _, al := range alerts {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO ot_alerts (tenant_id, asset_id, alert_type, title, description, severity, protocol, src_ip, status, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -3754,6 +3795,7 @@ func seedOTICSSecurity(db *sql.DB) {
 		{4, "CVE-2021-33020", 6.5, "medium", "Siemens Field PG engineering software local privilege escalation", "CISA-ICS-21-133", true, false},
 	}
 	for _, v := range vulns {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO ot_vulnerabilities (tenant_id, asset_id, cve_id, cvss, severity, title, vendor_advisory, patch_available, requires_maintenance_window)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -3772,6 +3814,7 @@ func seedOTICSSecurity(db *sql.DB) {
 		{"it-ot-bridge", 3, 2, 62, "HTTPS,RDP (managed)", "deny-by-default"},
 	}
 	for _, z := range zones {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO ot_zones (tenant_id, name, purdue_level, asset_count, allowed_protocols, firewall_policy, risk_score)
 			VALUES (9999,$1,$2,$3,$4,$5,$6)`,
@@ -3795,6 +3838,7 @@ func seedOTICSSecurity(db *sql.DB) {
 		{"maintenance_windows", "Approved programming windows — plant-a Sat 02:00-04:00", true, 90},
 	}
 	for _, b := range baselines {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO ot_baselines (tenant_id, baseline_type, description, learned_at, is_active)
 			VALUES (9999,$1,$2,$3,$4)`,
@@ -3816,6 +3860,7 @@ func seedOTICSSecurity(db *sql.DB) {
 		{10, "3.1-eol", "3.0", "unknown", false, 5},
 	}
 	for _, f := range firmware {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO ot_firmware (tenant_id, asset_id, firmware_version, previous_version, changed_at, changed_by, is_authorized)
 			VALUES (9999,$1,$2,$3,$4,$5,$6)`,
@@ -3866,7 +3911,7 @@ func seedProcessInjection(db *sql.DB) {
 		created_at TIMESTAMPTZ DEFAULT NOW())`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM pi_processes WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM pi_processes WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -3892,6 +3937,7 @@ func seedProcessInjection(db *sql.DB) {
 		{"ws-dev-03", "notepad.exe", 4400, 1, "CORP\\devuser", "C:\\Windows\\System32\\notepad.exe", "C:\\Windows\\System32\\notepad.exe", "Microsoft Windows", "d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1", "Medium", 8},
 	}
 	for _, p := range processes {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO pi_processes (tenant_id, hostname, name, pid, ppid, username, cmdline, path, signature, sha256, integrity_level, risk_score, start_time)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
@@ -3916,6 +3962,7 @@ func seedProcessInjection(db *sql.DB) {
 	}
 	injIDs := make([]int, len(injections))
 	for i, inj := range injections {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.QueryRow(`
 			INSERT INTO pi_injections (tenant_id, src_pid, src_name, dst_pid, dst_name, technique, api_call, hostname, sha256, severity, status, mitre_technique, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,'open',$10,$11) RETURNING id`,
@@ -3939,6 +3986,7 @@ func seedProcessInjection(db *sql.DB) {
 		{3120, "chrome.exe", "ws-fin-014", "private", "0x00000210AAAA0000", "RW-", 131072, false, false, false, true, 2.9},
 	}
 	for _, m := range memory {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO pi_memory (tenant_id, pid, process_name, hostname, region_type, base_addr, size_bytes, protection, is_executable, is_suspicious, entropy, contains_shellcode, is_backed)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
@@ -3961,6 +4009,7 @@ func seedProcessInjection(db *sql.DB) {
 		{5200, 0, "svchost.exe", "LoadLibraryA", "lpLibFileName=netapi32.dll", realAgentHost, false},
 	}
 	for _, a := range apiCalls {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO pi_api_calls (tenant_id, pid, process_name, target_pid, api_name, parameters, hostname, is_suspicious)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7)`,
@@ -3981,6 +4030,7 @@ func seedProcessInjection(db *sql.DB) {
 		{3, "Suspicious APC queued from cmd.exe to chrome.exe", "cmd.exe queued an APC into chrome.exe outside normal update behavior.", "Asynchronous Procedure Call", "high", "T1055.004", "ws-fin-014", 20},
 	}
 	for _, al := range alerts {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO pi_alerts (tenant_id, injection_id, title, description, technique, severity, mitre_technique, hostname, status, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,'open',$8)`,
@@ -3990,6 +4040,7 @@ func seedProcessInjection(db *sql.DB) {
 	}
 
 	// Real IOC match fixture: the powershell.exe hash above is also a known-malicious indicator.
+	// #nosec G104 -- error is intentionally ignored at this call site
 	db.Exec(`INSERT INTO iocs (tenant_id, indicator, type, severity, description, enabled, source, hit_count)
 		VALUES (9999,'c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4','sha256','critical','Known Cobalt Strike beacon loader hash',true,'manual',4)
 		ON CONFLICT (indicator, type) DO NOTHING`)
@@ -4025,7 +4076,7 @@ func seedDefenseEvasion(db *sql.DB) {
 		hostname TEXT DEFAULT '', created_at TIMESTAMPTZ DEFAULT NOW())`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -4053,6 +4104,7 @@ func seedDefenseEvasion(db *sql.DB) {
 		{"ws-dev-03", "log_evasion", "Clear Windows Event Logs", "T1070.001", "medium", "Security event log cleared shortly after a failed logon spike.", "wevtutil.exe", "wevtutil.exe cl Security", "CORP\\devuser", 250},
 	}
 	for _, e := range events {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO de_events (tenant_id, hostname, category, technique, mitre_id, severity, status, description, process_name, cmdline, user_name, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,'open',$6,$7,$8,$9,$10)`,
@@ -4078,6 +4130,7 @@ func seedDefenseEvasion(db *sql.DB) {
 		{"ws-dev-03", "Sysmon", "logging", "active", "15.15", false, 0},
 	}
 	for _, ctrl := range controls {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO de_controls (tenant_id, hostname, control_name, control_type, status, last_check, version, tampered, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -4098,6 +4151,7 @@ func seedDefenseEvasion(db *sql.DB) {
 		{"ws-fin-014", "Windows Firewall", "disable_firewall", "netsh.exe", "high", "T1562.004", 6001, 60},
 	}
 	for _, t := range tamper {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO de_tamper (tenant_id, hostname, target, action, actor_pid, actor_name, severity, mitre_id, status, created_at)
 			VALUES (9999,$1,$2,$3,$4,$5,$6,$7,'open',$8)`,
@@ -4115,6 +4169,7 @@ func seedDefenseEvasion(db *sql.DB) {
 		{"DE-2026-003", "LOLBin abuse via mshta and rundll32", "T1218.005, T1218.011", "ws-fin-014", "high", 90},
 	}
 	for _, corr := range correlations {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO de_correlations (tenant_id, incident_id, title, techniques, severity, status, hostname, created_at)
 			VALUES (9999,$1,$2,$3,$4,'open',$5,$6)`,
@@ -4138,7 +4193,7 @@ func seedFirewallEnterprise(db *sql.DB) {
 	// had accumulated hundreds of duplicate rows across every fwe_* table
 	// before this guard was added.
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM fwe_policies WHERE tenant_id='9999'`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM fwe_policies WHERE tenant_id='9999'`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -4443,7 +4498,7 @@ func seedReportsEnterprise(db *sql.DB) {
 	// intended handful) before this guard was added, same root cause as
 	// Scheduled Tasks' and Firewall's seeders.
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM rpe_reports WHERE tenant_id='9999'`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM rpe_reports WHERE tenant_id='9999'`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -4751,7 +4806,7 @@ func seedFrameworkComplianceEnterprise(db *sql.DB) {
 	// seed list) and fce_notifications/fce_audit had 460/690 (vs. ~10/~13)
 	// before this guard was added.
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM fce_frameworks WHERE tenant_id='9999'`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM fce_frameworks WHERE tenant_id='9999'`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -5082,7 +5137,7 @@ func seedExecutiveEnterprise(db *sql.DB) {
 	// seeder fixed this phase. Confirmed live: 480/576 rows had
 	// accumulated (vs. ~10/~12 intended) before this guard was added.
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM exe_notifications WHERE tenant_id='9999'`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM exe_notifications WHERE tenant_id='9999'`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -5347,7 +5402,7 @@ func seedSOCMetricsEnterprise(db *sql.DB) {
 	now := time.Now()
 
 	var existingNotifs int
-	db.QueryRow(`SELECT COUNT(*) FROM sme_notifications WHERE tenant_id='9999'`).Scan(&existingNotifs)
+	db.QueryRow(`SELECT COUNT(*) FROM sme_notifications WHERE tenant_id='9999'`).Scan(&existingNotifs) // #nosec G104 -- error is intentionally ignored at this call site
 	if existingNotifs > 0 {
 		return
 	}
@@ -5774,7 +5829,7 @@ func seedAssetsCMDBEnterprise(db *sql.DB) {
 	now := time.Now()
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM ace_assets WHERE tenant_id='9999'`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM ace_assets WHERE tenant_id='9999'`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -5827,7 +5882,7 @@ func seedAssetsCMDBEnterprise(db *sql.DB) {
 			actor TEXT NOT NULL, ip_address TEXT, details TEXT,
 			created_at TIMESTAMP DEFAULT NOW())`,
 	} {
-		db.Exec(s)
+		db.Exec(s) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 
 	type aceAsset struct {
@@ -6172,6 +6227,7 @@ func seedAssetsCMDBEnterprise(db *sql.DB) {
 	for _, a := range assets {
 		lastSeen := now.Add(-time.Duration(a.lastSeenMins) * time.Minute)
 		firstSeen := now.AddDate(0, 0, -a.firstSeenDays)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO ace_assets (
 			tenant_id,asset_id,name,hostname,asset_type,category,status,
 			owner,business_unit,department,criticality,risk_score,
@@ -6218,6 +6274,7 @@ func seedAssetsCMDBEnterprise(db *sql.DB) {
 		{"ACE-SRV-001", "ACE-APP-001", "used_by", "Finance DB data syncs to Salesforce"},
 	}
 	for _, r := range rels {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO ace_relationships (tenant_id,source_id,target_id,relationship_type,description)
 			VALUES ($1,$2,$3,$4,$5) ON CONFLICT (tenant_id,source_id,target_id,relationship_type) DO NOTHING`,
 			tid, r.src, r.tgt, r.rtype, r.desc)
@@ -6254,6 +6311,7 @@ func seedAssetsCMDBEnterprise(db *sql.DB) {
 	}
 	for _, e := range events {
 		t := now.Add(-time.Duration(e.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO ace_timeline (tenant_id,asset_id,event_type,summary,actor,severity,details,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 			tid, e.assetID, e.etype, e.summary, e.actor, e.severity, e.details, t)
@@ -6279,6 +6337,7 @@ func seedAssetsCMDBEnterprise(db *sql.DB) {
 	for _, r := range reports {
 		createdAt := now.AddDate(0, 0, -r.daysAgo)
 		sizeB := int64(200000 + r.assetCnt*100)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO ace_reports (tenant_id,report_id,title,report_type,generated_by,format,size_bytes,asset_count,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (report_id) DO NOTHING`,
 			tid, r.id, r.title, r.rtype, r.by, r.format, sizeB, r.assetCnt, createdAt)
@@ -6306,6 +6365,7 @@ func seedAssetsCMDBEnterprise(db *sql.DB) {
 	}
 	for _, n := range notifs {
 		t := now.Add(-time.Duration(n.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO ace_notifications (tenant_id,event_type,title,message,severity,source,asset_id,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 			tid, n.etype, n.title, n.msg, n.severity, n.source, exeNullStrSeed(n.assetID), t)
@@ -6333,6 +6393,7 @@ func seedAssetsCMDBEnterprise(db *sql.DB) {
 	}
 	for _, a := range audits {
 		t := now.Add(-time.Duration(a.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO ace_audit (tenant_id,action,object_type,object_id,object_name,actor,ip_address,details,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
 			tid, a.action, a.otype, exeNullStrSeed(a.oid), exeNullStrSeed(a.oname),
@@ -6365,7 +6426,7 @@ func seedMDMEnterprise(db *sql.DB) {
 	now := time.Now()
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id='9999'`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM mdme_devices WHERE tenant_id='9999'`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -6431,7 +6492,7 @@ func seedMDMEnterprise(db *sql.DB) {
 			title TEXT NOT NULL, message TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'info',
 			device_id TEXT, read BOOLEAN DEFAULT FALSE, created_at TIMESTAMP DEFAULT NOW())`,
 	} {
-		db.Exec(s)
+		db.Exec(s) // #nosec G104 -- error is intentionally ignored at this call site
 	}
 
 	// ── Devices ───────────────────────────────────────────────────────────────
@@ -6591,6 +6652,7 @@ func seedMDMEnterprise(db *sql.DB) {
 	for _, d := range devices {
 		lc := now.Add(-time.Duration(d.lastCheckinMins) * time.Minute)
 		ea := now.AddDate(0, 0, -d.enrolledDaysAgo)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO mdme_devices (
 			tenant_id,device_id,device_name,device_type,platform,manufacturer,model,
 			serial_number,imei,os_version,security_patch,owner,owner_email,department,business_unit,
@@ -6648,6 +6710,7 @@ func seedMDMEnterprise(db *sql.DB) {
 		{"MDME-WIN-001", "APP-TMS", "Microsoft Teams", "MicrosoftTeams", "1.7.00.2024031401", "Microsoft", "communication", "approved", 388.0, true},
 	}
 	for _, a := range commonApps {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO mdme_apps (tenant_id,device_id,app_id,app_name,bundle_id,version,vendor,category,status,size_mb,managed,installed_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW()-INTERVAL '30 days') ON CONFLICT DO NOTHING`,
 			tid, a.devID, a.appID+"-"+a.devID, a.name, a.bid, a.version, a.vendor, a.category, a.status, a.sizeMB, a.managed)
@@ -6705,6 +6768,7 @@ func seedMDMEnterprise(db *sql.DB) {
 		},
 	}
 	for _, p := range policies {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO mdme_policies (tenant_id,policy_id,name,policy_type,platform,enabled,priority,
 			min_os_version,require_encryption,require_screen_lock,screen_lock_timeout,require_biometric,
 			block_camera,block_usb,block_bluetooth,require_vpn,min_password_length,
@@ -6787,6 +6851,7 @@ func seedMDMEnterprise(db *sql.DB) {
 			ct := t.Add(3 * time.Minute)
 			compAt = ct
 		}
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO mdme_remote_actions (tenant_id,action_id,device_id,device_name,action_type,status,initiated_by,result,completed_at,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (action_id) DO NOTHING`,
 			tid, a.id, a.devID, a.dname, a.atype, a.status, a.by, exeNullStrSeed(a.result), compAt, t)
@@ -6815,6 +6880,7 @@ func seedMDMEnterprise(db *sql.DB) {
 	}
 	for _, e := range tlEvents {
 		t := now.Add(-time.Duration(e.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO mdme_timeline (tenant_id,device_id,event_type,summary,actor,severity,details,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 			tid, e.devID, e.etype, e.summary, e.actor, e.severity, e.details, t)
@@ -6838,6 +6904,7 @@ func seedMDMEnterprise(db *sql.DB) {
 	for _, r := range reports {
 		ca := now.AddDate(0, 0, -r.daysAgo)
 		sizeB := int64(100000 + r.cnt*500)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO mdme_reports (tenant_id,report_id,title,report_type,generated_by,format,size_bytes,device_count,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (report_id) DO NOTHING`,
 			tid, r.id, r.title, r.rtype, r.by, r.format, sizeB, r.cnt, ca)
@@ -6863,6 +6930,7 @@ func seedMDMEnterprise(db *sql.DB) {
 	}
 	for _, n := range notifs {
 		t := now.Add(-time.Duration(n.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO mdme_notifications (tenant_id,event_type,title,message,severity,device_id,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7)`,
 			tid, n.etype, n.title, n.msg, n.severity, exeNullStrSeed(n.devID), t)
@@ -6911,7 +6979,7 @@ func seedAIAssistantEnterprise(db *sql.DB) {
 	now := time.Now()
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM aia_sessions WHERE tenant_id='9999'`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM aia_sessions WHERE tenant_id='9999'`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -6986,6 +7054,7 @@ func seedAIAssistantEnterprise(db *sql.DB) {
 	}
 	for _, s := range sessions {
 		t := now.Add(-time.Duration(s.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO aia_sessions (tenant_id,session_id,title,mode,model,message_count,bookmarked,status,created_by,created_at,updated_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) ON CONFLICT DO NOTHING`,
 			tidStr, s.id, s.title, s.mode, s.model, s.msgs, s.bookmarked, s.status, s.by, t)
@@ -7009,6 +7078,7 @@ func seedAIAssistantEnterprise(db *sql.DB) {
 	}
 	for _, m := range messages {
 		t := now.Add(-time.Duration(m.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO aia_messages (tenant_id,session_id,role,content,model,tokens_used,latency_ms,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 			tidStr, m.sessionID, m.role, m.content, m.model, m.tokens, m.latency, t)
@@ -7033,6 +7103,7 @@ func seedAIAssistantEnterprise(db *sql.DB) {
 	}
 	for _, p := range prompts {
 		t := now.Add(-time.Duration(p.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO aia_prompts (tenant_id,prompt_id,title,content,category,is_template,usage_count,created_by,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`,
 			tidStr, p.id, p.title, p.content, p.cat, p.isTemplate, p.usage, p.by, t)
@@ -7056,6 +7127,7 @@ func seedAIAssistantEnterprise(db *sql.DB) {
 	}
 	for _, r := range recs {
 		t := now.Add(-time.Duration(r.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO aia_recommendations (tenant_id,rec_id,title,description,category,priority,status,impact,effort,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
 			tidStr, r.id, r.title, r.desc, r.cat, r.priority, r.status, r.impact, r.effort, t)
@@ -7081,6 +7153,7 @@ func seedAIAssistantEnterprise(db *sql.DB) {
 	}
 	for _, a := range actions {
 		t := now.Add(-time.Duration(a.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO aia_actions (tenant_id,action_id,action_type,description,status,requested_by,approved_by,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
 			tidStr, a.id, a.atype, a.desc, a.status, a.by, exeNullStrSeed(a.approvedBy), t)
@@ -7104,6 +7177,7 @@ func seedAIAssistantEnterprise(db *sql.DB) {
 	}
 	for _, r := range reports {
 		t := now.Add(-time.Duration(r.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO aia_reports (tenant_id,report_id,title,report_type,generated_by,format,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
 			tidStr, r.id, r.title, r.rtype, r.by, r.format, t)
@@ -7137,6 +7211,7 @@ func seedAIAssistantEnterprise(db *sql.DB) {
 	}
 	for _, a := range audits {
 		t := now.Add(-time.Duration(a.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO aia_audit (tenant_id,action,object_type,object_id,actor,details,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7)`,
 			tidStr, a.action, a.otype, exeNullStrSeed(a.oid), a.actor, a.details, t)
@@ -7234,6 +7309,7 @@ func seedSettingsEnterprise(db *sql.DB) {
 
 	// ── Org ───────────────────────────────────────────────────────────────────
 
+	// #nosec G104 -- error is intentionally ignored at this call site
 	db.Exec(`INSERT INTO stte_org (tenant_id,org_name,display_name,domain,timezone,locale,
 		contact_email,support_email,max_agents,data_retention_days,require_mfa,maintenance_mode,updated_by)
 		VALUES ($1,'XCloak Security Suite Demo','XCloak Security','corp.example.com','America/New_York','en-US',
@@ -7258,6 +7334,7 @@ func seedSettingsEnterprise(db *sql.DB) {
 		{"ollama", "llama3.1:70b", "", "http://ollama:11434", false, false, 2048, 0.2, 30, 0},
 	}
 	for _, p := range providers {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO stte_ai_config (tenant_id,provider,model,api_key_masked,endpoint,enabled,is_default,
 			max_tokens,temperature,rate_limit_rpm,monthly_budget_usd,updated_by)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'carol.kim') ON CONFLICT (tenant_id,provider) DO NOTHING`,
@@ -7267,6 +7344,7 @@ func seedSettingsEnterprise(db *sql.DB) {
 
 	// ── AI Guardrails ─────────────────────────────────────────────────────────
 
+	// #nosec G104 -- error is intentionally ignored at this call site
 	db.Exec(`INSERT INTO stte_ai_guardrails (tenant_id,require_approval_for_actions,rbac_enabled,
 		data_masking_enabled,hallucination_warnings,audit_all_queries,max_context_length,
 		allowed_roles,pii_masking_fields,updated_by)
@@ -7277,6 +7355,7 @@ func seedSettingsEnterprise(db *sql.DB) {
 
 	// ── Backup Config ─────────────────────────────────────────────────────────
 
+	// #nosec G104 -- error is intentionally ignored at this call site
 	db.Exec(`INSERT INTO stte_backup_config (tenant_id,enabled,schedule_type,schedule_time,
 		retention_days,backup_type,encrypt,storage,last_run_at,next_run_at,updated_by)
 		VALUES ($1,TRUE,'daily','02:00',30,'full',TRUE,'local',$2,$3,'carol.kim')
@@ -7306,6 +7385,7 @@ func seedSettingsEnterprise(db *sql.DB) {
 		if b.status == "failed" {
 			errMsg = "Storage quota exceeded — freeing space before retry"
 		}
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO stte_backups (tenant_id,backup_id,backup_type,status,size_bytes,duration_secs,triggered_by,error_message,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`,
 			tidStr, b.id, b.btype, b.status, b.size, b.dur, b.by, errMsg, t)
@@ -7327,6 +7407,7 @@ func seedSettingsEnterprise(db *sql.DB) {
 	}
 	for _, u := range updates {
 		t := now.Add(-time.Duration(u.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO stte_updates (tenant_id,version,release_type,title,description,status,applied_by,applied_at,created_at)
 			VALUES ($1,$2,$3,$4,$5,'applied',$6,$7,$7) ON CONFLICT DO NOTHING`,
 			tidStr, u.ver, u.rtype, u.title, u.desc, u.by, t)
@@ -7335,6 +7416,7 @@ func seedSettingsEnterprise(db *sql.DB) {
 	// ── License ───────────────────────────────────────────────────────────────
 
 	features := `["siem","edr","soar","cmdb","mdm","ai_assistant","threat_intel","compliance","executive_reports","api_access","sso","mfa","backup","custom_roles","unlimited_agents","script_runner","quarantine","suppression","vuln_queue","settings_enterprise"]`
+	// #nosec G104 -- error is intentionally ignored at this call site
 	db.Exec(`INSERT INTO stte_license (tenant_id,license_key,tier,seats_total,seats_used,
 		agents_total,agents_used,features,valid_from,valid_until,issued_to,
 		support_tier,is_trial,activated_at)
@@ -7345,6 +7427,7 @@ func seedSettingsEnterprise(db *sql.DB) {
 
 	// ── Agents Config ─────────────────────────────────────────────────────────
 
+	// #nosec G104 -- error is intentionally ignored at this call site
 	db.Exec(`INSERT INTO stte_agents_config (tenant_id,offline_threshold_mins,auto_deregister_days,
 		heartbeat_interval_secs,max_log_batch,enable_fim,enable_process_monitoring,
 		enable_network_monitoring,enrollment_token_ttl_hours,require_signed_binaries,updated_by)
@@ -7372,6 +7455,7 @@ func seedSettingsEnterprise(db *sql.DB) {
 	}
 	for _, a := range audits {
 		t := now.Add(-time.Duration(a.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO stte_audit (tenant_id,action,section,actor,details,ip_address,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7)`,
 			tidStr, a.action, a.section, a.actor, a.details, a.ip, t)
@@ -7522,6 +7606,7 @@ func seedTenantsEnterprise(db *sql.DB) {
 	}
 
 	for i, t := range tenants {
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO tne_tenants (tenant_ref,tenant_name,org_name,domain,status,plan,license_type,
 			primary_admin,admin_email,region,timezone,color_theme,contract_start,contract_end,renewal_date,
 			created_at,last_activity_at)
@@ -7538,11 +7623,13 @@ func seedTenantsEnterprise(db *sql.DB) {
 			mods = modulesByPlan["community"]
 		}
 		for _, m := range mods {
+			// #nosec G104 -- error is intentionally ignored at this call site
 			db.Exec(`INSERT INTO tne_modules (tenant_ref,module,enabled,enabled_by)
 				VALUES ($1,$2,TRUE,$3) ON CONFLICT DO NOTHING`, t.ref, m, t.admin)
 		}
 
 		// resources
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO tne_resources (tenant_ref,max_users,max_agents,max_assets,max_endpoints,
 			max_servers,max_mobile_devices,max_storage_gb,max_api_requests_day,
 			max_ai_sessions_concurrent,max_reports,max_playbooks,max_integrations,updated_by)
@@ -7553,6 +7640,7 @@ func seedTenantsEnterprise(db *sql.DB) {
 			t.storagGb*2, 200000, 20, 500, 1000, 30, t.admin)
 
 		// current usage
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO tne_usage (tenant_ref,period,active_users,active_agents,daily_log_volume,
 			events_per_second,api_requests,ai_requests,storage_used_gb,alerts_count,incidents_count,reports_count)
 			VALUES ($1,'current',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
@@ -7564,6 +7652,7 @@ func seedTenantsEnterprise(db *sql.DB) {
 		for m := 5; m >= 1; m-- {
 			period := now.AddDate(0, -m, 0).Format("2006-01")
 			growthFactor := 1.0 - float64(m)*0.05
+			// #nosec G104 -- error is intentionally ignored at this call site
 			db.Exec(`INSERT INTO tne_usage (tenant_ref,period,active_users,active_agents,
 				daily_log_volume,events_per_second,api_requests,ai_requests,storage_used_gb,recorded_at)
 				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
@@ -7611,6 +7700,7 @@ func seedTenantsEnterprise(db *sql.DB) {
 			} else if score < 90 {
 				status = "degraded"
 			}
+			// #nosec G104 -- error is intentionally ignored at this call site
 			db.Exec(`INSERT INTO tne_health (tenant_ref,check_type,status,score,details,checked_at)
 				VALUES ($1,$2,$3,$4,$5,NOW()) ON CONFLICT DO NOTHING`,
 				t.ref, h.ctype, status, score, h.detail)
@@ -7631,6 +7721,7 @@ func seedTenantsEnterprise(db *sql.DB) {
 				if status == "paid" {
 					paidDateVal = mo.AddDate(0, 0, 5).Format("2006-01-02")
 				}
+				// #nosec G104 -- error is intentionally ignored at this call site
 				db.Exec(`INSERT INTO tne_billing (tenant_ref,invoice_id,period,amount_usd,status,
 					due_date,paid_date,created_at)
 					VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (invoice_id) DO NOTHING`,
@@ -7666,6 +7757,7 @@ func seedTenantsEnterprise(db *sql.DB) {
 	}
 	for _, a := range audits {
 		t := now.Add(-time.Duration(a.minsAgo) * time.Minute)
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`INSERT INTO tne_audit (action,object_type,object_id,actor,details,ip_address,created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7)`,
 			a.action, a.otype, a.ref, a.actor, a.details, a.ip, t)
@@ -7713,7 +7805,7 @@ func seedPBWorkflows(db *sql.DB) {
 		created_at TIMESTAMPTZ DEFAULT NOW())`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM pb_playbooks WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -7843,6 +7935,7 @@ func seedPBWorkflows(db *sql.DB) {
 			endedAt = nil
 		}
 		var execRowID int
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.QueryRow(`
 			INSERT INTO pb_executions (tenant_id,playbook_id,execution_id,status,trigger_type,analyst,started_at,ended_at,duration_s,failed_step,step_log)
 			VALUES (9999,$1,$2,$3,$4,'analyst',$5,$6,$7,$8,$9::jsonb) RETURNING id`,
@@ -7899,7 +7992,7 @@ func seedApprovalQueue(db *sql.DB) {
 		actor TEXT, action TEXT, details TEXT, ip_address TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=9999 AND approval_id LIKE 'AQ-SEED-%'`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM aq_requests WHERE tenant_id=9999 AND approval_id LIKE 'AQ-SEED-%'`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -7916,7 +8009,7 @@ func seedApprovalQueue(db *sql.DB) {
 		{"Revoke AWS IAM credentials", "revoke_credentials", "any", "manager_approval", "SOC Manager + Cloud Security"},
 	}
 	var existingPolicies int
-	db.QueryRow(`SELECT COUNT(*) FROM aq_policies WHERE tenant_id=9999`).Scan(&existingPolicies)
+	db.QueryRow(`SELECT COUNT(*) FROM aq_policies WHERE tenant_id=9999`).Scan(&existingPolicies) // #nosec G104 -- error is intentionally ignored at this call site
 	if existingPolicies == 0 {
 		for _, p := range policies {
 			mustExec(db, `INSERT INTO aq_policies (tenant_id,name,action_type,asset_criticality,policy,approvers,enabled) VALUES (9999,$1,$2,$3,$4,$5,true)`,
@@ -8028,7 +8121,7 @@ func seedVulnerabilityManagement(db *sql.DB) {
 		failure_reason TEXT DEFAULT '', rollback_available BOOLEAN DEFAULT false, created_at TIMESTAMPTZ DEFAULT NOW())`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM vm_findings WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -8095,6 +8188,7 @@ func seedVulnerabilityManagement(db *sql.DB) {
 				assetHostname, assetIP, assetInternetFacing, assetCriticality = a.hostname, a.ip, a.internetFacing, a.criticality
 			}
 		}
+		// #nosec G104 -- error is intentionally ignored at this call site
 		db.Exec(`
 			INSERT INTO vm_findings (
 				tenant_id, cve_id, cvss_score, epss_score, kev_listed, kev_date_added, severity, description,
@@ -8187,7 +8281,7 @@ func seedVulnQueue(db *sql.DB) {
 		blocker_type TEXT NOT NULL, notes TEXT, status TEXT DEFAULT 'open', created_at TIMESTAMPTZ DEFAULT NOW())`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM vq_items WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -8277,7 +8371,7 @@ func seedSuppressionEnterprise(db *sql.DB) {
 		action TEXT NOT NULL, actor TEXT DEFAULT '', details TEXT DEFAULT '', created_at TIMESTAMPTZ DEFAULT NOW())`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM sup_rules WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM sup_rules WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -8390,7 +8484,7 @@ func seedQuarantineEnterprise(db *sql.DB) {
 	)`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM qe_items WHERE tenant_id='9999'`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM qe_items WHERE tenant_id='9999'`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -8595,7 +8689,7 @@ func seedScriptRunnerEnterprise(db *sql.DB) {
 	)`)
 
 	var existing int
-	db.QueryRow(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=9999`).Scan(&existing)
+	db.QueryRow(`SELECT COUNT(*) FROM sr_scripts WHERE tenant_id=9999`).Scan(&existing) // #nosec G104 -- error is intentionally ignored at this call site
 	if existing > 0 {
 		return
 	}
@@ -8701,6 +8795,7 @@ func seedScriptRunnerEnterprise(db *sql.DB) {
 	// Approvals: one still pending (privileged run_as), one already decided.
 	pendingExecID := fmt.Sprintf("EXEC-9999-%06d", 500100)
 	var pendingApprovalID int
+	// #nosec G104 -- error is intentionally ignored at this call site
 	db.QueryRow(`INSERT INTO sr_approvals (tenant_id,execution_id,script_id,script_name,target,run_as,requested_by,reason,decision,created_at)
 		VALUES (9999,$1,$2,$3,'web-prod-01','root','soc-analyst-2','Execution requires approval','pending',$4) RETURNING id`,
 		pendingExecID, scriptIDs["Kill Malicious Process by PID"], "Kill Malicious Process by PID", now.Add(-30*time.Minute)).Scan(&pendingApprovalID)

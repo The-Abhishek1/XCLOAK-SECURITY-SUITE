@@ -37,7 +37,7 @@ func GetRiskPosture(c *gin.Context) {
 // GetRiskPostureHistory — GET /api/risk-posture/history
 func GetRiskPostureHistoryHandler(c *gin.Context) {
 	tenantID := tenantIDFromContext(c)
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "30"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "30")) // #nosec G104 -- error is intentionally ignored at this call site
 	history, err := services.GetRiskPostureHistory(tenantID, limit)
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})

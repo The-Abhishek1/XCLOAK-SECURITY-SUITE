@@ -18,15 +18,15 @@ type FirewallSyncRule struct {
 	SourceIP      string `json:"source_ip"`
 	DestinationIP string `json:"destination_ip"`
 	Protocol      string `json:"protocol"` // tcp | udp | icmp | any
-	Port          int    `json:"port"`      // 0 = any
-	Action        string `json:"action"`    // allow | deny
-	Priority      int    `json:"priority"`  // lower = evaluated first
+	Port          int    `json:"port"`     // 0 = any
+	Action        string `json:"action"`   // allow | deny
+	Priority      int    `json:"priority"` // lower = evaluated first
 }
 
 // FirewallSyncPayload is the full task payload dispatched to each agent.
 type FirewallSyncPayload struct {
 	Rules       []FirewallSyncRule `json:"rules"`
-	Mode        string             `json:"mode"`        // "replace" | "append"
+	Mode        string             `json:"mode"`         // "replace" | "append"
 	AllowManage string             `json:"allow_manage"` // mgmt IP to always whitelist
 	SyncID      int64              `json:"sync_id"`
 }
@@ -50,8 +50,8 @@ type SyncResult struct {
 // groupName: non-empty = only sync rules belonging to that group.
 func SyncFirewallToAgents(
 	targetAgentIDs []int,
-	mode string,         // "replace" | "append"
-	manageIP string,     // XCloak server IP — always whitelisted
+	mode string, // "replace" | "append"
+	manageIP string, // XCloak server IP — always whitelisted
 	syncedBy string,
 	tenantID int,
 	groupName ...string, // optional group filter
@@ -68,7 +68,7 @@ func SyncFirewallToAgents(
 	// Fetch this tenant's enabled firewall rules ordered by priority.
 	// If a group filter is provided, only pull that group's rules.
 	var (
-		dbRules []models.FirewallRule
+		dbRules  []models.FirewallRule
 		fetchErr error
 	)
 	if len(groupName) > 0 && groupName[0] != "" {
@@ -105,7 +105,7 @@ func SyncFirewallToAgents(
 		AllowManage: manageIP,
 		SyncID:      syncID,
 	}
-	payloadJSON, _ := json.Marshal(payload)
+	payloadJSON, _ := json.Marshal(payload) // #nosec G104 -- error is intentionally ignored at this call site
 
 	// Determine target agents — scoped to this tenant only.
 	agents, err := repositories.GetAgents(tenantID)
@@ -152,6 +152,7 @@ func SyncFirewallToAgents(
 
 		// Log sync attempt.
 		var logID int
+		// #nosec G104 -- error is intentionally ignored at this call site
 		database.DB.QueryRow(`
 			INSERT INTO firewall_sync_log (agent_id, rule_count, status, synced_by)
 			VALUES ($1,$2,'dispatched',$3) RETURNING id
@@ -162,7 +163,7 @@ func SyncFirewallToAgents(
 	}
 
 	// Stamp rules as synced.
-	database.DB.Exec(`UPDATE firewall_rules SET synced_at = now() WHERE enabled = TRUE AND tenant_id = $1`, tenantID)
+	database.DB.Exec(`UPDATE firewall_rules SET synced_at = now() WHERE enabled = TRUE AND tenant_id = $1`, tenantID) // #nosec G104 -- error is intentionally ignored at this call site
 
 	LogEvent(
 		"FIREWALL_SYNC",

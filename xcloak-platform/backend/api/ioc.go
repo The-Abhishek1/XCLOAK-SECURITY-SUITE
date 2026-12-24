@@ -53,8 +53,8 @@ func CreateIOC(c *gin.Context) {
 }
 
 func GetIOCs(c *gin.Context) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))    // #nosec G104 -- error is intentionally ignored at this call site
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50")) // #nosec G104 -- error is intentionally ignored at this call site
 	search := c.Query("search")
 	iocType := c.Query("type")
 

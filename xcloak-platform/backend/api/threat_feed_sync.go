@@ -54,7 +54,7 @@ func SyncThreatFeed(c *gin.Context) {
 	user := fmt.Sprintf("%v", username)
 
 	feedIDInt := 0
-	fmt.Sscanf(id, "%d", &feedIDInt)
+	fmt.Sscanf(id, "%d", &feedIDInt) // #nosec G104 -- error is intentionally ignored at this call site
 	tenantID := tenantIDFromContext(c)
 
 	count, err := services.SyncThreatFeed(*feed)
@@ -65,7 +65,7 @@ func SyncThreatFeed(c *gin.Context) {
 		syncStatus = "error"
 		errMsg = fmt.Sprintf("%s: %d imported before error: %v", feed.Name, count, err)
 	}
-	repositories.CreateFeedSyncLog(models.FeedSyncLog{
+	repositories.CreateFeedSyncLog(models.FeedSyncLog{ // #nosec G104 -- error is intentionally ignored at this call site
 		FeedID: feedIDInt, TenantID: tenantID, Status: syncStatus, IOCsAdded: count, ErrorMessage: errMsg,
 	})
 

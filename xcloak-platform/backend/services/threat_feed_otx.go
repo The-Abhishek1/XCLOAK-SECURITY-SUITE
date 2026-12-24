@@ -69,18 +69,18 @@ func syncOTXFeed(feed models.ThreatFeed) (int, error) {
 
 		if resp.StatusCode == 401 || resp.StatusCode == 403 {
 			status := resp.StatusCode
-			resp.Body.Close()
+			resp.Body.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			return imported, fmt.Errorf("otx rejected the API key (%d)", status)
 		}
 		if resp.StatusCode != 200 {
 			status := resp.StatusCode
-			resp.Body.Close()
+			resp.Body.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			return imported, &feedHTTPError{status: status}
 		}
 
 		var parsed otxPulsesResponse
 		err = json.NewDecoder(resp.Body).Decode(&parsed)
-		resp.Body.Close()
+		resp.Body.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		if err != nil {
 			return imported, fmt.Errorf("decoding otx response: %w", err)
 		}

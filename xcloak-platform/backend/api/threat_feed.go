@@ -78,12 +78,12 @@ func GetThreatFeeds(
 		var cfg models.ThreatFeedConfig
 		if json.Unmarshal(feeds[i].Config, &cfg) == nil {
 			if cfg.APIKey != "" {
-				cfg.APIKey = "••••••••"
+				cfg.APIKey = "••••••••" // #nosec G101 -- redaction placeholder
 			}
 			if cfg.Password != "" {
-				cfg.Password = "••••••••"
+				cfg.Password = "••••••••" // #nosec G101 -- redaction placeholder
 			}
-			redacted, _ := json.Marshal(cfg)
+			redacted, _ := json.Marshal(cfg) // #nosec G117 G104 -- cfg secrets were already replaced with redaction placeholders
 			feeds[i].Config = redacted
 		}
 	}

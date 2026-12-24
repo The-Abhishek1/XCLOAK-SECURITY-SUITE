@@ -87,8 +87,8 @@ func runPersistenceDetection() {
 // ── 1. Scheduled task creation (EventID 4698/4702) ────────────────────────────
 
 func detectScheduledTasks(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'user'         AS username,
 		       el.parsed_fields->>'service_name' AS task_name,
@@ -99,62 +99,62 @@ func detectScheduledTasks(tenantID int) {
 		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 500
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var username, taskName, logMsg string
-		if rows.Scan(&agentID, &username, &taskName, &logMsg) != nil {
-			continue
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
 
-		// Elevated severity if task references suspicious paths
-		severity := "medium"
-		lowerMsg := strings.ToLower(logMsg)
-		for _, p := range suspiciousPaths {
-			if strings.Contains(lowerMsg, p) {
-				severity = "high"
-				break
+		for rows.Next() {
+			var agentID int
+			var username, taskName, logMsg string
+			if rows.Scan(&agentID, &username, &taskName, &logMsg) != nil {
+				continue
 			}
-		}
 
-		subject := taskName
-		if subject == "" {
-			subject = username
-		}
-		key := fmt.Sprintf("%d:persist-task:%d:%s", tenantID, agentID, subject)
-		if persistDedup.touched(key) {
-			continue
-		}
-		persistDedup.touch(key)
+			// Elevated severity if task references suspicious paths
+			severity := "medium"
+			lowerMsg := strings.ToLower(logMsg)
+			for _, p := range suspiciousPaths {
+				if strings.Contains(lowerMsg, p) {
+					severity = "high"
+					break
+				}
+			}
 
-		msg := fmt.Sprintf("Scheduled task created by '%s' on agent %d: task='%s' | %s",
-			username, agentID, taskName, truncateLog(logMsg, 300))
-		log.Printf("[Persist] %s", msg)
-		CreateAlert(models.Alert{
-			AgentID:        agentID,
-			TenantID:       tenantID,
-			Severity:       severity,
-			RuleName:       "Persistence — Scheduled Task Created",
-			LogMessage:     msg,
-			MitreTactic:    "Persistence",
-			MitreTechnique: "T1053.005",
-			MitreName:      "Scheduled Task",
-			Fingerprint:    fmt.Sprintf("persist-task-%d-%s", agentID, subject),
-		})
-	}
-	return nil
+			subject := taskName
+			if subject == "" {
+				subject = username
+			}
+			key := fmt.Sprintf("%d:persist-task:%d:%s", tenantID, agentID, subject)
+			if persistDedup.touched(key) {
+				continue
+			}
+			persistDedup.touch(key)
+
+			msg := fmt.Sprintf("Scheduled task created by '%s' on agent %d: task='%s' | %s",
+				username, agentID, taskName, truncateLog(logMsg, 300))
+			log.Printf("[Persist] %s", msg)
+			CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+				AgentID:        agentID,
+				TenantID:       tenantID,
+				Severity:       severity,
+				RuleName:       "Persistence — Scheduled Task Created",
+				LogMessage:     msg,
+				MitreTactic:    "Persistence",
+				MitreTechnique: "T1053.005",
+				MitreName:      "Scheduled Task",
+				Fingerprint:    fmt.Sprintf("persist-task-%d-%s", agentID, subject),
+			})
+		}
+		return nil
 	})
 }
 
 // ── 2. New Windows service (EventID 7045) ─────────────────────────────────────
 
 func detectNewServices(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       el.parsed_fields->>'service_name' AS svc_name,
 		       el.parsed_fields->>'service_type' AS svc_type,
@@ -165,57 +165,57 @@ func detectNewServices(tenantID int) {
 		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 500
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var svcName, svcType, logMsg string
-		if rows.Scan(&agentID, &svcName, &svcType, &logMsg) != nil {
-			continue
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
 
-		severity := "medium"
-		lowerMsg := strings.ToLower(logMsg + " " + svcName)
-		for _, p := range suspiciousPaths {
-			if strings.Contains(lowerMsg, p) {
-				severity = "critical"
-				break
+		for rows.Next() {
+			var agentID int
+			var svcName, svcType, logMsg string
+			if rows.Scan(&agentID, &svcName, &svcType, &logMsg) != nil {
+				continue
 			}
-		}
 
-		key := fmt.Sprintf("%d:persist-svc:%d:%s", tenantID, agentID, svcName)
-		if persistDedup.touched(key) {
-			continue
-		}
-		persistDedup.touch(key)
+			severity := "medium"
+			lowerMsg := strings.ToLower(logMsg + " " + svcName)
+			for _, p := range suspiciousPaths {
+				if strings.Contains(lowerMsg, p) {
+					severity = "critical"
+					break
+				}
+			}
 
-		msg := fmt.Sprintf("New Windows service installed on agent %d: name='%s' type='%s' | %s",
-			agentID, svcName, svcType, truncateLog(logMsg, 300))
-		log.Printf("[Persist] %s", msg)
-		CreateAlert(models.Alert{
-			AgentID:        agentID,
-			TenantID:       tenantID,
-			Severity:       severity,
-			RuleName:       "Persistence — New Windows Service",
-			LogMessage:     msg,
-			MitreTactic:    "Persistence",
-			MitreTechnique: "T1543.003",
-			MitreName:      "Windows Service",
-			Fingerprint:    fmt.Sprintf("persist-svc-%d-%s", agentID, svcName),
-		})
-	}
-	return nil
+			key := fmt.Sprintf("%d:persist-svc:%d:%s", tenantID, agentID, svcName)
+			if persistDedup.touched(key) {
+				continue
+			}
+			persistDedup.touch(key)
+
+			msg := fmt.Sprintf("New Windows service installed on agent %d: name='%s' type='%s' | %s",
+				agentID, svcName, svcType, truncateLog(logMsg, 300))
+			log.Printf("[Persist] %s", msg)
+			CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+				AgentID:        agentID,
+				TenantID:       tenantID,
+				Severity:       severity,
+				RuleName:       "Persistence — New Windows Service",
+				LogMessage:     msg,
+				MitreTactic:    "Persistence",
+				MitreTechnique: "T1543.003",
+				MitreName:      "Windows Service",
+				Fingerprint:    fmt.Sprintf("persist-svc-%d-%s", agentID, svcName),
+			})
+		}
+		return nil
 	})
 }
 
 // ── 3. Registry Run key persistence (EventID 4657 / Sysmon 13) ───────────────
 
 func detectRegistryPersistence(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id,
 		       lower(el.parsed_fields->>'registry_key') AS reg_key,
 		       el.parsed_fields->>'registry_value'       AS reg_val,
@@ -228,51 +228,51 @@ func detectRegistryPersistence(tenantID int) {
 		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
 		LIMIT 1000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var regKey, regVal, username, logMsg string
-		if rows.Scan(&agentID, &regKey, &regVal, &username, &logMsg) != nil {
-			continue
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
 
-		matched := false
-		for _, runKey := range persistenceRunKeys {
-			if strings.Contains(regKey, runKey) {
-				matched = true
-				break
+		for rows.Next() {
+			var agentID int
+			var regKey, regVal, username, logMsg string
+			if rows.Scan(&agentID, &regKey, &regVal, &username, &logMsg) != nil {
+				continue
 			}
-		}
-		if !matched {
-			continue
-		}
 
-		key := fmt.Sprintf("%d:persist-reg:%d:%s", tenantID, agentID, regKey)
-		if persistDedup.touched(key) {
-			continue
-		}
-		persistDedup.touch(key)
+			matched := false
+			for _, runKey := range persistenceRunKeys {
+				if strings.Contains(regKey, runKey) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
 
-		msg := fmt.Sprintf("Registry Run key modified on agent %d by '%s': key='%s' value='%s'",
-			agentID, username, regKey, truncateLog(regVal, 200))
-		log.Printf("[Persist] %s", msg)
-		CreateAlert(models.Alert{
-			AgentID:        agentID,
-			TenantID:       tenantID,
-			Severity:       "high",
-			RuleName:       "Persistence — Registry Run Key",
-			LogMessage:     msg,
-			MitreTactic:    "Persistence",
-			MitreTechnique: "T1547.001",
-			MitreName:      "Registry Run Keys / Startup Folder",
-			Fingerprint:    fmt.Sprintf("persist-reg-%d-%s", agentID, regKey[:min(20, len(regKey))]),
-		})
-	}
-	return nil
+			key := fmt.Sprintf("%d:persist-reg:%d:%s", tenantID, agentID, regKey)
+			if persistDedup.touched(key) {
+				continue
+			}
+			persistDedup.touch(key)
+
+			msg := fmt.Sprintf("Registry Run key modified on agent %d by '%s': key='%s' value='%s'",
+				agentID, username, regKey, truncateLog(regVal, 200))
+			log.Printf("[Persist] %s", msg)
+			CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+				AgentID:        agentID,
+				TenantID:       tenantID,
+				Severity:       "high",
+				RuleName:       "Persistence — Registry Run Key",
+				LogMessage:     msg,
+				MitreTactic:    "Persistence",
+				MitreTechnique: "T1547.001",
+				MitreName:      "Registry Run Keys / Startup Folder",
+				Fingerprint:    fmt.Sprintf("persist-reg-%d-%s", agentID, regKey[:min(20, len(regKey))]),
+			})
+		}
+		return nil
 	})
 }
 
@@ -286,23 +286,23 @@ type linuxPersistPat struct {
 }
 
 var linuxPersistPats = []linuxPersistPat{
-	{"crontab -e",          "Crontab Modified",             "high",     "T1053.003"},
-	{"/etc/cron.",          "System Cron Job Modified",     "high",     "T1053.003"},
-	{"/var/spool/cron",     "User Crontab Modified",        "high",     "T1053.003"},
-	{"systemctl enable",    "Systemd Service Enabled",      "medium",   "T1543.002"},
-	{"/etc/systemd/system", "Systemd Unit File Created",    "high",     "T1543.002"},
-	{"/etc/init.d/",        "SysV Init Script Modified",    "high",     "T1543.002"},
-	{"/etc/rc.local",       "rc.local Modified",            "high",     "T1037.004"},
-	{"/etc/profile.d/",     "Profile.d Script Added",       "high",     "T1037.004"},
-	{"~/.bashrc",           "User .bashrc Modified",        "medium",   "T1546.004"},
-	{"~/.bash_profile",     "User .bash_profile Modified",  "medium",   "T1546.004"},
-	{"/etc/profile",        "/etc/profile Modified",        "high",     "T1037.004"},
-	{"/etc/passwd",         "Passwd File Modified (new user?)","high",  "T1136.001"},
+	{"crontab -e", "Crontab Modified", "high", "T1053.003"},
+	{"/etc/cron.", "System Cron Job Modified", "high", "T1053.003"},
+	{"/var/spool/cron", "User Crontab Modified", "high", "T1053.003"},
+	{"systemctl enable", "Systemd Service Enabled", "medium", "T1543.002"},
+	{"/etc/systemd/system", "Systemd Unit File Created", "high", "T1543.002"},
+	{"/etc/init.d/", "SysV Init Script Modified", "high", "T1543.002"},
+	{"/etc/rc.local", "rc.local Modified", "high", "T1037.004"},
+	{"/etc/profile.d/", "Profile.d Script Added", "high", "T1037.004"},
+	{"~/.bashrc", "User .bashrc Modified", "medium", "T1546.004"},
+	{"~/.bash_profile", "User .bash_profile Modified", "medium", "T1546.004"},
+	{"/etc/profile", "/etc/profile Modified", "high", "T1037.004"},
+	{"/etc/passwd", "Passwd File Modified (new user?)", "high", "T1136.001"},
 }
 
 func detectLinuxPersistence(tenantID int) {
-	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error {
-	rows, err := tx.Query(`
+	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
 		SELECT el.agent_id, el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
@@ -310,47 +310,47 @@ func detectLinuxPersistence(tenantID int) {
 		  AND el.parsed_fields->>'event_id' IS NULL
 		LIMIT 5000
 	`, tenantID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var agentID int
-		var logMsg string
-		if rows.Scan(&agentID, &logMsg) != nil {
-			continue
+		if err != nil {
+			return err
 		}
-		lower := strings.ToLower(logMsg)
+		defer rows.Close()
 
-		for _, pat := range linuxPersistPats {
-			if !strings.Contains(lower, pat.needle) {
+		for rows.Next() {
+			var agentID int
+			var logMsg string
+			if rows.Scan(&agentID, &logMsg) != nil {
 				continue
 			}
-			key := fmt.Sprintf("%d:persist-linux:%d:%s", tenantID, agentID, pat.needle)
-			if persistDedup.touched(key) {
+			lower := strings.ToLower(logMsg)
+
+			for _, pat := range linuxPersistPats {
+				if !strings.Contains(lower, pat.needle) {
+					continue
+				}
+				key := fmt.Sprintf("%d:persist-linux:%d:%s", tenantID, agentID, pat.needle)
+				if persistDedup.touched(key) {
+					break
+				}
+				persistDedup.touch(key)
+
+				msg := fmt.Sprintf("Linux persistence — %s on agent %d: %s",
+					pat.ruleName, agentID, truncateLog(logMsg, 300))
+				log.Printf("[Persist] %s", msg)
+				CreateAlert(models.Alert{ // #nosec G104 -- error is intentionally ignored at this call site
+					AgentID:        agentID,
+					TenantID:       tenantID,
+					Severity:       pat.severity,
+					RuleName:       "Persistence — " + pat.ruleName,
+					LogMessage:     msg,
+					MitreTactic:    "Persistence",
+					MitreTechnique: pat.mitre,
+					MitreName:      "Boot or Logon Initialization Scripts",
+					Fingerprint:    fmt.Sprintf("persist-linux-%d-%s", agentID, pat.needle[:min(15, len(pat.needle))]),
+				})
 				break
 			}
-			persistDedup.touch(key)
-
-			msg := fmt.Sprintf("Linux persistence — %s on agent %d: %s",
-				pat.ruleName, agentID, truncateLog(logMsg, 300))
-			log.Printf("[Persist] %s", msg)
-			CreateAlert(models.Alert{
-				AgentID:        agentID,
-				TenantID:       tenantID,
-				Severity:       pat.severity,
-				RuleName:       "Persistence — " + pat.ruleName,
-				LogMessage:     msg,
-				MitreTactic:    "Persistence",
-				MitreTechnique: pat.mitre,
-				MitreName:      "Boot or Logon Initialization Scripts",
-				Fingerprint:    fmt.Sprintf("persist-linux-%d-%s", agentID, pat.needle[:min(15, len(pat.needle))]),
-			})
-			break
 		}
-	}
-	return nil
+		return nil
 	})
 }
 

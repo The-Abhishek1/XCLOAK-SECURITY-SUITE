@@ -76,7 +76,7 @@ type ControlCoverage struct {
 	Title          string `json:"title"`
 	Category       string `json:"category"`
 	Severity       string `json:"severity"`
-	Status         string `json:"status"`        // covered, partial, gap
+	Status         string `json:"status"`         // covered, partial, gap
 	CoverageScore  int    `json:"coverage_score"` // 0-100
 	EvidenceCount  int    `json:"evidence_count"`
 	EvidenceSource string `json:"evidence_source"` // sigma_rules, alerts, vulns, firewall, nba
