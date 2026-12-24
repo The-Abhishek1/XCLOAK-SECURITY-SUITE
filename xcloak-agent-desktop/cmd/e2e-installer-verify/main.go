@@ -424,15 +424,15 @@ func main() {
 		if err != nil {
 			fatalf("windows installer failed: %v", err)
 		}
-		// Verify token scrubbed from .env.
-		envBytes, err := os.ReadFile(`C:\Program Files\XcloakAgent\.env`)
+		// Verify token scrubbed from the privileged agent.env the process loads.
+		envBytes, err := os.ReadFile(`C:\ProgramData\XCloak\agent.env`)
 		if err != nil {
-			fatalf("read installed .env: %v", err)
+			fatalf("read installed agent.env: %v", err)
 		}
 		if strings.Contains(string(envBytes), "XCLOAK_INSTALL_TOKEN") {
-			fatalf("one-time install token was NOT scrubbed from .env!")
+			fatalf("one-time install token was NOT scrubbed from agent.env!")
 		}
-		fmt.Println("[e2e] verified: one-time token scrubbed from C:\\Program Files\\XcloakAgent\\.env")
+		fmt.Println("[e2e] verified: one-time token scrubbed from C:\\ProgramData\\XCloak\\agent.env")
 
 	case "darwin":
 		rawScript, err := os.ReadFile(*installerPath)
