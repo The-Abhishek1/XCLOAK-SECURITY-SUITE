@@ -404,4 +404,4 @@ func main() {
 // Community core licensed under the Xcloak Community License,
 // free forever, up to 10 endpoints and 3 users. The limit does not expire.
 // Commercial/enterprise features require a valid Xcloak commercial license.
-// See LICENSE in the project root. This license is not an open source license.
+// See LICENSE-COMMUNITY.md in the project root. This license is not an open source license.
