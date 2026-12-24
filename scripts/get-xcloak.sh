@@ -281,7 +281,7 @@ if [[ "$TLS" == "internal" ]]; then
   printf '               (or import %s/ca.crt). Production --host installs use Let'\''s Encrypt.\n' "$STATE_DIR"
 fi
 if [[ -n "$LICENSE_KEY" ]]; then
-  printf '  Edition:     Commercial License configured (offline Ed25519 verified)\n'
+  printf '  Edition:     Xcloak Commercial License configured (offline Ed25519 verified)\n'
 else
   printf '  Edition:     Community (Xcloak Community License, free forever, up to 10 endpoints & 3 users)\n'
   printf '  Upgrade:     Activate a commercial key anytime in Settings -> Billing & License\n'

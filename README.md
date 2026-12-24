@@ -68,7 +68,7 @@ Xcloak Security Suite uses a **source-available dual license** — the same comp
 
 | Feature | Community (Free) | Starter (`$149/mo`) | Growth (`$399/mo`) | Pro (`$999/mo`) |
 | --- | :---: | :---: | :---: | :---: |
-| **License** | Xcloak Community License (free forever, up to 10 endpoints and 3 users) | Commercial | Commercial | Commercial |
+| **License** | Xcloak Community License (free forever, up to 10 endpoints and 3 users) | Xcloak Commercial License | Xcloak Commercial License | Xcloak Commercial License |
 | **Endpoints** | Up to 10 | Up to 25 | Up to 100 | Up to 500 |
 | **Console Users** | Up to 3 | Up to 5 | Up to 15 | Up to 50 |
 | **Log Retention** | 30 days | 90 days | 180 days | 365 days |
@@ -80,7 +80,7 @@ Xcloak Security Suite uses a **source-available dual license** — the same comp
 
 *Save 2 months with annual billing (`$1,490/yr`, `$3,990/yr`, `$9,990/yr`). Unlimited Enterprise deployments available via [sales@xcloak.tech](mailto:sales@xcloak.tech).*
 
-### Activating a commercial license (100% offline)
+### Activating an Xcloak Commercial License (100% offline)
 
 No reinstall required. After purchasing a license at [xcloak.tech/security-suite/#pricing](https://xcloak.tech/security-suite/#pricing), you receive a cryptographically signed Ed25519 key (`xlk_v1.*`):
 
@@ -159,4 +159,4 @@ Open `http://localhost:3000/setup` to create your first admin account. Manage th
 
 ## License
 
-Dual-licensed under the [Xcloak Community License](LICENSE) (Community Edition, free forever, up to 10 endpoints and 3 users) and the [Xcloak Commercial License](LICENSE-COMMERCIAL.md) (Starter, Growth, Pro, and Enterprise editions). The Xcloak Community License is not an open source license. Use above 10 endpoints or 3 users requires a commercial license.
+Dual-licensed under the [Xcloak Community License](LICENSE) (Community Edition, free forever, up to 10 endpoints and 3 users) and the [Xcloak Commercial License](LICENSE-COMMERCIAL.md) (Starter, Growth, Pro, and Enterprise editions). The Xcloak Community License is not an open source license. Use above 10 endpoints or 3 users requires an Xcloak Commercial License.
