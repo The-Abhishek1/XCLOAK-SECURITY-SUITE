@@ -2,6 +2,26 @@ apiVersion: v1
 entries:
   xcloak:
   - apiVersion: v2
+    appVersion: v1.2.0
+    created: "2026-12-27T05:38:40.283781993Z"
+    dependencies:
+    - condition: postgresql.enabled
+      name: postgresql
+      repository: https://charts.bitnami.com/bitnami
+      version: 18.7.7
+    - condition: redis.enabled
+      name: redis
+      repository: https://charts.bitnami.com/bitnami
+      version: 27.0.12
+    description: XCLOAK Security Suite — Go/Gin backend + Next.js SOC dashboard, with
+      optional bundled Postgres/Redis/Kafka/MinIO for evaluation/trial installs.
+    digest: c9dde2410d0c82a3d8bdcd4597e090a78154dfe03a8bcda22e8ad551d958eef5
+    name: xcloak
+    type: application
+    urls:
+    - https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/download/xcloak-1.2.0/xcloak-1.2.0.tgz
+    version: 1.2.0
+  - apiVersion: v2
     appVersion: v1.0.0
     created: "2026-12-18T13:55:38.569153508Z"
     dependencies:
@@ -21,4 +41,4 @@ entries:
     urls:
     - https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/download/xcloak-1.0.0/xcloak-1.0.0.tgz
     version: 1.0.0
-generated: "2026-12-18T13:55:38.569163312Z"
+generated: "2026-12-27T05:38:40.283795303Z"
