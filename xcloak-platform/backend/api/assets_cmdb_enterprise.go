@@ -672,8 +672,12 @@ func PostACERelationship(c *gin.Context) {
 		RelationshipType string `json:"relationship_type"`
 		Description      string `json:"description"`
 	}
-	if err := c.BindJSON(&body); err != nil || body.SourceID == "" || body.TargetID == "" {
+	if err := c.ShouldBindJSON(&body); err != nil || body.SourceID == "" || body.TargetID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "source_id and target_id required"})
+		return
+	}
+	if body.SourceID == body.TargetID {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "source_id and target_id must be different assets"})
 		return
 	}
 	if body.RelationshipType == "" {
@@ -1322,7 +1326,8 @@ func PostACEBulk(c *gin.Context) {
 			}
 		}
 	default:
-		affected = len(body.AssetIDs)
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported bulk operation: " + body.Operation})
+		return
 	}
 
 	aceAudit(tid, "bulk_operation", "assets", "", fmt.Sprintf("%d assets", len(body.AssetIDs)), actor,
@@ -1520,9 +1525,13 @@ func PostACEReport(c *gin.Context) {
 		ReportType string `json:"report_type"`
 		Format     string `json:"format"`
 	}
-	if err := c.BindJSON(&body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Title) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "title is required"})
 		return
+	}
+	body.Title = strings.TrimSpace(body.Title)
+	if strings.TrimSpace(body.ReportType) == "" {
+		body.ReportType = "asset_inventory"
 	}
 	if body.Format == "" {
 		body.Format = "pdf"

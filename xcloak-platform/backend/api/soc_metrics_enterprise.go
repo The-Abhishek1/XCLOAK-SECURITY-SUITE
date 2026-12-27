@@ -1234,9 +1234,13 @@ func PostSMEReport(c *gin.Context) {
 		Format     string `json:"format"`
 		PeriodDays int    `json:"period_days"`
 	}
-	if err := c.BindJSON(&body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Title) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "title is required"})
 		return
+	}
+	body.Title = strings.TrimSpace(body.Title)
+	if strings.TrimSpace(body.ReportType) == "" {
+		body.ReportType = "soc_summary"
 	}
 	if body.Format == "" {
 		body.Format = "pdf"

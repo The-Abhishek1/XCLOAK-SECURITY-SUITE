@@ -134,8 +134,10 @@ func readDashboardQueue(ctx context.Context, tx *sql.Tx, tenantID int, result *D
 		    COUNT(*) FILTER (WHERE COALESCE(status, 'open') = 'open' AND suppressed_until > $2::timestamptz),
 		    (SELECT COUNT(*) FROM incidents WHERE tenant_id = $1 AND status IN ('open', 'investigating')),
 		    (SELECT COUNT(*) FROM cases WHERE tenant_id = $1 AND status NOT IN ('closed', 'resolved')),
-		    (SELECT COUNT(*) FROM vulnerabilities v JOIN agents a ON a.id = v.agent_id
-		     WHERE a.tenant_id = $1 AND LOWER(v.severity) = 'critical')
+		    (SELECT COUNT(*) FROM vulnerabilities v LEFT JOIN agents a ON a.id = v.agent_id
+		     WHERE COALESCE(v.tenant_id, a.tenant_id) = $1
+		       AND LOWER(v.severity) = 'critical'
+		       AND COALESCE(NULLIF(LOWER(v.patch_status), ''), 'open') NOT IN ('patched', 'closed', 'mitigated', 'false_positive', 'accepted'))
 		FROM alerts WHERE tenant_id = $1
 	`, tenantID, result.AsOf).Scan(
 		&q.OpenAlerts, &q.OpenCritical, &q.SnoozedAlerts, &q.ActiveIncidents, &q.ActiveCases, &q.CriticalFindings,
@@ -144,12 +146,14 @@ func readDashboardQueue(ctx context.Context, tx *sql.Tx, tenantID int, result *D
 
 func readDashboardTrend(ctx context.Context, tx *sql.Tx, tenantID int, bucket time.Duration, result *DashboardSnapshot) error {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT FLOOR(EXTRACT(EPOCH FROM (created_at - $2::timestamp)) / $4::integer)::integer,
+		SELECT FLOOR(EXTRACT(EPOCH FROM (created_at - ($2::timestamptz AT TIME ZONE 'UTC'))) / $4::integer)::integer,
 		       COUNT(*) FILTER (WHERE severity = 'critical'), COUNT(*) FILTER (WHERE severity = 'high'),
 		       COUNT(*) FILTER (WHERE severity = 'medium'), COUNT(*) FILTER (WHERE severity = 'low'),
 		       COUNT(*) FILTER (WHERE severity IS NULL OR severity NOT IN ('critical', 'high', 'medium', 'low'))
 		FROM alerts
-		WHERE tenant_id = $1 AND created_at >= $2::timestamp AND created_at < $3::timestamp
+		WHERE tenant_id = $1
+		  AND created_at >= ($2::timestamptz AT TIME ZONE 'UTC')
+		  AND created_at < ($3::timestamptz AT TIME ZONE 'UTC')
 		GROUP BY 1
 	`, tenantID, result.WindowStart, result.AsOf, int(bucket.Seconds()))
 	if err != nil {
@@ -161,6 +165,9 @@ func readDashboardTrend(ctx context.Context, tx *sql.Tx, tenantID int, bucket ti
 		var point DashboardTrendPoint
 		if err := rows.Scan(&index, &point.Critical, &point.High, &point.Medium, &point.Low, &point.Other); err != nil {
 			return err
+		}
+		if index < 0 || index >= len(result.AlertTrend) {
+			continue
 		}
 		point.StartsAt = result.AlertTrend[index].StartsAt
 		result.AlertTrend[index] = point
@@ -178,7 +185,8 @@ func readDashboardPreview(ctx context.Context, tx *sql.Tx, tenantID int, request
 		FROM alerts a
 		LEFT JOIN agents host ON host.id = a.agent_id AND host.tenant_id = a.tenant_id
 		WHERE a.tenant_id = $1
-		  AND a.created_at >= $2::timestamp AND a.created_at < ($3::timestamptz AT TIME ZONE 'UTC')
+		  AND a.created_at >= ($2::timestamptz AT TIME ZONE 'UTC')
+		  AND a.created_at < ($3::timestamptz AT TIME ZONE 'UTC')
 		  AND ($4 = '' OR a.severity = $4 OR ($4 = 'other'
 		       AND COALESCE(a.severity, '') NOT IN ('critical', 'high', 'medium', 'low')))
 		  AND ($5 = '' OR ($5 = 'snoozed' AND COALESCE(a.status, 'open') = 'open' AND a.suppressed_until > $3::timestamptz)
@@ -209,7 +217,9 @@ func readDashboardInventory(ctx context.Context, tx *sql.Tx, tenantID int, resul
 	recent, err := tx.QueryContext(ctx, `
 		SELECT id, COALESCE(title, ''), COALESCE(severity, ''), COALESCE(status, 'open'),
 		       created_at AT TIME ZONE 'UTC', COUNT(*) OVER ()
-		FROM incidents WHERE tenant_id = $1 AND created_at >= $2::timestamp AND created_at < $3::timestamp
+		FROM incidents WHERE tenant_id = $1
+		  AND created_at >= ($2::timestamptz AT TIME ZONE 'UTC')
+		  AND created_at < ($3::timestamptz AT TIME ZONE 'UTC')
 		ORDER BY created_at DESC, id DESC LIMIT 5
 	`, tenantID, result.WindowStart, result.AsOf)
 	if err != nil {
@@ -229,7 +239,9 @@ func readDashboardInventory(ctx context.Context, tx *sql.Tx, tenantID int, resul
 
 	tactics, err := tx.QueryContext(ctx, `
 		SELECT BTRIM(mitre_tactic), COUNT(*) FROM alerts
-		WHERE tenant_id = $1 AND created_at >= $2::timestamp AND created_at < $3::timestamp
+		WHERE tenant_id = $1
+		  AND created_at >= ($2::timestamptz AT TIME ZONE 'UTC')
+		  AND created_at < ($3::timestamptz AT TIME ZONE 'UTC')
 		  AND LOWER(BTRIM(mitre_tactic)) NOT IN ('', 'unknown', 'uncategorized')
 		GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 8
 	`, tenantID, result.WindowStart, result.AsOf)

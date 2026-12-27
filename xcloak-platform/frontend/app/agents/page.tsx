@@ -335,6 +335,7 @@ export default function AgentsPage() {
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
             <input
+              id="agents-search" name="q"
               aria-label="Search endpoints" value={search}
               onChange={e => setSearch(e.target.value)}
               placeholder="Hostname, IP, OS, Agent ID…"

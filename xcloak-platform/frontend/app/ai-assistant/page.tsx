@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, Fragment } from 'react';
 import Link from 'next/link';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { aiaAPI, dashboardAPI, incidentsAPI, logSourcesAPI } from '@/lib/api';
+import { useUser } from '@/context/UserContext';
 import { MetricCard, SectionCard, TabBar, ActionButton, DataTable, EmptyState, Modal } from '@/components/design-system';
 import {
   LayoutDashboard, MessageSquare, MessageSquarePlus, Search, Bot, Lightbulb,
@@ -211,9 +212,13 @@ function downloadMarkdown(filename: string, content: string) {
 
 /* ── component ────────────────────────────────────────────────────────────── */
 export default function AIAssistantEnterprise() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab]         = useState('dashboard');
   const [data, setData]       = useState<any>({});
   const [loading, setLoading] = useState(true);
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: 'session' | 'prompt' | 'report'; id: string; label: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const [chatMode, setChatMode]         = useState('chat');
   const [chatInput, setChatInput]       = useState('');
@@ -329,18 +334,33 @@ export default function AIAssistantEnterprise() {
     }
   }
 
-  async function removeSession(s: any, e: React.MouseEvent) {
-    e.stopPropagation();
+  async function executeConfirmedDelete() {
+    if (!confirmDelete) return;
+    setDeleting(true);
     try {
-      await aiaAPI.deleteSession(s.session_id);
-      if (chatSession === s.session_id) {
-        setChatSession('');
-        setMessages([]);
+      if (confirmDelete.kind === 'session') {
+        await aiaAPI.deleteSession(confirmDelete.id);
+        if (chatSession === confirmDelete.id) {
+          setChatSession('');
+          setMessages([]);
+        }
+        setSessions(prev => prev.filter(item => item.session_id !== confirmDelete.id));
+        showToast('Session deleted', 'success');
+      } else if (confirmDelete.kind === 'prompt') {
+        await aiaAPI.deletePrompt(confirmDelete.id);
+        showToast('Prompt removed', 'success');
+        await loadAll();
+      } else if (confirmDelete.kind === 'report') {
+        await aiaAPI.deleteReport(confirmDelete.id);
+        if (viewingReport?.report_id === confirmDelete.id) setViewingReport(null);
+        showToast('Report deleted', 'success');
+        await loadAll();
       }
-      setSessions(prev => prev.filter(item => item.session_id !== s.session_id));
-      showToast('Session deleted', 'success');
+      setConfirmDelete(null);
     } catch {
-      showToast('Failed to delete session', 'error');
+      showToast(`Failed to delete ${confirmDelete.kind}`, 'error');
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -423,16 +443,6 @@ export default function AIAssistantEnterprise() {
     openInChat(p.content || p.title, nextMode, false);
   }
 
-  async function handleDeletePrompt(promptId: string) {
-    try {
-      await aiaAPI.deletePrompt(promptId);
-      showToast('Prompt removed', 'success');
-      await loadAll();
-    } catch {
-      showToast('Failed to delete prompt', 'error');
-    }
-  }
-
   async function genReportFn(titleOverride?: string, typeOverride?: string) {
     const title = (titleOverride ?? reportTitle).trim();
     const rType = typeOverride ?? reportType;
@@ -446,17 +456,6 @@ export default function AIAssistantEnterprise() {
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to generate report', 'error');
     } finally { setGenReport(false); }
-  }
-
-  async function handleDeleteReport(reportId: string) {
-    try {
-      await aiaAPI.deleteReport(reportId);
-      if (viewingReport?.report_id === reportId) setViewingReport(null);
-      showToast('Report deleted', 'success');
-      await loadAll();
-    } catch {
-      showToast('Failed to delete report', 'error');
-    }
   }
 
   const d = data.dashboard;
@@ -639,16 +638,20 @@ export default function AIAssistantEnterprise() {
                           <div style={{ fontSize: 12, color: 'var(--text-1)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.title}</div>
                           <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{s.mode} · {s.message_count} msgs</div>
                         </div>
-                        <button type="button" title={s.bookmarked ? 'Remove bookmark' : 'Bookmark session'}
-                          onClick={(e) => toggleBookmark(s, e)}
-                          style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2, color: s.bookmarked ? '#eab308' : 'var(--text-3)' }}>
-                          <Star className="h-3.5 w-3.5" fill={s.bookmarked ? '#eab308' : 'none'} />
-                        </button>
-                        <button type="button" title="Delete session"
-                          onClick={(e) => removeSession(s, e)}
-                          style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2, color: 'var(--text-3)' }}>
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {canWrite && (
+                          <>
+                            <button type="button" title={s.bookmarked ? 'Remove bookmark' : 'Bookmark session'}
+                              onClick={(e) => toggleBookmark(s, e)}
+                              style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2, color: s.bookmarked ? '#eab308' : 'var(--text-3)' }}>
+                              <Star className="h-3.5 w-3.5" fill={s.bookmarked ? '#eab308' : 'none'} />
+                            </button>
+                            <button type="button" title="Delete session"
+                              onClick={(e) => { e.stopPropagation(); setConfirmDelete({ kind: 'session', id: s.session_id, label: s.title || s.session_id }); }}
+                              style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2, color: 'var(--text-3)' }}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        )}
                       </div>
                     ))}
                     {!sessions.length && <div style={{ color: 'var(--text-3)', fontSize: 12, textAlign: 'center', padding: 16 }}>No sessions yet</div>}
@@ -739,14 +742,16 @@ export default function AIAssistantEnterprise() {
                   )}
 
                   {/* input */}
-                  <div style={{ padding: '12px 18px', borderTop: '1px solid var(--border)', display: 'flex', gap: 10 }}>
-                    <input className="g-input" value={chatInput} onChange={e => setChatInput(e.target.value)}
-                      onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }}
-                      placeholder={`Ask the ${MODE_OPTIONS.find(m => m.id === chatMode)?.label ?? 'AI'}…`}
-                      style={{ flex: 1, padding: '10px 14px' }} disabled={sending} />
-                    <ActionButton variant="primary" icon={Send} onClick={() => sendMessage()} disabled={sending || !chatInput.trim()}
-                      style={{ padding: '10px 20px', flexShrink: 0 }}>Send</ActionButton>
-                  </div>
+                  {canWrite && (
+                    <div style={{ padding: '12px 18px', borderTop: '1px solid var(--border)', display: 'flex', gap: 10 }}>
+                      <input id="aia-chat-input" name="aia_chat_input" className="g-input" value={chatInput} onChange={e => setChatInput(e.target.value)}
+                        onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }}
+                        placeholder={`Ask the ${MODE_OPTIONS.find(m => m.id === chatMode)?.label ?? 'AI'}…`}
+                        style={{ flex: 1, padding: '10px 14px' }} disabled={sending} />
+                      <ActionButton variant="primary" icon={Send} onClick={() => sendMessage()} disabled={sending || !chatInput.trim()}
+                        style={{ padding: '10px 20px', flexShrink: 0 }}>Send</ActionButton>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -889,9 +894,11 @@ export default function AIAssistantEnterprise() {
                   title={`AI Recommendations (${(data.recommendations ?? []).length})`}
                   padded={false}
                   actions={
-                    <ActionButton variant="primary" icon={Sparkles} disabled={generatingRecs} onClick={generateRecommendationsNow}>
-                      {generatingRecs ? 'Analyzing…' : 'Analyze Workspace'}
-                    </ActionButton>
+                    canWrite ? (
+                      <ActionButton variant="primary" icon={Sparkles} disabled={generatingRecs} onClick={generateRecommendationsNow}>
+                        {generatingRecs ? 'Analyzing…' : 'Analyze Workspace'}
+                      </ActionButton>
+                    ) : undefined
                   }>
                   <DataTable<any>
                     rows={data.recommendations ?? []}
@@ -914,7 +921,7 @@ export default function AIAssistantEnterprise() {
                       { key: 'impact', header: 'Impact', render: (r: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{r.impact || '—'}</span> },
                       { key: 'effort', header: 'Effort', render: (r: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{r.effort || '—'}</span> },
                       { key: 'status', header: 'Status', render: (r: any) => pill(r.status) },
-                      { key: 'actions', header: 'Actions', render: (r: any) => r.status === 'open' ? (
+                      { key: 'actions', header: 'Actions', render: (r: any) => canWrite && r.status === 'open' ? (
                         <div className="flex gap-1.5">
                           <ActionButton variant="primary" icon={Check} style={{ fontSize: 11, padding: '4px 10px' }}
                             onClick={() => aiaAPI.updateRecommendation(r.rec_id, { status: 'accepted' })
@@ -1012,9 +1019,11 @@ export default function AIAssistantEnterprise() {
                 <SectionCard
                   title="Prioritized Security Insights"
                   actions={
-                    <ActionButton variant="primary" icon={Sparkles} disabled={generatingRecs} onClick={generateRecommendationsNow}>
-                      {generatingRecs ? 'Analyzing…' : 'Refresh Insights'}
-                    </ActionButton>
+                    canWrite ? (
+                      <ActionButton variant="primary" icon={Sparkles} disabled={generatingRecs} onClick={generateRecommendationsNow}>
+                        {generatingRecs ? 'Analyzing…' : 'Refresh Insights'}
+                      </ActionButton>
+                    ) : undefined
                   }
                 >
                   {(data.recommendations ?? []).length === 0 ? (
@@ -1096,20 +1105,22 @@ export default function AIAssistantEnterprise() {
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-[300px_1fr] gap-5">
-                  <SectionCard title="Request AI Action">
-                    <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 14 }}>
-                      All AI-driven actions require human approval before execution, with full audit logging.
-                    </p>
-                    <div className="flex flex-col gap-1.5">
-                      {ACTION_TYPES.map((act) => (
-                        <ActionButton key={act.type} variant="ghost" icon={Plus}
-                          style={{ width: '100%', textAlign: 'left', fontSize: 12, justifyContent: 'flex-start' }}
-                          onClick={() => { setActionType(act.type); setActionDesc(''); setActionModalOpen(true); }}>
-                          {act.label}
-                        </ActionButton>
-                      ))}
-                    </div>
-                  </SectionCard>
+                  {canWrite && (
+                    <SectionCard title="Request AI Action">
+                      <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 14 }}>
+                        All AI-driven actions require human approval before execution, with full audit logging.
+                      </p>
+                      <div className="flex flex-col gap-1.5">
+                        {ACTION_TYPES.map((act) => (
+                          <ActionButton key={act.type} variant="ghost" icon={Plus}
+                            style={{ width: '100%', textAlign: 'left', fontSize: 12, justifyContent: 'flex-start' }}
+                            onClick={() => { setActionType(act.type); setActionDesc(''); setActionModalOpen(true); }}>
+                            {act.label}
+                          </ActionButton>
+                        ))}
+                      </div>
+                    </SectionCard>
+                  )}
 
                   <SectionCard title={`Action Queue (${(data.actions ?? []).length})`} padded={false}>
                     <DataTable<any>
@@ -1126,7 +1137,7 @@ export default function AIAssistantEnterprise() {
                             {a.result ? a.result : (a.approved_by ? `By ${a.approved_by}` : 'Awaiting review')}
                           </span>
                         ) },
-                        { key: 'approve', header: 'Decision', render: (a: any) => a.status === 'pending_approval' ? (
+                        { key: 'approve', header: 'Decision', render: (a: any) => canWrite && a.status === 'pending_approval' ? (
                           <div className="flex gap-1.5">
                             <ActionButton variant="primary" icon={Check} style={{ fontSize: 11, padding: '4px 10px' }}
                               onClick={() => aiaAPI.approveAction(a.action_id, { approve: true })
@@ -1146,8 +1157,8 @@ export default function AIAssistantEnterprise() {
                 <Modal open={actionModalOpen} onClose={() => setActionModalOpen(false)} title="Request AI Action" maxWidth={480}>
                   <div className="space-y-3">
                     <div>
-                      <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--text-2)', marginBottom: 4 }}>Action Type</label>
-                      <select className="g-input w-full" value={actionType} onChange={e => setActionType(e.target.value)}>
+                      <label htmlFor="aia-action-type" style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--text-2)', marginBottom: 4 }}>Action Type</label>
+                      <select id="aia-action-type" name="aia_action_type" className="g-input w-full" value={actionType} onChange={e => setActionType(e.target.value)}>
                         {ACTION_TYPES.map(a => <option key={a.type} value={a.type}>{a.label}</option>)}
                       </select>
                       <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 4 }}>
@@ -1155,8 +1166,8 @@ export default function AIAssistantEnterprise() {
                       </div>
                     </div>
                     <div>
-                      <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--text-2)', marginBottom: 4 }}>Description / Target</label>
-                      <textarea className="g-input w-full" rows={4} value={actionDesc} onChange={e => setActionDesc(e.target.value)}
+                      <label htmlFor="aia-action-desc" style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--text-2)', marginBottom: 4 }}>Description / Target</label>
+                      <textarea id="aia-action-desc" name="aia_action_desc" className="g-input w-full" rows={4} value={actionDesc} onChange={e => setActionDesc(e.target.value)}
                         placeholder="Describe the incident, target host/IP, or desired change…" />
                     </div>
                     <div className="flex justify-end gap-2 pt-2">
@@ -1173,35 +1184,37 @@ export default function AIAssistantEnterprise() {
             {/* ── PROMPTS ──────────────────────────────────────────────────── */}
             {tab === 'prompts' && (
               <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-5">
-                <SectionCard title="Save Prompt">
-                  <div className="flex flex-col gap-2.5">
-                    <input className="g-input" placeholder="Prompt title" value={promptTitle} onChange={e => setPromptTitle(e.target.value)} />
-                    <select className="g-input" value={promptCat} onChange={e => setPromptCat(e.target.value)}>
-                      <option value="general">General</option>
-                      <option value="detection">Detection</option>
-                      <option value="threat_intel">Threat Intel</option>
-                      <option value="investigation">Investigation</option>
-                      <option value="automation">Automation</option>
-                      <option value="compliance">Compliance</option>
-                      <option value="executive">Executive</option>
-                    </select>
-                    <textarea className="g-input" rows={6} placeholder="Prompt content…" value={promptContent} onChange={e => setPromptContent(e.target.value)} style={{ resize: 'vertical' }} />
-                    <ActionButton variant="primary" icon={Save} disabled={savingPrompt || !promptTitle.trim() || !promptContent.trim()} onClick={savePrompt}>
-                      {savingPrompt ? 'Saving…' : 'Save Prompt'}
-                    </ActionButton>
-                  </div>
-
-                  <div style={{ marginTop: 20, borderTop: '1px solid var(--border)', paddingTop: 16 }}>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-3)', marginBottom: 8 }}>Quick Templates</div>
-                    {Object.entries(TEMPLATE_PROMPTS).flatMap(([mode, ps]) => ps.slice(0, 1).map((p, i) => (
-                      <ActionButton key={`${mode}-${i}`} variant="ghost"
-                        onClick={() => openInChat(p, mode, false)}
-                        style={{ display: 'block', width: '100%', textAlign: 'left', fontSize: 12, marginBottom: 4, padding: '6px 10px' }}>
-                        {p}
+                {canWrite && (
+                  <SectionCard title="Save Prompt">
+                    <div className="flex flex-col gap-2.5">
+                      <input id="aia-prompt-title" name="aia_prompt_title" className="g-input" placeholder="Prompt title" value={promptTitle} onChange={e => setPromptTitle(e.target.value)} />
+                      <select id="aia-prompt-cat" name="aia_prompt_cat" className="g-input" value={promptCat} onChange={e => setPromptCat(e.target.value)}>
+                        <option value="general">General</option>
+                        <option value="detection">Detection</option>
+                        <option value="threat_intel">Threat Intel</option>
+                        <option value="investigation">Investigation</option>
+                        <option value="automation">Automation</option>
+                        <option value="compliance">Compliance</option>
+                        <option value="executive">Executive</option>
+                      </select>
+                      <textarea id="aia-prompt-content" name="aia_prompt_content" className="g-input" rows={6} placeholder="Prompt content…" value={promptContent} onChange={e => setPromptContent(e.target.value)} style={{ resize: 'vertical' }} />
+                      <ActionButton variant="primary" icon={Save} disabled={savingPrompt || !promptTitle.trim() || !promptContent.trim()} onClick={savePrompt}>
+                        {savingPrompt ? 'Saving…' : 'Save Prompt'}
                       </ActionButton>
-                    )))}
-                  </div>
-                </SectionCard>
+                    </div>
+
+                    <div style={{ marginTop: 20, borderTop: '1px solid var(--border)', paddingTop: 16 }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-3)', marginBottom: 8 }}>Quick Templates</div>
+                      {Object.entries(TEMPLATE_PROMPTS).flatMap(([mode, ps]) => ps.slice(0, 1).map((p, i) => (
+                        <ActionButton key={`${mode}-${i}`} variant="ghost"
+                          onClick={() => openInChat(p, mode, false)}
+                          style={{ display: 'block', width: '100%', textAlign: 'left', fontSize: 12, marginBottom: 4, padding: '6px 10px' }}>
+                          {p}
+                        </ActionButton>
+                      )))}
+                    </div>
+                  </SectionCard>
+                )}
 
                 <SectionCard title={`Prompt Library (${(data.prompts ?? []).length})`} padded={false}>
                   <DataTable<any>
@@ -1221,8 +1234,10 @@ export default function AIAssistantEnterprise() {
                         <div className="flex gap-1.5">
                           <ActionButton variant="ghost" icon={ArrowRight} style={{ fontSize: 11 }}
                             onClick={() => handleUsePrompt(p)}>Use</ActionButton>
-                          <ActionButton variant="ghost" icon={Trash2} style={{ fontSize: 11, color: '#dc2626' }}
-                            onClick={() => handleDeletePrompt(p.prompt_id)}>Delete</ActionButton>
+                          {canWrite && (
+                            <ActionButton variant="ghost" icon={Trash2} style={{ fontSize: 11, color: '#dc2626' }}
+                              onClick={() => setConfirmDelete({ kind: 'prompt', id: p.prompt_id, label: p.title || p.prompt_id })}>Delete</ActionButton>
+                          )}
                         </div>
                       ) },
                     ]}
@@ -1315,40 +1330,42 @@ export default function AIAssistantEnterprise() {
             {/* ── REPORTS ──────────────────────────────────────────────────── */}
             {tab === 'reports' && (
               <div className="grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-5">
-                <SectionCard title="Generate AI Report">
-                  <div className="flex flex-col gap-2.5">
-                    <input className="g-input" placeholder="Report title" value={reportTitle} onChange={e => setReportTitle(e.target.value)} />
-                    <select className="g-input" value={reportType} onChange={e => setReportType(e.target.value)}>
-                      <option value="executive_summary">Executive Summary</option>
-                      <option value="incident_report">Incident Report</option>
-                      <option value="threat_brief">Threat Intelligence Brief</option>
-                      <option value="compliance_report">Compliance Report</option>
-                      <option value="vulnerability_report">Vulnerability Report</option>
-                      <option value="risk_assessment">Risk Assessment</option>
-                      <option value="investigation_report">Investigation Report</option>
-                      <option value="weekly_digest">Weekly Digest</option>
-                    </select>
-                    <ActionButton variant="primary" icon={Wand2} disabled={genReport || !reportTitle.trim()} onClick={() => genReportFn()}>
-                      {genReport ? 'Generating…' : 'Generate Report'}
-                    </ActionButton>
-                  </div>
-
-                  <div style={{ marginTop: 20, borderTop: '1px solid var(--border)', paddingTop: 16 }}>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-3)', marginBottom: 8 }}>Quick Reports</div>
-                    {[
-                      { title: 'Monthly Executive Summary',  type: 'executive_summary' },
-                      { title: 'Weekly Threat Brief',        type: 'threat_brief' },
-                      { title: 'Quarterly Risk Assessment',  type: 'risk_assessment' },
-                      { title: 'SOC 2 Compliance Status',    type: 'compliance_report' },
-                    ].map((r, i) => (
-                      <ActionButton key={i} variant="ghost"
-                        style={{ display: 'block', width: '100%', textAlign: 'left', fontSize: 12, marginBottom: 4 }}
-                        onClick={() => { setReportTitle(r.title); setReportType(r.type); }}>
-                        {r.title}
+                {canWrite && (
+                  <SectionCard title="Generate AI Report">
+                    <div className="flex flex-col gap-2.5">
+                      <input id="aia-report-title" name="aia_report_title" className="g-input" placeholder="Report title" value={reportTitle} onChange={e => setReportTitle(e.target.value)} />
+                      <select id="aia-report-type" name="aia_report_type" className="g-input" value={reportType} onChange={e => setReportType(e.target.value)}>
+                        <option value="executive_summary">Executive Summary</option>
+                        <option value="incident_report">Incident Report</option>
+                        <option value="threat_brief">Threat Intelligence Brief</option>
+                        <option value="compliance_report">Compliance Report</option>
+                        <option value="vulnerability_report">Vulnerability Report</option>
+                        <option value="risk_assessment">Risk Assessment</option>
+                        <option value="investigation_report">Investigation Report</option>
+                        <option value="weekly_digest">Weekly Digest</option>
+                      </select>
+                      <ActionButton variant="primary" icon={Wand2} disabled={genReport || !reportTitle.trim()} onClick={() => genReportFn()}>
+                        {genReport ? 'Generating…' : 'Generate Report'}
                       </ActionButton>
-                    ))}
-                  </div>
-                </SectionCard>
+                    </div>
+
+                    <div style={{ marginTop: 20, borderTop: '1px solid var(--border)', paddingTop: 16 }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-3)', marginBottom: 8 }}>Quick Reports</div>
+                      {[
+                        { title: 'Monthly Executive Summary',  type: 'executive_summary' },
+                        { title: 'Weekly Threat Brief',        type: 'threat_brief' },
+                        { title: 'Quarterly Risk Assessment',  type: 'risk_assessment' },
+                        { title: 'SOC 2 Compliance Status',    type: 'compliance_report' },
+                      ].map((r, i) => (
+                        <ActionButton key={i} variant="ghost"
+                          style={{ display: 'block', width: '100%', textAlign: 'left', fontSize: 12, marginBottom: 4 }}
+                          onClick={() => { setReportTitle(r.title); setReportType(r.type); }}>
+                          {r.title}
+                        </ActionButton>
+                      ))}
+                    </div>
+                  </SectionCard>
+                )}
 
                 <SectionCard title={`Generated Reports (${(data.reports ?? []).length})`} padded={false}>
                   <DataTable<any>
@@ -1366,10 +1383,14 @@ export default function AIAssistantEnterprise() {
                           <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => setViewingReport(r)}>View</ActionButton>
                           <ActionButton variant="ghost" icon={Download} style={{ fontSize: 11 }}
                             onClick={() => downloadMarkdown(r.title, r.content)}>MD</ActionButton>
-                          <ActionButton variant="ghost" icon={RefreshCw} style={{ fontSize: 11 }} disabled={genReport}
-                            onClick={() => genReportFn(r.title, r.report_type)}>Regenerate</ActionButton>
-                          <ActionButton variant="ghost" icon={Trash2} style={{ fontSize: 11, color: '#dc2626' }}
-                            onClick={() => handleDeleteReport(r.report_id)}>{''}</ActionButton>
+                          {canWrite && (
+                            <>
+                              <ActionButton variant="ghost" icon={RefreshCw} style={{ fontSize: 11 }} disabled={genReport}
+                                onClick={() => genReportFn(r.title, r.report_type)}>Regenerate</ActionButton>
+                              <ActionButton variant="ghost" icon={Trash2} style={{ fontSize: 11, color: '#dc2626' }}
+                                onClick={() => setConfirmDelete({ kind: 'report', id: r.report_id, label: r.title || r.report_id })}>{''}</ActionButton>
+                            </>
+                          )}
                         </div>
                       ) },
                     ]}
@@ -1399,9 +1420,9 @@ export default function AIAssistantEnterprise() {
                 padded={false}
                 actions={
                   <div className="flex flex-wrap items-center gap-2">
-                    <input className="g-input" style={{ fontSize: 12, padding: '5px 10px', width: 200 }}
+                    <input id="aia-audit-search" name="aia_audit_search" className="g-input" style={{ fontSize: 12, padding: '5px 10px', width: 200 }}
                       placeholder="Filter actor, ID, details…" value={auditSearch} onChange={e => setAuditSearch(e.target.value)} />
-                    <select className="g-input" style={{ fontSize: 12, padding: '5px 10px' }}
+                    <select id="aia-audit-filter" name="aia_audit_filter" className="g-input" style={{ fontSize: 12, padding: '5px 10px' }}
                       value={auditFilter} onChange={e => setAuditFilter(e.target.value)}>
                       <option value="all">All Actions</option>
                       {auditActions.map(act => (
@@ -1429,6 +1450,19 @@ export default function AIAssistantEnterprise() {
           </>
         )}
       </div>
+      <Modal open={!!confirmDelete} onClose={() => { if (!deleting) setConfirmDelete(null); }} title={`Delete ${confirmDelete?.kind ?? 'Item'}`} maxWidth={420}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+            Delete {confirmDelete?.kind} <strong>{confirmDelete?.label}</strong>? This action cannot be undone.
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <ActionButton variant="ghost" disabled={deleting} onClick={() => setConfirmDelete(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="danger" disabled={deleting} onClick={executeConfirmedDelete} style={{ fontSize: 12 }}>
+              {deleting ? 'Deleting…' : 'Delete'}
+            </ActionButton>
+          </div>
+        </div>
+      </Modal>
     </RootLayout>
   );
 }

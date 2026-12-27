@@ -1,10 +1,11 @@
 'use client';
 
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { deceptionAPI, canaryAPI, agentsAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, SectionCard, DataTable, TabBar, ActionButton } from '@/components/design-system';
+import { MetricCard, SectionCard, DataTable, TabBar, ActionButton, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { Activity, AlertTriangle, BarChart2, Brain, Bug, CheckCircle, ChevronRight, Cloud, Crosshair, Database, FileText, GitBranch, Globe, Key, Play, Plus, RefreshCw, Server, Shield, Trash2, XCircle, Zap, Lock, Copy } from 'lucide-react';
 
 const TABS = [
@@ -60,7 +61,7 @@ function DashboardTab() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    deceptionAPI.getDashboard().then(r => { setData(r.data); setLoading(false); });
+    deceptionAPI.getDashboard().then(r => { setData(r.data); setLoading(false); }).catch(() => setLoading(false));
   }, []);
 
   const barMax = useMemo(() => {
@@ -127,7 +128,7 @@ function DashboardTab() {
 
 // ── Decoys Tab ────────────────────────────────────────────────────────────────
 
-function DecoysTab() {
+function DecoysTab({ canWrite }: { canWrite: boolean }) {
   const [decoys, setDecoys] = useState<any[]>([]);
   const [templates, setTemplates] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -135,9 +136,10 @@ function DecoysTab() {
   const [showDeploy, setShowDeploy] = useState(false);
   const [deploying, setDeploying] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
   const [form, setForm] = useState({ template: '', protocol: '', locations: '', count: 1, platform: 'linux' });
 
-  const reload = () => {
+  const reload = useCallback(() => {
     setLoading(true);
     Promise.all([
       deceptionAPI.getDecoys(filterType ? { type: filterType } : {}),
@@ -146,30 +148,36 @@ function DecoysTab() {
       setDecoys(dr.data ?? []);
       setTemplates(tr.data ?? []);
       setLoading(false);
-    });
-  };
-  useEffect(() => { reload(); }, [filterType]);
+    }).catch(() => setLoading(false));
+  }, [filterType]);
+  useEffect(() => { reload(); }, [reload]);
 
   const doDeploy = async () => {
     if (!form.template || !form.locations) return;
     setDeploying(true);
-    await deceptionAPI.deploy({
-      template: form.template,
-      protocol: form.protocol,
-      locations: form.locations.split(',').map((s: string) => s.trim()),
-      count: form.count,
-      platform: form.platform,
-    });
-    setShowDeploy(false);
-    setDeploying(false);
-    reload();
+    setActionError('');
+    try {
+      await deceptionAPI.deploy({
+        template: form.template,
+        protocol: form.protocol,
+        locations: form.locations.split(',').map((s: string) => s.trim()),
+        count: form.count,
+        platform: form.platform,
+      });
+      setShowDeploy(false);
+      reload();
+    } catch (err: any) {
+      setActionError(err?.response?.data?.error || 'Failed to deploy decoys');
+    } finally {
+      setDeploying(false);
+    }
   };
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-2">
-          <select className="g-select text-xs" value={filterType} onChange={e => setFilterType(e.target.value)}>
+          <select id="dec-filter-type" name="filter_type" className="g-select text-xs" value={filterType} onChange={e => setFilterType(e.target.value)}>
             <option value="">All Types</option>
             <option value="honeypot">Honeypot</option>
             <option value="ad_object">AD Object</option>
@@ -179,41 +187,43 @@ function DecoysTab() {
           </select>
           <ActionButton variant="ghost" icon={RefreshCw} onClick={reload} className="text-xs" title="Refresh" />
         </div>
-        <ActionButton variant="primary" icon={Plus} onClick={() => setShowDeploy(true)} className="text-xs">
-          Deploy Decoys
-        </ActionButton>
+        {canWrite && (
+          <ActionButton variant="primary" icon={Plus} onClick={() => setShowDeploy(true)} className="text-xs">
+            Deploy Decoys
+          </ActionButton>
+        )}
       </div>
 
-      {showDeploy && (
+      {showDeploy && canWrite && (
         <SectionCard title="Deploy from Template" className="border border-[var(--accent-border)]">
           <div className="space-y-3">
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               <div>
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Template</label>
-                <select className="g-select text-xs w-full" value={form.template} onChange={e => setForm(f => ({ ...f, template: e.target.value }))}>
+                <label htmlFor="dec-template" className="text-xs text-[var(--text-3)] mb-1 block">Template</label>
+                <select id="dec-template" name="template" className="g-select text-xs w-full" value={form.template} onChange={e => setForm(f => ({ ...f, template: e.target.value }))}>
                   <option value="">Select template...</option>
                   {templates.map((t: any) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
               </div>
               <div>
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Protocol</label>
-                <input className="g-input text-xs w-full" placeholder="ssh / rdp / smb / http" value={form.protocol} onChange={e => setForm(f => ({ ...f, protocol: e.target.value }))} />
+                <label htmlFor="dec-protocol" className="text-xs text-[var(--text-3)] mb-1 block">Protocol</label>
+                <input id="dec-protocol" name="protocol" className="g-input text-xs w-full" placeholder="ssh / rdp / smb / http" value={form.protocol} onChange={e => setForm(f => ({ ...f, protocol: e.target.value }))} />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Platform</label>
-                <select className="g-select text-xs w-full" value={form.platform} onChange={e => setForm(f => ({ ...f, platform: e.target.value }))}>
+                <label htmlFor="dec-platform" className="text-xs text-[var(--text-3)] mb-1 block">Platform</label>
+                <select id="dec-platform" name="platform" className="g-select text-xs w-full" value={form.platform} onChange={e => setForm(f => ({ ...f, platform: e.target.value }))}>
                   <option value="linux">Linux</option>
                   <option value="windows">Windows</option>
                   <option value="cloud">Cloud</option>
                 </select>
               </div>
               <div className="col-span-2">
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Locations (comma-separated)</label>
-                <input className="g-input text-xs w-full" placeholder="DMZ, Internal LAN, DB Segment" value={form.locations} onChange={e => setForm(f => ({ ...f, locations: e.target.value }))} />
+                <label htmlFor="dec-locations" className="text-xs text-[var(--text-3)] mb-1 block">Locations (comma-separated)</label>
+                <input id="dec-locations" name="locations" className="g-input text-xs w-full" placeholder="DMZ, Internal LAN, DB Segment" value={form.locations} onChange={e => setForm(f => ({ ...f, locations: e.target.value }))} />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Count</label>
-                <input className="g-input text-xs w-full" type="number" min={1} max={10} value={form.count} onChange={e => setForm(f => ({ ...f, count: Number(e.target.value) }))} />
+                <label htmlFor="dec-count" className="text-xs text-[var(--text-3)] mb-1 block">Count</label>
+                <input id="dec-count" name="count" className="g-input text-xs w-full" type="number" min={1} max={10} value={form.count} onChange={e => setForm(f => ({ ...f, count: Number(e.target.value) }))} />
               </div>
             </div>
             <div className="flex gap-2">
@@ -249,7 +259,7 @@ function DecoysTab() {
           ) },
           { key: 'triggers', header: 'Triggers', render: (d: any) => <span className="text-sm font-bold" style={{ color: d.trigger_count > 0 ? 'var(--orange)' : 'var(--text-3)' }}>{d.trigger_count}</span> },
           { key: 'last_hit', header: 'Last Hit', render: (d: any) => <span className="text-xs text-[var(--text-3)]">{d.last_triggered ? timeAgo(d.last_triggered) : 'Never'}</span> },
-          { key: 'actions', header: '', render: (d: any) => <DeleteButton onClick={() => { setActionError(''); deceptionAPI.deleteDecoy(d.id).then(reload).catch((err: any) => setActionError(err?.response?.data?.error || 'Failed to delete decoy')); }} /> },
+          { key: 'actions', header: '', render: (d: any) => canWrite ? <DeleteButton onClick={() => setConfirmDelete(d)} /> : null },
         ]}
       />
       {actionError && <p role="alert" className="text-xs" style={{ color: 'var(--red)' }}>{actionError}</p>}
@@ -259,8 +269,8 @@ function DecoysTab() {
           {templates.map((t: any) => (
             <div
               key={t.id}
-              className="g-card p-3 space-y-1 hover:border-[var(--accent-border)] transition-colors cursor-pointer"
-              onClick={() => { setForm(f => ({ ...f, template: t.id, protocol: t.protocol })); setShowDeploy(true); }}
+              className={`g-card p-3 space-y-1 transition-colors ${canWrite ? 'hover:border-[var(--accent-border)] cursor-pointer' : ''}`}
+              onClick={() => { if (!canWrite) return; setForm(f => ({ ...f, template: t.id, protocol: t.protocol })); setShowDeploy(true); }}
             >
               <div className="text-xs font-medium text-[var(--text-1)]">{t.name}</div>
               <div className="text-[10px] text-[var(--text-3)] line-clamp-2">{t.description}</div>
@@ -269,31 +279,49 @@ function DecoysTab() {
           ))}
         </div>
       </SectionCard>
+
+      {confirmDelete && (
+        <Modal open onClose={() => setConfirmDelete(null)} title="Delete Decoy">
+          <div className="space-y-4">
+            <p className="text-xs text-[var(--text-2)]">Delete decoy <span className="font-semibold text-[var(--text-1)]">{confirmDelete.name}</span>? This cannot be undone.</p>
+            <div className="flex justify-end gap-2">
+              <ActionButton variant="ghost" onClick={() => setConfirmDelete(null)} className="text-xs">Cancel</ActionButton>
+              <ActionButton variant="danger" onClick={() => { setActionError(''); const id = confirmDelete.id; setConfirmDelete(null); deceptionAPI.deleteDecoy(id).then(reload).catch((err: any) => setActionError(err?.response?.data?.error || 'Failed to delete decoy')); }} className="text-xs">Delete</ActionButton>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
 
 // ── Honeytokens Tab ───────────────────────────────────────────────────────────
 
-function HoneytokensTab() {
+function HoneytokensTab({ canWrite }: { canWrite: boolean }) {
   const [tokens, setTokens] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [tokenError, setTokenError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
   const [form, setForm] = useState({ name: '', type: 'credential', subtype: '', value: '', location: '', owner: '', watchlist_category: '' });
 
   const reload = () => {
     setLoading(true);
-    deceptionAPI.getHoneytokens().then(r => { setTokens(r.data ?? []); setLoading(false); });
+    deceptionAPI.getHoneytokens().then(r => { setTokens(r.data ?? []); setLoading(false); }).catch(() => setLoading(false));
   };
   useEffect(() => { reload(); }, []);
 
   const doCreate = async () => {
     if (!form.name) return;
-    await deceptionAPI.createHoneytoken(form);
-    setShowCreate(false);
-    setForm({ name: '', type: 'credential', subtype: '', value: '', location: '', owner: '', watchlist_category: '' });
-    reload();
+    setTokenError('');
+    try {
+      await deceptionAPI.createHoneytoken(form);
+      setShowCreate(false);
+      setForm({ name: '', type: 'credential', subtype: '', value: '', location: '', owner: '', watchlist_category: '' });
+      reload();
+    } catch (err: any) {
+      setTokenError(err?.response?.data?.error || 'Failed to create honeytoken');
+    }
   };
 
   const FIELDS = [
@@ -310,24 +338,26 @@ function HoneytokensTab() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <ActionButton variant="ghost" icon={RefreshCw} onClick={reload} className="text-xs" title="Refresh" />
-        <ActionButton variant="primary" icon={Plus} onClick={() => setShowCreate(true)} className="text-xs">
-          Create Honeytoken
-        </ActionButton>
+        {canWrite && (
+          <ActionButton variant="primary" icon={Plus} onClick={() => setShowCreate(true)} className="text-xs">
+            Create Honeytoken
+          </ActionButton>
+        )}
       </div>
 
-      {showCreate && (
+      {showCreate && canWrite && (
         <SectionCard title="New Honeytoken" className="border border-[var(--accent-border)]">
           <div className="space-y-3">
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               {FIELDS.map(({ label, key, placeholder, options }) => (
                 <div key={key}>
-                  <label className="text-xs text-[var(--text-3)] mb-1 block">{label}</label>
+                  <label htmlFor={`ht-${key}`} className="text-xs text-[var(--text-3)] mb-1 block">{label}</label>
                   {options ? (
-                    <select className="g-select text-xs w-full" value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))}>
+                    <select id={`ht-${key}`} name={key} className="g-select text-xs w-full" value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))}>
                       {options.map(o => <option key={o} value={o}>{o}</option>)}
                     </select>
                   ) : (
-                    <input className="g-input text-xs w-full" placeholder={placeholder} value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))} />
+                    <input id={`ht-${key}`} name={key} className="g-input text-xs w-full" placeholder={placeholder} value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))} />
                   )}
                 </div>
               ))}
@@ -362,10 +392,21 @@ function HoneytokensTab() {
             </div>
           ) : <span className="text-xs" style={{ color: 'var(--green)' }}>Clean</span> },
           { key: 'last_hit', header: 'Last Hit', render: (t: any) => <span className="text-xs text-[var(--text-3)]">{t.last_triggered ? timeAgo(t.last_triggered) : 'Never'}</span> },
-          { key: 'actions', header: '', render: (t: any) => <DeleteButton onClick={() => { setTokenError(''); deceptionAPI.deleteHoneytoken(t.id).then(reload).catch((err: any) => setTokenError(err?.response?.data?.error || 'Failed to delete honeytoken')); }} /> },
+          { key: 'actions', header: '', render: (t: any) => canWrite ? <DeleteButton onClick={() => setConfirmDelete(t)} /> : null },
         ]}
       />
       {tokenError && <p role="alert" className="text-xs" style={{ color: 'var(--red)' }}>{tokenError}</p>}
+      {confirmDelete && (
+        <Modal open onClose={() => setConfirmDelete(null)} title="Delete Honeytoken">
+          <div className="space-y-4">
+            <p className="text-xs text-[var(--text-2)]">Delete honeytoken <span className="font-semibold text-[var(--text-1)]">{confirmDelete.name}</span>? This cannot be undone.</p>
+            <div className="flex justify-end gap-2">
+              <ActionButton variant="ghost" onClick={() => setConfirmDelete(null)} className="text-xs">Cancel</ActionButton>
+              <ActionButton variant="danger" onClick={() => { setTokenError(''); const id = confirmDelete.id; setConfirmDelete(null); deceptionAPI.deleteHoneytoken(id).then(reload).catch((err: any) => setTokenError(err?.response?.data?.error || 'Failed to delete honeytoken')); }} className="text-xs">Delete</ActionButton>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -379,7 +420,8 @@ function HoneypotsTab() {
 
   useEffect(() => {
     Promise.all([deceptionAPI.getDecoys({ type: 'honeypot' }), deceptionAPI.getHealth()])
-      .then(([dr, hr]) => { setDecoys(dr.data ?? []); setHealth(hr.data); setLoading(false); });
+      .then(([dr, hr]) => { setDecoys(dr.data ?? []); setHealth(hr.data); setLoading(false); })
+      .catch(() => setLoading(false));
   }, []);
 
   const PROTOCOLS = ['SSH', 'RDP', 'SMB', 'HTTP', 'FTP', 'Telnet', 'MySQL', 'MSSQL', 'LDAP', 'Kubernetes API', 'AWS API'];
@@ -437,7 +479,7 @@ function HoneypotsTab() {
 // pipeline when a monitored agent sees a connection to a configured
 // honeyport. Neither had any frontend caller anywhere in this codebase
 // before this pass — this tab is the only UI for either.
-function CanaryTokensTab() {
+function CanaryTokensTab({ canWrite }: { canWrite: boolean }) {
   const [tokens, setTokens] = useState<any[]>([]);
   const [trips, setTrips] = useState<any[]>([]);
   const [selectedToken, setSelectedToken] = useState<any>(null);
@@ -446,6 +488,7 @@ function CanaryTokensTab() {
   const [loading, setLoading] = useState(true);
   const [showCreateToken, setShowCreateToken] = useState(false);
   const [showCreatePort, setShowCreatePort] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: 'token' | 'port'; id: number; label: string } | null>(null);
   const [tokenForm, setTokenForm] = useState({ name: '', token_type: 'file', description: '', deployed_to: '' });
   const [portForm, setPortForm] = useState({ agent_id: 0, port: 8443, protocol: 'tcp', description: '', alert_severity: 'high' });
   const [toast, setToast] = useState<string | null>(null);
@@ -459,21 +502,23 @@ function CanaryTokensTab() {
         setHoneyports(hr.data ?? []);
         setAgents(ar.data ?? []);
         setLoading(false);
-      });
+      }).catch(() => setLoading(false));
   };
   useEffect(() => { reload(); }, []);
 
   const viewTrips = (token: any) => {
     setSelectedToken(token);
-    canaryAPI.getTrips({ token_id: token.id, limit: 50 }).then(r => setTrips(r.data ?? []));
+    canaryAPI.getTrips({ token_id: token.id, limit: 50 }).then(r => setTrips(r.data ?? [])).catch(() => setTrips([]));
   };
 
   const doCreateToken = async () => {
     if (!tokenForm.name) return;
-    await canaryAPI.createToken(tokenForm);
-    setShowCreateToken(false);
-    setTokenForm({ name: '', token_type: 'file', description: '', deployed_to: '' });
-    reload();
+    try {
+      await canaryAPI.createToken(tokenForm);
+      setShowCreateToken(false);
+      setTokenForm({ name: '', token_type: 'file', description: '', deployed_to: '' });
+      reload();
+    } catch { notify('Failed to create canary token'); }
   };
 
   const copyTripURL = (tokenValue: string) => {
@@ -484,10 +529,12 @@ function CanaryTokensTab() {
 
   const doCreatePort = async () => {
     if (!portForm.agent_id || !portForm.port) { notify('Agent and port are required'); return; }
-    await canaryAPI.createHoneyport(portForm);
-    setShowCreatePort(false);
-    setPortForm({ agent_id: 0, port: 8443, protocol: 'tcp', description: '', alert_severity: 'high' });
-    reload();
+    try {
+      await canaryAPI.createHoneyport(portForm);
+      setShowCreatePort(false);
+      setPortForm({ agent_id: 0, port: 8443, protocol: 'tcp', description: '', alert_severity: 'high' });
+      reload();
+    } catch { notify('Failed to create honeyport'); }
   };
 
   return (
@@ -498,31 +545,31 @@ function CanaryTokensTab() {
         <div className="text-xs text-[var(--text-3)]">Real trip tracking — a canary token's URL fires a genuine detection event when accessed.</div>
         <div className="flex gap-2">
           <ActionButton variant="ghost" icon={RefreshCw} onClick={reload} className="text-xs" title="Refresh" />
-          <ActionButton variant="primary" icon={Plus} onClick={() => setShowCreateToken(true)} className="text-xs">Create Token</ActionButton>
+          {canWrite && <ActionButton variant="primary" icon={Plus} onClick={() => setShowCreateToken(true)} className="text-xs">Create Token</ActionButton>}
         </div>
       </div>
 
-      {showCreateToken && (
+      {showCreateToken && canWrite && (
         <SectionCard title="New Canary Token" className="border border-[var(--accent-border)]">
           <div className="space-y-3">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div>
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Name</label>
-                <input className="g-input text-xs w-full" placeholder="finance-q3-report" value={tokenForm.name} onChange={e => setTokenForm(f => ({ ...f, name: e.target.value }))} />
+                <label htmlFor="canary-name" className="text-xs text-[var(--text-3)] mb-1 block">Name</label>
+                <input id="canary-name" name="name" className="g-input text-xs w-full" placeholder="finance-q3-report" value={tokenForm.name} onChange={e => setTokenForm(f => ({ ...f, name: e.target.value }))} />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Type</label>
-                <select className="g-select text-xs w-full" value={tokenForm.token_type} onChange={e => setTokenForm(f => ({ ...f, token_type: e.target.value }))}>
+                <label htmlFor="canary-type" className="text-xs text-[var(--text-3)] mb-1 block">Type</label>
+                <select id="canary-type" name="token_type" className="g-select text-xs w-full" value={tokenForm.token_type} onChange={e => setTokenForm(f => ({ ...f, token_type: e.target.value }))}>
                   {['file', 'url', 'document', 'email', 'dns'].map(t => <option key={t} value={t}>{t}</option>)}
                 </select>
               </div>
               <div>
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Deployed To</label>
-                <input className="g-input text-xs w-full" placeholder="\\FILESVR\shares\finance" value={tokenForm.deployed_to} onChange={e => setTokenForm(f => ({ ...f, deployed_to: e.target.value }))} />
+                <label htmlFor="canary-deployed" className="text-xs text-[var(--text-3)] mb-1 block">Deployed To</label>
+                <input id="canary-deployed" name="deployed_to" className="g-input text-xs w-full" placeholder="\\FILESVR\shares\finance" value={tokenForm.deployed_to} onChange={e => setTokenForm(f => ({ ...f, deployed_to: e.target.value }))} />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Description</label>
-                <input className="g-input text-xs w-full" placeholder="Bait doc for insider-threat hunt" value={tokenForm.description} onChange={e => setTokenForm(f => ({ ...f, description: e.target.value }))} />
+                <label htmlFor="canary-desc" className="text-xs text-[var(--text-3)] mb-1 block">Description</label>
+                <input id="canary-desc" name="description" className="g-input text-xs w-full" placeholder="Bait doc for insider-threat hunt" value={tokenForm.description} onChange={e => setTokenForm(f => ({ ...f, description: e.target.value }))} />
               </div>
             </div>
             <div className="flex gap-2">
@@ -549,13 +596,13 @@ function CanaryTokensTab() {
           { key: 'last_tripped', header: 'Last Trip', render: (t: any) => <span className="text-xs text-[var(--text-3)]">{t.last_tripped_at ? timeAgo(t.last_tripped_at) : 'Never'}</span> },
           { key: 'active', header: 'Active', render: (t: any) => (
             <label className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
-              <input type="checkbox" checked={t.is_active} onChange={e => canaryAPI.toggleToken(t.id, e.target.checked).then(reload)} />
+              <input type="checkbox" disabled={!canWrite} checked={t.is_active} onChange={e => canaryAPI.toggleToken(t.id, e.target.checked).then(reload).catch(() => notify('Toggle failed'))} />
             </label>
           ) },
           { key: 'actions', header: '', render: (t: any) => (
             <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
               <ActionButton variant="ghost" icon={Copy} onClick={() => copyTripURL(t.token_value)} className="text-xs" title="Copy trip URL" />
-              <DeleteButton onClick={() => canaryAPI.deleteToken(t.id).then(reload)} />
+              {canWrite && <DeleteButton onClick={() => setConfirmDelete({ kind: 'token', id: t.id, label: t.name })} />}
             </div>
           ) },
         ]}
@@ -582,39 +629,39 @@ function CanaryTokensTab() {
 
       <div className="flex items-center justify-between pt-2">
         <div className="text-sm font-semibold text-[var(--text-1)]">Honeyports</div>
-        <ActionButton variant="primary" icon={Plus} onClick={() => setShowCreatePort(true)} className="text-xs">Add Honeyport</ActionButton>
+        {canWrite && <ActionButton variant="primary" icon={Plus} onClick={() => setShowCreatePort(true)} className="text-xs">Add Honeyport</ActionButton>}
       </div>
       <p className="text-xs text-[var(--text-3)]">A monitored agent alerts if anything connects to this port — real ports are never actually opened, detection runs off the agent's own connection telemetry.</p>
 
-      {showCreatePort && (
+      {showCreatePort && canWrite && (
         <SectionCard title="New Honeyport" className="border border-[var(--accent-border)]">
           <div className="space-y-3">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div>
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Agent</label>
-                <select className="g-select text-xs w-full" value={portForm.agent_id} onChange={e => setPortForm(f => ({ ...f, agent_id: +e.target.value }))}>
+                <label htmlFor="hp-agent" className="text-xs text-[var(--text-3)] mb-1 block">Agent</label>
+                <select id="hp-agent" name="agent_id" className="g-select text-xs w-full" value={portForm.agent_id} onChange={e => setPortForm(f => ({ ...f, agent_id: +e.target.value }))}>
                   <option value={0}>Select agent…</option>
                   {agents.map((a: any) => <option key={a.id} value={a.id}>{a.hostname}</option>)}
                 </select>
               </div>
               <div>
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Port</label>
-                <input type="number" className="g-input text-xs w-full" value={portForm.port} onChange={e => setPortForm(f => ({ ...f, port: +e.target.value }))} />
+                <label htmlFor="hp-port" className="text-xs text-[var(--text-3)] mb-1 block">Port</label>
+                <input id="hp-port" name="port" type="number" className="g-input text-xs w-full" value={portForm.port} onChange={e => setPortForm(f => ({ ...f, port: +e.target.value }))} />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Protocol</label>
-                <select className="g-select text-xs w-full" value={portForm.protocol} onChange={e => setPortForm(f => ({ ...f, protocol: e.target.value }))}>
+                <label htmlFor="hp-proto" className="text-xs text-[var(--text-3)] mb-1 block">Protocol</label>
+                <select id="hp-proto" name="protocol" className="g-select text-xs w-full" value={portForm.protocol} onChange={e => setPortForm(f => ({ ...f, protocol: e.target.value }))}>
                   {['tcp', 'udp'].map(p => <option key={p} value={p}>{p}</option>)}
                 </select>
               </div>
               <div>
-                <label className="text-xs text-[var(--text-3)] mb-1 block">Severity</label>
-                <select className="g-select text-xs w-full" value={portForm.alert_severity} onChange={e => setPortForm(f => ({ ...f, alert_severity: e.target.value }))}>
+                <label htmlFor="hp-sev" className="text-xs text-[var(--text-3)] mb-1 block">Severity</label>
+                <select id="hp-sev" name="alert_severity" className="g-select text-xs w-full" value={portForm.alert_severity} onChange={e => setPortForm(f => ({ ...f, alert_severity: e.target.value }))}>
                   {['critical', 'high', 'medium', 'low'].map(s => <option key={s} value={s}>{s}</option>)}
                 </select>
               </div>
             </div>
-            <input className="g-input text-xs w-full" placeholder="Description (e.g. fake RDP tripwire)" value={portForm.description} onChange={e => setPortForm(f => ({ ...f, description: e.target.value }))} />
+            <input id="hp-desc" name="description" className="g-input text-xs w-full" placeholder="Description (e.g. fake RDP tripwire)" value={portForm.description} onChange={e => setPortForm(f => ({ ...f, description: e.target.value }))} />
             <div className="flex gap-2">
               <ActionButton variant="primary" onClick={doCreatePort} className="text-xs">Create</ActionButton>
               <ActionButton variant="ghost" onClick={() => setShowCreatePort(false)} className="text-xs">Cancel</ActionButton>
@@ -631,30 +678,49 @@ function CanaryTokensTab() {
           { key: 'port', header: 'Port', render: (h: any) => <span className="text-xs font-mono text-[var(--accent)]">{h.port}/{h.protocol}</span> },
           { key: 'description', header: 'Description', render: (h: any) => <span className="text-xs text-[var(--text-3)]">{h.description || '—'}</span> },
           { key: 'severity', header: 'Severity', render: (h: any) => <span className="text-[10px] px-1.5 py-0.5 rounded" style={SEV_STYLE[h.alert_severity] ?? SEV_STYLE.medium}>{h.alert_severity}</span> },
-          { key: 'actions', header: '', render: (h: any) => <DeleteButton onClick={() => canaryAPI.deleteHoneyport(h.id).then(reload)} /> },
+          { key: 'actions', header: '', render: (h: any) => canWrite ? <DeleteButton onClick={() => setConfirmDelete({ kind: 'port', id: h.id, label: `${h.hostname || `#${h.agent_id}`}:${h.port}/${h.protocol}` })} /> : null },
         ]}
       />
+
+      {confirmDelete && (
+        <Modal open onClose={() => setConfirmDelete(null)} title={confirmDelete.kind === 'token' ? 'Delete Canary Token' : 'Delete Honeyport'}>
+          <div className="space-y-4">
+            <p className="text-xs text-[var(--text-2)]">Delete <span className="font-semibold text-[var(--text-1)]">{confirmDelete.label}</span>? This cannot be undone.</p>
+            <div className="flex justify-end gap-2">
+              <ActionButton variant="ghost" onClick={() => setConfirmDelete(null)} className="text-xs">Cancel</ActionButton>
+              <ActionButton variant="danger" onClick={() => {
+                const { kind, id } = confirmDelete;
+                setConfirmDelete(null);
+                (kind === 'token' ? canaryAPI.deleteToken(id) : canaryAPI.deleteHoneyport(id))
+                  .then(reload).catch(() => notify('Delete failed'));
+              }} className="text-xs">Delete</ActionButton>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
 
 // ── Triggers Tab ──────────────────────────────────────────────────────────────
 
-function TriggersTab() {
+function TriggersTab({ canWrite }: { canWrite: boolean }) {
   const [triggers, setTriggers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<any>(null);
   const [responding, setResponding] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<string | null>(null);
   const [filterSev, setFilterSev] = useState('');
   const [toast, setToast] = useState<string | null>(null);
   const notify = (msg: string) => { setToast(msg); setTimeout(() => setToast(null), 4000); };
 
-  const reload = () => {
+  const reload = useCallback(() => {
     setLoading(true);
     deceptionAPI.getTriggers(filterSev ? { severity: filterSev } : {})
-      .then(r => { setTriggers(r.data ?? []); setLoading(false); });
-  };
-  useEffect(() => { reload(); }, [filterSev]);
+      .then(r => { setTriggers(r.data ?? []); setLoading(false); })
+      .catch(() => setLoading(false));
+  }, [filterSev]);
+  useEffect(() => { reload(); }, [reload]);
 
   const doRespond = async (action: string) => {
     if (!selected) return;
@@ -684,7 +750,7 @@ function TriggersTab() {
     <div className="space-y-4">
       {toast && <div className="fixed bottom-5 right-5 z-50 g-panel px-4 py-3 text-sm" style={{ color: 'var(--text-1)' }}>{toast}</div>}
       <div className="flex items-center gap-2">
-        <select className="g-select text-xs" value={filterSev} onChange={e => setFilterSev(e.target.value)}>
+        <select id="dec-trig-sev" name="filter_sev" className="g-select text-xs" value={filterSev} onChange={e => setFilterSev(e.target.value)}>
           <option value="">All Severities</option>
           <option value="critical">Critical</option>
           <option value="high">High</option>
@@ -739,20 +805,37 @@ function TriggersTab() {
                   </div>
                 ))}
               </dl>
-              <div className="space-y-2">
-                <div className="text-xs text-[var(--text-3)] font-medium">Response Actions</div>
-                {RESPONSE_ACTIONS.map(action => (
-                  <ActionButton key={action} variant="ghost" icon={Zap} className="text-xs w-full justify-start" onClick={() => doRespond(action)} disabled={responding}>
-                    {action.replace(/_/g, ' ')}
-                  </ActionButton>
-                ))}
-              </div>
+              {canWrite && (
+                <div className="space-y-2">
+                  <div className="text-xs text-[var(--text-3)] font-medium">Response Actions</div>
+                  {RESPONSE_ACTIONS.map(action => (
+                    <ActionButton key={action} variant="ghost" icon={Zap} className="text-xs w-full justify-start"
+                      onClick={() => action === 'create_alert' ? doRespond(action) : setConfirmAction(action)} disabled={responding}>
+                      {action.replace(/_/g, ' ')}
+                    </ActionButton>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <div className="g-card p-4 text-xs text-[var(--text-3)] text-center">Select a trigger to see details and respond</div>
           )}
         </div>
       </div>
+
+      {confirmAction && selected && (
+        <Modal open onClose={() => !responding && setConfirmAction(null)} title={`Confirm ${confirmAction.replace(/_/g, ' ')}`}>
+          <div className="space-y-4">
+            <p className="text-xs text-[var(--text-2)]">
+              Execute <span className="font-semibold text-[var(--text-1)]">{confirmAction.replace(/_/g, ' ')}</span> for trigger from <span className="font-mono text-[var(--text-1)]">{selected.attacker_ip}</span>?
+            </p>
+            <div className="flex justify-end gap-2">
+              <ActionButton variant="ghost" onClick={() => setConfirmAction(null)} disabled={responding} className="text-xs">Cancel</ActionButton>
+              <ActionButton variant="danger" onClick={async () => { const a = confirmAction; setConfirmAction(null); await doRespond(a); }} disabled={responding} className="text-xs">Confirm</ActionButton>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -767,7 +850,8 @@ function CampaignsTab() {
 
   useEffect(() => {
     Promise.all([deceptionAPI.getCampaigns(), deceptionAPI.getTimeline()])
-      .then(([cr, tr]) => { setCampaigns(cr.data ?? []); setTimeline(tr.data ?? []); setLoading(false); });
+      .then(([cr, tr]) => { setCampaigns(cr.data ?? []); setTimeline(tr.data ?? []); setLoading(false); })
+      .catch(() => setLoading(false));
   }, []);
 
   const camTimeline = useMemo(
@@ -851,7 +935,7 @@ function GraphTab() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    deceptionAPI.getGraph().then(r => { setGraph(r.data ?? { nodes: [], edges: [] }); setLoading(false); });
+    deceptionAPI.getGraph().then(r => { setGraph(r.data ?? { nodes: [], edges: [] }); setLoading(false); }).catch(() => setLoading(false));
   }, []);
 
   const attackers = graph.nodes.filter(n => n.type === 'attacker');
@@ -912,7 +996,7 @@ function GraphTab() {
 
 // ── Intelligence Tab ──────────────────────────────────────────────────────────
 
-function IntelligenceTab() {
+function IntelligenceTab({ canWrite }: { canWrite: boolean }) {
   const [triggers, setTriggers] = useState<any[]>([]);
   const [ip, setIp] = useState('');
   const [intel, setIntel] = useState<any>(null);
@@ -920,8 +1004,9 @@ function IntelligenceTab() {
   const [aiMode, setAiMode] = useState('summarize');
   const [loading, setLoading] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
+  const [errMsg, setErrMsg] = useState('');
 
-  useEffect(() => { deceptionAPI.getTriggers().then(r => setTriggers(r.data ?? [])); }, []);
+  useEffect(() => { deceptionAPI.getTriggers().then(r => setTriggers(r.data ?? [])).catch(() => {}); }, []);
 
   const attackerIPs = useMemo(
     () => [...new Set(triggers.map((t: any) => t.attacker_ip).filter(Boolean))],
@@ -930,28 +1015,35 @@ function IntelligenceTab() {
 
   const fetchIntel = async () => {
     if (!ip) return;
-    setLoading(true); setIntel(null);
-    const r = await deceptionAPI.getThreatIntel(ip);
-    setIntel(r.data); setLoading(false);
+    setLoading(true); setIntel(null); setErrMsg('');
+    try {
+      const r = await deceptionAPI.getThreatIntel(ip);
+      setIntel(r.data);
+    } catch { setErrMsg('Threat intelligence lookup failed.'); }
+    finally { setLoading(false); }
   };
 
   const runAI = async () => {
-    setAiLoading(true); setAiResult(null);
-    const r = await deceptionAPI.analyzeAI({ mode: aiMode, attacker_ip: ip });
-    setAiResult(r.data); setAiLoading(false);
+    setAiLoading(true); setAiResult(null); setErrMsg('');
+    try {
+      const r = await deceptionAPI.analyzeAI({ mode: aiMode, attacker_ip: ip });
+      setAiResult(r.data);
+    } catch { setErrMsg('AI analysis failed.'); }
+    finally { setAiLoading(false); }
   };
 
   return (
     <div className="space-y-4">
+      {errMsg && <p role="alert" className="text-xs" style={{ color: 'var(--red)' }}>{errMsg}</p>}
       <SectionCard title="Threat Intelligence Lookup">
         <div className="space-y-3">
           <div className="flex gap-2 flex-wrap">
-            <select className="g-select text-xs flex-1 min-w-[160px]" value={ip} onChange={e => setIp(e.target.value)}>
+            <select id="dec-intel-select" name="intel_ip_select" className="g-select text-xs flex-1 min-w-[160px]" value={ip} onChange={e => setIp(e.target.value)}>
               <option value="">Select attacker IP...</option>
               {attackerIPs.map(a => <option key={a} value={a}>{a}</option>)}
             </select>
-            <input className="g-input text-xs w-36" placeholder="Or type IP..." value={ip} onChange={e => setIp(e.target.value)} />
-            <ActionButton variant="primary" onClick={fetchIntel} loading={loading} disabled={!ip} className="text-xs">Enrich</ActionButton>
+            <input id="dec-intel-ip" name="intel_ip" className="g-input text-xs w-36" placeholder="Or type IP..." value={ip} onChange={e => setIp(e.target.value)} />
+            {canWrite && <ActionButton variant="primary" onClick={fetchIntel} loading={loading} disabled={!ip} className="text-xs">Enrich</ActionButton>}
           </div>
 
           {intel && (
@@ -997,13 +1089,17 @@ function IntelligenceTab() {
       <SectionCard title="AI Deception Analysis">
         <div className="space-y-3">
           <div className="flex gap-2 flex-wrap">
-            <select className="g-select text-xs" value={aiMode} onChange={e => setAiMode(e.target.value)}>
+            <select id="dec-ai-mode" name="ai_mode" className="g-select text-xs" value={aiMode} onChange={e => setAiMode(e.target.value)}>
               <option value="summarize">Summarize Engagement</option>
               <option value="attribution">Threat Attribution</option>
               <option value="recommend">Response Recommendations</option>
               <option value="attack_path">Reconstruct Attack Path</option>
             </select>
-            <ActionButton variant="primary" onClick={runAI} loading={aiLoading} className="text-xs">Analyze</ActionButton>
+            {canWrite ? (
+              <ActionButton variant="primary" onClick={runAI} loading={aiLoading} className="text-xs">Analyze</ActionButton>
+            ) : (
+              <span className="text-xs text-[var(--text-3)] self-center">Analyst or Admin role required.</span>
+            )}
           </div>
 
           {aiResult && (
@@ -1054,7 +1150,7 @@ function IntelligenceTab() {
 
 // ── Analytics Tab ─────────────────────────────────────────────────────────────
 
-function AnalyticsTab() {
+function AnalyticsTab({ canWrite }: { canWrite: boolean }) {
   const [analytics, setAnalytics] = useState<any>(null);
   const [watchlists, setWatchlists] = useState<any[]>([]);
   const [policies, setPolicies] = useState<any[]>([]);
@@ -1062,20 +1158,24 @@ function AnalyticsTab() {
   const [reportResult, setReportResult] = useState<any>(null);
   const [generating, setGenerating] = useState(false);
   const [showPolicy, setShowPolicy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: 'watchlist' | 'policy'; id: number; label: string } | null>(null);
   const [policyForm, setPolicyForm] = useState({ name: '', decoy_types: '', locations: '', lifetime_days: 30, rotation_days: 7, alert_threshold: 1, auto_cleanup: true });
 
   const reload = () => {
     setLoading(true);
     Promise.all([deceptionAPI.getAnalytics(), deceptionAPI.getWatchlists(), deceptionAPI.getPolicies()])
-      .then(([ar, wr, pr]) => { setAnalytics(ar.data); setWatchlists(wr.data ?? []); setPolicies(pr.data ?? []); setLoading(false); });
+      .then(([ar, wr, pr]) => { setAnalytics(ar.data); setWatchlists(wr.data ?? []); setPolicies(pr.data ?? []); setLoading(false); })
+      .catch(() => setLoading(false));
   };
   useEffect(() => { reload(); }, []);
 
   const generateReport = async () => {
     setGenerating(true);
-    const r = await deceptionAPI.generateReport({ report_type: 'executive' });
-    setReportResult(r.data);
-    setGenerating(false);
+    try {
+      const r = await deceptionAPI.generateReport({ report_type: 'executive' });
+      setReportResult(r.data);
+    } catch { /* handled */ }
+    finally { setGenerating(false); }
   };
 
   const barMax = useMemo(
@@ -1157,7 +1257,7 @@ function AnalyticsTab() {
               { key: 'category', header: 'Category', render: (w: any) => <span className="text-xs text-[var(--text-2)] capitalize">{w.category.replace(/_/g, ' ')}</span> },
               { key: 'item', header: 'Item', render: (w: any) => <span className="text-xs font-mono text-[var(--text-1)]">{w.item}</span> },
               { key: 'priority', header: 'Priority', render: (w: any) => <span className="text-[10px] px-1.5 py-0.5 rounded" style={SEV_STYLE[w.priority] ?? SEV_STYLE.medium}>{w.priority}</span> },
-              { key: 'actions', header: '', render: (w: any) => <DeleteButton onClick={() => deceptionAPI.deleteWatchlist(w.id).then(reload)} /> },
+              { key: 'actions', header: '', render: (w: any) => canWrite ? <DeleteButton onClick={() => setConfirmDelete({ kind: 'watchlist', id: w.id, label: w.item })} /> : null },
             ]}
           />
         </SectionCard>
@@ -1165,10 +1265,10 @@ function AnalyticsTab() {
         <div className="space-y-3">
           <SectionCard
             title="Deployment Policies"
-            actions={<ActionButton variant="ghost" icon={Plus} onClick={() => setShowPolicy(true)} className="text-xs">New</ActionButton>}
+            actions={canWrite ? <ActionButton variant="ghost" icon={Plus} onClick={() => setShowPolicy(true)} className="text-xs">New</ActionButton> : undefined}
           >
             <div className="space-y-3">
-              {showPolicy && (
+              {showPolicy && canWrite && (
                 <div className="g-card p-3 space-y-3 border border-[var(--accent-border)]">
                   <div className="grid grid-cols-2 gap-2">
                     {([
@@ -1177,17 +1277,17 @@ function AnalyticsTab() {
                       { label: 'Locations', key: 'locations' },
                     ] as { label: string; key: keyof typeof policyForm }[]).map(({ label, key }) => (
                       <div key={key}>
-                        <label className="text-xs text-[var(--text-3)] mb-1 block">{label}</label>
-                        <input className="g-input text-xs w-full" value={String(policyForm[key])} onChange={e => setPolicyForm(f => ({ ...f, [key]: e.target.value }))} />
+                        <label htmlFor={`pol-${key}`} className="text-xs text-[var(--text-3)] mb-1 block">{label}</label>
+                        <input id={`pol-${key}`} name={key} className="g-input text-xs w-full" value={String(policyForm[key])} onChange={e => setPolicyForm(f => ({ ...f, [key]: e.target.value }))} />
                       </div>
                     ))}
                     <div>
-                      <label className="text-xs text-[var(--text-3)] mb-1 block">Lifetime (days)</label>
-                      <input className="g-input text-xs w-full" type="number" value={policyForm.lifetime_days} onChange={e => setPolicyForm(f => ({ ...f, lifetime_days: Number(e.target.value) }))} />
+                      <label htmlFor="pol-lifetime" className="text-xs text-[var(--text-3)] mb-1 block">Lifetime (days)</label>
+                      <input id="pol-lifetime" name="lifetime_days" className="g-input text-xs w-full" type="number" value={policyForm.lifetime_days} onChange={e => setPolicyForm(f => ({ ...f, lifetime_days: Number(e.target.value) }))} />
                     </div>
                   </div>
                   <div className="flex gap-2">
-                    <ActionButton variant="primary" onClick={() => deceptionAPI.createPolicy(policyForm).then(() => { setShowPolicy(false); reload(); })} className="text-xs">Create</ActionButton>
+                    <ActionButton variant="primary" onClick={() => deceptionAPI.createPolicy(policyForm).then(() => { setShowPolicy(false); reload(); }).catch(() => {})} className="text-xs">Create</ActionButton>
                     <ActionButton variant="ghost" onClick={() => setShowPolicy(false)} className="text-xs">Cancel</ActionButton>
                   </div>
                 </div>
@@ -1201,7 +1301,7 @@ function AnalyticsTab() {
                   { key: 'lifetime', header: 'Lifetime', render: (p: any) => <span className="text-xs text-[var(--text-2)]">{p.lifetime_days}d</span> },
                   { key: 'rotation', header: 'Rotation', render: (p: any) => <span className="text-xs text-[var(--text-2)]">{p.rotation_days}d</span> },
                   { key: 'enabled', header: 'Enabled', render: (p: any) => p.enabled ? <CheckCircle className="h-3.5 w-3.5" style={{ color: 'var(--green)' }} /> : <XCircle className="h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} /> },
-                  { key: 'actions', header: '', render: (p: any) => <DeleteButton onClick={() => deceptionAPI.deletePolicy(p.id).then(reload)} /> },
+                  { key: 'actions', header: '', render: (p: any) => canWrite ? <DeleteButton onClick={() => setConfirmDelete({ kind: 'policy', id: p.id, label: p.name })} /> : null },
                 ]}
               />
             </div>
@@ -1211,7 +1311,7 @@ function AnalyticsTab() {
 
       <SectionCard
         title="Executive Report"
-        actions={<ActionButton variant="primary" icon={FileText} onClick={generateReport} loading={generating} className="text-xs">{generating ? 'Generating...' : 'Generate Report'}</ActionButton>}
+        actions={canWrite ? <ActionButton variant="primary" icon={FileText} onClick={generateReport} loading={generating} className="text-xs">{generating ? 'Generating...' : 'Generate Report'}</ActionButton> : undefined}
       >
         {reportResult && (
           <div className="space-y-4">
@@ -1243,6 +1343,23 @@ function AnalyticsTab() {
           </div>
         )}
       </SectionCard>
+
+      {confirmDelete && (
+        <Modal open onClose={() => setConfirmDelete(null)} title={confirmDelete.kind === 'watchlist' ? 'Delete Watchlist Item' : 'Delete Policy'}>
+          <div className="space-y-4">
+            <p className="text-xs text-[var(--text-2)]">Delete <span className="font-semibold text-[var(--text-1)]">{confirmDelete.label}</span>? This cannot be undone.</p>
+            <div className="flex justify-end gap-2">
+              <ActionButton variant="ghost" onClick={() => setConfirmDelete(null)} className="text-xs">Cancel</ActionButton>
+              <ActionButton variant="danger" onClick={() => {
+                const { kind, id } = confirmDelete;
+                setConfirmDelete(null);
+                (kind === 'watchlist' ? deceptionAPI.deleteWatchlist(id) : deceptionAPI.deletePolicy(id))
+                  .then(reload).catch(() => {});
+              }} className="text-xs">Delete</ActionButton>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -1250,6 +1367,8 @@ function AnalyticsTab() {
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function DeceptionPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState('dashboard');
   const loaded = useRef<Record<string, boolean>>({});
 
@@ -1257,15 +1376,15 @@ export default function DeceptionPage() {
 
   const TAB_CONTENT: Record<string, React.ReactNode> = {
     dashboard:    <DashboardTab />,
-    decoys:       <DecoysTab />,
-    honeytokens:  <HoneytokensTab />,
+    decoys:       <DecoysTab canWrite={canWrite} />,
+    honeytokens:  <HoneytokensTab canWrite={canWrite} />,
     honeypots:    <HoneypotsTab />,
-    triggers:     <TriggersTab />,
-    canary:       <CanaryTokensTab />,
+    triggers:     <TriggersTab canWrite={canWrite} />,
+    canary:       <CanaryTokensTab canWrite={canWrite} />,
     campaigns:    <CampaignsTab />,
     graph:        <GraphTab />,
-    intelligence: <IntelligenceTab />,
-    analytics:    <AnalyticsTab />,
+    intelligence: <IntelligenceTab canWrite={canWrite} />,
+    analytics:    <AnalyticsTab canWrite={canWrite} />,
   };
 
   return (

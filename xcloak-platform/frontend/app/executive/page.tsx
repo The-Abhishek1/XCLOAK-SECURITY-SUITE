@@ -4,6 +4,7 @@ import { showToast } from '@/lib/toast';
 import React, { useState, useEffect, useCallback } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { executiveAPI } from '@/lib/api';
+import { useUser } from '@/context/UserContext';
 import { ExecutiveSchedules } from './ExecutiveSchedules';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
@@ -264,7 +265,7 @@ function KPIsTab({ kpis }: { kpis: any }) {
       {items.map((k: any, i: number) => {
         const ok    = k.target ? (k.lower_is_better ? k.value <= k.target : k.value >= k.target) : true;
         const color = ok ? '#22c55e' : '#ef4444';
-        const pct   = k.target ? Math.min((k.lower_is_better ? k.target / k.value : k.value / k.target) * 100, 100) : 0;
+        const pct   = k.target ? Math.min((k.lower_is_better ? (k.value > 0 ? k.target / k.value : 1) : k.value / k.target) * 100, 100) : 0;
         return (
           <SectionCard key={i}>
             <div style={{ fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>{k.name}</div>
@@ -622,7 +623,7 @@ function AnalyticsTab({ analytics }: { analytics: any }) {
 
 // ── Reports tab ───────────────────────────────────────────────────────────────
 
-function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => void }) {
+function ReportsTab({ reports, onRefresh, canWrite }: { reports: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [generating, setGenerating] = useState(false);
   const [form, setForm] = useState({ title: '', report_type: 'executive_summary', format: 'pdf' });
   const [viewing, setViewing] = useState<any>(null);
@@ -646,26 +647,28 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <ExecutiveSchedules />
-      <SectionCard>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-          <div style={{ flex: 1, minWidth: 200 }}>
-            <div style={{ fontSize: 10, color: 'var(--text-3)', marginBottom: 4 }}>Report Title</div>
-            <input className="g-input" style={{ width: '100%', fontSize: 12 }} placeholder="e.g. Monthly Executive Briefing"
-              value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
+      {canWrite && (
+        <SectionCard>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+            <div style={{ flex: 1, minWidth: 200 }}>
+              <label htmlFor="exe-report-title" style={{ fontSize: 10, color: 'var(--text-3)', marginBottom: 4, display: 'block' }}>Report Title</label>
+              <input id="exe-report-title" name="exe_report_title" className="g-input" style={{ width: '100%', fontSize: 12 }} placeholder="e.g. Monthly Executive Briefing"
+                value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
+            </div>
+            <div>
+              <label htmlFor="exe-report-type" style={{ fontSize: 10, color: 'var(--text-3)', marginBottom: 4, display: 'block' }}>Type</label>
+              <select id="exe-report-type" name="exe_report_type" className="g-input" style={{ fontSize: 12 }} value={form.report_type} onChange={e => setForm(f => ({ ...f, report_type: e.target.value }))}>
+                {['executive_summary','board_report','weekly_briefing','risk_analysis','quarterly_review','compliance_summary','kpi_dashboard','annual_report'].map(t => (
+                  <option key={t} value={t}>{t.replace(/_/g, ' ')}</option>
+                ))}
+              </select>
+            </div>
+            <ActionButton variant="primary" onClick={generate} disabled={generating || !form.title.trim()} style={{ fontSize: 12 }}>
+              {generating ? 'Generating…' : 'Generate Report'}
+            </ActionButton>
           </div>
-          <div>
-            <div style={{ fontSize: 10, color: 'var(--text-3)', marginBottom: 4 }}>Type</div>
-            <select className="g-input" style={{ fontSize: 12 }} value={form.report_type} onChange={e => setForm(f => ({ ...f, report_type: e.target.value }))}>
-              {['executive_summary','board_report','weekly_briefing','risk_analysis','quarterly_review','compliance_summary','kpi_dashboard','annual_report'].map(t => (
-                <option key={t} value={t}>{t.replace(/_/g, ' ')}</option>
-              ))}
-            </select>
-          </div>
-          <ActionButton variant="primary" onClick={generate} disabled={generating || !form.title} style={{ fontSize: 12 }}>
-            {generating ? 'Generating…' : 'Generate Report'}
-          </ActionButton>
-        </div>
-      </SectionCard>
+        </SectionCard>
+      )}
       <SectionCard padded={false}>
         <DataTable<any>
           rows={reports}
@@ -735,16 +738,20 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
 
 // ── Notifications tab ─────────────────────────────────────────────────────────
 
-function NotifTab({ notifs, onRefresh }: { notifs: any[]; onRefresh: () => void }) {
+function NotifTab({ notifs, onRefresh, canWrite }: { notifs: any[]; onRefresh: () => void; canWrite: boolean }) {
   async function markRead() {
-    await executiveAPI.markNotificationsRead().catch(() => null);
-    onRefresh();
+    try {
+      await executiveAPI.markNotificationsRead();
+      onRefresh();
+    } catch (err: any) {
+      showToast(err?.response?.data?.error || 'Failed to mark notifications read', 'error');
+    }
   }
   const unread = notifs.filter(n => !n.read).length;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        {unread > 0 && (
+        {canWrite && unread > 0 && (
           <ActionButton variant="ghost" onClick={markRead} style={{ fontSize: 11 }}>
             Mark all read ({unread})
           </ActionButton>
@@ -832,9 +839,9 @@ function AuditTab({ audit }: { audit: any[] }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="flex flex-wrap gap-2">
-        <input className="g-input" style={{ fontSize: 12, width: 220 }} placeholder="Filter actor, action, details…"
+        <input id="exe-audit-search" name="exe_audit_search" className="g-input" style={{ fontSize: 12, width: 220 }} placeholder="Filter actor, action, details…"
           value={search} onChange={e => setSearch(e.target.value)} />
-        <select className="g-input" style={{ fontSize: 12 }} value={actionFilter} onChange={e => setActionFilter(e.target.value)}>
+        <select id="exe-audit-action" name="exe_audit_action" className="g-input" style={{ fontSize: 12 }} value={actionFilter} onChange={e => setActionFilter(e.target.value)}>
           <option value="all">All Actions</option>
           {actions.map(act => <option key={act} value={act}>{act.replace(/_/g, ' ')}</option>)}
         </select>
@@ -869,6 +876,8 @@ function AuditTab({ audit }: { audit: any[] }) {
 // ── Page ───────────────────────────────────────────────────────────────────────
 
 export default function ExecutivePage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab]               = useState<Tab>('dashboard');
   const [showAI, setShowAI]         = useState(false);
   const [loading, setLoading]       = useState(true);
@@ -891,39 +900,44 @@ export default function ExecutivePage() {
 
   const loadAll = useCallback(async () => {
     setLoading(true);
-    const [d, r, k, imp, th, comp, v, inc, a, fc, an, rp, nt, intg, au] = await Promise.all([
-      executiveAPI.getDashboard(),
-      executiveAPI.getRisk(),
-      executiveAPI.getKPIs(),
-      executiveAPI.getBusinessImpact(),
-      executiveAPI.getThreatLandscape(),
-      executiveAPI.getCompliance(),
-      executiveAPI.getVulns(),
-      executiveAPI.getIncidents(),
-      executiveAPI.getAssets(),
-      executiveAPI.getForecasting(),
-      executiveAPI.getAnalytics(),
-      executiveAPI.getReports(),
-      executiveAPI.getNotifications(),
-      executiveAPI.getIntegrations(),
-      executiveAPI.getAudit(),
-    ]);
-    setDash((d as any)?.data);
-    setRisk((r as any)?.data);
-    setKpis((k as any)?.data);
-    setImpact((imp as any)?.data);
-    setThreats((th as any)?.data);
-    setCompliance((comp as any)?.data);
-    setVulns((v as any)?.data);
-    setIncidents((inc as any)?.data);
-    setAssets((a as any)?.data);
-    setForecast((fc as any)?.data);
-    setAnalytics((an as any)?.data);
-    setReports(Array.isArray((rp as any)?.data) ? (rp as any).data : []);
-    setNotifs(Array.isArray((nt as any)?.data) ? (nt as any).data : []);
-    setIntegrations(Array.isArray((intg as any)?.data) ? (intg as any).data : []);
-    setAudit(Array.isArray((au as any)?.data) ? (au as any).data : []);
-    setLoading(false);
+    try {
+      const [d, r, k, imp, th, comp, v, inc, a, fc, an, rp, nt, intg, au] = await Promise.all([
+        executiveAPI.getDashboard(),
+        executiveAPI.getRisk(),
+        executiveAPI.getKPIs(),
+        executiveAPI.getBusinessImpact(),
+        executiveAPI.getThreatLandscape(),
+        executiveAPI.getCompliance(),
+        executiveAPI.getVulns(),
+        executiveAPI.getIncidents(),
+        executiveAPI.getAssets(),
+        executiveAPI.getForecasting(),
+        executiveAPI.getAnalytics(),
+        executiveAPI.getReports(),
+        executiveAPI.getNotifications(),
+        executiveAPI.getIntegrations(),
+        executiveAPI.getAudit(),
+      ]);
+      setDash((d as any)?.data);
+      setRisk((r as any)?.data);
+      setKpis((k as any)?.data);
+      setImpact((imp as any)?.data);
+      setThreats((th as any)?.data);
+      setCompliance((comp as any)?.data);
+      setVulns((v as any)?.data);
+      setIncidents((inc as any)?.data);
+      setAssets((a as any)?.data);
+      setForecast((fc as any)?.data);
+      setAnalytics((an as any)?.data);
+      setReports(Array.isArray((rp as any)?.data) ? (rp as any).data : []);
+      setNotifs(Array.isArray((nt as any)?.data) ? (nt as any).data : []);
+      setIntegrations(Array.isArray((intg as any)?.data) ? (intg as any).data : []);
+      setAudit(Array.isArray((au as any)?.data) ? (au as any).data : []);
+    } catch {
+      showToast('Failed to load executive data', 'error');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => { loadAll(); }, [loadAll]);
@@ -948,9 +962,9 @@ export default function ExecutivePage() {
     { key: 'audit',        label: 'Audit Trail',     icon: ScrollText },
   ];
 
-  const actions = (
+  const actions = canWrite ? (
     <ActionButton variant="primary" icon={Sparkles} onClick={() => setShowAI(v => !v)}>AI Assistant</ActionButton>
-  );
+  ) : undefined;
 
   function renderTab() {
     if (loading) return <div style={{ padding: 60, textAlign: 'center', color: 'var(--text-3)' }}>Loading executive data…</div>;
@@ -966,8 +980,8 @@ export default function ExecutivePage() {
       case 'assets':       return <AssetsTab       assets={assets} />;
       case 'forecast':     return <ForecastTab     forecast={forecast} />;
       case 'analytics':    return <AnalyticsTab    analytics={analytics} />;
-      case 'reports':      return <ReportsTab      reports={reports} onRefresh={loadAll} />;
-      case 'notif':        return <NotifTab        notifs={notifs} onRefresh={loadAll} />;
+      case 'reports':      return <ReportsTab      reports={reports} onRefresh={loadAll} canWrite={canWrite} />;
+      case 'notif':        return <NotifTab        notifs={notifs} onRefresh={loadAll} canWrite={canWrite} />;
       case 'integrations': return <IntegrationsTab integrations={integrations} />;
       case 'audit':        return <AuditTab        audit={audit} />;
       default:             return null;

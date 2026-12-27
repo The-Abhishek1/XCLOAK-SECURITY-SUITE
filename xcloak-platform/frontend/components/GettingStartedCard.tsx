@@ -6,15 +6,19 @@ import {
   CheckCircle2, Circle, Compass, X, ArrowRight, Sparkles, Loader2,
 } from 'lucide-react';
 import { onboardingAPI, type OnboardingChecklistStatus } from '@/lib/api';
+import { useUser } from '@/context/UserContext';
 
 const DISMISS_KEY = 'xcloak-getting-started-dismissed';
 const DEMO_ONLY = process.env.NEXT_PUBLIC_DEMO_ONLY === 'true';
 
 export function GettingStartedCard() {
+  const { profile } = useUser();
+  const isAdmin = profile?.role === 'admin';
   const [status, setStatus] = useState<OnboardingChecklistStatus | null>(null);
   const [dismissed, setDismissed] = useState(true);
   const [seeding, setSeeding] = useState(false);
   const [seedMsg, setSeedMsg] = useState('');
+  const [seedErr, setSeedErr] = useState('');
 
   const refresh = useCallback(() => {
     onboardingAPI.getStatus().then(r => setStatus(r.data)).catch(() => null);
@@ -42,13 +46,13 @@ export function GettingStartedCard() {
       id: 'setup',
       done: true,
       title: 'Server initialized & administrator created',
-      detail: 'Your self-hosted Xcloak console is running with TLS and PostgreSQL.',
+      detail: 'Your self-hosted Xcloak console is running with PostgreSQL.',
     },
     {
       id: 'agent',
       done: status.agents_count > 0,
       title: status.agents_count > 0
-        ? `First endpoint enrolled (${status.agents_count} active)`
+        ? `First endpoint enrolled (${status.agents_count} enrolled)`
         : 'Enroll your first endpoint',
       detail: 'Populates Agents, Assets, Vulnerabilities, Live Logs, Network Map, and Compliance automatically.',
       ctaLabel: status.agents_count > 0 ? 'Add another' : 'Deploy Agent',
@@ -61,16 +65,20 @@ export function GettingStartedCard() {
         ? `Starter security packs ready (${status.counts.sigma_rules} Sigma, ${status.counts.yara_rules} YARA, ${status.counts.playbooks} Playbooks)`
         : 'Load built-in starter security packs',
       detail: 'Includes Sigma, YARA, Correlation, Threat Actors, Public Feeds, Hunt Templates, plus disabled draft Playbooks & Firewall baselines.',
-      ctaLabel: status.starter_loaded ? 'Review Rules' : 'Load Starter Pack',
+      ctaLabel: status.starter_loaded ? 'Review Rules' : (isAdmin ? 'Load Starter Pack' : undefined),
       ctaHref: status.starter_loaded ? '/sigma-rules' : undefined,
-      onAction: status.starter_loaded ? undefined : async () => {
+      onAction: status.starter_loaded || !isAdmin ? undefined : async () => {
         setSeeding(true);
         setSeedMsg('');
+        setSeedErr('');
         try {
           const r = await onboardingAPI.loadStarterPack();
           if (r.data?.status) setStatus(r.data.status);
           else refresh();
           setSeedMsg('Starter security packs loaded (playbooks & firewall templates start disabled).');
+        } catch (err: unknown) {
+          const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
+          setSeedErr(msg || 'Failed to load starter security packs. Please try again.');
         } finally {
           setSeeding(false);
         }
@@ -163,6 +171,11 @@ export function GettingStartedCard() {
       {seedMsg && (
         <p className="text-xs rounded-md px-3 py-2" style={{ background: 'var(--green-bg)', color: 'var(--green)', border: '1px solid var(--green-border)' }}>
           {seedMsg}
+        </p>
+      )}
+      {seedErr && (
+        <p role="alert" className="text-xs rounded-md px-3 py-2" style={{ background: 'var(--red-bg)', color: 'var(--red)', border: '1px solid var(--red-border)' }}>
+          {seedErr}
         </p>
       )}
 

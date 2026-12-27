@@ -227,6 +227,7 @@ function SettingsEnterpriseInner() {
   }
 
   const canManageBackups = user?.is_platform_admin === true;
+  const isAdmin = user?.role === 'admin';
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -660,9 +661,9 @@ function SettingsEnterpriseInner() {
                       </div>
                     </div>
                   </SectionCard>
-                  <SaveBar onSave={saveOrg} saving={saving} />
+                  {isAdmin && <SaveBar onSave={saveOrg} saving={saving} />}
 
-                  <StarterPackCard flash={flash} fail={fail} />
+                  <StarterPackCard flash={flash} fail={fail} canManage={isAdmin} />
                 </div>
               )}
 
@@ -679,19 +680,19 @@ function SettingsEnterpriseInner() {
                       {pill(user?.role ?? 'viewer')}
                     </Field>
                     <Field label="Email Address" hint="Used for alerts, reports, and password recovery">
-                      <input className="g-input" type="email" value={profileEmail} onChange={e => setProfileEmail(e.target.value)} style={{ width: 260 }} />
+                      <input id="settings-profile-email" name="profile_email" className="g-input" type="email" value={profileEmail} onChange={e => setProfileEmail(e.target.value)} style={{ width: 260 }} />
                     </Field>
                     <SaveBar onSave={saveProfile} saving={saving} label="Update Profile" />
                   </SectionCard>
                   <SectionCard title="Change Password">
                     <Field label="Current Password">
-                      <input className="g-input" type="password" value={curPassword} onChange={e => setCurPassword(e.target.value)} style={{ width: 260 }} />
+                      <input id="settings-cur-password" name="current_password" className="g-input" type="password" value={curPassword} onChange={e => setCurPassword(e.target.value)} style={{ width: 260 }} />
                     </Field>
                     <Field label="New Password" hint="Must satisfy organization password policy">
-                      <input className="g-input" type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} style={{ width: 260 }} />
+                      <input id="settings-new-password" name="new_password" className="g-input" type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} style={{ width: 260 }} />
                     </Field>
                     <Field label="Confirm New Password">
-                      <input className="g-input" type="password" value={confirmPass} onChange={e => setConfirmPass(e.target.value)} style={{ width: 260 }} />
+                      <input id="settings-confirm-password" name="confirm_password" className="g-input" type="password" value={confirmPass} onChange={e => setConfirmPass(e.target.value)} style={{ width: 260 }} />
                     </Field>
                     <SaveBar onSave={savePassword} saving={saving} label="Change Password" />
                   </SectionCard>
@@ -704,38 +705,40 @@ function SettingsEnterpriseInner() {
                   <h2 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-1)', marginBottom: 4 }}>Users & RBAC</h2>
                   <p style={{ color: 'var(--text-3)', fontSize: 13, marginBottom: 'var(--space-6)' }}>Manage users, roles, and access control.</p>
 
-                  <SectionCard title="Invite User" className="mb-5">
-                    <div className="flex gap-2.5 flex-wrap">
-                      <input className="g-input" placeholder="Username" value={inviteUser} onChange={e => setInviteUser(e.target.value)} style={{ flex: 1, minWidth: 140 }} />
-                      <input className="g-input" type="email" placeholder="Email" value={inviteEmail} onChange={e => setInviteEmail(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
-                      <select className="g-select" aria-label="Invitation role" value={inviteRole} onChange={e => setInviteRole(e.target.value)} style={{ minWidth: 120 }}>
-                        {userRoles.map(role => <option key={role} value={role}>{role}</option>)}
-                      </select>
-                      <ActionButton variant="primary" icon={Send} disabled={inviting || !inviteUser.trim() || !inviteEmail.trim()} onClick={doInvite}>
-                        {inviting ? 'Inviting…' : 'Create Invitation'}
-                      </ActionButton>
-                    </div>
-                    {invitation && (
-                      <div className="mt-4">
-                        <p role="status" className="mb-2 text-sm">
-                          Share this one-time link privately with the invited user.
-                          {invitation.expiresAt && <> It expires {new Date(invitation.expiresAt).toLocaleString()}.</>}
-                        </p>
-                        <div className="flex flex-wrap gap-2">
-                          <input className="g-input flex-1" aria-label="Invitation link" readOnly value={invitation.link} onFocus={e => e.currentTarget.select()} />
-                          <ActionButton variant="ghost" icon={Copy} onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(invitation.link);
-                              flash('Invitation link copied.');
-                            } catch {
-                              flash('Select the invitation link and copy it manually.');
-                            }
-                          }}>Copy Link</ActionButton>
-                          <ActionButton variant="ghost" onClick={() => setInvitation(null)}>Dismiss</ActionButton>
-                        </div>
+                  {isAdmin && (
+                    <SectionCard title="Invite User" className="mb-5">
+                      <div className="flex gap-2.5 flex-wrap">
+                        <input id="settings-invite-username" name="invite_username" className="g-input" placeholder="Username" value={inviteUser} onChange={e => setInviteUser(e.target.value)} style={{ flex: 1, minWidth: 140 }} />
+                        <input id="settings-invite-email" name="invite_email" className="g-input" type="email" placeholder="Email" value={inviteEmail} onChange={e => setInviteEmail(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
+                        <select id="settings-invite-role" name="invite_role" className="g-select" aria-label="Invitation role" value={inviteRole} onChange={e => setInviteRole(e.target.value)} style={{ minWidth: 120 }}>
+                          {userRoles.map(role => <option key={role} value={role}>{role}</option>)}
+                        </select>
+                        <ActionButton variant="primary" icon={Send} disabled={inviting || !inviteUser.trim() || !inviteEmail.trim()} onClick={doInvite}>
+                          {inviting ? 'Inviting…' : 'Create Invitation'}
+                        </ActionButton>
                       </div>
-                    )}
-                  </SectionCard>
+                      {invitation && (
+                        <div className="mt-4">
+                          <p role="status" className="mb-2 text-sm">
+                            Share this one-time link privately with the invited user.
+                            {invitation.expiresAt && <> It expires {new Date(invitation.expiresAt).toLocaleString()}.</>}
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            <input className="g-input flex-1" aria-label="Invitation link" readOnly value={invitation.link} onFocus={e => e.currentTarget.select()} />
+                            <ActionButton variant="ghost" icon={Copy} onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(invitation.link);
+                                flash('Invitation link copied.');
+                              } catch {
+                                flash('Select the invitation link and copy it manually.');
+                              }
+                            }}>Copy Link</ActionButton>
+                            <ActionButton variant="ghost" onClick={() => setInvitation(null)}>Dismiss</ActionButton>
+                          </div>
+                        </div>
+                      )}
+                    </SectionCard>
+                  )}
 
                   <SectionCard title={`Users (${(d.users ?? []).length})`} className="mb-5" padded={false}>
                     <DataTable<any>
@@ -745,18 +748,18 @@ function SettingsEnterpriseInner() {
                       columns={[
                         { key: 'username', header: 'Username', render: (u: any) => <span style={{ fontWeight: 600 }}>{u.username}</span> },
                         { key: 'email', header: 'Email', render: (u: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{u.email}</span> },
-                        { key: 'role', header: 'Role', render: (u: any) => (
+                        { key: 'role', header: 'Role', render: (u: any) => isAdmin ? (
                           <select className="g-select" aria-label={`Role for ${u.username}`} value={u.role} style={{ fontSize: 12, padding: '2px 6px' }}
                             onChange={e => usersAPI.updateRole(u.id, e.target.value).then(loadAll).catch((err: any) => fail(err, 'Failed to update role.'))}>
                             {!userRoles.includes(u.role) && <option value={u.role}>{u.role}</option>}
                             {userRoles.map(role => <option key={role} value={role}>{role}</option>)}
                           </select>
-                        ) },
+                        ) : pill(u.role) },
                         { key: 'is_active', header: 'Status', render: (u: any) => {
                           const status = u.invitation_pending ? 'invitation pending' : 'active';
                           return pill(u.is_active ? status : 'inactive');
                         } },
-                        { key: 'actions', header: 'Actions', render: (u: any) => (
+                        { key: 'actions', header: 'Actions', render: (u: any) => isAdmin ? (
                           <div style={{ display: 'flex', gap: 6 }}>
                             <ActionButton variant="ghost" icon={u.is_active ? UserX : UserCheck} style={{ fontSize: 11, padding: '4px 10px' }}
                               onClick={() => usersAPI.toggle(u.id, !u.is_active).then(loadAll).catch((err: any) => fail(err, 'Failed to update user status.'))}>
@@ -774,51 +777,55 @@ function SettingsEnterpriseInner() {
                               </ActionButton>
                             )}
                           </div>
-                        ) },
+                        ) : <span style={{ fontSize: 12, color: 'var(--text-3)' }}>—</span> },
                       ]}
                     />
                   </SectionCard>
 
                   <SectionCard title="Custom Roles">
-                    <div className="flex gap-2.5 mb-3 flex-wrap">
-                      <input className="g-input" placeholder="Role name (e.g. soc_l2)" value={roleName} onChange={e => setRoleName(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
-                      <ActionButton variant="primary" icon={Plus} disabled={!roleName.trim()}
-                        onClick={() => customRolesAPI.create(roleName.trim(), rolePerms)
-                          .then(() => { setRoleName(''); setRolePerms([]); flash('Custom role created.'); loadAll(); })
-                          .catch((err: any) => fail(err, 'Failed to create custom role.'))}>
-                        Create Role
-                      </ActionButton>
-                    </div>
-                    {((d.permissions ?? []).length > 0) && (
-                      <div className="mb-4">
-                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-3)', marginBottom: 6 }}>
-                          Select permissions ({rolePerms.length} selected):
+                    {isAdmin && (
+                      <>
+                        <div className="flex gap-2.5 mb-3 flex-wrap">
+                          <input id="settings-custom-role-name" name="custom_role_name" className="g-input" placeholder="Role name (e.g. soc_l2)" value={roleName} onChange={e => setRoleName(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
+                          <ActionButton variant="primary" icon={Plus} disabled={!roleName.trim()}
+                            onClick={() => customRolesAPI.create(roleName.trim(), rolePerms)
+                              .then(() => { setRoleName(''); setRolePerms([]); flash('Custom role created.'); loadAll(); })
+                              .catch((err: any) => fail(err, 'Failed to create custom role.'))}>
+                            Create Role
+                          </ActionButton>
                         </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {(d.permissions as string[]).map((perm: string) => {
-                            const active = rolePerms.includes(perm);
-                            return (
-                              <button
-                                key={perm}
-                                type="button"
-                                onClick={() => setRolePerms(prev => active ? prev.filter(p => p !== perm) : [...prev, perm])}
-                                style={{
-                                  fontSize: 11,
-                                  padding: '3px 9px',
-                                  borderRadius: 6,
-                                  cursor: 'pointer',
-                                  border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
-                                  background: active ? 'var(--accent-glow)' : 'transparent',
-                                  color: active ? 'var(--accent)' : 'var(--text-2)',
-                                  fontFamily: 'monospace',
-                                }}
-                              >
-                                {active ? '✓ ' : '+ '}{perm}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
+                        {((d.permissions ?? []).length > 0) && (
+                          <div className="mb-4">
+                            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-3)', marginBottom: 6 }}>
+                              Select permissions ({rolePerms.length} selected):
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {(d.permissions as string[]).map((perm: string) => {
+                                const active = rolePerms.includes(perm);
+                                return (
+                                  <button
+                                    key={perm}
+                                    type="button"
+                                    onClick={() => setRolePerms(prev => active ? prev.filter(p => p !== perm) : [...prev, perm])}
+                                    style={{
+                                      fontSize: 11,
+                                      padding: '3px 9px',
+                                      borderRadius: 6,
+                                      cursor: 'pointer',
+                                      border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
+                                      background: active ? 'var(--accent-glow)' : 'transparent',
+                                      color: active ? 'var(--accent)' : 'var(--text-2)',
+                                      fontFamily: 'monospace',
+                                    }}
+                                  >
+                                    {active ? '✓ ' : '+ '}{perm}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </>
                     )}
                     <DataTable<any>
                       rows={d.roles ?? []}
@@ -829,7 +836,7 @@ function SettingsEnterpriseInner() {
                         { key: 'permissions', header: 'Permissions', render: (r: any) => (
                           <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{(r.permissions ?? []).slice(0, 3).join(', ')}{r.permissions?.length > 3 ? ` +${r.permissions.length - 3} more` : ''}</span>
                         ) },
-                        { key: 'actions', header: 'Actions', render: (r: any) => (
+                        { key: 'actions', header: 'Actions', render: (r: any) => isAdmin ? (
                           <ActionButton variant="danger" icon={Trash2} style={{ fontSize: 11, padding: '4px 10px' }}
                             onClick={() => setConfirmAction({
                               title: `Delete role "${r.name}"?`,
@@ -839,7 +846,7 @@ function SettingsEnterpriseInner() {
                             })}>
                             Delete
                           </ActionButton>
-                        ) },
+                        ) : <span style={{ fontSize: 12, color: 'var(--text-3)' }}>—</span> },
                       ]}
                     />
                   </SectionCard>
@@ -888,7 +895,7 @@ function SettingsEnterpriseInner() {
                             <p className="mb-2 text-sm" style={{ color: 'var(--text-2)' }}>Recovery codes remaining: {recoveryRemaining}</p>
                           )}
                           <Field label="Current authenticator code" hint={myMfaRequired ? "Enter a fresh code to replace recovery codes." : "Enter a fresh code to replace recovery codes or disable MFA."}>
-                            <input aria-label="Current authenticator code" className="g-input" placeholder="123456" inputMode="numeric" autoComplete="one-time-code" maxLength={6} style={{ width: 100 }}
+                            <input id="settings-mfa-code" name="mfa_code" aria-label="Current authenticator code" className="g-input" placeholder="123456" inputMode="numeric" autoComplete="one-time-code" maxLength={6} style={{ width: 100 }}
                               value={mfaCurrentCode} onChange={e => setMfaCurrentCode(e.target.value.replace(/\D/g, ''))} />
                           </Field>
                           <div className="mt-2 flex flex-wrap gap-2">
@@ -953,17 +960,24 @@ function SettingsEnterpriseInner() {
                         { key: 'ip_address', header: 'IP', render: s => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{s.ip_address}</span> },
                         { key: 'user_agent', header: 'User Agent', render: s => <span style={{ fontSize: 11, color: 'var(--text-3)', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{s.user_agent}</span> },
                         { key: 'created_at', header: 'Created', render: s => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{s.created_at ? new Date(s.created_at).toLocaleString() : ''}</span> },
-                        { key: 'actions', header: 'Actions', render: s => (
+                        { key: 'actions', header: 'Actions', render: s => isAdmin ? (
                           <ActionButton variant="danger" icon={Trash2} style={{ fontSize: 11, padding: '4px 10px' }}
-                            onClick={() => sessionsAPI.revoke(s.id).then(loadAll).catch((err: any) => fail(err, 'Failed to revoke session.'))}>Revoke</ActionButton>
-                        ) },
+                            onClick={() => setConfirmAction({
+                              title: `Revoke session for "${s.username ?? s.user_id}"?`,
+                              body: 'The user will be immediately signed out of this session.',
+                              cta: 'Revoke Session',
+                              run: () => { sessionsAPI.revoke(s.id).then(loadAll).catch((err: any) => fail(err, 'Failed to revoke session.')); },
+                            })}>Revoke</ActionButton>
+                        ) : <span style={{ fontSize: 12, color: 'var(--text-3)' }}>—</span> },
                       ]}
                     />
                   </SectionCard>
 
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 'var(--space-5)' }}>
-                    <ActionButton variant="primary" icon={Save} onClick={saveSecPolicy} disabled={saving}>{saving ? 'Saving…' : 'Save Security Policy'}</ActionButton>
-                  </div>
+                  {isAdmin && (
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 'var(--space-5)' }}>
+                      <ActionButton variant="primary" icon={Save} onClick={saveSecPolicy} disabled={saving}>{saving ? 'Saving…' : 'Save Security Policy'}</ActionButton>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1017,7 +1031,7 @@ function SettingsEnterpriseInner() {
                     </div>
                   </SectionCard>
 
-                  <SaveBar onSave={saveAgentCfg} saving={saving} />
+                  {isAdmin && <SaveBar onSave={saveAgentCfg} saving={saving} />}
                 </div>
               )}
 
@@ -1110,55 +1124,59 @@ function SettingsEnterpriseInner() {
                   <SectionCard title="SMTP Email Relay" subtitle="Used for alert notifications, scheduled compliance reports, and password resets." padded={false}>
                     <div className="px-4">
                       <Field label="SMTP Host" hint="e.g. smtp.resend.com, smtp.gmail.com, or mail.company.com">
-                        <input className="g-input" placeholder="smtp.company.com" value={smtpCfg.host} onChange={e => setSmtpCfg({ ...smtpCfg, host: e.target.value })} style={{ width: 240 }} />
+                        <input id="settings-smtp-host" name="smtp_host" className="g-input" placeholder="smtp.company.com" value={smtpCfg.host} onChange={e => setSmtpCfg({ ...smtpCfg, host: e.target.value })} style={{ width: 240 }} />
                       </Field>
                       <Field label="SMTP Port">
-                        <input className="g-input" placeholder="587" value={smtpCfg.port} onChange={e => setSmtpCfg({ ...smtpCfg, port: e.target.value })} style={{ width: 100 }} />
+                        <input id="settings-smtp-port" name="smtp_port" className="g-input" placeholder="587" value={smtpCfg.port} onChange={e => setSmtpCfg({ ...smtpCfg, port: e.target.value })} style={{ width: 100 }} />
                       </Field>
                       <Field label="Username">
-                        <input className="g-input" placeholder="alerts@company.com" value={smtpCfg.username} onChange={e => setSmtpCfg({ ...smtpCfg, username: e.target.value })} style={{ width: 240 }} />
+                        <input id="settings-smtp-username" name="smtp_username" className="g-input" placeholder="alerts@company.com" value={smtpCfg.username} onChange={e => setSmtpCfg({ ...smtpCfg, username: e.target.value })} style={{ width: 240 }} />
                       </Field>
                       <Field label="Password" hint="Leave blank to keep existing saved password">
-                        <input className="g-input" type="password" placeholder="••••••••" value={smtpCfg.password} onChange={e => setSmtpCfg({ ...smtpCfg, password: e.target.value })} style={{ width: 240 }} />
+                        <input id="settings-smtp-password" name="smtp_password" className="g-input" type="password" placeholder="••••••••" value={smtpCfg.password} onChange={e => setSmtpCfg({ ...smtpCfg, password: e.target.value })} style={{ width: 240 }} />
                       </Field>
                       <Field label="From Address">
-                        <input className="g-input" type="email" placeholder="security@company.com" value={smtpCfg.from_addr} onChange={e => setSmtpCfg({ ...smtpCfg, from_addr: e.target.value })} style={{ width: 240 }} />
+                        <input id="settings-smtp-from" name="smtp_from_addr" className="g-input" type="email" placeholder="security@company.com" value={smtpCfg.from_addr} onChange={e => setSmtpCfg({ ...smtpCfg, from_addr: e.target.value })} style={{ width: 240 }} />
                       </Field>
                       <div style={{ borderBottom: 'none' }}>
                         <Field label="Use TLS / STARTTLS">
                           <Toggle label="Use TLS" value={smtpCfg.tls} onChange={v => setSmtpCfg({ ...smtpCfg, tls: v })} />
                         </Field>
                       </div>
-                      <div className="flex justify-end py-3">
-                        <ActionButton variant="primary" icon={Save} disabled={saving}
-                          onClick={() => {
-                            setSaving(true);
-                            notificationsAPI.saveSMTPConfig(smtpCfg)
-                              .then(() => { flash('SMTP relay configuration saved.'); setSmtpCfg(prev => ({ ...prev, password: '' })); })
-                              .catch((err: any) => fail(err, 'Failed to save SMTP configuration.'))
-                              .finally(() => setSaving(false));
-                          }}>
-                          Save SMTP Settings
-                        </ActionButton>
-                      </div>
+                      {isAdmin && (
+                        <div className="flex justify-end py-3">
+                          <ActionButton variant="primary" icon={Save} disabled={saving}
+                            onClick={() => {
+                              setSaving(true);
+                              notificationsAPI.saveSMTPConfig(smtpCfg)
+                                .then(() => { flash('SMTP relay configuration saved.'); setSmtpCfg(prev => ({ ...prev, password: '' })); })
+                                .catch((err: any) => fail(err, 'Failed to save SMTP configuration.'))
+                                .finally(() => setSaving(false));
+                            }}>
+                            Save SMTP Settings
+                          </ActionButton>
+                        </div>
+                      )}
                     </div>
                   </SectionCard>
 
-                  <SectionCard title="Create Email Alert Rule">
-                    <div className="flex gap-2.5 flex-wrap">
-                      <input className="g-input" placeholder="Rule name (e.g. Critical SOC Alerts)" value={ruleName} onChange={e => setRuleName(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
-                      <select className="g-select" aria-label="Minimum severity" value={ruleSeverity} onChange={e => setRuleSeverity(e.target.value)} style={{ minWidth: 120 }}>
-                        {['critical', 'high', 'medium', 'low', 'info', 'any'].map(s => <option key={s} value={s}>{s}</option>)}
-                      </select>
-                      <input className="g-input" type="email" placeholder="Recipient email (soc@company.com)" value={ruleRecipient} onChange={e => setRuleRecipient(e.target.value)} style={{ flex: 1, minWidth: 200 }} />
-                      <ActionButton variant="primary" icon={Plus} disabled={!ruleName.trim() || !ruleRecipient.trim()}
-                        onClick={() => notificationsAPI.createEmailRule({ name: ruleName.trim(), severity: ruleSeverity, recipient: ruleRecipient.trim() })
-                          .then(() => { setRuleName(''); setRuleRecipient(''); flash('Email alert rule created.'); loadAll(); })
-                          .catch((err: any) => fail(err, 'Failed to create email rule.'))}>
-                        Add Rule
-                      </ActionButton>
-                    </div>
-                  </SectionCard>
+                  {isAdmin && (
+                    <SectionCard title="Create Email Alert Rule">
+                      <div className="flex gap-2.5 flex-wrap">
+                        <input id="settings-rule-name" name="rule_name" className="g-input" placeholder="Rule name (e.g. Critical SOC Alerts)" value={ruleName} onChange={e => setRuleName(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
+                        <select id="settings-rule-severity" name="rule_severity" className="g-select" aria-label="Minimum severity" value={ruleSeverity} onChange={e => setRuleSeverity(e.target.value)} style={{ minWidth: 120 }}>
+                          {['critical', 'high', 'medium', 'low', 'info', 'any'].map(s => <option key={s} value={s}>{s}</option>)}
+                        </select>
+                        <input id="settings-rule-recipient" name="rule_recipient" className="g-input" type="email" placeholder="Recipient email (soc@company.com)" value={ruleRecipient} onChange={e => setRuleRecipient(e.target.value)} style={{ flex: 1, minWidth: 200 }} />
+                        <ActionButton variant="primary" icon={Plus} disabled={!ruleName.trim() || !ruleRecipient.trim()}
+                          onClick={() => notificationsAPI.createEmailRule({ name: ruleName.trim(), severity: ruleSeverity, recipient: ruleRecipient.trim() })
+                            .then(() => { setRuleName(''); setRuleRecipient(''); flash('Email alert rule created.'); loadAll(); })
+                            .catch((err: any) => fail(err, 'Failed to create email rule.'))}>
+                          Add Rule
+                        </ActionButton>
+                      </div>
+                    </SectionCard>
+                  )}
 
                   <SectionCard title={`Email Alert Rules (${(d.notifRules ?? []).length})`} padded={false}>
                     <DataTable<any>
@@ -1169,11 +1187,11 @@ function SettingsEnterpriseInner() {
                         { key: 'name', header: 'Rule Name', render: (r: any) => <span style={{ fontWeight: 600, color: 'var(--text-1)' }}>{r.name}</span> },
                         { key: 'recipient', header: 'Recipient', render: (r: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{r.recipient ?? (Array.isArray(r.recipients) ? r.recipients.join(', ') : '—')}</span> },
                         { key: 'severity', header: 'Severity', render: (r: any) => (r.severity ?? r.min_severity) ? pill(r.severity ?? r.min_severity) : null },
-                        { key: 'enabled', header: 'Status', render: (r: any) => (
+                        { key: 'enabled', header: 'Status', render: (r: any) => isAdmin ? (
                           <Toggle value={r.enabled ?? false}
                             onChange={(v) => notificationsAPI.toggleEmailRule(r.id, v).then(loadAll).catch((err: any) => fail(err, 'Failed to update rule.'))} />
-                        ) },
-                        { key: 'actions', header: 'Actions', render: (r: any) => (
+                        ) : pill(r.enabled ? 'enabled' : 'disabled') },
+                        { key: 'actions', header: 'Actions', render: (r: any) => isAdmin ? (
                           <ActionButton variant="danger" icon={Trash2} style={{ fontSize: 11, padding: '4px 10px' }}
                             onClick={() => setConfirmAction({
                               title: `Delete email rule "${r.name}"?`,
@@ -1183,7 +1201,7 @@ function SettingsEnterpriseInner() {
                             })}>
                             Delete
                           </ActionButton>
-                        ) },
+                        ) : <span style={{ fontSize: 12, color: 'var(--text-3)' }}>—</span> },
                       ]}
                     />
                   </SectionCard>
@@ -1210,9 +1228,9 @@ function SettingsEnterpriseInner() {
                       return (
                         <SectionCard key={p.provider} title={p.label} subtitle={existing?.model ?? p.model}
                           actions={<div className="flex items-center gap-1.5">{p.badge && pill(p.badge, '#7c3aed')}{pill(existing?.enabled ? 'enabled' : 'disabled')}</div>}>
-                          {existing?.api_key_masked && (
+                          {(isLocal ? existing?.endpoint : existing?.api_key_masked) && (
                             <div style={{ fontSize: 12, color: 'var(--text-3)', marginBottom: 8, fontFamily: 'monospace' }}>
-                              Saved: {existing.api_key_masked}
+                              Saved: {isLocal ? existing.endpoint : existing.api_key_masked}
                             </div>
                           )}
                           <div className="space-y-2 mt-2">
@@ -1232,21 +1250,25 @@ function SettingsEnterpriseInner() {
                                 onChange={e => setAiDrafts(prev => ({ ...prev, [p.provider]: { ...draft, apiKey: e.target.value } }))}
                                 style={{ flex: 1, fontSize: 12 }}
                               />
-                              <ActionButton variant="primary" icon={Save} style={{ fontSize: 11 }}
-                                onClick={() => stteAPI.updateAIConfig({
-                                  provider: p.provider,
-                                  model: draft.model.trim() || p.model,
-                                  ...(draft.apiKey.trim() ? { api_key: draft.apiKey.trim() } : {}),
-                                  enabled: true,
-                                })
-                                  .then(() => { flash(`${p.label} configuration saved.`); setAiDrafts(prev => ({ ...prev, [p.provider]: { ...draft, apiKey: '' } })); loadAll(); })
-                                  .catch((err: any) => fail(err, `Failed to save ${p.label}.`))}>
-                                Save
-                              </ActionButton>
-                              <ActionButton variant="ghost" icon={Power} style={{ fontSize: 11 }}
-                                onClick={() => stteAPI.updateAIConfig({ provider: p.provider, model: draft.model.trim() || p.model, enabled: !(existing?.enabled) }).then(loadAll).catch((err: any) => fail(err, 'Failed to update provider.'))}>
-                                {existing?.enabled ? 'Disable' : 'Enable'}
-                              </ActionButton>
+                              {isAdmin && (
+                                <>
+                                  <ActionButton variant="primary" icon={Save} style={{ fontSize: 11 }}
+                                    onClick={() => stteAPI.updateAIConfig({
+                                      provider: p.provider,
+                                      model: draft.model.trim() || p.model,
+                                      ...(draft.apiKey.trim() ? (isLocal ? { endpoint: draft.apiKey.trim() } : { api_key: draft.apiKey.trim() }) : {}),
+                                      enabled: true,
+                                    })
+                                      .then(() => { flash(`${p.label} configuration saved.`); setAiDrafts(prev => ({ ...prev, [p.provider]: { ...draft, apiKey: '' } })); loadAll(); })
+                                      .catch((err: any) => fail(err, `Failed to save ${p.label}.`))}>
+                                    Save
+                                  </ActionButton>
+                                  <ActionButton variant="ghost" icon={Power} style={{ fontSize: 11 }}
+                                    onClick={() => stteAPI.updateAIConfig({ provider: p.provider, model: draft.model.trim() || p.model, enabled: !(existing?.enabled) }).then(loadAll).catch((err: any) => fail(err, 'Failed to update provider.'))}>
+                                    {existing?.enabled ? 'Disable' : 'Enable'}
+                                  </ActionButton>
+                                </>
+                              )}
                             </div>
                           </div>
                           {existing?.rate_limit_rpm && (
@@ -1306,7 +1328,7 @@ function SettingsEnterpriseInner() {
                       </div>
                     </div>
                   </SectionCard>
-                  <SaveBar onSave={saveAIGuardrails} saving={saving} />
+                  {isAdmin && <SaveBar onSave={saveAIGuardrails} saving={saving} />}
                 </div>
               )}
 
@@ -1370,12 +1392,12 @@ function SettingsEnterpriseInner() {
                         </div>
                       </div>
                       <div className="flex gap-2">
-                        {d.billing?.portal_enabled && (
+                        {isAdmin && d.billing?.portal_enabled && (
                           <ActionButton variant="ghost" disabled={billingBusy === 'portal'} onClick={openBillingPortal}>
                             {billingBusy === 'portal' ? 'Opening…' : 'Manage Billing & Invoices'}
                           </ActionButton>
                         )}
-                        {d.billing?.mode !== 'saas' && (
+                        {isAdmin && d.billing?.mode !== 'saas' && (
                           <ActionButton variant="ghost" onClick={() => switchSection('licensing')}>Activate License Key</ActionButton>
                         )}
                       </div>
@@ -1429,7 +1451,7 @@ function SettingsEnterpriseInner() {
                               <li>• {p.max_users === -1 ? 'Unlimited users' : `Up to ${p.max_users} users`}</li>
                             </ul>
                           </div>
-                          {p.name === 'enterprise' ? (
+                          {isAdmin && (p.name === 'enterprise' ? (
                             <ActionButton variant="ghost" disabled={billingBusy === 'enterprise'} onClick={() => startCheckout('enterprise')}>
                               Contact Sales
                             </ActionButton>
@@ -1441,7 +1463,7 @@ function SettingsEnterpriseInner() {
                             >
                               {isCurrent ? 'Current Plan' : billingBusy === p.name ? 'Redirecting…' : d.billing?.checkout_enabled ? `Upgrade to ${p.display_name}` : `Request ${p.display_name}`}
                             </ActionButton>
-                          )}
+                          ))}
                         </SectionCard>
                       );
                     })}
@@ -1469,24 +1491,24 @@ function SettingsEnterpriseInner() {
                           <Toggle value={backupCfg.enabled ?? true} onChange={v => setBackupCfg({ ...backupCfg, enabled: v })} />
                         </Field>
                         <Field label="Schedule">
-                          <select className="g-select" value={backupCfg.schedule_type ?? 'daily'} onChange={e => setBackupCfg({ ...backupCfg, schedule_type: e.target.value })} style={{ width: 140 }}>
+                          <select id="settings-backup-schedule" name="backup_schedule_type" className="g-select" value={backupCfg.schedule_type ?? 'daily'} onChange={e => setBackupCfg({ ...backupCfg, schedule_type: e.target.value })} style={{ width: 140 }}>
                             <option value="hourly">Hourly</option>
                             <option value="daily">Daily</option>
                             <option value="weekly">Weekly</option>
                           </select>
                         </Field>
                         <Field label="Backup Time (UTC)">
-                          <input className="g-input" type="time" value={backupCfg.schedule_time ?? '02:00'} onChange={e => setBackupCfg({ ...backupCfg, schedule_time: e.target.value })} style={{ width: 120 }} />
+                          <input id="settings-backup-time" name="backup_schedule_time" className="g-input" type="time" value={backupCfg.schedule_time ?? '02:00'} onChange={e => setBackupCfg({ ...backupCfg, schedule_time: e.target.value })} style={{ width: 120 }} />
                         </Field>
                         <Field label="Retention (days)">
-                          <input className="g-input" type="number" min={1} max={365} value={backupCfg.retention_days ?? 30} onChange={e => setBackupCfg({ ...backupCfg, retention_days: parseInt(e.target.value) })} style={{ width: 100 }} />
+                          <input id="settings-backup-retention" name="backup_retention_days" className="g-input" type="number" min={1} max={365} value={backupCfg.retention_days ?? 30} onChange={e => setBackupCfg({ ...backupCfg, retention_days: parseInt(e.target.value) })} style={{ width: 100 }} />
                         </Field>
                         <Field label="Encryption">
                           <Toggle value={backupCfg.encrypt ?? true} onChange={v => setBackupCfg({ ...backupCfg, encrypt: v })} />
                         </Field>
                         <div style={{ borderBottom: backupCfg.storage && backupCfg.storage !== 'local' ? '1px solid var(--border)' : 'none' }}>
                           <Field label="Storage">
-                            <select className="g-select" value={backupCfg.storage ?? 'local'} onChange={e => setBackupCfg({ ...backupCfg, storage: e.target.value })} style={{ width: 170 }}>
+                            <select id="settings-backup-storage" name="backup_storage" className="g-select" value={backupCfg.storage ?? 'local'} onChange={e => setBackupCfg({ ...backupCfg, storage: e.target.value })} style={{ width: 170 }}>
                               <option value="local">Local Server</option>
                               <option value="s3">AWS S3 / R2 / MinIO</option>
                               <option value="gcs">Google Cloud Storage</option>
@@ -1762,17 +1784,19 @@ function SettingsEnterpriseInner() {
                     )}
                   </SectionCard>
 
-                  <SectionCard title="Activate License Key">
-                    <div className="flex gap-2.5">
-                      <input className="g-input" placeholder="xlk_v1.<signed-claim>.<signature>" value={licKey} onChange={e => setLicKey(e.target.value)} style={{ flex: 1, fontFamily: 'monospace' }} />
-                      <ActionButton variant="primary" icon={CheckCircle2} disabled={activating || !licKey} onClick={activateLicense}>
-                        {activating ? 'Activating…' : 'Activate'}
-                      </ActionButton>
-                    </div>
-                    <p style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 10 }}>
-                      Paste your signed <code>xlk_v1.*</code> key to activate offline, or email <a href="mailto:sales@xcloak.tech" style={{ color: 'var(--accent)' }}>sales@xcloak.tech</a> to purchase a self-hosted commercial license.
-                    </p>
-                  </SectionCard>
+                  {isAdmin && (
+                    <SectionCard title="Activate License Key">
+                      <div className="flex gap-2.5">
+                        <input id="settings-license-key" name="license_key" className="g-input" placeholder="xlk_v1.<signed-claim>.<signature>" value={licKey} onChange={e => setLicKey(e.target.value)} style={{ flex: 1, fontFamily: 'monospace' }} />
+                        <ActionButton variant="primary" icon={CheckCircle2} disabled={activating || !licKey} onClick={activateLicense}>
+                          {activating ? 'Activating…' : 'Activate'}
+                        </ActionButton>
+                      </div>
+                      <p style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 10 }}>
+                        Paste your signed <code>xlk_v1.*</code> key to activate offline, or email <a href="mailto:sales@xcloak.tech" style={{ color: 'var(--accent)' }}>sales@xcloak.tech</a> to purchase a self-hosted commercial license.
+                      </p>
+                    </SectionCard>
+                  )}
                 </div>
               )}
 
@@ -1841,9 +1865,11 @@ function SettingsEnterpriseInner() {
 function StarterPackCard({
   flash,
   fail,
+  canManage,
 }: {
   flash: (msg: string) => void;
   fail: (err: any, fallback: string) => void;
+  canManage: boolean;
 }) {
   const [status, setStatus] = useState<OnboardingChecklistStatus | null>(null);
   const [loadingPack, setLoadingPack] = useState(false);
@@ -1905,9 +1931,11 @@ function StarterPackCard({
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <ActionButton variant="primary" icon={Sparkles} onClick={handleLoad} loading={loadingPack}>
-            Load / Sync Starter Packs
-          </ActionButton>
+          {canManage && (
+            <ActionButton variant="primary" icon={Sparkles} onClick={handleLoad} loading={loadingPack}>
+              Load / Sync Starter Packs
+            </ActionButton>
+          )}
           <ActionButton
             variant="ghost"
             icon={RotateCcw}

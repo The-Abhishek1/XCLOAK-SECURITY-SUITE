@@ -1318,9 +1318,13 @@ func PostMDMEReport(c *gin.Context) {
 		ReportType string `json:"report_type"`
 		Format     string `json:"format"`
 	}
-	if err := c.BindJSON(&body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Title) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "title is required"})
 		return
+	}
+	body.Title = strings.TrimSpace(body.Title)
+	if strings.TrimSpace(body.ReportType) == "" {
+		body.ReportType = "fleet_summary"
 	}
 	if body.Format == "" {
 		body.Format = "pdf"

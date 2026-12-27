@@ -6,6 +6,7 @@ import { RootLayout } from '@/components/layout/RootLayout';
 import { aqAPI, tasksAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import { MetricCard, DataTable, SectionCard, TabBar, ActionButton } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import {
   LayoutDashboard, Inbox, Scale, BarChart3, ScrollText, FileText,
   Monitor, User, Globe, Mail, Cloud, Check, X, HelpCircle, CornerUpRight, ArrowUp, Pause, Flame,
@@ -163,14 +164,15 @@ function QueueTab({
   requests, selectedId, onSelect, onRefresh,
   requestDetail, evidence, timeline, comments, aiResult, aiLoading, approvers,
   detailTab, setDetailTab, onDecide, onDelegate, onEmergency, onAddComment,
-  queueFilter, setQueueFilter, searchQ, setSearchQ,
+  queueFilter, setQueueFilter, searchQ, setSearchQ, canWrite,
 }: {
   requests: any[]; selectedId: number | null; onSelect: (id: number) => void; onRefresh: () => void;
   requestDetail: any; evidence: any; timeline: any[]; comments: any[]; aiResult: any; aiLoading: boolean; approvers: any[];
   detailTab: string; setDetailTab: (t: string) => void;
-  onDecide: (type: string) => void; onDelegate: (delegatee: string, notes: string) => void;
+  onDecide: (type: string, notes?: string) => void; onDelegate: (delegatee: string, notes: string) => void;
   onEmergency: (justification: string) => void; onAddComment: (content: string, type: string) => void;
   queueFilter: string; setQueueFilter: (f: string) => void; searchQ: string; setSearchQ: (q: string) => void;
+  canWrite: boolean;
 }) {
   const [newComment, setNewComment] = useState('');
   const [commentType, setCommentType] = useState('note');
@@ -205,6 +207,8 @@ function QueueTab({
       <div className="g-card" style={{ width: 340, flexShrink: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: 0 }}>
         <div style={{ padding: '12px 12px 8px', borderBottom: '1px solid var(--border)' }}>
           <input
+            id="soar-queue-search"
+            name="queue_search"
             className="g-input"
             placeholder="Search ID, action, asset, user…"
             value={searchQ}
@@ -478,45 +482,47 @@ function QueueTab({
                     </div>
                   </div>
                 ))}
-                <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    {(['note', 'evidence', 'justification'] as const).map(t => (
-                      <ActionButton key={t} variant={commentType === t ? 'primary' : 'ghost'} onClick={() => setCommentType(t)} style={{ fontSize: 10, padding: '3px 8px', textTransform: 'capitalize' }}>{t}</ActionButton>
-                    ))}
+                {canWrite && (
+                  <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      {(['note', 'evidence', 'justification'] as const).map(t => (
+                        <ActionButton key={t} variant={commentType === t ? 'primary' : 'ghost'} onClick={() => setCommentType(t)} style={{ fontSize: 10, padding: '3px 8px', textTransform: 'capitalize' }}>{t}</ActionButton>
+                      ))}
+                    </div>
+                    <textarea id="soar-new-comment" name="new_comment" className="g-input" rows={3} placeholder="Add a note, evidence link, or justification…" value={newComment} onChange={e => setNewComment(e.target.value)} style={{ resize: 'vertical', fontSize: 12 }} />
+                    <ActionButton variant="primary" disabled={!newComment.trim()} onClick={() => { onAddComment(newComment, commentType); setNewComment(''); }} style={{ alignSelf: 'flex-end', fontSize: 12 }}>
+                      Add Comment
+                    </ActionButton>
                   </div>
-                  <textarea className="g-input" rows={3} placeholder="Add a note, evidence link, or justification…" value={newComment} onChange={e => setNewComment(e.target.value)} style={{ resize: 'vertical', fontSize: 12 }} />
-                  <ActionButton variant="primary" onClick={() => { onAddComment(newComment, commentType); setNewComment(''); }} style={{ alignSelf: 'flex-end', fontSize: 12 }}>
-                    Add Comment
-                  </ActionButton>
-                </div>
+                )}
               </div>
             )}
           </div>
 
           {/* Decision footer */}
-          {requestDetail.status === 'pending' && (
+          {requestDetail.status === 'pending' && canWrite && (
             <div style={{ padding: '12px 16px', borderTop: '1px solid var(--border)', background: 'var(--bg)', display: 'flex', flexDirection: 'column', gap: 8 }}>
               {pendingDecision ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={{ fontSize: 12, fontWeight: 600, textTransform: 'capitalize', color: pendingDecision === 'approve' ? '#22c55e' : pendingDecision === 'reject' ? '#ef4444' : '#f97316' }}>
                     {pendingDecision.replace('_', ' ')} — notes (optional)
                   </div>
-                  <textarea className="g-input" rows={2} placeholder="Decision notes / justification…" value={decisionNotes} onChange={e => setDecisionNotes(e.target.value)} style={{ fontSize: 12, resize: 'none' }} />
+                  <textarea id="soar-decision-notes" name="decision_notes" className="g-input" rows={2} placeholder="Decision notes / justification…" value={decisionNotes} onChange={e => setDecisionNotes(e.target.value)} style={{ fontSize: 12, resize: 'none' }} />
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <ActionButton variant="primary" onClick={() => { onDecide(pendingDecision); setPendingDecision(null); setDecisionNotes(''); }} style={{ fontSize: 12 }}>Confirm</ActionButton>
+                    <ActionButton variant="primary" onClick={() => { onDecide(pendingDecision, decisionNotes); setPendingDecision(null); setDecisionNotes(''); }} style={{ fontSize: 12 }}>Confirm</ActionButton>
                     <ActionButton variant="ghost" onClick={() => { setPendingDecision(null); setDecisionNotes(''); }} style={{ fontSize: 12 }}>Cancel</ActionButton>
                   </div>
                 </div>
               ) : showDelegateForm ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={{ fontSize: 12, fontWeight: 600 }}>Delegate to another approver</div>
-                  <select className="g-select" value={delegateeInput} onChange={e => setDelegateeInput(e.target.value)} style={{ fontSize: 12 }}>
+                  <select id="soar-delegatee" name="delegatee" className="g-select" value={delegateeInput} onChange={e => setDelegateeInput(e.target.value)} style={{ fontSize: 12 }}>
                     <option value="">Select approver…</option>
                     {approvers.map((a: any) => <option key={a.id} value={a.id}>{a.name} — {a.role}</option>)}
                   </select>
-                  <input className="g-input" placeholder="Reason for delegation…" value={delegateNotes} onChange={e => setDelegateNotes(e.target.value)} style={{ fontSize: 12 }} />
+                  <input id="soar-delegate-notes" name="delegate_notes" className="g-input" placeholder="Reason for delegation…" value={delegateNotes} onChange={e => setDelegateNotes(e.target.value)} style={{ fontSize: 12 }} />
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <ActionButton variant="primary" onClick={() => { onDelegate(delegateeInput, delegateNotes); setShowDelegateForm(false); setDelegateeInput(''); setDelegateNotes(''); }} style={{ fontSize: 12 }}>Delegate</ActionButton>
+                    <ActionButton variant="primary" disabled={!delegateeInput} onClick={() => { onDelegate(delegateeInput, delegateNotes); setShowDelegateForm(false); setDelegateeInput(''); setDelegateNotes(''); }} style={{ fontSize: 12 }}>Delegate</ActionButton>
                     <ActionButton variant="ghost" onClick={() => setShowDelegateForm(false)} style={{ fontSize: 12 }}>Cancel</ActionButton>
                   </div>
                 </div>
@@ -526,9 +532,9 @@ function QueueTab({
                     <AlertTriangle style={{ width: 13, height: 13 }} /> BREAK GLASS — Emergency Override
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--text-3)' }}>Bypasses standard approval. Fully audited. Executive notification sent.</div>
-                  <textarea className="g-input" rows={2} placeholder="Justification (required)…" value={emergencyText} onChange={e => setEmergencyText(e.target.value)} style={{ fontSize: 12, resize: 'none' }} />
+                  <textarea id="soar-emergency-text" name="emergency_text" className="g-input" rows={2} placeholder="Justification (required)…" value={emergencyText} onChange={e => setEmergencyText(e.target.value)} style={{ fontSize: 12, resize: 'none' }} />
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <ActionButton variant="primary" onClick={() => { onEmergency(emergencyText); setShowEmergencyForm(false); setEmergencyText(''); }} style={{ fontSize: 12, background: '#ef4444', color: '#fff' }}>Execute Emergency Override</ActionButton>
+                    <ActionButton variant="primary" disabled={!emergencyText.trim()} onClick={() => { onEmergency(emergencyText); setShowEmergencyForm(false); setEmergencyText(''); }} style={{ fontSize: 12, background: '#ef4444', color: '#fff' }}>Execute Emergency Override</ActionButton>
                     <ActionButton variant="ghost" onClick={() => setShowEmergencyForm(false)} style={{ fontSize: 12 }}>Cancel</ActionButton>
                   </div>
                 </div>
@@ -710,7 +716,7 @@ function AuditTab({ audit }: { audit: any[] }) {
 }
 
 // ─── Reports Tab ──────────────────────────────────────────────────────────────
-function ReportsTab() {
+function ReportsTab({ canWrite }: { canWrite: boolean }) {
   const [reportType, setReportType] = useState('approval_history');
   const [period, setPeriod] = useState('30d');
   const [loading, setLoading] = useState(false);
@@ -718,9 +724,11 @@ function ReportsTab() {
 
   const generate = async () => {
     setLoading(true);
-    const res = await aqAPI.generateReport({ report_type: reportType, period });
-    setResult(res.data);
-    setLoading(false);
+    try {
+      const res = await aqAPI.generateReport({ report_type: reportType, period });
+      setResult(res.data);
+    } catch { showToast('Failed to generate report', 'error'); }
+    finally { setLoading(false); }
   };
 
   return (
@@ -728,8 +736,8 @@ function ReportsTab() {
       <SectionCard title="Generate Report">
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 12, alignItems: 'end' }}>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'block', marginBottom: 4 }}>Report Type</label>
-            <select className="g-select" value={reportType} onChange={e => setReportType(e.target.value)} style={{ width: '100%' }}>
+            <label htmlFor="soar-rep-type" style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'block', marginBottom: 4 }}>Report Type</label>
+            <select id="soar-rep-type" name="report_type" className="g-select" value={reportType} onChange={e => setReportType(e.target.value)} style={{ width: '100%' }}>
               <option value="approval_history">Approval History</option>
               <option value="executive">Executive Summary</option>
               <option value="sla_compliance">SLA Compliance</option>
@@ -738,17 +746,21 @@ function ReportsTab() {
             </select>
           </div>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'block', marginBottom: 4 }}>Period</label>
-            <select className="g-select" value={period} onChange={e => setPeriod(e.target.value)} style={{ width: '100%' }}>
+            <label htmlFor="soar-rep-period" style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'block', marginBottom: 4 }}>Period</label>
+            <select id="soar-rep-period" name="period" className="g-select" value={period} onChange={e => setPeriod(e.target.value)} style={{ width: '100%' }}>
               <option value="7d">Last 7 days</option>
               <option value="30d">Last 30 days</option>
               <option value="90d">Last 90 days</option>
               <option value="ytd">Year to Date</option>
             </select>
           </div>
-          <ActionButton variant="primary" onClick={generate} disabled={loading}>
-            {loading ? 'Generating…' : 'Generate'}
-          </ActionButton>
+          {canWrite ? (
+            <ActionButton variant="primary" onClick={generate} disabled={loading}>
+              {loading ? 'Generating…' : 'Generate'}
+            </ActionButton>
+          ) : (
+            <span style={{ fontSize: 11, color: 'var(--text-3)' }}>Analyst/Admin required</span>
+          )}
         </div>
       </SectionCard>
 
@@ -819,6 +831,8 @@ function ReportsTab() {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 export default function SoarApprovalsPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<Tab>('overview');
   const loaded = useRef<Record<string, boolean>>({});
 
@@ -930,10 +944,10 @@ export default function SoarApprovalsPage() {
     }
   };
 
-  const onDecide = async (type: string) => {
+  const onDecide = async (type: string, notes?: string) => {
     if (!selectedId) return;
     try {
-      await aqAPI.decide(selectedId, { decision: type });
+      await aqAPI.decide(selectedId, { decision: type, notes: notes?.trim() || undefined });
       setRequestDetail((r: any) => r ? { ...r, status: type === 'approve' ? 'approved' : type === 'reject' ? 'rejected' : type } : r);
       loadRequests();
     } catch (err: any) {
@@ -1022,10 +1036,12 @@ export default function SoarApprovalsPage() {
                       Requested by {t.requested_by || t.created_by || 'operator'} · {t.created_at ? timeAgo(t.created_at) : ''}
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <ActionButton variant="primary" icon={Check} disabled={taskBusy === t.id} onClick={() => handleTaskApprove(t.id)} style={{ fontSize: 12 }}>Approve</ActionButton>
-                    <ActionButton variant="danger" icon={X} disabled={taskBusy === t.id} onClick={() => handleTaskReject(t.id)} style={{ fontSize: 12 }}>Reject</ActionButton>
-                  </div>
+                  {canWrite && (
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <ActionButton variant="primary" icon={Check} disabled={taskBusy === t.id} onClick={() => handleTaskApprove(t.id)} style={{ fontSize: 12 }}>Approve</ActionButton>
+                      <ActionButton variant="danger" icon={X} disabled={taskBusy === t.id} onClick={() => handleTaskReject(t.id)} style={{ fontSize: 12 }}>Reject</ActionButton>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -1054,6 +1070,7 @@ export default function SoarApprovalsPage() {
               detailTab={detailTab} setDetailTab={setDetailTab}
               onDecide={onDecide} onDelegate={onDelegate} onEmergency={onEmergency} onAddComment={onAddComment}
               queueFilter={queueFilter} setQueueFilter={setQueueFilter} searchQ={searchQ} setSearchQ={setSearchQ}
+              canWrite={canWrite}
             />
           )}
         </div>
@@ -1067,7 +1084,7 @@ export default function SoarApprovalsPage() {
           {loaded.current['audit'] && <AuditTab audit={audit} />}
         </div>
         <div style={{ display: tab === 'reports' ? 'block' : 'none' }}>
-          {loaded.current['reports'] && <ReportsTab />}
+          {loaded.current['reports'] && <ReportsTab canWrite={canWrite} />}
         </div>
       </div>
     </RootLayout>

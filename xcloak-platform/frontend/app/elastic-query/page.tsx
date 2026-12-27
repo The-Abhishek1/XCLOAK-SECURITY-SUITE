@@ -718,6 +718,7 @@ export default function ElasticQueryPage() {
   ), [mappedFields, fieldSearch]);
 
   const esNotConfigured = clusterStatus?.enabled === false || clusterStatus?.status === 'not_configured';
+  const esUnavailable = esNotConfigured || clusterStatus?.status === 'unavailable';
   const statusColor = esNotConfigured ? 'var(--text-3)'
     : (clusterStatus?.status === 'green') ? 'var(--green)'
     : (clusterStatus?.status === 'yellow') ? 'var(--yellow)'
@@ -754,6 +755,8 @@ export default function ElasticQueryPage() {
           </div>
 
           <select
+            id="es-query-index"
+            name="index"
             value={activeTab.index}
             onChange={e => updateTab(activeTabId, { index: e.target.value })}
             aria-label="Elasticsearch index"
@@ -768,7 +771,7 @@ export default function ElasticQueryPage() {
             <button onClick={formatDSL} disabled={!isValidDSL} className="g-btn g-btn-ghost text-xs py-1">
               <Code2 className="h-3.5 w-3.5" /> Format
             </button>
-            <button onClick={runExplain} disabled={!isValidDSL} className="g-btn g-btn-ghost text-xs py-1">
+            <button onClick={runExplain} disabled={!isValidDSL || esUnavailable} className="g-btn g-btn-ghost text-xs py-1 disabled:opacity-40">
               <Lightbulb className="h-3.5 w-3.5" /> Explain
             </button>
             <button onClick={() => setShowAggBuilder(v => !v)} className="g-btn g-btn-ghost text-xs py-1">
@@ -782,7 +785,7 @@ export default function ElasticQueryPage() {
               style={{ background:showAI?'var(--accent-glow)':'var(--glass-bg)', color:showAI?'var(--accent)':'var(--text-2)', border:`1px solid ${showAI?'var(--accent-border)':'var(--border)'}` }}>
               <Bot className="h-3.5 w-3.5" /> AI Assist
             </button>
-            <button onClick={() => void runQuery(activeTab)} disabled={running || !isValidDSL} className="g-btn g-btn-primary text-xs px-4">
+            <button onClick={() => void runQuery(activeTab)} disabled={running || !isValidDSL || esUnavailable} className="g-btn g-btn-primary text-xs px-4 disabled:opacity-40">
               {running
                 ? <><RefreshCw className="h-3.5 w-3.5 animate-spin" /> Running…</>
                 : <><Play className="h-3.5 w-3.5" /> Run <span className="opacity-60 text-[10px] ml-1">⌘↵</span></>}
@@ -843,7 +846,7 @@ export default function ElasticQueryPage() {
             {/* Library tab */}
             {sidebarTab === 'library' && (
               <div className="g-card p-3 space-y-3" style={{ maxHeight:'65vh', overflow:'hidden', display:'flex', flexDirection:'column' }}>
-                <input className="g-input text-xs py-1" placeholder="Search queries…"
+                <input id="es-query-lib-search" name="libSearch" className="g-input text-xs py-1" placeholder="Search queries…"
                   value={libSearch} onChange={e => setLibSearch(e.target.value)} />
                 <div className="flex flex-wrap gap-1">
                   {LIB_FOLDERS.map(f => (
@@ -892,7 +895,7 @@ export default function ElasticQueryPage() {
             {/* Fields tab */}
             {sidebarTab === 'fields' && (
               <div className="g-card p-3 space-y-2" style={{ maxHeight:'65vh', display:'flex', flexDirection:'column' }}>
-                <input className="g-input text-xs py-1" placeholder="Search fields…"
+                <input id="es-query-field-search" name="fieldSearch" className="g-input text-xs py-1" placeholder="Search fields…"
                   value={fieldSearch} onChange={e => setFieldSearch(e.target.value)} />
                 <div className="overflow-y-auto flex-1 space-y-0.5">
                   {filteredFields.map(f => (
@@ -959,7 +962,7 @@ export default function ElasticQueryPage() {
                   <button onClick={() => setShowAI(false)} className="g-btn g-btn-ghost text-sm py-0.5 px-1.5 ml-auto" style={{ color:'var(--text-3)' }} title="Close">×</button>
                 </div>
                 <div className="flex gap-2">
-                  <input value={aiPrompt} onChange={e => setAiPrompt(e.target.value)}
+                  <input id="es-query-ai-prompt" name="aiPrompt" value={aiPrompt} onChange={e => setAiPrompt(e.target.value)}
                     onKeyDown={e => e.key==='Enter' && runAI()}
                     placeholder='e.g. "Find PowerShell attacks yesterday" or "LSASS access last 6h"'
                     className="g-input flex-1 text-sm" />
@@ -1056,6 +1059,8 @@ export default function ElasticQueryPage() {
                 </button>
               </div>
               <textarea
+                id="es-query-dsl"
+                name="dsl"
                 aria-label="Query DSL"
                 value={activeTab.dsl}
                 onChange={e => updateTab(activeTabId, { dsl: e.target.value })}
@@ -1095,10 +1100,10 @@ export default function ElasticQueryPage() {
                   <button onClick={() => setShowRestAPI(true)} className="g-btn g-btn-ghost text-[10px] py-1">
                     <Terminal className="h-3 w-3" /> API Code
                   </button>
-                  <button onClick={() => exportData('csv')} className="g-btn g-btn-ghost text-[10px] py-1">
+                  <button onClick={() => exportData('csv')} disabled={hits.length === 0} className="g-btn g-btn-ghost text-[10px] py-1 disabled:opacity-40">
                     <Download className="h-3 w-3" /> CSV
                   </button>
-                  <button onClick={() => exportData('json')} className="g-btn g-btn-ghost text-[10px] py-1">
+                  <button onClick={() => exportData('json')} disabled={hits.length === 0} className="g-btn g-btn-ghost text-[10px] py-1 disabled:opacity-40">
                     <FileJson className="h-3 w-3" /> JSON
                   </button>
                 </div>
@@ -1287,13 +1292,13 @@ export default function ElasticQueryPage() {
             <div className="p-5 space-y-3">
               <div>
                 <label className="text-xs mb-1 block" style={{ color:'var(--text-3)' }}>Name</label>
-                <input autoFocus value={saveName} onChange={e => setSaveName(e.target.value)}
+                <input id="es-query-save-name" name="saveName" autoFocus value={saveName} onChange={e => setSaveName(e.target.value)}
                   onKeyDown={e => e.key==='Enter' && doSave()}
                   placeholder="e.g. SSH Brute Force Hunt" className="g-input w-full" />
               </div>
               <div>
                 <label className="text-xs mb-1 block" style={{ color:'var(--text-3)' }}>Folder</label>
-                <select value={saveFolder} onChange={e => setSaveFolder(e.target.value)} className="g-select w-full text-xs">
+                <select id="es-query-save-folder" name="saveFolder" value={saveFolder} onChange={e => setSaveFolder(e.target.value)} className="g-select w-full text-xs">
                   {['Personal','Threat Hunting','Incident Response','Detection Engineering','Compliance','Daily','Shared'].map(f => (
                     <option key={f}>{f}</option>
                   ))}

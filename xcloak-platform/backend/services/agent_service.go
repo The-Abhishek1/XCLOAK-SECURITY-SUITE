@@ -4,15 +4,31 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
+	"xcloak-platform/database"
 	"xcloak-platform/models"
 	"xcloak-platform/repositories"
 )
 
+// ErrAgentLimitExceeded is returned when a tenant has reached its plan/license endpoint cap.
+var ErrAgentLimitExceeded = errors.New("agent limit reached for your active plan or license")
+
 // RegisterAgent issues a fresh token after consuming the tenant's one-time enrollment credential.
 func RegisterAgent(ctx context.Context, agent models.Agent, installToken string) (int, string, error) {
+	if database.DB != nil && installToken != "" {
+		var tid int
+		if err := database.DB.QueryRowContext(ctx,
+			`SELECT tenant_id FROM agent_install_tokens WHERE token = $1 AND NOT used`, installToken,
+		).Scan(&tid); err == nil && tid > 0 {
+			if !CheckAgentLimit(tid) {
+				return 0, "", ErrAgentLimitExceeded
+			}
+		}
+	}
+
 	token, err := generateToken()
 	if err != nil {
 		return 0, "", err

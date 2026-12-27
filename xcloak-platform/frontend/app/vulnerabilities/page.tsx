@@ -6,7 +6,7 @@ import { useUser } from '@/context/UserContext';
 import { vmAPI } from '@/lib/api';
 import { showToast } from '@/lib/toast';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton } from '@/components/design-system';
+import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
   LayoutDashboard, Bug, Server, Radar, Wrench, Crosshair, ClipboardCheck, BarChart3, ScanLine, ShieldOff, FileText,
   ShieldAlert, Zap, Bomb, Globe, Star, AlertTriangle, Shield, RefreshCw, ClipboardList, ArrowLeftRight, Crown, Target,
@@ -132,7 +132,7 @@ function InventoryTab({
   findingDetail, aiResult, aiLoading,
   detailSub, setDetailSub, onAction,
   filterSev, setFilterSev, filterKev, setFilterKev,
-  filterExploit, setFilterExploit, searchQ, setSearchQ,
+  filterExploit, setFilterExploit, searchQ, setSearchQ, canManageAgents,
 }: {
   findings: any[]; selectedId: number | null; onSelect: (id: number) => void; onRefresh: () => void;
   findingDetail: any; aiResult: any; aiLoading: boolean;
@@ -141,6 +141,7 @@ function InventoryTab({
   filterKev: boolean; setFilterKev: (v: boolean) => void;
   filterExploit: boolean; setFilterExploit: (v: boolean) => void;
   searchQ: string; setSearchQ: (v: string) => void;
+  canManageAgents: boolean;
 }) {
   const filtered = useMemo(() => findings.filter(f => {
     if (filterSev && f.severity !== filterSev) return false;
@@ -165,9 +166,9 @@ function InventoryTab({
       {/* Left panel */}
       <div className="g-card" style={{ width: 340, flexShrink: 0, display: 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden' }}>
         <div style={{ padding: '10px 12px 8px', borderBottom: '1px solid var(--border)' }}>
-          <input className="g-input" placeholder="CVE, vendor, product, asset…" value={searchQ} onChange={e => setSearchQ(e.target.value)} style={{ width: '100%', marginBottom: 6, fontSize: 12 }} />
+          <input id="vm-inventory-search" name="q" className="g-input" placeholder="CVE, vendor, product, asset…" value={searchQ} onChange={e => setSearchQ(e.target.value)} style={{ width: '100%', marginBottom: 6, fontSize: 12 }} />
           <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-            <select className="g-select" value={filterSev} onChange={e => setFilterSev(e.target.value)} style={{ fontSize: 10, padding: '3px 6px', flex: 1, minWidth: 0 }}>
+            <select id="vm-inventory-severity" name="severity" className="g-select" value={filterSev} onChange={e => setFilterSev(e.target.value)} style={{ fontSize: 10, padding: '3px 6px', flex: 1, minWidth: 0 }}>
               <option value="">All Severity</option>
               {['critical','high','medium','low'].map(s => <option key={s} value={s}>{s.charAt(0).toUpperCase()+s.slice(1)}</option>)}
             </select>
@@ -364,7 +365,10 @@ function InventoryTab({
             {detailSub === 'attack-path' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div className="g-card" style={{ padding: 14 }}>
-                  <div style={{ fontWeight: 600, marginBottom: 12 }}>Attack Path: Internet → {findingDetail.asset_name} → Internal</div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                    <div style={{ fontWeight: 600 }}>Conceptual Exposure Path: Internet → {findingDetail.asset_name} → Internal</div>
+                    <a href="/attack-path" style={{ fontSize: 11, color: 'var(--accent)' }}>View live Attack Path →</a>
+                  </div>
                   {[
                     { node: 'Internet', type: 'source', icon: Globe, desc: 'Attacker on public internet' },
                     { node: findingDetail.asset_name, type: 'entry', icon: Target, desc: `Exploit ${findingDetail.cve_id} — CVSS ${findingDetail.cvss_score.toFixed(1)}, ${findingDetail.exploit_maturity} exploit available` },
@@ -443,7 +447,7 @@ function InventoryTab({
                     {findingDetail.patch_url && <><strong>Patch URL:</strong> <span style={{ color: 'var(--accent)' }}>{findingDetail.patch_url}</span></>}
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <ActionButton variant="primary" onClick={() => onAction(findingDetail.id, 'mark_patched')} style={{ fontSize: 12 }}>Mark as Patched</ActionButton>
+                    {canManageAgents && <ActionButton variant="primary" onClick={() => onAction(findingDetail.id, 'mark_patched')} style={{ fontSize: 12 }}>Mark as Patched</ActionButton>}
                     <ActionButton variant="ghost" onClick={() => window.location.assign('/script-runner')} style={{ fontSize: 12 }}>Launch Patch Job</ActionButton>
                     <ActionButton variant="ghost" onClick={() => window.location.assign('/cases')} style={{ fontSize: 12 }}>Open Case</ActionButton>
                   </div>
@@ -452,9 +456,13 @@ function InventoryTab({
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <ActionButton variant="ghost" icon={ClipboardList} onClick={() => window.location.assign('/incidents')} style={{ fontSize: 12 }}>Create Incident</ActionButton>
                     <ActionButton variant="ghost" icon={Play} onClick={() => window.location.assign('/playbooks')} style={{ fontSize: 12 }}>Run SOAR Playbook</ActionButton>
-                    <ActionButton variant="ghost" icon={Check} onClick={() => onAction(findingDetail.id, 'mark_patched')} style={{ fontSize: 12 }}>Verify Remediation</ActionButton>
-                    <ActionButton variant="ghost" onClick={() => onAction(findingDetail.id, 'accept_risk')} style={{ fontSize: 12 }}>Accept Risk</ActionButton>
-                    <ActionButton variant="ghost" onClick={() => onAction(findingDetail.id, 'defer')} style={{ fontSize: 12 }}>Defer</ActionButton>
+                    {canManageAgents && (
+                      <>
+                        <ActionButton variant="ghost" icon={Check} onClick={() => onAction(findingDetail.id, 'mark_patched')} style={{ fontSize: 12 }}>Verify Remediation</ActionButton>
+                        <ActionButton variant="ghost" onClick={() => onAction(findingDetail.id, 'accept_risk')} style={{ fontSize: 12 }}>Accept Risk</ActionButton>
+                        <ActionButton variant="ghost" onClick={() => onAction(findingDetail.id, 'defer')} style={{ fontSize: 12 }}>Defer</ActionButton>
+                      </>
+                    )}
                   </div>
                 </SectionCard>
                 {findingDetail.cisa_advisory && (
@@ -825,39 +833,41 @@ function AnalyticsTab({ analytics }: { analytics: any }) {
 }
 
 // ─── Scans Tab ────────────────────────────────────────────────────────────────
-function ScansTab({ scans, onLaunchScan }: { scans: any[]; onLaunchScan: (data: any) => void }) {
+function ScansTab({ scans, onLaunchScan, canWrite }: { scans: any[]; onLaunchScan: (data: any) => void; canWrite: boolean }) {
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ name: '', scan_type: 'network', target: '', profile: 'full' });
   const SCAN_TYPES = ['network', 'agent', 'cloud', 'container', 'web', 'database', 'kubernetes'];
   const STATUS_COLOR: Record<string, string> = { running: '#3b82f6', completed: '#22c55e', failed: '#ef4444', pending: '#f97316' };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        {SCAN_TYPES.map(t => (
-          <ActionButton key={t} variant="ghost" icon={Plus} onClick={() => { setForm(f => ({ ...f, scan_type: t })); setShowForm(true); }} style={{ fontSize: 11, textTransform: 'capitalize' }}>
-            {t.charAt(0).toUpperCase()+t.slice(1)} Scan
-          </ActionButton>
-        ))}
-      </div>
-      {showForm && (
+      {canWrite && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {SCAN_TYPES.map(t => (
+            <ActionButton key={t} variant="ghost" icon={Plus} onClick={() => { setForm(f => ({ ...f, scan_type: t })); setShowForm(true); }} style={{ fontSize: 11, textTransform: 'capitalize' }}>
+              {t.charAt(0).toUpperCase()+t.slice(1)} Scan
+            </ActionButton>
+          ))}
+        </div>
+      )}
+      {showForm && canWrite && (
         <SectionCard title="Launch Scan">
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr auto', gap: 10, alignItems: 'end' }}>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Name</label>
-              <input className="g-input" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="Scan name…" style={{ fontSize: 12 }} />
+              <label htmlFor="vm-scan-name" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Name</label>
+              <input id="vm-scan-name" name="scan_name" className="g-input" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="Scan name…" style={{ fontSize: 12 }} />
             </div>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Type</label>
-              <select className="g-select" value={form.scan_type} onChange={e => setForm(f => ({ ...f, scan_type: e.target.value }))} style={{ fontSize: 12 }}>
+              <label htmlFor="vm-scan-type" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Type</label>
+              <select id="vm-scan-type" name="scan_type" className="g-select" value={form.scan_type} onChange={e => setForm(f => ({ ...f, scan_type: e.target.value }))} style={{ fontSize: 12 }}>
                 {SCAN_TYPES.map(t => <option key={t} value={t}>{t.charAt(0).toUpperCase()+t.slice(1)}</option>)}
               </select>
             </div>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Target</label>
-              <input className="g-input" value={form.target} onChange={e => setForm(f => ({ ...f, target: e.target.value }))} placeholder="IP/CIDR/host…" style={{ fontSize: 12 }} />
+              <label htmlFor="vm-scan-target" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Target</label>
+              <input id="vm-scan-target" name="scan_target" className="g-input" value={form.target} onChange={e => setForm(f => ({ ...f, target: e.target.value }))} placeholder="IP/CIDR/host…" style={{ fontSize: 12 }} />
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
-              <ActionButton variant="primary" onClick={() => { onLaunchScan(form); setShowForm(false); setForm({ name: '', scan_type: 'network', target: '', profile: 'full' }); }} style={{ fontSize: 12 }}>Launch</ActionButton>
+              <ActionButton variant="primary" disabled={!form.name.trim() || !form.target.trim()} onClick={() => { onLaunchScan(form); setShowForm(false); setForm({ name: '', scan_type: 'network', target: '', profile: 'full' }); }} style={{ fontSize: 12 }}>Launch</ActionButton>
               <ActionButton variant="ghost" onClick={() => setShowForm(false)} style={{ fontSize: 12 }}>Cancel</ActionButton>
             </div>
           </div>
@@ -890,11 +900,13 @@ function ScansTab({ scans, onLaunchScan }: { scans: any[]; onLaunchScan: (data: 
 }
 
 // ─── Exceptions Tab ───────────────────────────────────────────────────────────
-function ExceptionsTab({ exceptions, onCreate, onApprove, onDelete }: {
+function ExceptionsTab({ exceptions, onCreate, onApprove, onDelete, canWrite, canManageAgents }: {
   exceptions: any[];
   onCreate: (data: { cve_id: string; exception_type: string; reason: string; compensating_control: string }) => Promise<void>;
   onApprove: (id: number) => void;
   onDelete: (id: number) => void;
+  canWrite: boolean;
+  canManageAgents: boolean;
 }) {
   const [showForm, setShowForm] = useState(false);
   const [cveId, setCveId] = useState('');
@@ -935,30 +947,30 @@ function ExceptionsTab({ exceptions, onCreate, onApprove, onDelete }: {
           <MetricCard label="Approved" value={exceptions.filter(e => e.status === 'approved').length} color="#22c55e" />
           <MetricCard label="Pending" value={exceptions.filter(e => e.status === 'pending').length} color="#f97316" />
         </div>
-        <ActionButton variant="primary" icon={Plus} onClick={() => setShowForm(true)} style={{ fontSize: 12 }}>Add Exception</ActionButton>
+        {canWrite && <ActionButton variant="primary" icon={Plus} onClick={() => setShowForm(true)} style={{ fontSize: 12 }}>Add Exception</ActionButton>}
       </div>
 
-      {showForm && (
+      {showForm && canWrite && (
         <SectionCard title="New Exception Request">
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10, marginBottom: 10 }}>
             <div>
               <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>CVE ID</label>
-              <input className="g-input" value={cveId} onChange={e => setCveId(e.target.value)} placeholder="CVE-2024-XXXXX" style={{ fontSize: 12 }} />
+              <input id="vm-exception-cve" name="cve_id" className="g-input" value={cveId} onChange={e => setCveId(e.target.value)} placeholder="CVE-2024-XXXXX" style={{ fontSize: 12 }} />
             </div>
             <div>
               <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Exception Type</label>
-              <select className="g-select" value={exType} onChange={e => setExType(e.target.value)} style={{ fontSize: 12 }}>
+              <select id="vm-exception-type" name="exception_type" className="g-select" value={exType} onChange={e => setExType(e.target.value)} style={{ fontSize: 12 }}>
                 {EX_TYPES.map(t => <option key={t} value={t}>{t.replace(/_/g,' ')}</option>)}
               </select>
             </div>
           </div>
           <div style={{ marginBottom: 10 }}>
             <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Business Justification</label>
-            <textarea className="g-input" rows={2} value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason for exception…" style={{ fontSize: 12, resize: 'none', width: '100%' }} />
+            <textarea id="vm-exception-reason" name="reason" className="g-input" rows={2} value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason for exception…" style={{ fontSize: 12, resize: 'none', width: '100%' }} />
           </div>
           <div style={{ marginBottom: 10 }}>
             <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Compensating Control</label>
-            <input className="g-input" value={control} onChange={e => setControl(e.target.value)} placeholder="What controls reduce the risk…" style={{ fontSize: 12 }} />
+            <input id="vm-exception-control" name="compensating_control" className="g-input" value={control} onChange={e => setControl(e.target.value)} placeholder="What controls reduce the risk…" style={{ fontSize: 12 }} />
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <ActionButton variant="primary" disabled={submitting} onClick={submit} style={{ fontSize: 12 }}>{submitting ? 'Submitting…' : 'Submit'}</ActionButton>
@@ -982,8 +994,8 @@ function ExceptionsTab({ exceptions, onCreate, onApprove, onDelete }: {
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <span style={{ fontSize: 10, color: 'var(--text-3)' }}>By {e.created_by} · {timeAgo(e.created_at)}</span>
               {e.approved_by && <span style={{ fontSize: 10, color: '#22c55e' }}>Approved by {e.approved_by}</span>}
-              {e.status === 'pending' && <ActionButton variant="primary" onClick={() => onApprove(e.id)} style={{ fontSize: 10, padding: '2px 8px', marginLeft: 'auto' }}>Approve</ActionButton>}
-              <ActionButton variant="ghost" onClick={() => onDelete(e.id)} style={{ fontSize: 10, padding: '2px 8px', marginLeft: e.status !== 'pending' ? 'auto' : 0 }}>Delete</ActionButton>
+              {canWrite && e.status === 'pending' && <ActionButton variant="primary" onClick={() => onApprove(e.id)} style={{ fontSize: 10, padding: '2px 8px', marginLeft: 'auto' }}>Approve</ActionButton>}
+              {canManageAgents && <ActionButton variant="ghost" onClick={() => onDelete(e.id)} style={{ fontSize: 10, padding: '2px 8px', marginLeft: !(canWrite && e.status === 'pending') ? 'auto' : 0 }}>Delete</ActionButton>}
             </div>
           </div>
         ))}
@@ -993,23 +1005,37 @@ function ExceptionsTab({ exceptions, onCreate, onApprove, onDelete }: {
 }
 
 // ─── Reports Tab ──────────────────────────────────────────────────────────────
-function ReportsTab() {
+function ReportsTab({ canWrite }: { canWrite: boolean }) {
   const [reportType, setReportType] = useState('executive');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
   const REPORT_TYPES = [['executive', 'Executive Report'], ['patch', 'Patch Report'], ['exposure', 'Exposure Report'], ['compliance', 'Compliance Report'], ['sla', 'SLA Report']];
-  const generate = async () => { setLoading(true); const r = await vmAPI.generateReport({ report_type: reportType }); setResult(r.data); setLoading(false); };
+  const generate = async () => {
+    setLoading(true);
+    try {
+      const r = await vmAPI.generateReport({ report_type: reportType });
+      setResult(r.data);
+    } catch (err: any) {
+      showToast(err?.response?.data?.error || 'Failed to generate report', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 800 }}>
       <SectionCard title="Generate Report">
         <div style={{ display: 'flex', gap: 10, alignItems: 'end' }}>
           <div style={{ flex: 1 }}>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'block', marginBottom: 4 }}>Report Type</label>
-            <select className="g-select" value={reportType} onChange={e => setReportType(e.target.value)} style={{ width: '100%' }}>
+            <label htmlFor="vm-report-type" style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'block', marginBottom: 4 }}>Report Type</label>
+            <select id="vm-report-type" name="report_type" className="g-select" value={reportType} onChange={e => setReportType(e.target.value)} style={{ width: '100%' }}>
               {REPORT_TYPES.map(([v,l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           </div>
-          <ActionButton variant="primary" onClick={generate} disabled={loading}>{loading ? 'Generating…' : 'Generate'}</ActionButton>
+          {canWrite ? (
+            <ActionButton variant="primary" onClick={generate} disabled={loading}>{loading ? 'Generating…' : 'Generate'}</ActionButton>
+          ) : (
+            <span style={{ fontSize: 11, color: 'var(--text-3)' }}>Analyst/Admin required</span>
+          )}
         </div>
       </SectionCard>
       {result && (
@@ -1064,6 +1090,9 @@ function ReportsTab() {
 // ─── Main Page ────────────────────────────────────────────────────────────────
 export default function VulnerabilitiesPage() {
   const { profile } = useUser();
+  const canManageAgents = profile?.can_manage_agents === true;
+  const canWrite = profile ? profile.role !== 'viewer' : false;
+  const [confirmDeleteExId, setConfirmDeleteExId] = useState<number | null>(null);
   const [tab, setTab] = useState<Tab>('overview');
   const loaded = useRef<Record<string, boolean>>({});
 
@@ -1089,40 +1118,49 @@ export default function VulnerabilitiesPage() {
 
   useEffect(() => {
     loaded.current['overview'] = true;
-    vmAPI.getDashboard().then(r => setDash(r.data));
-    vmAPI.getInventory({ limit: 500 }).then(r => setFindings(r.data || []));
+    vmAPI.getDashboard().then(r => setDash(r.data)).catch(() => {});
+    vmAPI.getInventory({ limit: 500 }).then(r => setFindings(r.data || [])).catch(() => {});
   }, []);
 
   const selectFinding = async (id: number) => {
     setSelectedId(id);
     setDetailSub('overview');
     setAiResult(null);
-    const det = await vmAPI.getFinding(id);
-    setFindingDetail(det.data);
-    if (det.data) {
-      setAiLoading(true);
-      vmAPI.askAI({ cve_id: det.data.cve_id, cvss_score: det.data.cvss_score, epss_score: det.data.epss_score, kev_listed: det.data.kev_listed, asset_name: det.data.asset_name, internet_facing: det.data.internet_facing, asset_criticality: det.data.asset_criticality, description: det.data.description }).then(r => { setAiResult(r.data); setAiLoading(false); }).catch(() => setAiLoading(false));
+    try {
+      const det = await vmAPI.getFinding(id);
+      setFindingDetail(det.data);
+      if (det.data && canWrite) {
+        setAiLoading(true);
+        vmAPI.askAI({ cve_id: det.data.cve_id, cvss_score: det.data.cvss_score, epss_score: det.data.epss_score, kev_listed: det.data.kev_listed, asset_name: det.data.asset_name, internet_facing: det.data.internet_facing, asset_criticality: det.data.asset_criticality, description: det.data.description }).then(r => { setAiResult(r.data); setAiLoading(false); }).catch(() => setAiLoading(false));
+      }
+    } catch {
+      showToast('Failed to load finding details', 'error');
     }
   };
 
   const onAction = async (id: number, action: string) => {
-    await vmAPI.findingAction(id, { action });
-    const det = await vmAPI.getFinding(id);
-    setFindingDetail(det.data);
-    vmAPI.getInventory({ limit: 500 }).then(r => setFindings(r.data || []));
+    if (!canManageAgents) { showToast('Requires agent management permission', 'error'); return; }
+    try {
+      await vmAPI.findingAction(id, { action });
+      const det = await vmAPI.getFinding(id);
+      setFindingDetail(det.data);
+      vmAPI.getInventory({ limit: 500 }).then(r => setFindings(r.data || [])).catch(() => {});
+    } catch (err: any) {
+      showToast(err?.response?.data?.error || 'Failed to update finding', 'error');
+    }
   };
 
   const switchTab = (t: Tab) => {
     setTab(t);
     if (!loaded.current[t]) loaded.current[t] = true;
-    if (t === 'assets' && assets.length === 0) vmAPI.getAssets().then(r => setAssets(r.data || []));
-    if (t === 'surface' && !surface) vmAPI.getAttackSurface().then(r => setSurface(r.data));
-    if (t === 'patches' && patches.length === 0) vmAPI.getPatches().then(r => setPatches(r.data || []));
-    if (t === 'threat-intel' && !threatIntel) vmAPI.getThreatIntel().then(r => setThreatIntel(r.data));
-    if (t === 'compliance' && !compliance) vmAPI.getCompliance().then(r => setCompliance(r.data));
-    if (t === 'analytics' && !analytics) vmAPI.getAnalytics().then(r => setAnalytics(r.data));
-    if (t === 'scans' && scans.length === 0) vmAPI.getScans().then(r => setScans(r.data || []));
-    if (t === 'exceptions' && exceptions.length === 0) vmAPI.getExceptions().then(r => setExceptions(r.data || []));
+    if (t === 'assets' && assets.length === 0) vmAPI.getAssets().then(r => setAssets(r.data || [])).catch(() => {});
+    if (t === 'surface' && !surface) vmAPI.getAttackSurface().then(r => setSurface(r.data)).catch(() => {});
+    if (t === 'patches' && patches.length === 0) vmAPI.getPatches().then(r => setPatches(r.data || [])).catch(() => {});
+    if (t === 'threat-intel' && !threatIntel) vmAPI.getThreatIntel().then(r => setThreatIntel(r.data)).catch(() => {});
+    if (t === 'compliance' && !compliance) vmAPI.getCompliance().then(r => setCompliance(r.data)).catch(() => {});
+    if (t === 'analytics' && !analytics) vmAPI.getAnalytics().then(r => setAnalytics(r.data)).catch(() => {});
+    if (t === 'scans' && scans.length === 0) vmAPI.getScans().then(r => setScans(r.data || [])).catch(() => {});
+    if (t === 'exceptions' && exceptions.length === 0) vmAPI.getExceptions().then(r => setExceptions(r.data || [])).catch(() => {});
   };
 
   return (
@@ -1153,6 +1191,7 @@ export default function VulnerabilitiesPage() {
               detailSub={detailSub} setDetailSub={setDetailSub} onAction={onAction}
               filterSev={filterSev} setFilterSev={setFilterSev} filterKev={filterKev} setFilterKev={setFilterKev}
               filterExploit={filterExploit} setFilterExploit={setFilterExploit} searchQ={searchQ} setSearchQ={setSearchQ}
+              canManageAgents={canManageAgents}
             />
           )}
         </div>
@@ -1183,7 +1222,7 @@ export default function VulnerabilitiesPage() {
           {loaded.current['analytics'] && <AnalyticsTab analytics={analytics} />}
         </div>
         <div style={{ display: tab === 'scans' ? 'block' : 'none' }}>
-          {loaded.current['scans'] && <ScansTab scans={scans} onLaunchScan={async data => {
+          {loaded.current['scans'] && <ScansTab scans={scans} canWrite={canWrite} onLaunchScan={async data => {
             try {
               await vmAPI.launchScan(data);
               showToast('Vulnerability scan queued', 'success');
@@ -1196,6 +1235,8 @@ export default function VulnerabilitiesPage() {
         <div style={{ display: tab === 'exceptions' ? 'block' : 'none' }}>
           {loaded.current['exceptions'] && <ExceptionsTab
             exceptions={exceptions}
+            canWrite={canWrite}
+            canManageAgents={canManageAgents}
             onCreate={async payload => {
               try {
                 await vmAPI.createException(payload);
@@ -1216,20 +1257,44 @@ export default function VulnerabilitiesPage() {
               }
             }}
             onDelete={async id => {
-              try {
-                await vmAPI.deleteException(id);
-                setExceptions(ex => ex.filter(e => e.id !== id));
-                showToast('Exception deleted', 'success');
-              } catch (err: any) {
-                showToast(err?.response?.data?.error || 'Failed to delete exception', 'error');
-              }
+              if (!canManageAgents) { showToast('Requires agent management permission', 'error'); return; }
+              setConfirmDeleteExId(id);
             }}
           />}
         </div>
         <div style={{ display: tab === 'reports' ? 'block' : 'none' }}>
-          {loaded.current['reports'] && <ReportsTab />}
+          {loaded.current['reports'] && <ReportsTab canWrite={canWrite} />}
         </div>
       </div>
+      {confirmDeleteExId !== null && (
+        <Modal open={true} title="Delete vulnerability exception?" onClose={() => setConfirmDeleteExId(null)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              This will permanently remove exception #{confirmDeleteExId}.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmDeleteExId(null)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={async () => {
+                  const id = confirmDeleteExId;
+                  setConfirmDeleteExId(null);
+                  try {
+                    await vmAPI.deleteException(id);
+                    setExceptions(ex => ex.filter(e => e.id !== id));
+                    showToast('Exception deleted', 'success');
+                  } catch (err: any) {
+                    showToast(err?.response?.data?.error || 'Failed to delete exception', 'error');
+                  }
+                }}>
+                Delete Exception
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </RootLayout>
   );
 }

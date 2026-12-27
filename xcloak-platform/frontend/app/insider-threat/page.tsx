@@ -2,6 +2,8 @@
 
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { insiderThreatAPI, casesAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import Link from 'next/link';
@@ -348,12 +350,13 @@ function EvidencePanel({ detail, events }: { detail: UserDetail | null; events: 
 
 // ── AI Analysis Panel ─────────────────────────────────────────────────────────
 
-function AIAnalysisPanel({ username, onResult }: { username: string; onResult: (ai: AIAnalysis) => void }) {
+function AIAnalysisPanel({ username, canWrite, onResult }: { username: string; canWrite: boolean; onResult: (ai: AIAnalysis) => void }) {
   const [ai,       setAi]       = useState<AIAnalysis | null>(null);
   const [loading,  setLoading]  = useState(false);
   const [error,    setError]    = useState('');
 
   const run = async () => {
+    if (!canWrite || loading) return;
     setLoading(true); setError(''); setAi(null);
     try {
       const r = await insiderThreatAPI.aiAnalysis(username);
@@ -367,14 +370,16 @@ function AIAnalysisPanel({ username, onResult }: { username: string; onResult: (
   return (
     <div className="p-4 space-y-3">
       {loading && <div className="flex justify-center py-4"><Spinner /></div>}
-      {error && <p className="text-xs" style={{ color: 'var(--red)' }}>{error}</p>}
+      {error && <p role="alert" className="text-xs" style={{ color: 'var(--red)' }}>{error}</p>}
       {!loading && !ai && (
         <div className="text-center py-6 space-y-2">
           <Bot className="h-8 w-8 mx-auto opacity-15" style={{ color: 'var(--accent)' }} />
-          <p className="text-xs" style={{ color: 'var(--text-3)' }}>AI will analyze patterns, compare with peers, and flag insider threat indicators.</p>
-          <button onClick={run} className="g-btn g-btn-primary text-xs mx-auto">
+          <p className="text-xs" style={{ color: 'var(--text-3)' }}>
+            {canWrite ? 'AI will analyze patterns, compare with peers, and flag insider threat indicators.' : 'AI risk analysis requires analyst or admin permissions.'}
+          </p>
+          {canWrite && <button onClick={run} className="g-btn g-btn-primary text-xs mx-auto">
             <Bot className="h-3.5 w-3.5" /> Run AI Risk Analysis
-          </button>
+          </button>}
         </div>
       )}
       {ai && (
@@ -415,9 +420,9 @@ function AIAnalysisPanel({ username, onResult }: { username: string; onResult: (
               <p className="text-xs" style={{ color: 'var(--text-2)' }}>{ai.similar_cases}</p>
             </div>
           )}
-          <button onClick={run} className="g-btn g-btn-ghost text-[10px] w-full justify-center">
+          {canWrite && <button onClick={run} className="g-btn g-btn-ghost text-[10px] w-full justify-center">
             <RefreshCw className="h-3 w-3" /> Re-analyze
-          </button>
+          </button>}
         </div>
       )}
     </div>
@@ -466,10 +471,12 @@ function PolicyViolationsPanel({ violations }: { violations: PolicyViolation[] }
 // logging a fake "completed" entry into the user's own timeline. Removed
 // everything except the one action with a real effect.
 
-function ResponseActionsPanel({ username, onAction }: { username: string; onAction: (msg: string) => void }) {
+function ResponseActionsPanel({ username, canWrite, onAction }: { username: string; canWrite: boolean; onAction: (msg: string) => void }) {
   const [running, setRunning] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
 
   const dispatch = async () => {
+    if (!canWrite || running) return;
     setRunning(true);
     try {
       const r = await insiderThreatAPI.responseAction(username, 'force_logout', {});
@@ -478,9 +485,13 @@ function ResponseActionsPanel({ username, onAction }: { username: string; onActi
     finally { setRunning(false); }
   };
 
+  if (!canWrite) {
+    return <p className="p-4 text-xs" style={{ color: 'var(--text-3)' }}>Response actions require analyst or admin permissions.</p>;
+  }
+
   return (
     <div className="p-3">
-      <button onClick={dispatch} disabled={running}
+      <button onClick={() => setConfirmLogout(true)} disabled={running}
         className="flex items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-[var(--glass-hover)] transition-colors"
         style={{ background: 'var(--glass-bg)', border: '1px solid var(--red)33' }}>
         {running
@@ -491,18 +502,43 @@ function ResponseActionsPanel({ username, onAction }: { username: string; onActi
           <p className="text-[9px]" style={{ color: 'var(--text-3)' }}>Revoke all sessions</p>
         </div>
       </button>
+      {confirmLogout && (
+        <Modal open={confirmLogout} title={`Force logout ${username}?`} onClose={() => setConfirmLogout(false)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              This will immediately revoke all active sessions for <strong>{username}</strong>.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmLogout(false)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={() => {
+                  setConfirmLogout(false);
+                  void dispatch();
+                }}>
+                Force Logout
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
 
 // ── Open Cases Panel ──────────────────────────────────────────────────────────
 
-function OpenCasesPanel({ username, caseTitles }: { username: string; caseTitles: string[] }) {
+function OpenCasesPanel({ username, caseTitles, canWrite }: { username: string; caseTitles: string[]; canWrite: boolean }) {
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState(false);
+  const [error, setError] = useState('');
 
   const openCase = async () => {
+    if (!canWrite || creating) return;
     setCreating(true);
+    setError('');
     try {
       await casesAPI.create({
         title: `Insider Threat Investigation — ${username}`,
@@ -512,7 +548,7 @@ function OpenCasesPanel({ username, caseTitles }: { username: string; caseTitles
         phase: 'detection',
       });
       setCreated(true);
-    } catch {}
+    } catch { setError('Could not open case.'); }
     finally { setCreating(false); }
   };
 
@@ -533,7 +569,8 @@ function OpenCasesPanel({ username, caseTitles }: { username: string; caseTitles
           </div>
         ))
       }
-      {created
+      {error && <p role="alert" className="text-xs" style={{ color: 'var(--red)' }}>{error}</p>}
+      {canWrite && (created
         ? <p className="text-xs" style={{ color: 'var(--green)' }}>Case opened successfully.</p>
         : (
           <button onClick={openCase} disabled={creating} className="g-btn g-btn-primary text-xs w-full justify-center">
@@ -541,7 +578,7 @@ function OpenCasesPanel({ username, caseTitles }: { username: string; caseTitles
             Open Insider Threat Case
           </button>
         )
-      }
+      )}
       <Link href="/cases" className="g-btn g-btn-ghost text-xs w-full justify-center">
         <Eye className="h-3.5 w-3.5" /> View All Cases
       </Link>
@@ -551,7 +588,7 @@ function OpenCasesPanel({ username, caseTitles }: { username: string; caseTitles
 
 // ── User Detail Panel ─────────────────────────────────────────────────────────
 
-function UserDetailPanel({ score, onClose }: { score: InsiderScore; onClose: () => void }) {
+function UserDetailPanel({ score, canWrite, onClose }: { score: InsiderScore; canWrite: boolean; onClose: () => void }) {
   const [detail,     setDetail]     = useState<UserDetail | null>(null);
   const [timeline,   setTimeline]   = useState<any[]>([]);
   const [violations, setViolations] = useState<PolicyViolation[]>([]);
@@ -567,9 +604,9 @@ function UserDetailPanel({ score, onClose }: { score: InsiderScore; onClose: () 
     setDetail(null); setTimeline([]); setViolations([]); setAiResult(null);
     setLoadingD(true); setLoadingT(true); setLoadingV(true);
 
-    insiderThreatAPI.getUserDetail(score.username).then(r => { setDetail(r.data); setLoadingD(false); });
-    insiderThreatAPI.getUserTimeline(score.username).then(r => { setTimeline(r.data?.events ?? []); setLoadingT(false); });
-    insiderThreatAPI.getPolicyViolations(score.username).then(r => { setViolations(r.data?.violations ?? []); setLoadingV(false); });
+    insiderThreatAPI.getUserDetail(score.username).then(r => setDetail(r.data)).catch(() => setDetail(null)).finally(() => setLoadingD(false));
+    insiderThreatAPI.getUserTimeline(score.username).then(r => setTimeline(r.data?.events ?? [])).catch(() => setTimeline([])).finally(() => setLoadingT(false));
+    insiderThreatAPI.getPolicyViolations(score.username).then(r => setViolations(r.data?.violations ?? [])).catch(() => setViolations([])).finally(() => setLoadingV(false));
   }, [score.username]);
 
   const CARD = 'g-card flex flex-col overflow-hidden';
@@ -755,20 +792,20 @@ function UserDetailPanel({ score, onClose }: { score: InsiderScore; onClose: () 
           <div className={CARD} style={{ maxHeight: 360 }}>
             <SectionHeader icon={Scale} title="Case Management" />
             {loadingD ? <div className="p-4"><Spinner /></div>
-              : <OpenCasesPanel username={score.username} caseTitles={detail?.case_titles ?? []} />}
+              : <OpenCasesPanel username={score.username} caseTitles={detail?.case_titles ?? []} canWrite={canWrite} />}
           </div>
         </div>
 
         {/* Row 7: AI Analysis (full width) */}
         <div className={CARD}>
           <SectionHeader icon={Bot} title="AI Risk Analysis" />
-          <AIAnalysisPanel username={score.username} onResult={setAiResult} />
+          <AIAnalysisPanel username={score.username} canWrite={canWrite} onResult={setAiResult} />
         </div>
 
         {/* Row 8: Response Actions (full width) */}
         <div className={CARD}>
           <SectionHeader icon={Zap} title="Response Actions" />
-          <ResponseActionsPanel username={score.username} onAction={notify} />
+          <ResponseActionsPanel username={score.username} canWrite={canWrite} onAction={notify} />
         </div>
 
       </div>
@@ -832,39 +869,42 @@ function AnalyticsDashboard({ analytics }: { analytics: Analytics | null }) {
 
 // ── Policy Engine Panel ───────────────────────────────────────────────────────
 
-function PolicyEnginePanel({ policies, onAdd }: { policies: Policy[]; onAdd: () => void }) {
+function PolicyEnginePanel({ policies, canWrite, onAdd }: { policies: Policy[]; canWrite: boolean; onAdd: () => void }) {
   const [newName, setNewName] = useState('');
   const [newType, setNewType] = useState('usb_copy');
   const [newSev, setNewSev] = useState('high');
   const [adding, setAdding] = useState(false);
+  const [error, setError] = useState('');
 
   const EVENT_TYPES = ['usb_copy', 'cloud_upload', 'mass_file_access', 'mass_file_deletion',
     'source_code', 'priv_escalation', 'off_hours_login', 'sensitive_file', 'brute_force', 'encryption', 'print'];
 
   const submit = async () => {
-    if (!newName.trim()) return;
+    if (!canWrite || !newName.trim() || adding) return;
     setAdding(true);
+    setError('');
     try {
       await insiderThreatAPI.createPolicy({ name: newName, event_type: newType, severity: newSev, threshold: 1 });
       setNewName(''); onAdd();
-    } catch {} finally { setAdding(false); }
+    } catch { setError('Could not create policy.'); } finally { setAdding(false); }
   };
 
   return (
     <div className="p-4 space-y-4">
-      <div className="flex flex-wrap gap-2">
-        <input value={newName} onChange={e => setNewName(e.target.value)} placeholder="Policy name…"
+      {error && <p role="alert" className="text-xs" style={{ color: 'var(--red)' }}>{error}</p>}
+      {canWrite && <div className="flex flex-wrap gap-2">
+        <input id="insider-policy-name" name="policyName" value={newName} onChange={e => setNewName(e.target.value)} placeholder="Policy name…"
           className="g-input flex-1 min-w-[200px] text-xs" onKeyDown={e => e.key === 'Enter' && submit()} />
-        <select value={newType} onChange={e => setNewType(e.target.value)} className="g-select text-xs">
+        <select id="insider-policy-type" name="policyType" value={newType} onChange={e => setNewType(e.target.value)} className="g-select text-xs">
           {EVENT_TYPES.map(t => <option key={t} value={t}>{t.replace(/_/g, ' ')}</option>)}
         </select>
-        <select value={newSev} onChange={e => setNewSev(e.target.value)} className="g-select text-xs">
+        <select id="insider-policy-severity" name="policySeverity" value={newSev} onChange={e => setNewSev(e.target.value)} className="g-select text-xs">
           {['low', 'medium', 'high', 'critical'].map(s => <option key={s} value={s}>{s}</option>)}
         </select>
-        <button onClick={submit} disabled={!newName.trim() || adding} className="g-btn g-btn-primary text-xs px-3">
+        <button onClick={submit} disabled={!newName.trim() || adding} className="g-btn g-btn-primary text-xs px-3 disabled:opacity-40">
           {adding ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />} Add Policy
         </button>
-      </div>
+      </div>}
       <div className="space-y-2">
         {policies.map(p => (
           <div key={p.id} className="flex items-center gap-3 rounded-lg px-3 py-2.5"
@@ -887,25 +927,31 @@ function PolicyEnginePanel({ policies, onAdd }: { policies: Policy[]; onAdd: () 
 
 // ── Watchlist Panel ───────────────────────────────────────────────────────────
 
-function WatchlistPanel({ watchlist, onAdd, onRemove, loadingUser }: {
+function WatchlistPanel({ watchlist, onAdd, onRemove, loadingUser, canWrite }: {
   watchlist: WatchEntry[]; onAdd: (u: string, c: string) => void;
-  onRemove: (u: string) => void; loadingUser: string | null;
+  onRemove: (u: string) => void; loadingUser: string | null; canWrite: boolean;
 }) {
   const [newUser, setNewUser] = useState('');
   const [newCat, setNewCat] = useState('General');
+  const submit = () => {
+    const trimmed = newUser.trim();
+    if (!canWrite || !trimmed) return;
+    onAdd(trimmed, newCat);
+    setNewUser('');
+  };
   return (
     <div className="p-4 space-y-3">
-      <div className="flex items-center gap-2">
-        <input value={newUser} onChange={e => setNewUser(e.target.value)}
+      {canWrite && <div className="flex items-center gap-2">
+        <input id="insider-watchlist-username" name="watchlistUsername" value={newUser} onChange={e => setNewUser(e.target.value)}
           placeholder="Username to monitor…" className="g-input flex-1 text-xs"
-          onKeyDown={e => e.key === 'Enter' && newUser.trim() && onAdd(newUser.trim(), newCat)} />
-        <select value={newCat} onChange={e => setNewCat(e.target.value)} className="g-select text-xs" style={{ width: 130 }}>
+          onKeyDown={e => e.key === 'Enter' && submit()} />
+        <select id="insider-watchlist-category" name="watchlistCategory" value={newCat} onChange={e => setNewCat(e.target.value)} className="g-select text-xs" style={{ width: 130 }}>
           {WATCH_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
         </select>
-        <button onClick={() => newUser.trim() && onAdd(newUser.trim(), newCat)} className="g-btn g-btn-primary text-xs px-3">
+        <button onClick={submit} disabled={!newUser.trim()} className="g-btn g-btn-primary text-xs px-3 disabled:opacity-40">
           <Plus className="h-3.5 w-3.5" />
         </button>
-      </div>
+      </div>}
       {watchlist.length === 0
         ? <p className="text-xs text-center py-4" style={{ color: 'var(--text-3)' }}>Add users to apply stricter detection thresholds (executives, contractors, finance, HR…).</p>
         : watchlist.map(w => (
@@ -920,9 +966,9 @@ function WatchlistPanel({ watchlist, onAdd, onRemove, loadingUser }: {
               <p className="text-[10px]" style={{ color: 'var(--text-3)' }}>{w.category} · Added {timeAgo(w.added_at)}</p>
             </div>
             <RiskBadge score={w.score} />
-            <button onClick={() => onRemove(w.username)} className="g-btn g-btn-ghost text-xs px-2">
+            {canWrite && <button onClick={() => onRemove(w.username)} className="g-btn g-btn-ghost text-xs px-2">
               {loadingUser === w.username ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
-            </button>
+            </button>}
           </div>
         ))
       }
@@ -933,6 +979,8 @@ function WatchlistPanel({ watchlist, onAdd, onRemove, loadingUser }: {
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function InsiderThreatPage() {
+  const { profile: currentUser } = useUser();
+  const canWrite = currentUser?.role !== 'viewer';
   const [scores,     setScores]     = useState<InsiderScore[]>([]);
   const [analytics,  setAnalytics]  = useState<Analytics | null>(null);
   const [watchlist,  setWatchlist]  = useState<WatchEntry[]>([]);
@@ -1003,7 +1051,7 @@ export default function InsiderThreatPage() {
           <div className="px-3 py-3 shrink-0" style={{ borderBottom: '1px solid var(--border)', background: 'var(--bg-1)' }}>
             <div className="relative">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
-              <input value={searchQ} onChange={e => setSearchQ(e.target.value)}
+              <input id="insider-threat-sidebar-search" name="sidebarSearch" value={searchQ} onChange={e => setSearchQ(e.target.value)}
                 placeholder="Search…" className="g-input w-full text-xs pl-8" />
             </div>
           </div>
@@ -1034,7 +1082,7 @@ export default function InsiderThreatPage() {
           </div>
         </div>
         <div className="flex-1 overflow-hidden">
-          <UserDetailPanel score={selected} onClose={() => setSelected(null)} />
+          <UserDetailPanel score={selected} canWrite={canWrite} onClose={() => setSelected(null)} />
         </div>
       </div>
     );
@@ -1080,7 +1128,7 @@ export default function InsiderThreatPage() {
               className={`xc-tab ${view === v ? 'xc-tab-active' : ''}`}>{l}
             </button>
           ))}
-          <select value={days} onChange={e => setDays(+e.target.value)} className="g-select text-xs ml-auto">
+          <select id="insider-threat-days" name="days" value={days} onChange={e => setDays(+e.target.value)} className="g-select text-xs ml-auto">
             {[1, 7, 14, 30, 90].map(d => <option key={d} value={d}>Last {d}d</option>)}
           </select>
         </div>
@@ -1095,14 +1143,14 @@ export default function InsiderThreatPage() {
         {view === 'policy' && (
           <div className="g-card overflow-hidden">
             <SectionHeader icon={Shield} title="Policy Engine" />
-            <PolicyEnginePanel policies={policies} onAdd={load} />
+            <PolicyEnginePanel policies={policies} canWrite={canWrite} onAdd={load} />
           </div>
         )}
 
         {view === 'watchlist' && (
           <div className="g-card overflow-hidden">
             <SectionHeader icon={Star} title="Insider Threat Watchlists" />
-            <WatchlistPanel watchlist={watchlist} onAdd={addToWatchlist} onRemove={removeFromWatchlist} loadingUser={watchLoading} />
+            <WatchlistPanel watchlist={watchlist} onAdd={addToWatchlist} onRemove={removeFromWatchlist} loadingUser={watchLoading} canWrite={canWrite} />
           </div>
         )}
 
@@ -1112,7 +1160,7 @@ export default function InsiderThreatPage() {
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative flex-1 min-w-[200px]">
                 <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
-                <input value={searchQ} onChange={e => setSearchQ(e.target.value)}
+                <input id="insider-threat-search" name="search" value={searchQ} onChange={e => setSearchQ(e.target.value)}
                   placeholder="Search users…" className="g-input w-full text-xs pl-8" />
                 {searchQ && <button onClick={() => setSearchQ('')} className="absolute right-2.5 top-1/2 -translate-y-1/2"><X className="h-3 w-3" style={{ color: 'var(--text-3)' }} /></button>}
               </div>

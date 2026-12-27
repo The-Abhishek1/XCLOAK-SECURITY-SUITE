@@ -512,7 +512,7 @@ function ClusterDetailPanel({ clusterId, initialTab, canManage, canSuppress, onC
             </button>
             {showMerge && (
               <form className="flex items-center gap-2" onSubmit={event => { event.preventDefault(); void doMerge(); }}>
-                <input value={mergeInput} onChange={e => setMergeInput(e.target.value)} aria-label="Merge target cluster ID"
+                <input id="cluster-merge-target" name="mergeTarget" value={mergeInput} onChange={e => setMergeInput(e.target.value)} aria-label="Merge target cluster ID"
                   inputMode="numeric" placeholder="Cluster ID" className="g-input text-xs w-24" />
                 <button disabled={!!actionLoading} type="submit" className="g-btn g-btn-primary text-xs">Merge</button>
               </form>
@@ -663,7 +663,7 @@ function ClusterEvidenceView({ clusters, view, revision }: {
         <>
           <label className="flex flex-wrap gap-2 items-center text-xs">
             Cluster
-            <select value={clusterId} onChange={event => setChosen(Number(event.target.value))} className="g-select text-xs">
+            <select id="clusters-evidence-select" name="clusterId" value={clusterId} onChange={event => setChosen(Number(event.target.value))} className="g-select text-xs">
               {available.map(cluster => (
                 <option key={cluster.id} value={cluster.id}>#{cluster.id} · {cluster.rule_name || cluster.cluster_key}</option>
               ))}
@@ -678,13 +678,21 @@ function ClusterEvidenceView({ clusters, view, revision }: {
   );
 }
 
-function AIPanel({ clusters }: { clusters: ClusterRow[] }) {
+function AIPanel({ clusters, canManage }: { clusters: ClusterRow[]; canManage: boolean }) {
   const [action, setAction] = useState('summarize');
   const [clusterId, setClusterId] = useState(0);
   const [context, setContext] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<AIResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  if (!canManage) {
+    return (
+      <div className="g-card p-6 text-xs" style={{ color: 'var(--text-3)' }}>
+        AI cluster analysis requires analyst or admin permissions.
+      </div>
+    );
+  }
 
   const AI_ACTIONS = [
     { id: 'summarize',       label: 'AI Summary',        icon: Brain,      desc: 'Summarize member alerts and review priorities' },
@@ -817,7 +825,7 @@ function ClusterTable({ clusters, onSelect, onSuppress, onRunClustering, running
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-40">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5" style={{ color: 'var(--text-3)' }} />
-          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search clusters…"
+          <input id="clusters-search" name="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search clusters…"
             aria-label="Search clusters" className="g-input pl-8 py-1.5 text-xs w-full" />
         </div>
         <div className="flex gap-1">
@@ -828,7 +836,7 @@ function ClusterTable({ clusters, onSelect, onSuppress, onRunClustering, running
             </button>
           ))}
         </div>
-        <select aria-label="Sort clusters" value={sortBy} onChange={e => setSortBy(e.target.value as typeof sortBy)} className="g-select text-xs py-1">
+        <select id="clusters-sort" name="sortBy" aria-label="Sort clusters" value={sortBy} onChange={e => setSortBy(e.target.value as typeof sortBy)} className="g-select text-xs py-1">
           <option value="risk">Sort: Risk</option>
           <option value="alerts">Sort: Alerts</option>
           <option value="time">Sort: Recent</option>
@@ -1010,7 +1018,7 @@ export default function ClustersPage() {
       actions={
         <div className="flex items-center gap-2">
           {tab === 'overview' && (
-            <select aria-label="New cluster window" value={hours} onChange={e => setHours(Number(e.target.value))}
+            <select id="clusters-window" name="hours" aria-label="New cluster window" value={hours} onChange={e => setHours(Number(e.target.value))}
               className="g-select text-xs py-1">
               {[6, 12, 24, 48, 168].map(h => <option key={h} value={h}>{h === 168 ? '7d' : `${h}h`}</option>)}
             </select>
@@ -1256,7 +1264,7 @@ export default function ClustersPage() {
       )}
 
       {/* ── AI ── */}
-      {tab === 'ai' && <AIPanel clusters={clusters} />}
+      {tab === 'ai' && <AIPanel clusters={clusters} canManage={!!overview?.can_manage} />}
     </RootLayout>
   );
 }

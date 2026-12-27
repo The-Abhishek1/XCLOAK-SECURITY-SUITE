@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useMemo, Fragment } from 'react';
 import Link from 'next/link';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { useUser } from '@/context/UserContext';
 import { riskPostureAPI, complianceAPI } from '@/lib/api';
 import { sevClass } from '@/lib/utils';
 import {
@@ -283,8 +284,8 @@ function ComplianceRow({ name, score, controls, color }: { name: string; score: 
 }
 
 // ── Remediation item ──────────────────────────────────────────────────────────
-function RemItem({ rank, action, effort, impact, type, status }: {
-  rank: number; action: string; effort: string; impact: string; type: string; status: 'open' | 'in_progress' | 'blocked';
+function RemItem({ rank, action, type, status }: {
+  rank: number; action: string; type: string; status: 'open' | 'in_progress' | 'blocked';
 }) {
   const statusColor = status === 'open' ? 'var(--text-3)' : status === 'in_progress' ? 'var(--accent)' : '#f85149';
   const statusLabel = status === 'open' ? 'Open' : status === 'in_progress' ? 'In Progress' : 'Blocked';
@@ -300,8 +301,6 @@ function RemItem({ rank, action, effort, impact, type, status }: {
         <div className="flex items-center gap-3 mt-1 flex-wrap">
           <span className="text-[9px] px-1.5 py-0.5 rounded capitalize"
             style={{ background: `${typeColor}18`, color: typeColor }}>{type}</span>
-          <span className="text-[9px]" style={{ color: 'var(--text-3)' }}>Effort: {effort}</span>
-          <span className="text-[9px]" style={{ color: 'var(--green)' }}>Impact: {impact}</span>
         </div>
       </div>
       <span className="text-[9px] font-semibold shrink-0" style={{ color: statusColor }}>{statusLabel}</span>
@@ -311,16 +310,22 @@ function RemItem({ rank, action, effort, impact, type, status }: {
 
 // ── Main ──────────────────────────────────────────────────────────────────────
 export default function RiskPosturePage() {
+  const { profile } = useUser();
+  const canRunAI = profile ? profile.role !== 'viewer' : false;
   const [snap,       setSnap]       = useState<RiskSnapshot | null>(null);
   const [loading,    setLoading]    = useState(true);
+  const [loadError,  setLoadError]  = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshErr, setRefreshErr] = useState('');
   const [fwScores,   setFwScores]   = useState<Array<{ framework: string; score: number; passed: number; failed: number }>>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(false);
     try {
       const [r, fc] = await Promise.allSettled([riskPostureAPI.get(), complianceAPI.getLatestScores()]);
       if (r.status === 'fulfilled') setSnap(r.value.data);
+      else setLoadError(true);
       if (fc.status === 'fulfilled') setFwScores(fc.value.data || []);
     } finally { setLoading(false); }
   }, []);
@@ -329,9 +334,16 @@ export default function RiskPosturePage() {
 
   const doRefresh = async () => {
     setRefreshing(true);
+    setRefreshErr('');
     try {
-      const r = await riskPostureAPI.refresh();
-      if (r.data) setSnap(r.data); else await load();
+      if (canRunAI) {
+        const r = await riskPostureAPI.refresh();
+        if (r.data) setSnap(r.data); else await load();
+      } else {
+        await load();
+      }
+    } catch {
+      setRefreshErr('Could not refresh risk posture. Please try again.');
     } finally { setRefreshing(false); }
   };
 
@@ -343,12 +355,9 @@ export default function RiskPosturePage() {
   const trendSpark = trend.slice(-10).map(t => t.score);
 
   const compliance = useMemo(() => {
-    if (!snap) return 0;
-    const critC = snap.misconfigurations?.filter(m => m.severity === 'critical').length ?? 0;
-    const highC = snap.misconfigurations?.filter(m => m.severity === 'high').length ?? 0;
-    const medC  = snap.misconfigurations?.filter(m => m.severity === 'medium').length ?? 0;
-    return Math.max(0, Math.min(100, Math.round(100 - critC * 9 - highC * 4 - medC * 1.5)));
-  }, [snap]);
+    if (fwScores.length === 0) return null;
+    return Math.round(fwScores.reduce((sum, f) => sum + f.score, 0) / fwScores.length);
+  }, [fwScores]);
 
   // Real per-framework scores from the same /api/compliance/scores/latest
   // endpoint the Dashboard's Compliance panel already uses — this card
@@ -489,7 +498,7 @@ export default function RiskPosturePage() {
       recs.push({ sev: 'high', text: `${snap.internet_exposure.exposed_count} internet-facing host(s) detected with ${snap.internet_exposure.exposed_hosts?.reduce((s, h) => s + (h.open_ports?.length ?? 0), 0) || 0} open ports — restrict attack surface.`, action: 'Review firewall', href: '/firewall' });
     if (snap.high_risk_identities?.filter(i => i.severity === 'critical').length)
       recs.push({ sev: 'high', text: `Critical identity risk detected — enforce MFA, rotate credentials and review privilege assignments.`, action: 'Secure identities' });
-    if (compliance < 70)
+    if (compliance !== null && compliance < 70)
       recs.push({ sev: 'medium', text: `Compliance score at ${compliance}% — resolve ${snap.misconfigurations?.filter(m => m.severity === 'critical').length ?? 0} critical misconfigurations to close the gap.`, action: 'Fix configs', href: '/framework-compliance' });
     if (snap.unsupported_os?.length)
       recs.push({ sev: 'medium', text: `${snap.unsupported_os.length} host(s) running end-of-life OS. No security patches will be issued — upgrade or isolate.`, action: 'Upgrade OS', href: '/assets' });
@@ -508,21 +517,21 @@ export default function RiskPosturePage() {
   // honest status to show.
   const remQueue = useMemo(() => {
     if (!snap) return [];
-    const q: { rank: number; action: string; effort: string; impact: string; type: string; status: 'open' | 'in_progress' | 'blocked' }[] = [];
+    const q: { rank: number; action: string; type: string; status: 'open' | 'in_progress' | 'blocked' }[] = [];
     snap.misconfigurations?.filter(m => m.severity === 'critical').slice(0, 2).forEach((m, i) => {
-      q.push({ rank: i + 1, action: `Fix: ${m.title} on ${m.asset}`, effort: '1-2 hrs', impact: 'High — closes exploit path', type: 'config', status: 'open' });
+      q.push({ rank: i + 1, action: `Fix: ${m.title} on ${m.asset}`, type: 'config', status: 'open' });
     });
     if ((snap.missing_patches?.critical ?? 0) > 0)
-      q.push({ rank: q.length + 1, action: `Apply ${snap.missing_patches.critical} critical OS patches`, effort: '2-4 hrs', impact: 'Critical — patch active exploits', type: 'patch', status: 'open' });
+      q.push({ rank: q.length + 1, action: `Apply ${snap.missing_patches.critical} critical OS patches`, type: 'patch', status: 'open' });
     if ((snap.missing_patches?.high ?? 0) > 0)
-      q.push({ rank: q.length + 1, action: `Apply ${snap.missing_patches.high} high-severity patches`, effort: '4-8 hrs', impact: 'High — reduce attack surface', type: 'patch', status: 'open' });
+      q.push({ rank: q.length + 1, action: `Apply ${snap.missing_patches.high} high-severity patches`, type: 'patch', status: 'open' });
     snap.high_risk_identities?.filter(i => i.severity === 'critical').slice(0, 2).forEach((i) => {
-      q.push({ rank: q.length + 1, action: `Remediate identity risk: ${i.identity}`, effort: '30 min', impact: 'High — close identity pivot', type: 'identity', status: 'open' });
+      q.push({ rank: q.length + 1, action: `Remediate identity risk: ${i.identity}`, type: 'identity', status: 'open' });
     });
     if (snap.unsupported_os?.length)
-      q.push({ rank: q.length + 1, action: `Upgrade ${snap.unsupported_os.length} end-of-life systems`, effort: '1-2 days', impact: 'Medium — restore patch coverage', type: 'patch', status: 'open' });
+      q.push({ rank: q.length + 1, action: `Upgrade ${snap.unsupported_os.length} end-of-life systems`, type: 'patch', status: 'open' });
     snap.misconfigurations?.filter(m => m.severity === 'high').slice(0, 2).forEach((m) => {
-      q.push({ rank: q.length + 1, action: `Resolve: ${m.title}`, effort: '1 hr', impact: 'Medium — improve posture', type: 'config', status: 'open' });
+      q.push({ rank: q.length + 1, action: `Resolve: ${m.title}`, type: 'config', status: 'open' });
     });
     return q.slice(0, 10);
   }, [snap]);
@@ -556,13 +565,18 @@ export default function RiskPosturePage() {
         </button>
       }>
 
+      {refreshErr && (
+        <p role="alert" className="g-card p-3 mb-4 text-xs" style={{ color: 'var(--red)', border: '1px solid var(--red-border)' }}>
+          {refreshErr}
+        </p>
+      )}
       {loading ? (
         <div className="py-24 text-center text-sm animate-pulse" style={{ color: 'var(--text-3)' }}>
           Computing risk posture…
         </div>
       ) : !snap ? (
-        <div className="py-24 text-center text-sm" style={{ color: 'var(--text-3)' }}>
-          No data — click Refresh Score to compute.
+        <div role={loadError ? 'alert' : undefined} className="py-24 text-center text-sm" style={{ color: loadError ? 'var(--red)' : 'var(--text-3)' }}>
+          {loadError ? 'Risk posture could not be loaded. Use Refresh Score to retry.' : 'No data — click Refresh Score to compute.'}
         </div>
       ) : (
         <div className="space-y-5">
@@ -588,9 +602,9 @@ export default function RiskPosturePage() {
             />
             <KpiCard
               label="Compliance"
-              value={`${compliance}%`}
-              sub={`${snap.misconfigurations?.filter(m => m.severity === 'critical').length ?? 0} critical gaps open`}
-              color={compliance >= 80 ? '#22c55e' : compliance >= 60 ? '#fbbf24' : '#f85149'}
+              value={compliance !== null ? `${compliance}%` : '—'}
+              sub={compliance !== null ? `${fwScores.length} framework${fwScores.length === 1 ? '' : 's'} assessed` : 'No compliance reports yet'}
+              color={compliance === null ? 'var(--text-3)' : compliance >= 80 ? '#22c55e' : compliance >= 60 ? '#fbbf24' : '#f85149'}
               icon={CheckCircle}
             />
             <KpiCard
@@ -736,8 +750,8 @@ export default function RiskPosturePage() {
                   <CheckCircle className="h-4 w-4" style={{ color: '#22c55e' }} />
                 </div>
                 <p className="text-sm font-bold" style={{ color: 'var(--text-1)' }}>Compliance</p>
-                <span className="ml-auto text-lg font-black tabular-nums" style={{ color: compliance >= 80 ? '#22c55e' : compliance >= 60 ? '#fbbf24' : '#f85149' }}>
-                  {compliance}%
+                <span className="ml-auto text-lg font-black tabular-nums" style={{ color: compliance === null ? 'var(--text-3)' : compliance >= 80 ? '#22c55e' : compliance >= 60 ? '#fbbf24' : '#f85149' }}>
+                  {compliance !== null ? `${compliance}%` : '—'}
                 </span>
               </div>
               <div className="space-y-3">
@@ -925,7 +939,7 @@ export default function RiskPosturePage() {
                           return (
                             <tr key={a.asset_id} style={{ borderBottom: '1px solid var(--border)' }}>
                               <td className="px-3 py-2.5">
-                                <p className="text-xs font-medium" style={{ color: 'var(--text-1)' }}>{a.hostname}</p>
+                                <Link href="/assets" className="text-xs font-medium hover:underline" style={{ color: 'var(--accent)' }}>{a.hostname}</Link>
                                 {a.os && <p className="text-[9px]" style={{ color: 'var(--text-3)' }}>{a.os}</p>}
                               </td>
                               <td className="px-3 py-2.5 text-xs capitalize" style={{ color: 'var(--text-3)' }}>{a.criticality}</td>

@@ -287,7 +287,7 @@ function FieldExplorer({ fields, onAddFilter, sample }: {
   return (
     <div className="space-y-2">
       {sample !== null && <p className="text-[10px]">Fields in the latest {sample.toLocaleString()} stored events</p>}
-      <input value={search} onChange={e => setSearch(e.target.value)}
+      <input id="log-search-field-filter" name="fieldFilter" value={search} onChange={e => setSearch(e.target.value)}
         placeholder="Filter fields…" className="g-input text-xs h-7 w-full" />
       <div className="space-y-0.5 max-h-[400px] overflow-y-auto">
         {filtered.map(f => (
@@ -671,10 +671,10 @@ function VizPanel({ aggRows, field, vizType, setVizType }: {
 // Context menu
 // ─────────────────────────────────────────────────────────────────────────────
 
-function CtxMenu({ x, y, log, onClose, onPivot, onBookmark, bookmarked, onBuildDetection }: {
+function CtxMenu({ x, y, log, onClose, onPivot, onBookmark, bookmarked, onBuildDetection, canEdit }: {
   x: number; y: number; log: LogEntry; onClose: () => void;
   onPivot: (f: string, v: string) => void; onBookmark: () => void; bookmarked: boolean;
-  onBuildDetection: () => void;
+  onBuildDetection: () => void; canEdit: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -694,7 +694,7 @@ function CtxMenu({ x, y, log, onClose, onPivot, onBookmark, bookmarked, onBuildD
     ...(fields.user || fields.target_user ? [{ label: `Filter user:${fields.user || fields.target_user}`, icon: User, action: () => onPivot('user', fields.user || fields.target_user) }] : []),
     { label: '─', icon: null, action: () => {} },
     { label: 'Open Timeline', icon: TrendingUp, action: () => window.open('/timeline', '_blank', 'noopener,noreferrer') },
-    { label: 'Draft a detection rule', icon: Code, action: onBuildDetection },
+    ...(canEdit ? [{ label: 'Draft a detection rule', icon: Code, action: onBuildDetection }] : []),
     { label: 'Find events from this source', icon: Search, action: () => onPivot('log_source', log.log_source) },
   ];
   return (
@@ -751,7 +751,7 @@ function DetectionModal({ query, samples, onClose }: { query: string; samples: s
               </button>
             ))}
           </div>
-          <input value={name} onChange={e => setName(e.target.value)} placeholder="Rule name…" className="g-input w-full" />
+          <input id="log-search-detection-name" name="ruleName" value={name} onChange={e => setName(e.target.value)} placeholder="Rule name…" className="g-input w-full" />
           <div className="rounded-lg p-2.5" style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
             <p className="text-[9px] uppercase mb-1" style={{ color: 'var(--text-3)' }}>Search Query</p>
             <code className="text-[10px] font-mono" style={{ color: 'var(--accent)' }}>{query || '(all)'}</code>
@@ -889,9 +889,10 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
       logSearchAPI.getScheduled().then(({ data }) => { if (active) setScheduled(data.searches); })
         .catch(() => loadError('scheduled', 'Could not load scheduled searches.'));
     }
+    const reqRef = requestNumber;
     return () => {
       active = false;
-      requestNumber.current++;
+      reqRef.current++;
     };
   }, [profile, viewer, canEdit]);
 
@@ -1017,6 +1018,8 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
   };
 
   const [pendingShare, setPendingShare] = useState<SavedLogSearch | null>(null);
+  const [pendingDeleteSaved, setPendingDeleteSaved] = useState<SavedLogSearch | null>(null);
+  const [pendingDeleteSchedule, setPendingDeleteSchedule] = useState<ScheduledSearch | null>(null);
 
   const applySavedVisibility = async (item: SavedLogSearch, share: boolean) => {
     setError('');
@@ -1179,7 +1182,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
               aria-pressed={s.shared_with_viewers} className="g-btn g-btn-ghost text-[10px] py-0.5 px-1.5">
               {s.shared_with_viewers ? 'Shared' : 'Share'}
             </button>}
-            {canEdit && <button aria-label={`Delete saved search ${s.name}`} onClick={() => deleteSaved(s.id)}
+            {canEdit && <button aria-label={`Delete saved search ${s.name}`} onClick={() => setPendingDeleteSaved(s)}
               className="g-btn g-btn-ghost text-[10px] py-0.5 px-1.5" style={{ color: 'var(--red)' }} title="Delete"><Trash2 className="h-3 w-3" /></button>}
           </div>
         </div>
@@ -1282,7 +1285,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
                   {item.action === 'dashboard' && item.enabled && <button className="g-btn g-btn-ghost text-xs"
                     disabled={scheduleBusy !== null} onClick={() => runSchedule(item.id)}>Run now</button>}
                   <button aria-label={`Delete schedule ${item.name}`} className="g-btn g-btn-ghost text-xs"
-                    disabled={scheduleBusy !== null} onClick={() => deleteSchedule(item.id)}>Delete</button>
+                    disabled={scheduleBusy !== null} onClick={() => setPendingDeleteSchedule(item)}>Delete</button>
                 </div>}
               </article>)}
             </section>}
@@ -1377,7 +1380,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
                   {item.action === 'dashboard' && item.enabled && <button className="g-btn g-btn-ghost text-xs"
                     disabled={scheduleBusy !== null} onClick={() => runSchedule(item.id)}>Run now</button>}
                   <button aria-label={`Delete schedule ${item.name}`} className="g-btn g-btn-ghost text-xs"
-                    disabled={scheduleBusy !== null} onClick={() => deleteSchedule(item.id)}>Delete</button>
+                    disabled={scheduleBusy !== null} onClick={() => setPendingDeleteSchedule(item)}>Delete</button>
                 </div>}
               </article>)}
             </section>}
@@ -1411,28 +1414,28 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
             {/* Query language + action toolbar */}
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium" title="Use quoted phrases, AND, OR, NOT, parentheses and * wildcards">Log query</span>
-              <button onClick={() => setShowAI(s => !s)}
+              {canEdit && <button onClick={() => setShowAI(s => !s)}
                 className={`g-btn text-xs ${showAI ? 'g-btn-primary' : 'g-btn-ghost'} flex items-center gap-1.5`}>
                 <Sparkles className="h-3.5 w-3.5" /> <span className="hidden sm:inline">AI Search</span><span className="sm:hidden">AI</span>
-              </button>
+              </button>}
               <button onClick={bookmarkQuery} aria-pressed={bookmarks.some(b => b.type === 'query' && b.query === query)}
                 className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
                 Bookmark query
               </button>
-              <button onClick={() => setShowDetect(true)} disabled={allLogs.length === 0}
+              {canEdit && <button onClick={() => setShowDetect(true)} disabled={allLogs.length === 0}
                 className="g-btn g-btn-ghost text-xs flex items-center gap-1.5 disabled:opacity-40">
                 <Code className="h-3.5 w-3.5" /> <span className="hidden md:inline">Build Detection</span>
-              </button>
+              </button>}
               {canEdit && <button onClick={() => setShowSchedule(true)} className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
                 <Calendar className="h-3.5 w-3.5" /> <span>Schedule</span>
               </button>}
             </div>
 
             {/* AI prompt panel */}
-            {showAI && (
+            {canEdit && showAI && (
               <div className="flex gap-2 p-2 rounded-xl" style={{ background: 'rgba(99,102,241,0.08)', border: '1px solid rgba(99,102,241,0.3)' }}>
                 <Sparkles className="h-4 w-4 shrink-0 mt-2" style={{ color: 'var(--accent)' }} />
-                <input value={nlQuestion} onChange={e => setNlQuestion(e.target.value)}
+                <input id="log-search-ai-prompt" name="nlQuestion" value={nlQuestion} onChange={e => setNlQuestion(e.target.value)}
                   onKeyDown={e => e.key === 'Enter' && handleAIQuery()}
                   placeholder='e.g. "Show all suspicious PowerShell executions in the last 24h"'
                   className="flex-1 bg-transparent text-sm outline-none font-mono" style={{ color: 'var(--text-1)' }} />
@@ -1451,7 +1454,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
             {/* Main query input */}
             <div className="relative">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
-                <input ref={queryRef} value={query}
+                <input id="log-search-query" name="query" ref={queryRef} value={query}
                   onChange={e => { setQuery(e.target.value); setShowSuggest(true); }}
                   onFocus={() => setShowSuggest(true)}
                   onKeyDown={e => {
@@ -1489,11 +1492,11 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
               </div>
               {/* Agent + source filters */}
               <div className="flex flex-wrap items-center gap-2">
-                <select aria-label="Agent" className="g-select text-xs py-1 flex-1 min-w-[120px]" value={agentID} onChange={e => setAgentID(+e.target.value)}>
+                <select id="log-search-agent" name="agentId" aria-label="Agent" className="g-select text-xs py-1 flex-1 min-w-[120px]" value={agentID} onChange={e => setAgentID(+e.target.value)}>
                   <option value={0}>All agents</option>
                   {agents.map(a => <option key={a.id} value={a.id}>{a.hostname}</option>)}
                 </select>
-                <input className="g-input text-xs py-1 flex-1 min-w-[100px] max-w-[200px]" placeholder="Log source…" value={source}
+                <input id="log-search-source" name="source" className="g-input text-xs py-1 flex-1 min-w-[100px] max-w-[200px]" placeholder="Log source…" value={source}
                   onChange={e => setSource(e.target.value)} onKeyDown={e => e.key === 'Enter' && runSearch(0)} />
                 {(query || agentID > 0 || source || pivots.length > 0) && (
                   <button onClick={() => { setQuery(''); setAgentID(0); setSource(''); setPivots([]); setDrillIdx(null); setAllLogs([]); setSnapshot(null); setSelectedLog(null); setError(''); ++requestNumber.current; setLoading(false); }}
@@ -1623,7 +1626,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
                         ))}
                       </div>
                     )}
-                    {filteredLogs.length > 0 && (
+                    {canEdit && filteredLogs.length > 0 && (
                       <button onClick={handleAIExplain} disabled={aiLoading}
                         className="g-btn g-btn-ghost text-[11px] flex items-center gap-1 disabled:opacity-40" title="Send sample log messages to the configured AI provider">
                         <Sparkles className="h-3 w-3" /> {aiLoading ? 'Explaining…' : 'Explain'}
@@ -1815,10 +1818,10 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
               <button onClick={() => setShowSave(false)} aria-label="Close Save Search" className="px-2">×</button>
             </div>
             <div className="p-4 space-y-3">
-              <input autoFocus className="g-input w-full" aria-label="Search name" placeholder="Search name…" value={saveName}
+              <input id="log-search-save-name" name="saveName" autoFocus className="g-input w-full" aria-label="Search name" placeholder="Search name…" value={saveName}
                 onChange={e => setSaveName(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleSave()} />
               <label className="flex items-center gap-2 text-xs">
-                <input type="checkbox" checked={shareSaved} onChange={event => setShareSaved(event.target.checked)} />
+                <input id="log-search-share-viewers" name="shareSaved" type="checkbox" checked={shareSaved} onChange={event => setShareSaved(event.target.checked)} />
                 Share with viewers
               </label>
               {shareSaved && <p className="text-xs">Use explicit metadata fields such as severity or log_source. The search name, query, and filters will be visible to viewers.</p>}
@@ -1827,7 +1830,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
             </div>
             <div className="flex gap-2 px-4 pb-4">
               <button onClick={() => setShowSave(false)} className="g-btn g-btn-ghost flex-1 justify-center">Cancel</button>
-              <button onClick={handleSave} disabled={saving} className="g-btn g-btn-primary flex-1 justify-center">Save</button>
+              <button onClick={handleSave} disabled={saving || !saveName.trim()} className="g-btn g-btn-primary flex-1 justify-center disabled:opacity-40">Save</button>
             </div>
           </div>
         </div>
@@ -1842,10 +1845,10 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
               <button onClick={() => setShowSchedule(false)} aria-label="Close Schedule Search" className="px-2">×</button>
             </div>
             <div className="p-4 space-y-3">
-              <input className="g-input w-full" placeholder="Search name…"
+              <input id="log-search-schedule-name" name="scheduleName" className="g-input w-full" placeholder="Search name…"
                 value={schedForm.name} onChange={e => setSchedForm(f => ({ ...f, name: e.target.value }))} />
               <label className="block text-xs">Frequency
-                <select className="g-select mt-1 w-full" value={schedForm.schedule}
+                <select id="log-search-schedule-freq" name="scheduleFrequency" className="g-select mt-1 w-full" value={schedForm.schedule}
                   onChange={e => setSchedForm(f => ({ ...f, schedule: e.target.value }))}>
                   {['hourly','daily','weekly'].map(value => <option key={value}>{value}</option>)}
                 </select>
@@ -1859,7 +1862,7 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
             </div>
             <div className="flex gap-2 px-4 pb-4">
               <button onClick={() => setShowSchedule(false)} className="g-btn g-btn-ghost flex-1 justify-center">Cancel</button>
-              <button onClick={handleCreateScheduled} disabled={scheduleBusy !== null} className="g-btn g-btn-primary flex-1 justify-center">Schedule</button>
+              <button onClick={handleCreateScheduled} disabled={scheduleBusy !== null || !schedForm.name.trim()} className="g-btn g-btn-primary flex-1 justify-center disabled:opacity-40">Schedule</button>
             </div>
           </div>
         </div>
@@ -1882,7 +1885,58 @@ function LogSearchWorkspace({ profile }: { profile: UserProfile | null }) {
           onPivot={addPivot}
           onBookmark={() => toggleBookmark({ id: String(Date.now()), type: 'event', label: ctxMenu.log.log_message.slice(0, 60), logId: ctxMenu.log.id, ts: Date.now() })}
           onBuildDetection={() => setShowDetect(true)}
+          canEdit={canEdit}
         />
+      )}
+      {pendingDeleteSaved && (
+        <Modal
+          open={Boolean(pendingDeleteSaved)}
+          title={`Delete saved search "${pendingDeleteSaved.name}"?`}
+          onClose={() => setPendingDeleteSaved(null)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              This will permanently remove this saved search.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setPendingDeleteSaved(null)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn g-btn-danger text-xs"
+                onClick={() => {
+                  const target = pendingDeleteSaved;
+                  setPendingDeleteSaved(null);
+                  void deleteSaved(target.id);
+                }}>
+                Delete
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {pendingDeleteSchedule && (
+        <Modal
+          open={Boolean(pendingDeleteSchedule)}
+          title={`Delete scheduled search "${pendingDeleteSchedule.name}"?`}
+          onClose={() => setPendingDeleteSchedule(null)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              This will permanently remove this scheduled search.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setPendingDeleteSchedule(null)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn g-btn-danger text-xs"
+                onClick={() => {
+                  const target = pendingDeleteSchedule;
+                  setPendingDeleteSchedule(null);
+                  void deleteSchedule(target.id);
+                }}>
+                Delete
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
       {pendingShare && (
         <Modal

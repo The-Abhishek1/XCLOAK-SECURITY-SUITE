@@ -7,6 +7,8 @@ import { sevClass, timeAgo, formatDate } from '@/lib/utils';
 import { AlertEvidencePanel } from './AlertEvidencePanel';
 import { alertCsvCell, alertStatus, downloadAlertFile } from './alertPresentation';
 import { AlertCaseLink } from '@/components/cases/AlertCaseLink';
+import { Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import {
   X, Shield, Bot, Loader2, Check, Clock, VolumeX, BellOff, Zap, Search,
   ChevronRight, ChevronDown, Download,
@@ -131,8 +133,13 @@ const KC_SHORT: Record<string,string> = {
 // ── Main component ────────────────────────────────────────────────────────────
 
 export function AlertDetailDrawer({ alert, onClose, onToast, onReload }: Props) {
+  const { profile } = useUser();
+  const canWrite = profile ? profile.role !== 'viewer' : false;
+  const canManageAgents = profile?.can_manage_agents === true;
+  const canManagePlaybooks = canManageAgents || profile?.role === 'admin';
   const [a, setAlert] = useState(alert);
   const [tab, setTab]               = useState<Tab>('overview');
+  const [confirmResp, setConfirmResp] = useState<{ title: string; body: string; cta: string; actionType: string; payload: Record<string, unknown> } | null>(null);
 
   // Existing API state
   const [acking, setAcking]         = useState(false);
@@ -329,14 +336,14 @@ export function AlertDetailDrawer({ alert, onClose, onToast, onReload }: Props) 
 
           {/* Quick actions */}
           <div className="flex flex-wrap items-center gap-2 px-5 pb-3">
-            {['open', 'snoozed'].includes(status) && (
+            {canWrite && ['open', 'snoozed'].includes(status) && (
               <button onClick={() => ackAlert('acknowledge')} disabled={acking}
                 className="g-btn text-xs px-3 py-1"
                 style={{ background:'var(--accent-glow)', color:'var(--accent)', border:'1px solid var(--accent-border)' }}>
                 {acking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <><Check className="h-3.5 w-3.5" /> Acknowledge</>}
               </button>
             )}
-            {['open', 'snoozed', 'acknowledged'].includes(status) && (
+            {canWrite && ['open', 'snoozed', 'acknowledged'].includes(status) && (
               <button onClick={() => ackAlert('resolve')} disabled={acking}
                 className="g-btn text-xs px-3 py-1"
                 style={{ background:'rgba(52,211,153,0.1)', color:'var(--green)', border:'1px solid rgba(52,211,153,0.3)' }}>
@@ -486,10 +493,10 @@ export function AlertDetailDrawer({ alert, onClose, onToast, onReload }: Props) 
                     <Brain className="h-4 w-4" style={{ color:'var(--accent)' }} />
                     <p className="text-xs font-semibold" style={{ color:'var(--text-1)' }}>AI Investigation</p>
                   </div>
-                  <button onClick={runTriage} disabled={triaging}
+                  {canWrite && <button onClick={runTriage} disabled={triaging}
                     className="g-btn g-btn-ghost text-xs px-3 py-1">
                     {triaging ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Analyzing…</> : 'Re-run AI Triage'}
-                  </button>
+                  </button>}
                 </div>
 
                 {/* AI Summary */}
@@ -500,9 +507,9 @@ export function AlertDetailDrawer({ alert, onClose, onToast, onReload }: Props) 
                     <div className="rounded-xl p-4 text-center" style={{ background:'var(--glass-bg)', border:'1px solid var(--border)' }}>
                       <Bot className="h-6 w-6 mx-auto mb-2 opacity-30" style={{ color:'var(--text-3)' }} />
                       <p className="text-xs mb-2" style={{ color:'var(--text-3)' }}>No AI analysis yet</p>
-                      <button onClick={runTriage} disabled={triaging} className="g-btn g-btn-primary text-xs">
+                      {canWrite && <button onClick={runTriage} disabled={triaging} className="g-btn g-btn-primary text-xs">
                         {triaging ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <><Brain className="h-3.5 w-3.5" /> Run AI Triage</>}
-                      </button>
+                      </button>}
                     </div>
                   )}
                 </Section>
@@ -534,12 +541,12 @@ export function AlertDetailDrawer({ alert, onClose, onToast, onReload }: Props) 
                       <span className="text-xs font-bold shrink-0" style={{ color:rec.score>=70?'var(--green)':'var(--yellow)' }}>{rec.score}%</span>
                       {rec.executed ? (
                         <span className="text-[10px] shrink-0" style={{ color:'var(--text-3)' }}><Check className="h-3 w-3 inline" /> done</span>
-                      ) : (
+                      ) : canManagePlaybooks ? (
                         <button onClick={() => executeRec(rec.id)} disabled={executingRec===rec.id}
                           className="g-btn g-btn-ghost text-[10px] shrink-0">
                           {executingRec===rec.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <><Zap className="h-3 w-3" /> Run</>}
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   ))}
                 </Section>
@@ -617,17 +624,17 @@ export function AlertDetailDrawer({ alert, onClose, onToast, onReload }: Props) 
                 {/* Notes */}
                 <Section title="Notes" icon={<Pencil className="h-3.5 w-3.5" />}>
                   <div className="space-y-2">
-                    <textarea aria-label="Investigation note" disabled={savingNote} value={noteText} onChange={e => setNoteText(e.target.value)}
+                    <textarea id="alert-note" name="note" aria-label="Investigation note" disabled={!canWrite || savingNote} value={noteText} onChange={e => setNoteText(e.target.value)}
                       placeholder="Add investigation notes, timeline, or remediation steps…"
                       rows={4} className="g-input w-full text-xs resize-none" style={{ fontFamily:'var(--font-mono)' }} />
-                    <button onClick={saveNote} disabled={savingNote} className="g-btn g-btn-ghost text-xs">
+                    {canWrite && <button onClick={saveNote} disabled={savingNote} className="g-btn g-btn-ghost text-xs">
                       {savingNote ? <Loader2 className="h-3 w-3 animate-spin" /> : <><Check className="h-3 w-3" /> Save Note</>}
-                    </button>
+                    </button>}
                   </div>
                 </Section>
 
                 {/* Suppress / Snooze */}
-                <Section title="Suppress / Snooze" icon={<VolumeX className="h-3.5 w-3.5" />} defaultOpen={false}>
+                {canWrite && <Section title="Suppress / Snooze" icon={<VolumeX className="h-3.5 w-3.5" />} defaultOpen={false}>
                   <div className="space-y-3">
                     <div className="flex items-end gap-2">
                       <div className="flex-1">
@@ -663,45 +670,73 @@ export function AlertDetailDrawer({ alert, onClose, onToast, onReload }: Props) 
                       </div>
                     )}
                   </div>
-                </Section>
+                </Section>}
 
                 {/* Response Actions — action_type strings here must match the
                     backend's allowlist in api/alert_response.go exactly, or
                     the dispatch 400s. */}
-                <Section title="Endpoint Actions" icon={<Monitor className="h-3.5 w-3.5" />}>
-                  <div className="grid grid-cols-2 gap-2">
-                    <ActionBtn disabled={responding || a.agent_id < 1} label="Isolate Host"   icon={<WifiOff className="h-3.5 w-3.5" />} danger color="var(--red)"
-                      onClick={() => dispatchResponse('isolate_host')} />
-                    <ActionBtn disabled={responding || a.agent_id < 1} label="Collect Memory" icon={<HardDrive className="h-3.5 w-3.5" />}
-                      onClick={() => dispatchResponse('memory_dump')} />
-                  </div>
-                </Section>
+                {canManageAgents && (
+                  <>
+                    <Section title="Endpoint Actions" icon={<Monitor className="h-3.5 w-3.5" />}>
+                      <div className="grid grid-cols-2 gap-2">
+                        <ActionBtn disabled={responding || a.agent_id < 1} label="Isolate Host"   icon={<WifiOff className="h-3.5 w-3.5" />} danger color="var(--red)"
+                          onClick={() => setConfirmResp({
+                            title: `Isolate ${a.hostname || `Agent #${a.agent_id}`}?`,
+                            body: 'This will block all network traffic on the endpoint except communication with the Xcloak server.',
+                            cta: 'Isolate Host',
+                            actionType: 'isolate_host',
+                            payload: {},
+                          })} />
+                        <ActionBtn disabled={responding || a.agent_id < 1} label="Collect Memory" icon={<HardDrive className="h-3.5 w-3.5" />}
+                          onClick={() => dispatchResponse('memory_dump')} />
+                      </div>
+                    </Section>
 
-                <Section title="Process Actions" icon={<Cpu className="h-3.5 w-3.5" />} defaultOpen={false}>
-                  <div className="space-y-2">
-                    <div className="flex gap-2">
-                      <input aria-label="Process ID" inputMode="numeric" value={responsePID} onChange={e => setResponsePID(e.target.value)}
-                        placeholder="PID (e.g. 4512)" className="g-input flex-1 text-xs" />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <ActionBtn disabled={responding || a.agent_id < 1 || !validPID} label="Kill Process"    icon={<Ban className="h-3.5 w-3.5" />} danger
-                        onClick={() => dispatchResponse('kill_process', { pid: Number(responsePID) })} />
-                    </div>
-                  </div>
-                </Section>
+                    <Section title="Process Actions" icon={<Cpu className="h-3.5 w-3.5" />} defaultOpen={false}>
+                      <div className="space-y-2">
+                        <div className="flex gap-2">
+                          <input id="alert-response-pid" name="pid" aria-label="Process ID" inputMode="numeric" value={responsePID} onChange={e => setResponsePID(e.target.value)}
+                            placeholder="PID (e.g. 4512)" className="g-input flex-1 text-xs" />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <ActionBtn disabled={responding || a.agent_id < 1 || !validPID} label="Kill Process"    icon={<Ban className="h-3.5 w-3.5" />} danger
+                            onClick={() => setConfirmResp({
+                              title: `Kill PID ${responsePID}?`,
+                              body: `This will terminate process ${responsePID} on ${a.hostname || `Agent #${a.agent_id}`}.`,
+                              cta: 'Kill Process',
+                              actionType: 'kill_process',
+                              payload: { pid: Number(responsePID) },
+                            })} />
+                        </div>
+                      </div>
+                    </Section>
 
-                <Section title="File Actions" icon={<HardDrive className="h-3.5 w-3.5" />} defaultOpen={false}>
-                  <div className="space-y-2">
-                    <input aria-label="File path" value={responseFile} onChange={e => setResponseFile(e.target.value)}
-                      placeholder="File path, e.g. C:\Users\jdoe\malware.exe" className="g-input w-full text-xs" />
-                    <div className="grid grid-cols-2 gap-2">
-                      <ActionBtn disabled={responding || a.agent_id < 1 || !responseFile.trim()} label="Delete File"     icon={<Trash2 className="h-3.5 w-3.5" />} danger
-                        onClick={() => dispatchResponse('delete_dropped_file', { file_path: responseFile.trim() })} />
-                      <ActionBtn disabled={responding || a.agent_id < 1 || !responseFile.trim()} label="Quarantine File" icon={<ShieldAlert className="h-3.5 w-3.5" />} color="var(--orange)"
-                        onClick={() => dispatchResponse('quarantine_file', { file_path: responseFile.trim() })} />
-                    </div>
-                  </div>
-                </Section>
+                    <Section title="File Actions" icon={<HardDrive className="h-3.5 w-3.5" />} defaultOpen={false}>
+                      <div className="space-y-2">
+                        <input id="alert-response-file" name="file_path" aria-label="File path" value={responseFile} onChange={e => setResponseFile(e.target.value)}
+                          placeholder="File path, e.g. C:\Users\jdoe\malware.exe" className="g-input w-full text-xs" />
+                        <div className="grid grid-cols-2 gap-2">
+                          <ActionBtn disabled={responding || a.agent_id < 1 || !responseFile.trim()} label="Delete File"     icon={<Trash2 className="h-3.5 w-3.5" />} danger
+                            onClick={() => setConfirmResp({
+                              title: 'Delete file on endpoint?',
+                              body: `This will permanently delete "${responseFile.trim()}" on ${a.hostname || `Agent #${a.agent_id}`}.`,
+                              cta: 'Delete File',
+                              actionType: 'delete_dropped_file',
+                              payload: { file_path: responseFile.trim() },
+                            })} />
+                          <ActionBtn disabled={responding || a.agent_id < 1 || !responseFile.trim()} label="Quarantine File" icon={<ShieldAlert className="h-3.5 w-3.5" />} color="var(--orange)"
+                            onClick={() => setConfirmResp({
+                              title: 'Quarantine file on endpoint?',
+                              body: `This will move "${responseFile.trim()}" into quarantine on ${a.hostname || `Agent #${a.agent_id}`}.`,
+                              cta: 'Quarantine File',
+                              actionType: 'quarantine_file',
+                              payload: { file_path: responseFile.trim() },
+                            })} />
+                        </div>
+                      </div>
+                    </Section>
+                  </>
+                )}
 
                 <Section title="Automation" icon={<Workflow className="h-3.5 w-3.5" />} defaultOpen={false}>
                   <div className="grid grid-cols-2 gap-2">
@@ -763,6 +798,30 @@ export function AlertDetailDrawer({ alert, onClose, onToast, onReload }: Props) 
           </div>
         </div>
       </div>
+      {confirmResp && (
+        <Modal
+          open={Boolean(confirmResp)}
+          title={confirmResp.title}
+          onClose={() => setConfirmResp(null)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>{confirmResp.body}</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmResp(null)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={() => {
+                  const { actionType, payload } = confirmResp;
+                  setConfirmResp(null);
+                  void dispatchResponse(actionType, payload);
+                }}>
+                {confirmResp.cta}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

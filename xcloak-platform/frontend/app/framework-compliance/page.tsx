@@ -240,6 +240,8 @@ function FrameworksTab({ frameworks, canManage, onRefresh }: { frameworks: any[]
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('');
   const [showAdd, setShowAdd] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
+  const [deleting, setDeleting] = useState<number | null>(null);
   const [form, setForm] = useState({ name: '', version: '1.0', category: 'security', description: '', owner: '' });
 
   const filtered = frameworks.filter(f => {
@@ -263,9 +265,9 @@ function FrameworksTab({ frameworks, canManage, onRefresh }: { frameworks: any[]
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search frameworks…"
+        <input id="fce-fw-search" name="fce_fw_search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search frameworks…"
           className="g-input" style={{ width: 220, fontSize: 12 }} />
-        <select value={category} onChange={e => setCategory(e.target.value)} className="g-input" style={{ fontSize: 12 }}>
+        <select id="fce-fw-cat" name="fce_fw_cat" value={category} onChange={e => setCategory(e.target.value)} className="g-input" style={{ fontSize: 12 }}>
           <option value="">All Categories</option>
           {FRAMEWORK_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
         </select>
@@ -276,13 +278,13 @@ function FrameworksTab({ frameworks, canManage, onRefresh }: { frameworks: any[]
       {showAdd && (
         <SectionCard title="Add Custom Framework">
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            <input placeholder="Name *" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} className="g-input" style={{ fontSize: 12 }} />
-            <input placeholder="Version" value={form.version} onChange={e => setForm({ ...form, version: e.target.value })} className="g-input" style={{ fontSize: 12 }} />
-            <select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })} className="g-input" style={{ fontSize: 12 }}>
+            <input id="fce-fw-name" name="fce_fw_name" placeholder="Name *" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} className="g-input" style={{ fontSize: 12 }} />
+            <input id="fce-fw-version" name="fce_fw_version" placeholder="Version" value={form.version} onChange={e => setForm({ ...form, version: e.target.value })} className="g-input" style={{ fontSize: 12 }} />
+            <select id="fce-fw-form-cat" name="fce_fw_form_cat" value={form.category} onChange={e => setForm({ ...form, category: e.target.value })} className="g-input" style={{ fontSize: 12 }}>
               {FRAMEWORK_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
-            <input placeholder="Owner" value={form.owner} onChange={e => setForm({ ...form, owner: e.target.value })} className="g-input" style={{ fontSize: 12 }} />
-            <input placeholder="Description" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} className="g-input" style={{ fontSize: 12, gridColumn: '1 / -1' }} />
+            <input id="fce-fw-owner" name="fce_fw_owner" placeholder="Owner" value={form.owner} onChange={e => setForm({ ...form, owner: e.target.value })} className="g-input" style={{ fontSize: 12 }} />
+            <input id="fce-fw-desc" name="fce_fw_desc" placeholder="Description" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} className="g-input" style={{ fontSize: 12, gridColumn: '1 / -1' }} />
           </div>
           <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
             <ActionButton variant="primary" icon={Check} style={{ fontSize: 12 }} onClick={add}>Add</ActionButton>
@@ -325,11 +327,8 @@ function FrameworksTab({ frameworks, canManage, onRefresh }: { frameworks: any[]
                 {fw.is_active ? 'Deactivate' : 'Activate'}
               </ActionButton>
               {canManage && !fw.is_builtin && (
-                <ActionButton variant="danger" icon={Trash2} style={{ fontSize: 11 }}
-                  onClick={async () => {
-                    try { await fceAPI.deleteFramework(fw.id); onRefresh(); }
-                    catch (err: any) { showToast(err?.response?.data?.error || 'Failed to delete framework', 'error'); }
-                  }}>
+                <ActionButton variant="danger" icon={Trash2} disabled={deleting === fw.id} style={{ fontSize: 11 }}
+                  onClick={() => setConfirmDelete(fw)}>
                   Delete
                 </ActionButton>
               )}
@@ -338,6 +337,27 @@ function FrameworksTab({ frameworks, canManage, onRefresh }: { frameworks: any[]
         ))}
         {!filtered.length && <EmptyState title="No frameworks found" />}
       </div>
+
+      <Modal open={!!confirmDelete} onClose={() => { if (!deleting) setConfirmDelete(null); }} title="Delete Framework" maxWidth={420}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+            Delete custom framework <strong>{confirmDelete?.name}</strong>? This action cannot be undone.
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <ActionButton variant="ghost" disabled={!!deleting} onClick={() => setConfirmDelete(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="danger" disabled={deleting === confirmDelete?.id} style={{ fontSize: 12 }}
+              onClick={async () => {
+                if (!confirmDelete) return;
+                setDeleting(confirmDelete.id);
+                try { await fceAPI.deleteFramework(confirmDelete.id); setConfirmDelete(null); onRefresh(); }
+                catch (err: any) { showToast(err?.response?.data?.error || 'Failed to delete framework', 'error'); }
+                finally { setDeleting(null); }
+              }}>
+              {deleting === confirmDelete?.id ? 'Deleting…' : 'Delete Framework'}
+            </ActionButton>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
@@ -871,15 +891,15 @@ function GapsTab({ gaps, loadError, frameworks, canManage, onRefresh, onViewTask
               Control: {modal.control_id} — {modal.name}
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <input aria-label="Task title" placeholder="Task title *" maxLength={240} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} className="g-input" style={{ fontSize: 12 }} />
-              <textarea placeholder="Description" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })}
+              <input id="fce-gap-title" name="fce_gap_title" aria-label="Task title" placeholder="Task title *" maxLength={240} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} className="g-input" style={{ fontSize: 12 }} />
+              <textarea id="fce-gap-desc" name="fce_gap_desc" placeholder="Description" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })}
                 rows={3} className="g-input" style={{ fontSize: 12, resize: 'vertical', width: '100%' }} />
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                <select aria-label="Task priority" value={form.priority} onChange={e => setForm({ ...form, priority: e.target.value })} className="g-input" style={{ fontSize: 12 }}>
+                <select id="fce-gap-priority" name="fce_gap_priority" aria-label="Task priority" value={form.priority} onChange={e => setForm({ ...form, priority: e.target.value })} className="g-input" style={{ fontSize: 12 }}>
                   {['critical', 'high', 'medium', 'low'].map(p => <option key={p} value={p}>{p}</option>)}
                 </select>
-                <input type="date" aria-label="Task due date" value={form.due_date} onChange={e => setForm({ ...form, due_date: e.target.value })} className="g-input" style={{ fontSize: 12 }} />
-                <input aria-label="Assign to" placeholder="Assign to" maxLength={240} value={form.assigned_to} onChange={e => setForm({ ...form, assigned_to: e.target.value })} className="g-input" style={{ fontSize: 12, gridColumn: '1 / -1' }} />
+                <input id="fce-gap-due" name="fce_gap_due" type="date" aria-label="Task due date" value={form.due_date} onChange={e => setForm({ ...form, due_date: e.target.value })} className="g-input" style={{ fontSize: 12 }} />
+                <input id="fce-gap-assignee" name="fce_gap_assignee" aria-label="Assign to" placeholder="Assign to" maxLength={240} value={form.assigned_to} onChange={e => setForm({ ...form, assigned_to: e.target.value })} className="g-input" style={{ fontSize: 12, gridColumn: '1 / -1' }} />
               </div>
             </div>
             {error && <p role="alert">{error}</p>}
@@ -894,7 +914,7 @@ function GapsTab({ gaps, loadError, frameworks, canManage, onRefresh, onViewTask
       {created && <div role="status" className="g-card p-3">Remediation task created. <button className="g-btn g-btn-ghost" onClick={onViewTasks}>View tasks</button></div>}
 
       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-        <select value={fwFilter} onChange={e => setFwFilter(e.target.value)} className="g-input" style={{ fontSize: 12 }}>
+        <select id="fce-gap-fw" name="fce_gap_fw" value={fwFilter} onChange={e => setFwFilter(e.target.value)} className="g-input" style={{ fontSize: 12 }}>
           <option value="">All Frameworks</option>
           {frameworks.map(f => <option key={f.framework_id} value={f.framework_id}>{f.name}</option>)}
         </select>
@@ -1254,11 +1274,11 @@ function AssessmentsTab({ assessments, frameworks, canManage, loadError, onRefre
       {showRun && (
         <SectionCard title="Record Framework Assessment" subtitle="Save a snapshot of the control statuses recorded by your team.">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <select aria-label="Framework to assess" value={form.framework_id} onChange={e => setForm({ ...form, framework_id: e.target.value })} className="g-input" style={{ fontSize: 12 }}>
+            <select id="fce-assess-fw" name="fce_assess_fw" aria-label="Framework to assess" value={form.framework_id} onChange={e => setForm({ ...form, framework_id: e.target.value })} className="g-input" style={{ fontSize: 12 }}>
               <option value="">Select Framework *</option>
               {activeFrameworks.map(f => <option key={f.framework_id} value={f.framework_id}>{f.name}</option>)}
             </select>
-            <textarea placeholder="Notes (optional)" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })}
+            <textarea id="fce-assess-notes" name="fce_assess_notes" placeholder="Notes (optional)" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })}
               rows={2} maxLength={4000} className="g-input" style={{ fontSize: 12, resize: 'vertical', width: '100%' }} />
           </div>
           {error && <p role="alert">{error}</p>}

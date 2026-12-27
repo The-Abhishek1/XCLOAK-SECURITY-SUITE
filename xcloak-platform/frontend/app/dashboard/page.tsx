@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Activity, AlertTriangle, Bell, BookOpen, Cpu, Shield } from 'lucide-react';
 import { RootLayout } from '@/components/layout/RootLayout';
@@ -114,19 +115,21 @@ function ActivityChart({ data, range }: { data: DashboardSnapshot; range: Dashbo
   );
 }
 
-function AlertPreview({ data, draft, onDraft, onApply, onClear }: {
+function AlertPreview({ data, draft, pending, onDraft, onApply, onClear }: {
   data: DashboardSnapshot | null;
   draft: DashboardFilters;
+  pending: boolean;
   onDraft: (value: DashboardFilters) => void;
   onApply: (event: FormEvent<HTMLFormElement>) => void;
   onClear: () => void;
 }) {
+  const router = useRouter();
   return (
     <Panel title="Alert preview" href="/alerts" link="View alerts">
       <form onSubmit={onApply} className="flex flex-wrap items-end gap-2">
-        <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-xs">
+        <label htmlFor="dashboard-alert-search" className="flex min-w-[180px] flex-1 flex-col gap-1 text-xs">
           Search alerts
-          <input className="g-input w-full" value={draft.q} maxLength={160}
+          <input id="dashboard-alert-search" name="q" className="g-input w-full" value={draft.q} maxLength={160}
             placeholder="Rule, log message, technique or host"
             onChange={event => onDraft({ ...draft, q: event.target.value })} />
         </label>
@@ -147,8 +150,8 @@ function AlertPreview({ data, draft, onDraft, onApply, onClear }: {
             <option value="resolved">Resolved</option>
           </select>
         </div>
-        <button type="submit" className="g-btn g-btn-primary text-xs">Apply filters</button>
-        <button type="button" className="g-btn g-btn-ghost text-xs" onClick={onClear}>Clear filters</button>
+        <button type="submit" disabled={pending} className="g-btn g-btn-primary text-xs">Apply filters</button>
+        <button type="button" disabled={pending} className="g-btn g-btn-ghost text-xs" onClick={onClear}>Clear filters</button>
       </form>
       {data && (
         <>
@@ -168,8 +171,20 @@ function AlertPreview({ data, draft, onDraft, onApply, onClear }: {
                 </thead>
                 <tbody>
                   {data.alert_preview.map(alert => (
-                    <tr key={alert.id} className="g-tr">
-                      <td className="px-3.5 py-2.5 font-medium break-words" style={{ color: 'var(--text-1)' }}>{alert.rule_name || 'Unnamed rule'}</td>
+                    <tr
+                      key={alert.id}
+                      className="g-tr cursor-pointer hover:bg-[var(--bg-2)]"
+                      onClick={() => router.push(`/alerts?q=${encodeURIComponent(alert.rule_name || '')}&status=${alert.snoozed ? 'snoozed' : alert.status}`)}
+                    >
+                      <td className="px-3.5 py-2.5 font-medium break-words" style={{ color: 'var(--text-1)' }}>
+                        <Link
+                          href={`/alerts?q=${encodeURIComponent(alert.rule_name || '')}&status=${alert.snoozed ? 'snoozed' : alert.status}`}
+                          className="hover:underline"
+                          onClick={e => e.stopPropagation()}
+                        >
+                          {alert.rule_name || 'Unnamed rule'}
+                        </Link>
+                      </td>
                       <td className="px-3.5 py-2.5 mono break-words" style={{ color: 'var(--text-2)' }}>{alert.hostname || '—'}</td>
                       <td className="px-3.5 py-2.5"><StatusBadge status={alert.severity || 'info'} size="sm" /></td>
                       <td className="px-3.5 py-2.5 capitalize" style={{ color: 'var(--text-2)' }}>{alert.snoozed ? 'Snoozed' : alert.status}</td>
@@ -191,7 +206,7 @@ export default function DashboardPage() {
   const [draft, setDraft] = useState<DashboardFilters>(EMPTY_FILTERS);
   const [filters, setFilters] = useState<DashboardFilters>(EMPTY_FILTERS);
   const key = JSON.stringify([range, filters.severity, filters.status, filters.q]);
-  const [snapshot, setSnapshot] = useState<{ key: string; data: DashboardSnapshot | null } | null>(null);
+  const [snapshot, setSnapshot] = useState<{ key: string; data: DashboardSnapshot | null; failed: boolean } | null>(null);
   const [fleet, setFleet] = useState<FleetHealthSnapshot | null>(null);
   const [health, setHealth] = useState<DashboardHealth | null>(null);
   const [refreshing, setRefreshing] = useState(true);
@@ -209,7 +224,11 @@ export default function DashboardPage() {
     ]);
     if (request.signal.aborted) return;
 
-    setSnapshot({ key, data: activity.status === 'fulfilled' ? activity.value.data : null });
+    setSnapshot(prev => ({
+      key,
+      data: activity.status === 'fulfilled' ? activity.value.data : (prev?.data ?? null),
+      failed: activity.status !== 'fulfilled',
+    }));
     setFleet(endpoints.status === 'fulfilled' ? endpoints.value?.data ?? null : null);
     const healthResult = platform.status === 'fulfilled' ? platform.value?.data : null;
     setHealth(healthResult?.primary && healthResult.status ? healthResult : null);
@@ -225,7 +244,8 @@ export default function DashboardPage() {
     };
   }, [load]);
 
-  const activity = snapshot?.key === key ? snapshot.data : null;
+  const activity = snapshot?.data ?? null;
+  const loadFailed = Boolean(snapshot?.key === key && snapshot.failed);
   const pending = snapshot?.key !== key || refreshing;
   const queue = activity?.queue;
   const count = (value: number | undefined) => value?.toLocaleString('en') ?? '—';
@@ -250,13 +270,13 @@ export default function DashboardPage() {
             {pending ? 'Updating Dashboard…' : activity ? `${DEMO_ONLY ? 'Sample through' : 'Updated'} ${timestamp(activity.as_of)}` : 'Dashboard data unavailable'}
           </span>
         </div>
-        {!pending && !activity && <p role="alert" className="g-card p-4 text-sm">Dashboard data could not be loaded. Use Refresh to retry.</p>}
+        {!pending && loadFailed && <p role="alert" className="g-card p-4 text-sm">Dashboard data could not be loaded. Use Refresh to retry.</p>}
 
         <section aria-label="Current queue" className="space-y-2">
           <h2 className="text-sm font-semibold">Current queue</h2>
           <div className="grid gap-3 grid-cols-2 lg:grid-cols-5">
-            <MetricCard label="Open alerts" value={count(queue?.open_alerts)} sub={queue ? `${queue.snoozed_alerts} snoozed` : undefined} icon={Bell} href="/alerts" />
-            <MetricCard label="Open critical alerts" value={count(queue?.open_critical_alerts)} icon={AlertTriangle} href="/alerts" />
+            <MetricCard label="Open alerts" value={count(queue?.open_alerts)} sub={queue ? `${queue.snoozed_alerts} snoozed` : undefined} icon={Bell} href="/alerts?status=open" />
+            <MetricCard label="Open critical alerts" value={count(queue?.open_critical_alerts)} icon={AlertTriangle} href="/alerts?severity=critical&status=open" />
             <MetricCard label="Active incidents" value={count(queue?.active_incidents)} icon={Activity} href="/incidents" />
             <MetricCard label="Active cases" value={count(queue?.active_cases)} icon={BookOpen} href="/cases" />
             <MetricCard label="Critical findings" value={count(queue?.critical_findings)} icon={Shield} href="/vulnerabilities" />
@@ -293,7 +313,7 @@ export default function DashboardPage() {
           </Panel>
         </div>
 
-        <AlertPreview data={activity} draft={draft} onDraft={setDraft} onApply={apply} onClear={() => {
+        <AlertPreview data={activity} draft={draft} pending={pending} onDraft={setDraft} onApply={apply} onClear={() => {
           setDraft(EMPTY_FILTERS);
           setFilters(EMPTY_FILTERS);
         }} />
@@ -306,9 +326,11 @@ export default function DashboardPage() {
                 {activity.recent_incidents.length > 0 ? (
                   <ul className="space-y-2 text-xs">
                     {activity.recent_incidents.map(incident => (
-                      <li key={incident.id} className="flex flex-wrap justify-between gap-2 py-1">
-                        <span className="break-words">{incident.title || 'Untitled incident'}</span>
-                        <span className="capitalize" style={{ color: 'var(--text-3)' }}>{incident.severity || 'Unknown'} · {incident.status}</span>
+                      <li key={incident.id} className="py-1">
+                        <Link href={`/incidents?id=${incident.id}`} className="flex flex-wrap justify-between gap-2 hover:underline">
+                          <span className="break-words">{incident.title || 'Untitled incident'}</span>
+                          <span className="capitalize" style={{ color: 'var(--text-3)' }}>{incident.severity || 'Unknown'} · {incident.status}</span>
+                        </Link>
                       </li>
                     ))}
                   </ul>

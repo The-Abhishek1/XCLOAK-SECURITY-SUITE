@@ -3,6 +3,8 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { attackPathAPI, tasksAPI, dpiAPI } from '@/lib/api';
+import { Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { AttackPathGraph, AttackPathNode, AttackPathEdge, RankedAttackPath } from '@/types';
 import { sevClass } from '@/lib/utils';
 import Link from 'next/link';
@@ -161,9 +163,39 @@ function NodeDetail({ node, edges, graph, onClose, onToast }: {
   const inEdges  = edges.filter(e => e.target === node.id);
   const outEdges = edges.filter(e => e.source === node.id);
 
-  // Only the internet node has no agent_id to dispatch a real task against
-  // (it isn't a host at all) — the Actions tab is hidden for it below.
-  const tabs = (node.type === 'agent'
+  const { profile } = useUser();
+  const canManageAgents = profile?.can_manage_agents === true;
+  const canWrite = profile ? profile.role !== 'viewer' : false;
+  const [confirmIsolate, setConfirmIsolate] = useState(false);
+
+  const dispatchTask = async (taskType: string, label: string) => {
+    if (!node.agent_id) return;
+    try {
+      await tasksAPI.create({ agent_id: node.agent_id, task_type: taskType, payload: {} });
+      onToast(`${label} dispatched`);
+    } catch {
+      onToast(`Failed to dispatch ${label.toLowerCase()}`);
+    }
+  };
+  const actions = [
+    ...(canManageAgents ? [
+      { label: 'Isolate Host', icon: Lock, color: 'var(--red)', fn: () => setConfirmIsolate(true) },
+      { label: 'Collect Package Inventory', icon: Bug, color: 'var(--orange)', fn: () => dispatchTask('collect_packages', 'Package inventory') },
+    ] : []),
+    ...(canWrite ? [{
+      label: 'Open Incident', icon: AlertCircle, color: 'var(--red)',
+      fn: async () => {
+        try {
+          const res = await dpiAPI.responseAction('create_incident', { reason: `Attack path escalation from ${node.hostname || node.id}` });
+          onToast(res.data?.result || 'Incident created');
+        } catch {
+          onToast('Failed to create incident');
+        }
+      },
+    }] : []),
+  ] as { label: string; icon: any; color: string; fn: () => void }[];
+
+  const tabs = (node.type === 'agent' && actions.length > 0
     ? [
         { id: 'host',     label: 'Host',     icon: Server   },
         { id: 'security', label: 'Security', icon: Shield   },
@@ -177,46 +209,30 @@ function NodeDetail({ node, edges, graph, onClose, onToast }: {
       ]
   ) as { id: 'host' | 'security' | 'identity' | 'actions'; label: string; icon: any }[];
 
-  // Every action dispatches a real backend call — this used to be 10 buttons
-  // that all just called onToast() with canned text and touched no API at
-  // all (the same fake-action pattern already found and fixed on UEBA,
-  // Insider Threat, and Network Map). tasksAPI.create dispatches real
-  // agent_tasks rows the agent executor genuinely handles; dpiAPI's
-  // response-action dispatcher (shared with NBA/DPI/Network Map despite the
-  // route name) handles create_incident. Buttons with no real backend
-  // capability anywhere in the codebase were removed rather than wired to
-  // something that would silently no-op: Disable User/Remove Privilege (no
-  // identity/AD integration exists), Block IP/Push FW Rule (this node has no
-  // IP field to act on — only external_ip-type nodes elsewhere carry one),
-  // Run Playbook (needs a playbook_id picker this compact drawer has no room
-  // for), Patch Host and Hunt IOC (no such task type or dispatch exists).
-  const dispatchTask = async (taskType: string, label: string) => {
-    if (!node.agent_id) return;
-    try {
-      await tasksAPI.create({ agent_id: node.agent_id, task_type: taskType, payload: {} });
-      onToast(`${label} dispatched`);
-    } catch {
-      onToast(`Failed to dispatch ${label.toLowerCase()}`);
-    }
-  };
-  const actions = [
-    { label: 'Isolate Host',       icon: Lock,   color: 'var(--red)',    fn: () => dispatchTask('isolate_host', 'Isolation') },
-    { label: 'Collect Package Inventory', icon: Bug,    color: 'var(--orange)', fn: () => dispatchTask('collect_packages', 'Package inventory') },
-    {
-      label: 'Open Incident', icon: AlertCircle, color: 'var(--red)',
-      fn: async () => {
-        try {
-          const res = await dpiAPI.responseAction('create_incident', { reason: `Attack path escalation from ${node.hostname || node.id}` });
-          onToast(res.data?.result || 'Incident created');
-        } catch {
-          onToast('Failed to create incident');
-        }
-      },
-    },
-  ] as { label: string; icon: any; color: string; fn: () => void }[];
-
   return (
     <div className="fixed inset-0 z-50 flex" onClick={onClose}>
+      {confirmIsolate && (
+        <Modal open={true} title={`Isolate ${node.hostname || node.id}?`} onClose={() => setConfirmIsolate(false)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              This will block all network traffic on the endpoint except communication with the Xcloak server.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmIsolate(false)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={() => {
+                  setConfirmIsolate(false);
+                  void dispatchTask('isolate_host', 'Isolation');
+                }}>
+                Isolate Host
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
       <div className="flex-1" />
       <div className="w-full max-w-md h-full overflow-y-auto shadow-2xl"
         style={{ background: 'var(--bg-1)', borderLeft: '1px solid var(--border)' }}
@@ -385,6 +401,7 @@ function NodeDetail({ node, edges, graph, onClose, onToast }: {
 export default function AttackPathPage() {
   const [graph,          setGraph]          = useState<AttackPathGraph | null>(null);
   const [loading,        setLoading]        = useState(true);
+  const [loadError,      setLoadError]      = useState(false);
   const [refreshing,     setRefreshing]     = useState(false);
   const [selectedPath,   setSelectedPath]   = useState(0);
   const [hovered,        setHovered]        = useState<Positioned | null>(null);
@@ -403,10 +420,13 @@ export default function AttackPathPage() {
   const load = useCallback(async (spin = false) => {
     if (spin) setRefreshing(true);
     setLoading(true);
+    setLoadError(false);
     try {
       const r = await attackPathAPI.get();
       setGraph(r.data);
       setSelectedPath(0);
+    } catch {
+      setLoadError(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -490,17 +510,31 @@ export default function AttackPathPage() {
 
   const remediationSteps = useMemo(() => {
     if (!graph) return [];
-    const steps: { priority: number; action: string; reduction: number; type: string }[] = [];
+    const steps: { priority: number; action: string; detail: string; score: number; type: string }[] = [];
     chokePoints.slice(0, 4).forEach((n, i) => {
-      const r = Math.min(95, Math.round(((n.blast_radius || 0) / Math.max(1, graph.edges.length)) * 180 + 15));
-      steps.push({ priority: i + 1, action: `Harden ${n.hostname || n.id} (${n.type.replace('_', ' ')})`, reduction: r, type: 'harden' });
+      const pathsThrough = graph.top_paths.filter(p => p.hops.includes(n.id)).length;
+      steps.push({
+        priority: i + 1,
+        action: `Harden ${n.hostname || n.id} (${n.type.replace('_', ' ')})`,
+        detail: `${pathsThrough} ranked path${pathsThrough === 1 ? '' : 's'} · blast radius ${n.blast_radius ?? 0}`,
+        score: pathsThrough * 10 + (n.blast_radius ?? 0),
+        type: 'harden',
+      });
     });
     graph.nodes.filter(n => n.has_kev).slice(0, 3).forEach((n, i) => {
-      steps.push({ priority: chokePoints.length + i + 1, action: `Patch ${n.kev_count} KEV CVE(s) on ${n.hostname || n.id}`, reduction: Math.min(60, 15 + n.kev_count * 8), type: 'patch' });
+      steps.push({
+        priority: chokePoints.length + i + 1,
+        action: `Patch ${n.kev_count} KEV CVE(s) on ${n.hostname || n.id}`,
+        detail: `${n.kev_count} Known Exploited CVE${n.kev_count === 1 ? '' : 's'}`,
+        score: n.kev_count * 15,
+        type: 'patch',
+      });
     });
-    if (graph.nodes.some(n => n.exposed)) steps.push({ priority: steps.length + 1, action: 'Enable MFA for all internet-facing hosts', reduction: 35, type: 'mfa' });
-    if (graph.nodes.some(n => n.priv_level === 'admin')) steps.push({ priority: steps.length + 1, action: 'Remove unnecessary Local Admin rights', reduction: 31, type: 'priv' });
-    return steps.sort((a, b) => b.reduction - a.reduction).slice(0, 8);
+    const exposedCount = graph.nodes.filter(n => n.exposed).length;
+    if (exposedCount > 0) steps.push({ priority: steps.length + 1, action: 'Restrict internet-facing exposure', detail: `${exposedCount} exposed host${exposedCount === 1 ? '' : 's'}`, score: exposedCount * 5, type: 'mfa' });
+    const adminCount = graph.nodes.filter(n => n.priv_level === 'admin').length;
+    if (adminCount > 0) steps.push({ priority: steps.length + 1, action: 'Review privileged admin hosts', detail: `${adminCount} host${adminCount === 1 ? '' : 's'} with admin privilege`, score: adminCount * 4, type: 'priv' });
+    return steps.sort((a, b) => b.score - a.score).slice(0, 8);
   }, [graph, chokePoints]);
 
   const aiInsights = useMemo(() => {
@@ -516,14 +550,14 @@ export default function AttackPathPage() {
     }
     if (chokePoints.length > 0) {
       const top = chokePoints[0];
-      ins.push({ sev: 'high', text: `Securing ${top.hostname || top.id} eliminates the most attack paths (blast radius: ${top.blast_radius} assets).` });
+      ins.push({ sev: 'high', text: `Securing ${top.hostname || top.id} addresses the highest-impact choke point (blast radius: ${top.blast_radius} assets).` });
     }
     if (graph.nodes.some(n => n.has_kev))
       ins.push({ sev: 'high', text: `${graph.nodes.filter(n => n.has_kev).length} host(s) have Known Exploited Vulnerabilities (KEV) — these are actively exploited in the wild.` });
     if (graph.nodes.some(n => n.exposed))
       ins.push({ sev: 'medium', text: `${graph.nodes.filter(n => n.exposed).length} internet-facing asset(s) detected — the attack surface reduction should start here.` });
     if (remediationSteps.length > 0)
-      ins.push({ sev: 'low', text: `Top remediation action "${remediationSteps[0].action}" would eliminate ~${remediationSteps[0].reduction}% of attack paths.` });
+      ins.push({ sev: 'low', text: `Top remediation priority: ${remediationSteps[0].action} (${remediationSteps[0].detail}).` });
     if (ins.length === 0)
       ins.push({ sev: 'low', text: 'No critical attack paths detected. Maintain regular scanning cadence.' });
     return ins;
@@ -556,7 +590,9 @@ export default function AttackPathPage() {
       <RootLayout title="Attack Paths" subtitle="Enterprise attack graph — BloodHound-style" onRefresh={() => load(true)} refreshing={refreshing}>
         <div className="g-panel py-14 text-center">
           <Crosshair className="mx-auto h-8 w-8 mb-2" style={{ color: 'var(--text-3)' }} />
-          <p className="text-sm" style={{ color: 'var(--text-2)' }}>No agents in this tenant yet.</p>
+          <p role={loadError ? 'alert' : undefined} className="text-sm" style={{ color: loadError ? 'var(--red)' : 'var(--text-2)' }}>
+            {loadError ? 'Attack path graph could not be loaded. Use Refresh to retry.' : 'No agents in this tenant yet.'}
+          </p>
         </div>
       </RootLayout>
     );
@@ -624,7 +660,7 @@ export default function AttackPathPage() {
                 <button onClick={() => setReplayStep(selectedPathData.hops.length - 1)} className="p-1 rounded" style={{ color: 'var(--text-3)' }}><SkipForward className="h-3.5 w-3.5" /></button>
               </div>
             </div>
-            <input type="range" min={0} max={selectedPathData.hops.length - 1} value={replayStep}
+            <input id="attack-path-replay" name="replay_step" type="range" min={0} max={selectedPathData.hops.length - 1} value={replayStep}
               onChange={e => setReplayStep(Number(e.target.value))}
               className="w-full accent-[color:var(--accent)]" />
             <div className="flex items-center justify-between mt-1.5 overflow-x-auto gap-2">
@@ -1054,14 +1090,7 @@ export default function AttackPathPage() {
                               style={{ background: 'var(--green)', color: '#fff', minWidth: 20 }}>{i + 1}</span>
                             <p className="text-xs font-medium leading-snug" style={{ color: 'var(--text-1)' }}>{step.action}</p>
                           </div>
-                          <div className="flex items-center gap-2">
-                            <div className="flex-1 h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-0)' }}>
-                              <div className="h-full rounded-full" style={{ width: `${step.reduction}%`, background: 'var(--green)' }} />
-                            </div>
-                            <span className="text-[10px] font-bold tabular-nums" style={{ color: 'var(--green)' }}>
-                              −{step.reduction}% paths
-                            </span>
-                          </div>
+                          <p className="text-[10px]" style={{ color: 'var(--text-3)' }}>{step.detail}</p>
                         </div>
                       ))}
                     </div>
@@ -1152,7 +1181,7 @@ export default function AttackPathPage() {
                   <div className="rounded-xl p-3 mb-1" style={{ background: 'var(--accent-glow)', border: '1px solid var(--accent-border)' }}>
                     <div className="flex items-center gap-2 mb-1">
                       <Flame className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                      <span className="text-[11px] font-bold" style={{ color: 'var(--accent)' }}>Xcloak AI Attack Analysis</span>
+                      <span className="text-[11px] font-bold" style={{ color: 'var(--accent)' }}>Automated Attack Analysis</span>
                     </div>
                     <p className="text-[11px]" style={{ color: 'var(--text-2)' }}>
                       {graph.top_paths.length} path(s) · {graph.nodes.length} node(s) · {graph.edges.length} edge(s) analyzed.

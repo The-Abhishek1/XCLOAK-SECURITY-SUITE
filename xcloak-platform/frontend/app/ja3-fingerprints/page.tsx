@@ -4,7 +4,8 @@ import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { ja3API } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard } from '@/components/design-system';
+import { MetricCard, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { Activity, AlertTriangle, BarChart3, Bookmark, BookmarkPlus, Bot, CheckSquare, ChevronDown, ChevronUp, Copy, Download, Fingerprint, Globe, Grid, Hash, Layers, Plus, Search, Share2, Shield, Trash2, X, Zap, Lock } from 'lucide-react';
 
 // ── Types ─────────────────────────────────────────────────────────────────
@@ -163,10 +164,18 @@ function RelGraph({ nodes, edges }: { nodes: RelNode[]; edges: RelEdge[] }) {
 // ── Main Page ─────────────────────────────────────────────────────────────
 
 export default function JA3FingerprintsPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab]         = useState('dashboard');
   const [entries, setEntries] = useState<JA3Entry[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [confirmDeleteEntry, setConfirmDeleteEntry] = useState<JA3Entry | null>(null);
+  const [deletingEntry, setDeletingEntry] = useState(false);
+  const [confirmDeleteWatch, setConfirmDeleteWatch] = useState<WatchItem | null>(null);
+  const [deletingWatch, setDeletingWatch] = useState(false);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
   const [search,   setSearch]   = useState('');
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -219,14 +228,18 @@ export default function JA3FingerprintsPage() {
   useEffect(() => {
     if (loaded.current[tab]) return;
     loaded.current[tab] = true;
-    if (tab === 'dashboard')     ja3API.dashboard().then(r => setDash(r.data));
-    if (tab === 'tls')           ja3API.tlsStats().then(r => setTlsData(r.data));
-    if (tab === 'behavioral')    ja3API.behavioral().then(r => setBehavData(r.data));
-    if (tab === 'threat-intel')  ja3API.threatIntel().then(r => setTiData(r.data));
-    if (tab === 'relationships') ja3API.relationships().then(r => setRelData(r.data));
-    if (tab === 'watchlist')     ja3API.watchlist().then(r => setWatchlist(Array.isArray(r.data) ? r.data : []));
-    if (tab === 'ai')            ja3API.analytics().then(r => setAnalyticsData(r.data));
-    if (tab === 'library')       ja3API.timeline().then(r => setTimelineData(r.data));
+    const onErr = (msg: string) => () => {
+      delete loaded.current[tab];
+      setLoadError(msg);
+    };
+    if (tab === 'dashboard')     ja3API.dashboard().then(r => setDash(r.data)).catch(onErr('Failed to load JA3 dashboard.'));
+    if (tab === 'tls')           ja3API.tlsStats().then(r => setTlsData(r.data)).catch(onErr('Failed to load TLS analytics.'));
+    if (tab === 'behavioral')    ja3API.behavioral().then(r => setBehavData(r.data)).catch(onErr('Failed to load behavioral data.'));
+    if (tab === 'threat-intel')  ja3API.threatIntel().then(r => setTiData(r.data)).catch(onErr('Failed to load threat intelligence.'));
+    if (tab === 'relationships') ja3API.relationships().then(r => setRelData(r.data)).catch(onErr('Failed to load relationships.'));
+    if (tab === 'watchlist')     ja3API.watchlist().then(r => setWatchlist(Array.isArray(r.data) ? r.data : [])).catch(onErr('Failed to load watchlist.'));
+    if (tab === 'ai')            ja3API.analytics().then(r => setAnalyticsData(r.data)).catch(() => {});
+    if (tab === 'library')       ja3API.timeline().then(r => setTimelineData(r.data)).catch(() => {});
   }, [tab]);
 
   // ── Derived ──────────────────────────────────────────────────────────────
@@ -257,12 +270,15 @@ export default function JA3FingerprintsPage() {
 
   const removeEntry = async (e: JA3Entry) => {
     if (e.is_platform) { notify('Platform fingerprints cannot be deleted'); return; }
+    setDeletingEntry(true);
     try {
       await ja3API.remove(e.id);
       setEntries(p => p.filter(x => x.id !== e.id));
       setSelected(s => { const n = new Set(s); n.delete(e.id); return n; });
+      setConfirmDeleteEntry(null);
       notify('Deleted');
     } catch { notify('Delete failed'); }
+    finally { setDeletingEntry(false); }
   };
 
   // ── Bulk ─────────────────────────────────────────────────────────────────
@@ -294,11 +310,14 @@ export default function JA3FingerprintsPage() {
   };
 
   const removeFromWatchlist = async (id: number) => {
+    setDeletingWatch(true);
     try {
       await ja3API.removeWatchlist(id);
       setWatchlist(p => p.filter(w => w.id !== id));
+      setConfirmDeleteWatch(null);
       notify('Removed from watchlist');
     } catch { notify('Failed'); }
+    finally { setDeletingWatch(false); }
   };
 
   // ── AI ───────────────────────────────────────────────────────────────────
@@ -346,11 +365,21 @@ export default function JA3FingerprintsPage() {
               {selected.size} selected
             </span>
           )}
-          <button onClick={() => setShowAdd(p => !p)} className="g-btn g-btn-primary text-xs">
-            <Plus className="h-3.5 w-3.5" /> Add Hash
-          </button>
+          {canWrite && (
+            <button onClick={() => { setTab('library'); setShowAdd(true); }} className="g-btn g-btn-primary text-xs">
+              <Plus className="h-3.5 w-3.5" /> Add Hash
+            </button>
+          )}
         </div>
       }>
+
+      {loadError && (
+        <div className="mb-3 px-4 py-2.5 rounded-xl text-xs flex items-center justify-between"
+          style={{ background: 'rgba(248,81,73,0.12)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.3)' }}>
+          <span>{loadError}</span>
+          <button onClick={() => setLoadError(null)} className="opacity-70 hover:opacity-100"><X className="h-3.5 w-3.5" /></button>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 g-panel px-4 py-3 text-sm" style={{ color: 'var(--text-1)', minWidth: 200 }}>{toast}</div>
@@ -450,7 +479,7 @@ export default function JA3FingerprintsPage() {
       {tab === 'library' && (
         <div className="space-y-4">
           {/* Add form */}
-          {showAdd && (
+          {showAdd && canWrite && (
             <div className="g-card p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <p className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>Add Custom JA3 Hash</p>
@@ -459,30 +488,30 @@ export default function JA3FingerprintsPage() {
               <form onSubmit={createEntry} className="space-y-3">
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[10px] mb-1 block" style={{ color: 'var(--text-3)' }}>JA3 Hash (32 hex chars)</label>
-                    <input required value={form.hash} onChange={e => setForm(f => ({ ...f, hash: e.target.value.toLowerCase() }))}
+                    <label htmlFor="ja3-hash" className="text-[10px] mb-1 block" style={{ color: 'var(--text-3)' }}>JA3 Hash (32 hex chars)</label>
+                    <input id="ja3-hash" name="hash" required value={form.hash} onChange={e => setForm(f => ({ ...f, hash: e.target.value.toLowerCase() }))}
                       placeholder="a0e9f5d64349fb13191bc781f81f42e1" maxLength={32} className="g-input w-full text-xs mono" />
                   </div>
                   <div>
-                    <label className="text-[10px] mb-1 block" style={{ color: 'var(--text-3)' }}>Threat Name</label>
-                    <input required value={form.threat_name} onChange={e => setForm(f => ({ ...f, threat_name: e.target.value }))}
+                    <label htmlFor="ja3-threat" className="text-[10px] mb-1 block" style={{ color: 'var(--text-3)' }}>Threat Name</label>
+                    <input id="ja3-threat" name="threat_name" required value={form.threat_name} onChange={e => setForm(f => ({ ...f, threat_name: e.target.value }))}
                       placeholder="e.g. Cobalt Strike" className="g-input w-full text-xs" />
                   </div>
                   <div>
-                    <label className="text-[10px] mb-1 block" style={{ color: 'var(--text-3)' }}>Severity</label>
-                    <select value={form.severity} onChange={e => setForm(f => ({ ...f, severity: e.target.value }))} className="g-select w-full text-xs">
+                    <label htmlFor="ja3-severity" className="text-[10px] mb-1 block" style={{ color: 'var(--text-3)' }}>Severity</label>
+                    <select id="ja3-severity" name="severity" value={form.severity} onChange={e => setForm(f => ({ ...f, severity: e.target.value }))} className="g-select w-full text-xs">
                       {['critical', 'high', 'medium', 'low', 'info'].map(s => <option key={s} value={s}>{s}</option>)}
                     </select>
                   </div>
                   <div>
-                    <label className="text-[10px] mb-1 block" style={{ color: 'var(--text-3)' }}>Source</label>
-                    <input value={form.source} onChange={e => setForm(f => ({ ...f, source: e.target.value }))}
+                    <label htmlFor="ja3-source" className="text-[10px] mb-1 block" style={{ color: 'var(--text-3)' }}>Source</label>
+                    <input id="ja3-source" name="source" value={form.source} onChange={e => setForm(f => ({ ...f, source: e.target.value }))}
                       placeholder="manual / abuse.ch / internal" className="g-input w-full text-xs" />
                   </div>
                 </div>
                 <div>
-                  <label className="text-[10px] mb-1 block" style={{ color: 'var(--text-3)' }}>Description</label>
-                  <input value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
+                  <label htmlFor="ja3-desc" className="text-[10px] mb-1 block" style={{ color: 'var(--text-3)' }}>Description</label>
+                  <input id="ja3-desc" name="description" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
                     placeholder="Brief description of the threat" className="g-input w-full text-xs" />
                 </div>
                 <div className="flex gap-2">
@@ -524,7 +553,7 @@ export default function JA3FingerprintsPage() {
           <div className="flex items-center gap-3 flex-wrap">
             <div className="relative flex-1 min-w-[200px] max-w-sm">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
-              <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search hash, threat, source…" className="g-input pl-9" />
+              <input id="ja3-search" name="ja3-search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search hash, threat, source…" className="g-input pl-9" />
             </div>
             <div className="ml-auto flex gap-1 items-center">
               <input type="checkbox" checked={selected.size === entries.length && entries.length > 0}
@@ -580,18 +609,22 @@ export default function JA3FingerprintsPage() {
                         </span>
                         {e.is_platform
                           ? <span className="text-[10px]" style={{ color: 'var(--text-3)' }}><Globe className="h-3 w-3 inline" /> Platform-managed (cannot delete)</span>
-                          : <button onClick={() => removeEntry(e)}
+                          : canWrite ? <button onClick={() => setConfirmDeleteEntry(e)}
                               className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 8px', color: 'var(--red)' }}>
                               <Trash2 className="h-3 w-3" /> Delete
-                            </button>}
-                        <button onClick={() => { setWlForm({ hash: e.hash, label: e.threat_name, watch_type: 'custom' }); setTab('watchlist'); }}
-                          className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 8px' }}>
-                          <BookmarkPlus className="h-3 w-3" /> Add to Watchlist
-                        </button>
-                        <button onClick={() => { setAiHash(e.hash); setAiThreat(e.threat_name); setTab('ai'); }}
-                          className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 8px' }}>
-                          <Bot className="h-3 w-3" /> AI Analyze
-                        </button>
+                            </button> : null}
+                        {canWrite && (
+                          <>
+                            <button onClick={() => { setWlForm({ hash: e.hash, label: e.threat_name, watch_type: 'custom' }); setTab('watchlist'); }}
+                              className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 8px' }}>
+                              <BookmarkPlus className="h-3 w-3" /> Add to Watchlist
+                            </button>
+                            <button onClick={() => { setAiHash(e.hash); setAiThreat(e.threat_name); setTab('ai'); }}
+                              className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 8px' }}>
+                              <Bot className="h-3 w-3" /> AI Analyze
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   )}
@@ -778,7 +811,7 @@ export default function JA3FingerprintsPage() {
                     </div>
                     <p className="text-[9px]" style={{ color: 'var(--text-3)' }}>Sources: {fam.reports.join(' · ')}</p>
                     <p className="text-[9px] mono mt-1" style={{ color: 'var(--text-3)' }}>Hash: {fam.hash}</p>
-                    {!fam.in_blocklist && (
+                    {!fam.in_blocklist && canWrite && (
                       <button onClick={async () => {
                         try {
                           await ja3API.create({ hash: fam.hash, threat_name: fam.family, severity: 'critical', source: 'threat-intel', description: fam.evidence });
@@ -860,8 +893,8 @@ export default function JA3FingerprintsPage() {
 
             <div className="grid grid-cols-2 gap-4 mb-4">
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Action</label>
-                <select value={aiAction} onChange={e => setAiAction(e.target.value)} className="g-select">
+                <label htmlFor="ja3-ai-action" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Action</label>
+                <select id="ja3-ai-action" name="ja3-ai-action" value={aiAction} onChange={e => setAiAction(e.target.value)} className="g-select">
                   {AI_ACTIONS.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
                 </select>
                 <p className="text-[10px] mt-1" style={{ color: 'var(--text-3)' }}>
@@ -869,8 +902,8 @@ export default function JA3FingerprintsPage() {
                 </p>
               </div>
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Select from blocklist (or type hash below)</label>
-                <select className="g-select" value={aiHash} onChange={e => {
+                <label htmlFor="ja3-ai-select" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Select from blocklist (or type hash below)</label>
+                <select id="ja3-ai-select" name="ja3-ai-select" className="g-select" value={aiHash} onChange={e => {
                   const entry = entries.find(en => en.hash === e.target.value);
                   setAiHash(e.target.value);
                   if (entry) setAiThreat(entry.threat_name);
@@ -883,30 +916,34 @@ export default function JA3FingerprintsPage() {
 
             <div className="grid grid-cols-2 gap-4 mb-4">
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>JA3 Hash</label>
-                <input value={aiHash} onChange={e => setAiHash(e.target.value)}
+                <label htmlFor="ja3-ai-hash" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>JA3 Hash</label>
+                <input id="ja3-ai-hash" name="ja3-ai-hash" value={aiHash} onChange={e => setAiHash(e.target.value)}
                   placeholder="a0e9f5d64349fb13191bc781f81f42e1" className="g-input mono" />
               </div>
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Threat Name</label>
-                <input value={aiThreat} onChange={e => setAiThreat(e.target.value)}
+                <label htmlFor="ja3-ai-threat" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Threat Name</label>
+                <input id="ja3-ai-threat" name="ja3-ai-threat" value={aiThreat} onChange={e => setAiThreat(e.target.value)}
                   placeholder="e.g. Cobalt Strike" className="g-input" />
               </div>
             </div>
 
             {aiAction === 'generate_rule' && (
               <div className="mb-4">
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Additional Context</label>
-                <textarea value={aiPrompt} onChange={e => setAiPrompt(e.target.value)} rows={2}
+                <label htmlFor="ja3-ai-prompt" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Additional Context</label>
+                <textarea id="ja3-ai-prompt" name="ja3-ai-prompt" value={aiPrompt} onChange={e => setAiPrompt(e.target.value)} rows={2}
                   placeholder="Additional context about the threat or desired rule behavior…"
                   className="g-input w-full resize-none" />
               </div>
             )}
 
-            <button onClick={runAI} disabled={aiLoading || !aiHash}
-              className="g-btn g-btn-primary text-xs">
-              <Zap className="h-3.5 w-3.5" />{aiLoading ? 'Analyzing…' : 'Run AI Analysis'}
-            </button>
+            {canWrite ? (
+              <button onClick={runAI} disabled={aiLoading || !aiHash}
+                className="g-btn g-btn-primary text-xs">
+                <Zap className="h-3.5 w-3.5" />{aiLoading ? 'Analyzing…' : 'Run AI Analysis'}
+              </button>
+            ) : (
+              <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to run AI Analysis.</p>
+            )}
           </div>
 
           {analyticsData?.fingerprints?.some((f: any) => f.total > 0) && (
@@ -999,6 +1036,7 @@ export default function JA3FingerprintsPage() {
       {tab === 'watchlist' && (
         <div className="space-y-4">
           {/* Add to watchlist */}
+          {canWrite && (
           <div className="g-card p-5">
             <div className="flex items-center gap-2 mb-4">
               <BookmarkPlus className="h-4 w-4" style={{ color: 'var(--accent)' }} />
@@ -1006,18 +1044,18 @@ export default function JA3FingerprintsPage() {
             </div>
             <div className="grid grid-cols-3 gap-3 mb-3">
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>JA3 Hash (optional)</label>
-                <input value={wlForm.hash} onChange={e => setWlForm(f => ({ ...f, hash: e.target.value }))}
+                <label htmlFor="ja3-wl-hash" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>JA3 Hash (optional)</label>
+                <input id="ja3-wl-hash" name="wl_hash" value={wlForm.hash} onChange={e => setWlForm(f => ({ ...f, hash: e.target.value }))}
                   placeholder="32-char hex or leave blank" className="g-input mono text-xs" />
               </div>
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Label *</label>
-                <input value={wlForm.label} onChange={e => setWlForm(f => ({ ...f, label: e.target.value }))}
+                <label htmlFor="ja3-wl-label" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Label *</label>
+                <input id="ja3-wl-label" name="wl_label" value={wlForm.label} onChange={e => setWlForm(f => ({ ...f, label: e.target.value }))}
                   placeholder="e.g. High-Risk JA3s" className="g-input text-xs" />
               </div>
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Type</label>
-                <select value={wlForm.watch_type} onChange={e => setWlForm(f => ({ ...f, watch_type: e.target.value }))} className="g-select text-xs">
+                <label htmlFor="ja3-wl-type" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Type</label>
+                <select id="ja3-wl-type" name="wl_type" value={wlForm.watch_type} onChange={e => setWlForm(f => ({ ...f, watch_type: e.target.value }))} className="g-select text-xs">
                   <option value="custom">Custom</option>
                   <option value="high_risk">High Risk</option>
                   <option value="rare">Rare</option>
@@ -1030,6 +1068,7 @@ export default function JA3FingerprintsPage() {
               {wlSaving ? 'Adding…' : 'Add to Watchlist'}
             </button>
           </div>
+          )}
 
           {/* Watchlist */}
           {watchlist.length > 0 && (
@@ -1045,11 +1084,13 @@ export default function JA3FingerprintsPage() {
                     <span className="text-[10px] font-mono truncate" style={{ color: 'var(--text-3)' }}>{w.hash || '—'}</span>
                     <span className="text-[10px] capitalize" style={{ color: 'var(--text-3)' }}>{w.watch_type}</span>
                     <span className="text-[10px]" style={{ color: 'var(--text-3)' }}>{timeAgo(w.created_at)}</span>
-                    <button onClick={() => removeFromWatchlist(w.id)} style={{ color: 'var(--text-3)' }}
-                      onMouseEnter={e => (e.currentTarget as HTMLElement).style.color = 'var(--red)'}
-                      onMouseLeave={e => (e.currentTarget as HTMLElement).style.color = 'var(--text-3)'}>
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    {canWrite ? (
+                      <button onClick={() => setConfirmDeleteWatch(w)} style={{ color: 'var(--text-3)' }}
+                        onMouseEnter={e => (e.currentTarget as HTMLElement).style.color = 'var(--red)'}
+                        onMouseLeave={e => (e.currentTarget as HTMLElement).style.color = 'var(--text-3)'}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    ) : <span />}
                   </div>
                 ))}
               </div>
@@ -1068,14 +1109,18 @@ export default function JA3FingerprintsPage() {
               )}
             </div>
             <div className="flex items-center gap-3 mb-3">
-              <select value={bulkAction} onChange={e => setBulkAction(e.target.value)} className="g-select text-xs" style={{ width: 160 }}>
+              <select id="ja3-bulk-action" name="ja3-bulk-action" value={bulkAction} onChange={e => setBulkAction(e.target.value)} className="g-select text-xs" style={{ width: 160 }}>
                 <option value="enable">Enable selected</option>
                 <option value="disable">Disable selected</option>
                 <option value="delete">Delete selected</option>
               </select>
-              <button onClick={runBulk} disabled={bulkLoading || selected.size === 0} className="g-btn g-btn-primary text-xs">
-                <Zap className="h-3.5 w-3.5" />{bulkLoading ? 'Running…' : `Apply to ${selected.size || 0} entries`}
-              </button>
+              {canWrite ? (
+                <button onClick={() => bulkAction === 'delete' ? setConfirmBulkDelete(true) : runBulk()} disabled={bulkLoading || selected.size === 0} className="g-btn g-btn-primary text-xs">
+                  <Zap className="h-3.5 w-3.5" />{bulkLoading ? 'Running…' : `Apply to ${selected.size || 0} entries`}
+                </button>
+              ) : (
+                <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to run bulk operations.</p>
+              )}
             </div>
             <div className="flex flex-wrap gap-2">
               <p className="text-xs w-full" style={{ color: 'var(--text-3)' }}>Quick select (go to Library tab to review):</p>
@@ -1099,18 +1144,66 @@ export default function JA3FingerprintsPage() {
               {selected.size > 0 && <span style={{ color: 'var(--accent)' }}> {selected.size} selected.</span>}
             </p>
             <div className="flex flex-wrap gap-3">
-              <button onClick={() => exportEntries('csv')} className="g-btn g-btn-primary text-xs">
+              <button onClick={() => exportEntries('csv')} disabled={entries.length === 0} className="g-btn g-btn-primary text-xs">
                 <Download className="h-3.5 w-3.5" /> Export CSV
               </button>
-              <button onClick={() => exportEntries('json')} className="g-btn g-btn-ghost text-xs">
+              <button onClick={() => exportEntries('json')} disabled={entries.length === 0} className="g-btn g-btn-ghost text-xs">
                 <Download className="h-3.5 w-3.5" /> Export JSON
               </button>
-              <button onClick={() => exportEntries('stix')} className="g-btn g-btn-ghost text-xs">
+              <button onClick={() => exportEntries('stix')} disabled={entries.length === 0} className="g-btn g-btn-ghost text-xs">
                 <BarChart3 className="h-3.5 w-3.5" /> Export STIX 2.1
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {confirmDeleteEntry && (
+        <Modal open onClose={() => !deletingEntry && setConfirmDeleteEntry(null)} title="Delete JA3 Fingerprint">
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Delete custom fingerprint <span className="font-semibold" style={{ color: 'var(--text-1)' }}>{confirmDeleteEntry.threat_name}</span> (<span className="font-mono">{confirmDeleteEntry.hash}</span>)? This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmDeleteEntry(null)} disabled={deletingEntry} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={() => removeEntry(confirmDeleteEntry)} disabled={deletingEntry} className="g-btn g-btn-danger text-xs">
+                {deletingEntry ? 'Deleting…' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {confirmDeleteWatch && (
+        <Modal open onClose={() => !deletingWatch && setConfirmDeleteWatch(null)} title="Remove Watchlist Item">
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Remove <span className="font-semibold" style={{ color: 'var(--text-1)' }}>{confirmDeleteWatch.label}</span> from watchlist?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmDeleteWatch(null)} disabled={deletingWatch} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={() => removeFromWatchlist(confirmDeleteWatch.id)} disabled={deletingWatch} className="g-btn g-btn-danger text-xs">
+                {deletingWatch ? 'Removing…' : 'Remove'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {confirmBulkDelete && (
+        <Modal open onClose={() => !bulkLoading && setConfirmBulkDelete(false)} title="Bulk Delete JA3 Fingerprints">
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Permanently delete <span className="font-semibold" style={{ color: 'var(--text-1)' }}>{selected.size}</span> selected JA3 fingerprint{selected.size !== 1 ? 's' : ''}? Platform fingerprints will be skipped.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmBulkDelete(false)} disabled={bulkLoading} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={async () => { setConfirmBulkDelete(false); await runBulk(); }} disabled={bulkLoading} className="g-btn g-btn-danger text-xs">
+                {bulkLoading ? 'Deleting…' : 'Delete Selected'}
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </RootLayout>
   );

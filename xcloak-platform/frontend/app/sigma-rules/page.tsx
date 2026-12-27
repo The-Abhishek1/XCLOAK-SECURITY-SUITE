@@ -5,7 +5,8 @@ import { RootLayout } from '@/components/layout/RootLayout';
 import { sigmaAPI } from '@/lib/api';
 import { SigmaRule, SigmaRuleStat } from '@/types';
 import { sevClass, timeAgo } from '@/lib/utils';
-import { MetricCard } from '@/components/design-system';
+import { MetricCard, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { AlertTriangle, BarChart, BarChart2, Bot, CheckSquare, ChevronRight, Copy, Download, Edit2, Eye, FileCode, Grid, Layers, Network, Plus, Repeat2, Search, Shield, TestTube, ToggleLeft, ToggleRight, Trash2, Upload, X, Zap } from 'lucide-react';
 
 // ── Types ─────────────────────────────────────────────────────────────────
@@ -124,7 +125,7 @@ function SparkTrend({ trend }: { trend: { date: string; count: number }[] }) {
 // ── Rule form ─────────────────────────────────────────────────────────────
 
 function RuleForm({
-  form, setForm, onSave, onCancel, saving, mode,
+  form, setForm, onSave, onCancel, saving, mode, canWrite = true,
 }: {
   form: typeof emptyForm;
   setForm: React.Dispatch<React.SetStateAction<typeof emptyForm>>;
@@ -132,6 +133,7 @@ function RuleForm({
   onCancel: () => void;
   saving: boolean;
   mode: 'create' | 'edit';
+  canWrite?: boolean;
 }) {
   const addSel = () => setForm(f => ({ ...f, selections: [...f.selections, { name: `selection${f.selections.length + 1}`, keywords: '' }] }));
   const remSel = (i: number) => setForm(f => ({ ...f, selections: f.selections.filter((_, j) => j !== i) }));
@@ -162,24 +164,24 @@ ${sels}
       <div className="space-y-3 overflow-y-auto pr-2" style={{ maxHeight: 'calc(100vh - 200px)' }}>
         <div className="grid grid-cols-2 gap-3">
           <div className="col-span-2">
-            <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Title *</label>
-            <input value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))}
+            <label htmlFor="sigma-title" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Title *</label>
+            <input id="sigma-title" name="title" value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))}
               placeholder="SSH Brute Force Detection" className="g-input" />
           </div>
           <div className="col-span-2">
-            <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Description</label>
-            <input value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
+            <label htmlFor="sigma-desc" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Description</label>
+            <input id="sigma-desc" name="description" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
               placeholder="Detects repeated SSH login failures from single source…" className="g-input" />
           </div>
           <div>
-            <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Status</label>
-            <select value={form.status} onChange={e => setForm(f => ({ ...f, status: e.target.value }))} className="g-select">
+            <label htmlFor="sigma-status" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Status</label>
+            <select id="sigma-status" name="status" value={form.status} onChange={e => setForm(f => ({ ...f, status: e.target.value }))} className="g-select">
               {STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
             </select>
           </div>
           <div>
-            <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Severity</label>
-            <select value={form.severity} onChange={e => setForm(f => ({ ...f, severity: e.target.value }))} className="g-select">
+            <label htmlFor="sigma-severity" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Severity</label>
+            <select id="sigma-severity" name="severity" value={form.severity} onChange={e => setForm(f => ({ ...f, severity: e.target.value }))} className="g-select">
               {SEVERITIES.map(s => <option key={s} value={s}>{s.charAt(0).toUpperCase() + s.slice(1)}</option>)}
             </select>
           </div>
@@ -190,8 +192,8 @@ ${sels}
           <div className="grid grid-cols-3 gap-2">
             {(['logsource_prod', 'logsource_cat', 'logsource_svc'] as const).map((k, i) => (
               <div key={k}>
-                <label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>{['Product', 'Category', 'Service'][i]}</label>
-                <input value={form[k]} onChange={e => setForm(f => ({ ...f, [k]: e.target.value }))}
+                <label htmlFor={`sigma-${k}`} className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>{['Product', 'Category', 'Service'][i]}</label>
+                <input id={`sigma-${k}`} name={k} value={form[k]} onChange={e => setForm(f => ({ ...f, [k]: e.target.value }))}
                   placeholder={['windows', 'process_creation', 'sshd'][i]} className="g-input mono text-xs" />
               </div>
             ))}
@@ -202,26 +204,26 @@ ${sels}
           <label className="block text-[10px] uppercase tracking-wider font-semibold mb-2" style={{ color: 'var(--text-3)' }}>MITRE ATT&CK</label>
           <div className="grid grid-cols-3 gap-2">
             <div>
-              <label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Tactic</label>
-              <input value={form.mitre_tactic} onChange={e => setForm(f => ({ ...f, mitre_tactic: e.target.value }))}
+              <label htmlFor="sigma-mitre-tactic" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Tactic</label>
+              <input id="sigma-mitre-tactic" name="mitre_tactic" value={form.mitre_tactic} onChange={e => setForm(f => ({ ...f, mitre_tactic: e.target.value }))}
                 placeholder="Execution" className="g-input" />
             </div>
             <div>
-              <label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Technique</label>
-              <input value={form.mitre_technique} onChange={e => setForm(f => ({ ...f, mitre_technique: e.target.value }))}
+              <label htmlFor="sigma-mitre-tech" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Technique</label>
+              <input id="sigma-mitre-tech" name="mitre_technique" value={form.mitre_technique} onChange={e => setForm(f => ({ ...f, mitre_technique: e.target.value }))}
                 placeholder="T1059" className="g-input mono" />
             </div>
             <div>
-              <label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Name</label>
-              <input value={form.mitre_name} onChange={e => setForm(f => ({ ...f, mitre_name: e.target.value }))}
+              <label htmlFor="sigma-mitre-name" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Name</label>
+              <input id="sigma-mitre-name" name="mitre_name" value={form.mitre_name} onChange={e => setForm(f => ({ ...f, mitre_name: e.target.value }))}
                 placeholder="Command and Scripting" className="g-input" />
             </div>
           </div>
         </div>
 
         <div>
-          <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Tags (comma-separated)</label>
-          <input value={form.tags} onChange={e => setForm(f => ({ ...f, tags: e.target.value }))}
+          <label htmlFor="sigma-tags" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Tags (comma-separated)</label>
+          <input id="sigma-tags" name="tags" value={form.tags} onChange={e => setForm(f => ({ ...f, tags: e.target.value }))}
             placeholder="attack.t1059.001, attack.execution" className="g-input mono text-xs" />
         </div>
 
@@ -251,8 +253,8 @@ ${sels}
         </div>
 
         <div>
-          <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Condition</label>
-          <input value={form.condition} onChange={e => setForm(f => ({ ...f, condition: e.target.value }))}
+          <label htmlFor="sigma-condition" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Condition</label>
+          <input id="sigma-condition" name="condition" value={form.condition} onChange={e => setForm(f => ({ ...f, condition: e.target.value }))}
             placeholder="selection1 and not filter" className="g-input mono" />
           <p className="text-[10px] mt-1" style={{ color: 'var(--text-3)' }}>
             Ops: <span className="mono">and · or · not · ( )</span> · <span className="mono">1 of selection*</span> · <span className="mono">all of them</span>
@@ -268,12 +270,16 @@ ${sels}
           <span className="text-xs" style={{ color: 'var(--text-2)' }}>{form.enabled ? 'Enabled' : 'Disabled'}</span>
         </div>
 
-        <div className="flex gap-3 pt-2">
-          <button onClick={onCancel} className="g-btn g-btn-ghost flex-1 justify-center">Cancel</button>
-          <button onClick={onSave} disabled={saving || !form.title.trim()} className="g-btn g-btn-primary flex-1 justify-center">
-            {saving ? 'Saving…' : mode === 'create' ? 'Create Rule' : 'Update Rule'}
-          </button>
-        </div>
+        {canWrite ? (
+          <div className="flex gap-3 pt-2">
+            <button onClick={onCancel} className="g-btn g-btn-ghost flex-1 justify-center">Cancel</button>
+            <button onClick={onSave} disabled={saving || !form.title.trim()} className="g-btn g-btn-primary flex-1 justify-center">
+              {saving ? 'Saving…' : mode === 'create' ? 'Create Rule' : 'Update Rule'}
+            </button>
+          </div>
+        ) : (
+          <p className="text-xs pt-2" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to create or modify Sigma rules.</p>
+        )}
       </div>
 
       {/* Right: YAML preview */}
@@ -348,11 +354,17 @@ function RelGraph({ nodes, edges }: { nodes: RelNode[]; edges: RelEdge[] }) {
 // ── Main page ─────────────────────────────────────────────────────────────
 
 export default function SigmaRulesPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab]         = useState('dashboard');
   const [rules, setRules]     = useState<SigmaRule[]>([]);
   const [stats, setStats]     = useState<SigmaRuleStat[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [confirmDeleteRule, setConfirmDeleteRule] = useState<SigmaRule | null>(null);
+  const [deletingRule, setDeletingRule] = useState(false);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
   // Library state
   const [search,    setSearch]    = useState('');
@@ -384,7 +396,6 @@ export default function SigmaRulesPage() {
   const [mitreCov,    setMitreCov]    = useState<{ coverage: TacticGroup[]; uncovered: number } | null>(null);
   const [analytics,   setAnalytics]   = useState<{ rules: RuleAnalytic[]; daily: any[]; sev_hits: any[] } | null>(null);
   const [categories,  setCategories]  = useState<CatDetail[] | null>(null);
-  const [performance, setPerformance] = useState<any>(null);
   const [relData,     setRelData]     = useState<{ nodes: RelNode[]; edges: RelEdge[] } | null>(null);
 
   // AI state
@@ -415,10 +426,13 @@ export default function SigmaRulesPage() {
 
   const loadBase = useCallback(async (spin = false) => {
     if (spin) setRefreshing(true);
+    setLoadError(null);
     try {
       const [rRes, sRes] = await Promise.all([sigmaAPI.getAll(), sigmaAPI.stats().catch(() => ({ data: [] }))]);
       setRules(rRes.data || []);
       setStats(sRes.data || []);
+    } catch {
+      setLoadError('Failed to load Sigma rules.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -430,12 +444,16 @@ export default function SigmaRulesPage() {
   useEffect(() => {
     if (loaded.current[tab]) return;
     loaded.current[tab] = true;
+    const onErr = (msg: string) => () => {
+      delete loaded.current[tab];
+      setLoadError(msg);
+    };
 
-    if (tab === 'dashboard')  sigmaAPI.dashboard().then(r => setDash(r.data));
-    if (tab === 'mitre')      sigmaAPI.mitreCoverage().then(r => setMitreCov(r.data));
-    if (tab === 'analytics')  sigmaAPI.analytics().then(r => setAnalytics(r.data));
-    if (tab === 'categories') sigmaAPI.categories().then(r => setCategories(r.data?.categories ?? null));
-    if (tab === 'relationships') sigmaAPI.relationships().then(r => setRelData(r.data));
+    if (tab === 'dashboard')  sigmaAPI.dashboard().then(r => setDash(r.data)).catch(onErr('Failed to load Sigma dashboard.'));
+    if (tab === 'mitre')      sigmaAPI.mitreCoverage().then(r => setMitreCov(r.data)).catch(onErr('Failed to load MITRE coverage.'));
+    if (tab === 'analytics')  sigmaAPI.analytics().then(r => setAnalytics(r.data)).catch(onErr('Failed to load Sigma analytics.'));
+    if (tab === 'categories') sigmaAPI.categories().then(r => setCategories(r.data?.categories ?? null)).catch(onErr('Failed to load categories.'));
+    if (tab === 'relationships') sigmaAPI.relationships().then(r => setRelData(r.data)).catch(onErr('Failed to load relationship graph.'));
   }, [tab]);
 
   // ── Derived data ────────────────────────────────────────────────────────
@@ -535,10 +553,18 @@ export default function SigmaRulesPage() {
   };
 
   const delRule = async (id: number) => {
-    await sigmaAPI.delete(id);
-    setRules(p => p.filter(r => r.id !== id));
-    setSelected(s => { const n = new Set(s); n.delete(id); return n; });
-    notify('Rule deleted');
+    setDeletingRule(true);
+    try {
+      await sigmaAPI.delete(id);
+      setRules(p => p.filter(r => r.id !== id));
+      setSelected(s => { const n = new Set(s); n.delete(id); return n; });
+      setConfirmDeleteRule(null);
+      notify('Rule deleted');
+    } catch {
+      notify('Delete failed');
+    } finally {
+      setDeletingRule(false);
+    }
   };
 
   const duplicate = async (r: SigmaRule) => {
@@ -549,8 +575,12 @@ export default function SigmaRulesPage() {
   };
 
   const toggleRule = async (r: SigmaRule) => {
-    r.enabled ? await sigmaAPI.disable(r.id) : await sigmaAPI.enable(r.id);
-    setRules(p => p.map(x => x.id === r.id ? { ...x, enabled: !x.enabled } : x));
+    try {
+      r.enabled ? await sigmaAPI.disable(r.id) : await sigmaAPI.enable(r.id);
+      setRules(p => p.map(x => x.id === r.id ? { ...x, enabled: !x.enabled } : x));
+    } catch {
+      notify('Toggle failed');
+    }
   };
 
   // ── Import ───────────────────────────────────────────────────────────────
@@ -579,6 +609,7 @@ export default function SigmaRulesPage() {
     if (!testMsg.trim()) return;
     setTesting(true);
     try { const r = await sigmaAPI.test({ message: testMsg }); setTestRes(r.data); }
+    catch { notify('Rule test failed'); }
     finally { setTesting(false); }
   };
 
@@ -664,19 +695,29 @@ export default function SigmaRulesPage() {
       onRefresh={() => { loaded.current = {}; loadBase(true); }}
       refreshing={refreshing}
       actions={
-        <div className="flex items-center gap-2">
-          <label className={`g-btn g-btn-ghost text-xs cursor-pointer ${importing ? 'opacity-50 pointer-events-none' : ''}`}>
-            <Upload className="h-3.5 w-3.5" />
-            {importing ? 'Importing…' : 'Import YAML'}
-            <input type="file" multiple accept=".yml,.yaml" className="hidden"
-              onChange={e => { handleImport(e.target.files!); e.target.value = ''; }} />
-          </label>
-          <button onClick={() => { resetForm(); setEditMode('create'); setEditTarget(null); setTab('editor'); }}
-            className="g-btn g-btn-primary text-xs">
-            <Plus className="h-3.5 w-3.5" /> New Rule
-          </button>
-        </div>
+        canWrite ? (
+          <div className="flex items-center gap-2">
+            <label className={`g-btn g-btn-ghost text-xs cursor-pointer ${importing ? 'opacity-50 pointer-events-none' : ''}`}>
+              <Upload className="h-3.5 w-3.5" />
+              {importing ? 'Importing…' : 'Import YAML'}
+              <input type="file" multiple accept=".yml,.yaml" className="hidden"
+                onChange={e => { handleImport(e.target.files!); e.target.value = ''; }} />
+            </label>
+            <button onClick={() => { resetForm(); setEditMode('create'); setEditTarget(null); setTab('editor'); }}
+              className="g-btn g-btn-primary text-xs">
+              <Plus className="h-3.5 w-3.5" /> New Rule
+            </button>
+          </div>
+        ) : undefined
       }>
+
+      {loadError && (
+        <div className="mb-3 px-4 py-2.5 rounded-xl text-xs flex items-center justify-between"
+          style={{ background: 'rgba(248,81,73,0.12)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.3)' }}>
+          <span>{loadError}</span>
+          <button onClick={() => setLoadError(null)} className="opacity-70 hover:opacity-100"><X className="h-3.5 w-3.5" /></button>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 g-panel px-4 py-3 text-sm"
@@ -805,7 +846,7 @@ export default function SigmaRulesPage() {
           <div className="flex items-center gap-3 flex-wrap">
             <div className="relative flex-1 min-w-[200px] max-w-sm">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
-              <input value={search} onChange={e => setSearch(e.target.value)}
+              <input id="sigma-search" name="sigma-search" value={search} onChange={e => setSearch(e.target.value)}
                 placeholder="Search title, MITRE, tags, product…" className="g-input pl-9" />
             </div>
             <div className="flex gap-1">
@@ -861,11 +902,17 @@ export default function SigmaRulesPage() {
                   <div>
                     <div className="flex items-center gap-1.5">
                       <p className="text-xs font-medium truncate" style={{ color: 'var(--text-1)' }}>{r.title}</p>
-                      <button onClick={() => toggleRule(r)} title={r.enabled ? 'Disable' : 'Enable'}>
-                        {r.enabled
-                          ? <ToggleRight className="h-4 w-4 shrink-0" style={{ color: 'var(--green)' }} />
-                          : <ToggleLeft className="h-4 w-4 shrink-0" style={{ color: 'var(--text-3)' }} />}
-                      </button>
+                      {canWrite ? (
+                        <button onClick={() => toggleRule(r)} title={r.enabled ? 'Disable' : 'Enable'}>
+                          {r.enabled
+                            ? <ToggleRight className="h-4 w-4 shrink-0" style={{ color: 'var(--green)' }} />
+                            : <ToggleLeft className="h-4 w-4 shrink-0" style={{ color: 'var(--text-3)' }} />}
+                        </button>
+                      ) : (
+                        r.enabled
+                          ? <ToggleRight className="h-4 w-4 shrink-0 opacity-60" style={{ color: 'var(--green)' }} />
+                          : <ToggleLeft className="h-4 w-4 shrink-0 opacity-60" style={{ color: 'var(--text-3)' }} />
+                      )}
                     </div>
                     {r.description
                       ? <p className="text-[10px] truncate" style={{ color: 'var(--text-3)' }}>{r.description}</p>
@@ -890,11 +937,15 @@ export default function SigmaRulesPage() {
                     {hit?.hit_count ?? 0}
                   </span>
                   <div className="flex items-center justify-end gap-1">
-                    <button onClick={() => duplicate(r)} title="Duplicate" className="p-1 rounded" style={{ color: 'var(--text-3)' }}><Copy className="h-3.5 w-3.5" /></button>
-                    <button onClick={() => { const f = ruleToForm(r); setModalForm(f); setModalEdit(r); }} title="Edit" className="p-1 rounded" style={{ color: 'var(--text-3)' }}><Edit2 className="h-3.5 w-3.5" /></button>
-                    <button onClick={() => delRule(r.id)} title="Delete" className="p-1 rounded" style={{ color: 'var(--text-3)' }}
-                      onMouseEnter={e => (e.currentTarget as HTMLElement).style.color = 'var(--red)'}
-                      onMouseLeave={e => (e.currentTarget as HTMLElement).style.color = 'var(--text-3)'}><Trash2 className="h-3.5 w-3.5" /></button>
+                    {canWrite && (
+                      <>
+                        <button onClick={() => duplicate(r)} title="Duplicate" className="p-1 rounded" style={{ color: 'var(--text-3)' }}><Copy className="h-3.5 w-3.5" /></button>
+                        <button onClick={() => { const f = ruleToForm(r); setModalForm(f); setModalEdit(r); }} title="Edit" className="p-1 rounded" style={{ color: 'var(--text-3)' }}><Edit2 className="h-3.5 w-3.5" /></button>
+                        <button onClick={() => setConfirmDeleteRule(r)} title="Delete" className="p-1 rounded" style={{ color: 'var(--text-3)' }}
+                          onMouseEnter={e => (e.currentTarget as HTMLElement).style.color = 'var(--red)'}
+                          onMouseLeave={e => (e.currentTarget as HTMLElement).style.color = 'var(--text-3)'}><Trash2 className="h-3.5 w-3.5" /></button>
+                      </>
+                    )}
                   </div>
                 </div>
               );
@@ -922,7 +973,7 @@ export default function SigmaRulesPage() {
             {rules.length > 0 && (
               <div className="ml-auto flex items-center gap-2">
                 <span className="text-xs" style={{ color: 'var(--text-3)' }}>Load existing:</span>
-                <select className="g-select text-xs" style={{ width: 200 }}
+                <select id="sigma-editor-load" name="sigma-editor-load" className="g-select text-xs" style={{ width: 200 }}
                   value={editTarget?.id ?? ''}
                   onChange={e => {
                     const r = rules.find(x => x.id === Number(e.target.value));
@@ -937,7 +988,7 @@ export default function SigmaRulesPage() {
           <RuleForm
             form={form} setForm={setForm}
             onSave={saveRule} onCancel={() => { resetForm(); setEditMode('create'); setEditTarget(null); }}
-            saving={saving} mode={editMode}
+            saving={saving} mode={editMode} canWrite={canWrite}
           />
         </div>
       )}
@@ -948,7 +999,7 @@ export default function SigmaRulesPage() {
           <div className="g-card p-4">
             <p className="text-xs font-semibold uppercase tracking-wider mb-3" style={{ color: 'var(--text-3)' }}>Test Rules Against Log Event</p>
             <div className="flex gap-3">
-              <input value={testMsg} onChange={e => setTestMsg(e.target.value)}
+              <input id="sigma-test-msg" name="sigma-test-msg" value={testMsg} onChange={e => setTestMsg(e.target.value)}
                 placeholder="Paste a raw log line or JSON event to test against all enabled rules…"
                 className="g-input flex-1" />
               <button onClick={runTest} disabled={testing || !testMsg.trim()} className="g-btn g-btn-primary text-xs shrink-0">
@@ -1170,8 +1221,8 @@ export default function SigmaRulesPage() {
 
             <div className="grid grid-cols-2 gap-4 mb-4">
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Action</label>
-                <select value={aiAction} onChange={e => setAiAction(e.target.value)} className="g-select">
+                <label htmlFor="sigma-ai-action" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Action</label>
+                <select id="sigma-ai-action" name="sigma-ai-action" value={aiAction} onChange={e => setAiAction(e.target.value)} className="g-select">
                   <option value="generate">Generate new rule from description</option>
                   <option value="explain">Explain an existing rule</option>
                   <option value="optimize">Optimize / improve a rule</option>
@@ -1182,8 +1233,8 @@ export default function SigmaRulesPage() {
               </div>
               {['explain', 'optimize', 'test_cases', 'fp_analysis', 'convert'].includes(aiAction) && (
                 <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Select Rule</label>
-                  <select className="g-select" value={aiRuleID ?? ''} onChange={e => setAiRuleID(Number(e.target.value) || null)}>
+                  <label htmlFor="sigma-ai-rule" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Select Rule</label>
+                  <select id="sigma-ai-rule" name="sigma-ai-rule" className="g-select" value={aiRuleID ?? ''} onChange={e => setAiRuleID(Number(e.target.value) || null)}>
                     <option value="">— select rule —</option>
                     {rules.map(r => <option key={r.id} value={r.id}>{r.title}</option>)}
                   </select>
@@ -1191,8 +1242,8 @@ export default function SigmaRulesPage() {
               )}
               {aiAction === 'convert' && (
                 <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Target Platform</label>
-                  <select value={aiTarget} onChange={e => setAiTarget(e.target.value)} className="g-select">
+                  <label htmlFor="sigma-ai-target" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Target Platform</label>
+                  <select id="sigma-ai-target" name="sigma-ai-target" value={aiTarget} onChange={e => setAiTarget(e.target.value)} className="g-select">
                     {PLATFORMS.map(p => <option key={p} value={p}>{p}</option>)}
                   </select>
                 </div>
@@ -1201,16 +1252,20 @@ export default function SigmaRulesPage() {
 
             {aiAction === 'generate' && (
               <div className="mb-4">
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Detection Requirement</label>
-                <textarea value={aiPrompt} onChange={e => setAiPrompt(e.target.value)} rows={3}
+                <label htmlFor="sigma-ai-prompt" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Detection Requirement</label>
+                <textarea id="sigma-ai-prompt" name="sigma-ai-prompt" value={aiPrompt} onChange={e => setAiPrompt(e.target.value)} rows={3}
                   placeholder="Detect PowerShell downloading files from the internet using WebClient or Invoke-WebRequest…"
                   className="g-input w-full resize-none font-mono text-xs" />
               </div>
             )}
 
-            <button onClick={runAI} disabled={aiLoading} className="g-btn g-btn-primary text-xs">
-              <Zap className="h-3.5 w-3.5" />{aiLoading ? 'Thinking…' : 'Run AI'}
-            </button>
+            {canWrite ? (
+              <button onClick={runAI} disabled={aiLoading} className="g-btn g-btn-primary text-xs">
+                <Zap className="h-3.5 w-3.5" />{aiLoading ? 'Thinking…' : 'Run AI'}
+              </button>
+            ) : (
+              <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to run AI Assistant.</p>
+            )}
           </div>
 
           {aiResult && (
@@ -1294,15 +1349,15 @@ export default function SigmaRulesPage() {
 
             <div className="grid grid-cols-2 gap-4 mb-4">
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Source Rule</label>
-                <select className="g-select" value={convRuleID ?? ''} onChange={e => setConvRuleID(Number(e.target.value) || null)}>
+                <label htmlFor="sigma-conv-rule" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Source Rule</label>
+                <select id="sigma-conv-rule" name="sigma-conv-rule" className="g-select" value={convRuleID ?? ''} onChange={e => setConvRuleID(Number(e.target.value) || null)}>
                   <option value="">— select a Sigma rule —</option>
                   {rules.map(r => <option key={r.id} value={r.id}>{r.title}</option>)}
                 </select>
               </div>
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Target Platform</label>
-                <select value={convTarget} onChange={e => setConvTarget(e.target.value)} className="g-select">
+                <label htmlFor="sigma-conv-target" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Target Platform</label>
+                <select id="sigma-conv-target" name="sigma-conv-target" value={convTarget} onChange={e => setConvTarget(e.target.value)} className="g-select">
                   <option value="elasticsearch">Elasticsearch (EQL / Lucene)</option>
                   <option value="splunk">Splunk SPL</option>
                   <option value="kql">Microsoft Sentinel KQL</option>
@@ -1313,9 +1368,13 @@ export default function SigmaRulesPage() {
               </div>
             </div>
 
-            <button onClick={runConvert} disabled={convLoading || !convRuleID} className="g-btn g-btn-primary text-xs">
-              <Repeat2 className="h-3.5 w-3.5" />{convLoading ? 'Converting…' : 'Convert Rule'}
-            </button>
+            {canWrite ? (
+              <button onClick={runConvert} disabled={convLoading || !convRuleID} className="g-btn g-btn-primary text-xs">
+                <Repeat2 className="h-3.5 w-3.5" />{convLoading ? 'Converting…' : 'Convert Rule'}
+              </button>
+            ) : (
+              <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to convert rules.</p>
+            )}
           </div>
 
           {convResult && (
@@ -1361,19 +1420,10 @@ export default function SigmaRulesPage() {
 
             <div className="grid grid-cols-3 gap-4 mb-4">
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Action</label>
-                <select value={bulkAction} onChange={e => {
+                <label htmlFor="sigma-bulk-action" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Action</label>
+                <select id="sigma-bulk-action" name="sigma-bulk-action" value={bulkAction} onChange={e => {
                   const next = e.target.value;
                   setBulkAction(next);
-                  // bulkValue defaults to '' — the Value <select> below has no
-                  // option matching that, so the browser silently falls back
-                  // to displaying its first option as "selected" while React
-                  // state stays empty. Apply then sends value:"" and the
-                  // backend correctly 400s ("value required"), which the
-                  // catch block only ever surfaced as a generic "Bulk action
-                  // failed" toast — so a real user who trusted the visibly-
-                  // selected value never learns why it failed. Keep state in
-                  // sync with what's actually displayed.
                   if (next === 'set_severity') setBulkValue(v => SEVERITIES.includes(v) ? v : SEVERITIES[0]);
                   else if (next === 'set_status') setBulkValue(v => STATUSES.includes(v) ? v : STATUSES[0]);
                 }} className="g-select">
@@ -1386,13 +1436,13 @@ export default function SigmaRulesPage() {
               </div>
               {['set_severity', 'set_status'].includes(bulkAction) && (
                 <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Value</label>
+                  <label htmlFor="sigma-bulk-value" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Value</label>
                   {bulkAction === 'set_severity' ? (
-                    <select value={bulkValue} onChange={e => setBulkValue(e.target.value)} className="g-select">
+                    <select id="sigma-bulk-value" name="sigma-bulk-value" value={bulkValue} onChange={e => setBulkValue(e.target.value)} className="g-select">
                       {SEVERITIES.map(s => <option key={s} value={s}>{s}</option>)}
                     </select>
                   ) : (
-                    <select value={bulkValue} onChange={e => setBulkValue(e.target.value)} className="g-select">
+                    <select id="sigma-bulk-value" name="sigma-bulk-value" value={bulkValue} onChange={e => setBulkValue(e.target.value)} className="g-select">
                       {STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
                     </select>
                   )}
@@ -1401,9 +1451,13 @@ export default function SigmaRulesPage() {
             </div>
 
             <div className="flex items-center gap-3">
-              <button onClick={runBulk} disabled={bulkLoading || selected.size === 0} className="g-btn g-btn-primary text-xs">
-                <Zap className="h-3.5 w-3.5" />{bulkLoading ? 'Running…' : `Apply to ${selected.size || 0} rules`}
-              </button>
+              {canWrite ? (
+                <button onClick={() => bulkAction === 'delete' ? setConfirmBulkDelete(true) : runBulk()} disabled={bulkLoading || selected.size === 0} className="g-btn g-btn-primary text-xs">
+                  <Zap className="h-3.5 w-3.5" />{bulkLoading ? 'Running…' : `Apply to ${selected.size || 0} rules`}
+                </button>
+              ) : (
+                <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to run bulk operations.</p>
+              )}
               <p className="text-xs" style={{ color: 'var(--text-3)' }}>
                 Select rules in the Library tab, then return here to apply bulk actions.
               </p>
@@ -1432,6 +1486,7 @@ export default function SigmaRulesPage() {
       {/* ═══ IMPORT / EXPORT ═══ */}
       {tab === 'import' && (
         <div className="space-y-4">
+          {canWrite && (
           <div className="g-card p-5">
             <div className="flex items-center gap-2 mb-4">
               <Upload className="h-4 w-4" style={{ color: 'var(--accent)' }} />
@@ -1454,6 +1509,7 @@ export default function SigmaRulesPage() {
               </div>
             )}
           </div>
+          )}
 
           <div className="g-card p-5">
             <div className="flex items-center gap-2 mb-4">
@@ -1465,10 +1521,10 @@ export default function SigmaRulesPage() {
               {selected.size > 0 && <> <span style={{ color: 'var(--accent)' }}>{selected.size} rules selected</span>.</>}
             </p>
             <div className="flex gap-3">
-              <button onClick={() => exportRules('yaml')} className="g-btn g-btn-primary text-xs">
+              <button onClick={() => exportRules('yaml')} disabled={rules.length === 0} className="g-btn g-btn-primary text-xs">
                 <Download className="h-3.5 w-3.5" /> Export as YAML
               </button>
-              <button onClick={() => exportRules('json')} className="g-btn g-btn-ghost text-xs">
+              <button onClick={() => exportRules('json')} disabled={rules.length === 0} className="g-btn g-btn-ghost text-xs">
                 <Download className="h-3.5 w-3.5" /> Export as JSON
               </button>
             </div>
@@ -1515,11 +1571,43 @@ export default function SigmaRulesPage() {
                 form={modalForm} setForm={setModalForm}
                 onSave={saveModalEdit}
                 onCancel={() => setModalEdit(null)}
-                saving={modalSaving} mode="edit"
+                saving={modalSaving} mode="edit" canWrite={canWrite}
               />
             </div>
           </div>
         </div>
+      )}
+
+      {confirmDeleteRule && (
+        <Modal open onClose={() => !deletingRule && setConfirmDeleteRule(null)} title="Delete Sigma Rule">
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Delete rule <span className="font-semibold" style={{ color: 'var(--text-1)' }}>{confirmDeleteRule.title}</span>? This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmDeleteRule(null)} disabled={deletingRule} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={() => delRule(confirmDeleteRule.id)} disabled={deletingRule} className="g-btn g-btn-danger text-xs">
+                {deletingRule ? 'Deleting…' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {confirmBulkDelete && (
+        <Modal open onClose={() => !bulkLoading && setConfirmBulkDelete(false)} title="Bulk Delete Sigma Rules">
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Permanently delete <span className="font-semibold" style={{ color: 'var(--text-1)' }}>{selected.size}</span> selected Sigma rule{selected.size !== 1 ? 's' : ''}? This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmBulkDelete(false)} disabled={bulkLoading} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={async () => { setConfirmBulkDelete(false); await runBulk(); }} disabled={bulkLoading} className="g-btn g-btn-danger text-xs">
+                {bulkLoading ? 'Deleting…' : 'Delete Selected'}
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </RootLayout>
   );

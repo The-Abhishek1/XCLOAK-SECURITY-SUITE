@@ -4,6 +4,7 @@ import { showToast } from '@/lib/toast';
 import React, { useState, useEffect, useCallback } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { socMetricsAPI } from '@/lib/api';
+import { useUser } from '@/context/UserContext';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
   LayoutDashboard, Bell, ShieldAlert, Briefcase, Users, Crosshair, Wand2, Flame,
@@ -838,7 +839,7 @@ function InfraTab({ infra }: { infra: any }) {
 
 // ── AI Insights tab ───────────────────────────────────────────────────────────
 
-function AIInsightsTab() {
+function AIInsightsTab({ canWrite }: { canWrite: boolean }) {
   const [action, setAction] = useState<string | null>(null);
   const [resp, setResp]     = useState('');
   const [loading, setLoading] = useState(false);
@@ -852,14 +853,18 @@ function AIInsightsTab() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10 }}>
-        {AI_ACTIONS.map(a => (
-          <ActionButton key={a.id} variant={action === a.id ? 'primary' : 'ghost'} onClick={() => run(a.id)}
-            style={{ fontSize: 12, textAlign: 'left', padding: '10px 14px' }}>
-            {a.label}
-          </ActionButton>
-        ))}
-      </div>
+      {canWrite ? (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10 }}>
+          {AI_ACTIONS.map(a => (
+            <ActionButton key={a.id} variant={action === a.id ? 'primary' : 'ghost'} onClick={() => run(a.id)}
+              style={{ fontSize: 12, textAlign: 'left', padding: '10px 14px' }}>
+              {a.label}
+            </ActionButton>
+          ))}
+        </div>
+      ) : (
+        <EmptyState title="Read-only access" message="AI SOC Insights generation requires analyst or admin permissions." />
+      )}
       {loading && <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-3)' }}>Analyzing SOC data…</div>}
       {resp && (
         <div className="g-card" style={{ padding: 20, fontSize: 13, whiteSpace: 'pre-wrap', lineHeight: 1.7, color: 'var(--text-1)' }}>
@@ -894,10 +899,12 @@ function downloadSOCReport(r: any) {
   URL.revokeObjectURL(url);
 }
 
-function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => void }) {
+function ReportsTab({ reports, onRefresh, canWrite }: { reports: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [generating, setGenerating] = useState(false);
   const [form, setForm] = useState({ title: '', report_type: 'daily_operations', period_days: 1 });
   const [viewing, setViewing] = useState<any>(null);
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
 
   async function generate() {
     if (!form.title.trim()) return;
@@ -915,13 +922,17 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
   }
 
   async function removeReport(reportId: string) {
+    setDeleting(reportId);
     try {
       await socMetricsAPI.deleteReport(reportId);
       if (viewing?.report_id === reportId) setViewing(null);
+      setConfirmDelete(null);
       showToast('Report deleted', 'info');
       onRefresh();
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to delete report', 'error');
+    } finally {
+      setDeleting(null);
     }
   }
 
@@ -933,43 +944,45 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <SectionCard>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-          <div style={{ flex: 1, minWidth: 200 }}>
-            <div style={{ fontSize: 10, color: 'var(--text-3)', marginBottom: 4 }}>Report Title</div>
-            <input className="g-input" style={{ width: '100%', fontSize: 12 }} placeholder="e.g. Daily SOC Operations Report"
-              value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
+      {canWrite && (
+        <SectionCard>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+            <div style={{ flex: 1, minWidth: 200 }}>
+              <label htmlFor="sme-report-title" style={{ fontSize: 10, color: 'var(--text-3)', marginBottom: 4, display: 'block' }}>Report Title</label>
+              <input id="sme-report-title" name="sme_report_title" className="g-input" style={{ width: '100%', fontSize: 12 }} placeholder="e.g. Daily SOC Operations Report"
+                value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
+            </div>
+            <div>
+              <label htmlFor="sme-report-type" style={{ fontSize: 10, color: 'var(--text-3)', marginBottom: 4, display: 'block' }}>Type</label>
+              <select id="sme-report-type" name="sme_report_type" className="g-input" style={{ fontSize: 12 }} value={form.report_type}
+                onChange={e => setForm(f => ({ ...f, report_type: e.target.value }))}>
+                {[
+                  ['daily_operations', 'Daily SOC Operations'],
+                  ['weekly_performance', 'Weekly Performance'],
+                  ['monthly_kpi', 'Monthly KPI'],
+                  ['analyst_performance', 'Analyst Performance'],
+                  ['detection_performance', 'Detection Performance'],
+                  ['automation_effectiveness', 'Automation Effectiveness'],
+                  ['sla_compliance', 'SLA Compliance'],
+                ].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="sme-report-period" style={{ fontSize: 10, color: 'var(--text-3)', marginBottom: 4, display: 'block' }}>Period</label>
+              <select id="sme-report-period" name="sme_report_period" className="g-input" style={{ fontSize: 12 }} value={form.period_days}
+                onChange={e => setForm(f => ({ ...f, period_days: Number(e.target.value) }))}>
+                <option value={1}>Daily</option>
+                <option value={7}>Weekly</option>
+                <option value={30}>Monthly</option>
+                <option value={90}>Quarterly</option>
+              </select>
+            </div>
+            <ActionButton variant="primary" onClick={generate} disabled={generating || !form.title.trim()} style={{ fontSize: 12 }}>
+              {generating ? 'Generating…' : 'Generate'}
+            </ActionButton>
           </div>
-          <div>
-            <div style={{ fontSize: 10, color: 'var(--text-3)', marginBottom: 4 }}>Type</div>
-            <select className="g-input" style={{ fontSize: 12 }} value={form.report_type}
-              onChange={e => setForm(f => ({ ...f, report_type: e.target.value }))}>
-              {[
-                ['daily_operations', 'Daily SOC Operations'],
-                ['weekly_performance', 'Weekly Performance'],
-                ['monthly_kpi', 'Monthly KPI'],
-                ['analyst_performance', 'Analyst Performance'],
-                ['detection_performance', 'Detection Performance'],
-                ['automation_effectiveness', 'Automation Effectiveness'],
-                ['sla_compliance', 'SLA Compliance'],
-              ].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
-          </div>
-          <div>
-            <div style={{ fontSize: 10, color: 'var(--text-3)', marginBottom: 4 }}>Period</div>
-            <select className="g-input" style={{ fontSize: 12 }} value={form.period_days}
-              onChange={e => setForm(f => ({ ...f, period_days: Number(e.target.value) }))}>
-              <option value={1}>Daily</option>
-              <option value={7}>Weekly</option>
-              <option value={30}>Monthly</option>
-              <option value={90}>Quarterly</option>
-            </select>
-          </div>
-          <ActionButton variant="primary" onClick={generate} disabled={generating || !form.title} style={{ fontSize: 12 }}>
-            {generating ? 'Generating…' : 'Generate'}
-          </ActionButton>
-        </div>
-      </SectionCard>
+        </SectionCard>
+      )}
       <SectionCard padded={false}>
         <DataTable<any>
           columns={[
@@ -983,7 +996,7 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
               <div className="flex items-center gap-1">
                 <ActionButton variant="ghost" icon={Eye} onClick={() => setViewing(r)} style={{ padding: '2px 8px', fontSize: 11 }}>View</ActionButton>
                 <ActionButton variant="ghost" icon={Download} onClick={() => downloadSOCReport(r)} style={{ padding: '2px 8px', fontSize: 11 }}>Export</ActionButton>
-                <ActionButton variant="ghost" icon={Trash2} onClick={() => void removeReport(r.report_id)} style={{ padding: '2px 6px', fontSize: 11, color: '#ef4444' }}>{''}</ActionButton>
+                {canWrite && <ActionButton variant="ghost" icon={Trash2} disabled={deleting === r.report_id} onClick={() => setConfirmDelete(r)} style={{ padding: '2px 6px', fontSize: 11, color: '#ef4444' }}>{''}</ActionButton>}
               </div>
             ) },
           ]}
@@ -992,6 +1005,19 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
           emptyState={<EmptyState title="No reports yet" />}
         />
       </SectionCard>
+      <Modal open={!!confirmDelete} onClose={() => { if (!deleting) setConfirmDelete(null); }} title="Delete SOC Report" maxWidth={420}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+            Delete report <strong>{confirmDelete?.title}</strong>? This action cannot be undone.
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <ActionButton variant="ghost" disabled={!!deleting} onClick={() => setConfirmDelete(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="danger" disabled={deleting === confirmDelete?.report_id} onClick={() => confirmDelete && void removeReport(confirmDelete.report_id)} style={{ fontSize: 12 }}>
+              {deleting === confirmDelete?.report_id ? 'Deleting…' : 'Delete Report'}
+            </ActionButton>
+          </div>
+        </div>
+      </Modal>
       <Modal open={!!viewing} onClose={() => setViewing(null)} title={viewing?.title} maxWidth={560}>
         {viewing && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -1014,7 +1040,7 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
 
 // ── Notifications tab ─────────────────────────────────────────────────────────
 
-function NotificationsTab({ notifs, onRefresh }: { notifs: any[]; onRefresh: () => void }) {
+function NotificationsTab({ notifs, onRefresh, canWrite }: { notifs: any[]; onRefresh: () => void; canWrite: boolean }) {
   async function markRead() {
     try {
       await socMetricsAPI.markNotificationsRead();
@@ -1027,7 +1053,7 @@ function NotificationsTab({ notifs, onRefresh }: { notifs: any[]; onRefresh: () 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        {unread > 0 && (
+        {canWrite && unread > 0 && (
           <ActionButton variant="ghost" onClick={markRead} style={{ fontSize: 11 }}>
             Mark all read ({unread})
           </ActionButton>
@@ -1073,9 +1099,9 @@ function AuditTab({ audit }: { audit: any[] }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="flex flex-wrap gap-2">
-        <input className="g-input" style={{ fontSize: 12, width: 220 }} placeholder="Filter actor, action, details…"
+        <input id="sme-audit-search" name="sme_audit_search" className="g-input" style={{ fontSize: 12, width: 220 }} placeholder="Filter actor, action, details…"
           value={search} onChange={e => setSearch(e.target.value)} />
-        <select className="g-input" style={{ fontSize: 12 }} value={actionFilter} onChange={e => setActionFilter(e.target.value)}>
+        <select id="sme-audit-action" name="sme_audit_action" className="g-input" style={{ fontSize: 12 }} value={actionFilter} onChange={e => setActionFilter(e.target.value)}>
           <option value="all">All Actions</option>
           {actions.map(act => <option key={act} value={act}>{act.replace(/_/g, ' ')}</option>)}
         </select>
@@ -1110,6 +1136,8 @@ function AuditTab({ audit }: { audit: any[] }) {
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function SOCMetricsPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab]         = useState<Tab>('dashboard');
   const [showAI, setShowAI]   = useState(false);
   const [loading, setLoading] = useState(true);
@@ -1132,39 +1160,44 @@ export default function SOCMetricsPage() {
 
   const loadAll = useCallback(async () => {
     setLoading(true);
-    const [d, al, inc, cs, an, det, aut, th, ep, vl, comp, inf, rp, nt, au] = await Promise.all([
-      socMetricsAPI.getDashboard(),
-      socMetricsAPI.getAlerts(),
-      socMetricsAPI.getIncidents(),
-      socMetricsAPI.getCases(),
-      socMetricsAPI.getAnalysts(),
-      socMetricsAPI.getDetection(),
-      socMetricsAPI.getAutomation(),
-      socMetricsAPI.getThreats(),
-      socMetricsAPI.getEndpoints(),
-      socMetricsAPI.getVulns(),
-      socMetricsAPI.getCompliance(),
-      socMetricsAPI.getInfrastructure(),
-      socMetricsAPI.getReports(),
-      socMetricsAPI.getNotifications(),
-      socMetricsAPI.getAudit(),
-    ]);
-    setDash((d as any)?.data);
-    setAlerts((al as any)?.data);
-    setIncidents((inc as any)?.data);
-    setCases((cs as any)?.data);
-    setAnalysts((an as any)?.data);
-    setDetection((det as any)?.data);
-    setAutomation((aut as any)?.data);
-    setThreats((th as any)?.data);
-    setEndpoints((ep as any)?.data);
-    setVulns((vl as any)?.data);
-    setCompliance((comp as any)?.data);
-    setInfra((inf as any)?.data);
-    setReports(Array.isArray((rp as any)?.data) ? (rp as any).data : []);
-    setNotifs(Array.isArray((nt as any)?.data) ? (nt as any).data : []);
-    setAudit(Array.isArray((au as any)?.data) ? (au as any).data : []);
-    setLoading(false);
+    try {
+      const [d, al, inc, cs, an, det, aut, th, ep, vl, comp, inf, rp, nt, au] = await Promise.all([
+        socMetricsAPI.getDashboard(),
+        socMetricsAPI.getAlerts(),
+        socMetricsAPI.getIncidents(),
+        socMetricsAPI.getCases(),
+        socMetricsAPI.getAnalysts(),
+        socMetricsAPI.getDetection(),
+        socMetricsAPI.getAutomation(),
+        socMetricsAPI.getThreats(),
+        socMetricsAPI.getEndpoints(),
+        socMetricsAPI.getVulns(),
+        socMetricsAPI.getCompliance(),
+        socMetricsAPI.getInfrastructure(),
+        socMetricsAPI.getReports(),
+        socMetricsAPI.getNotifications(),
+        socMetricsAPI.getAudit(),
+      ]);
+      setDash((d as any)?.data);
+      setAlerts((al as any)?.data);
+      setIncidents((inc as any)?.data);
+      setCases((cs as any)?.data);
+      setAnalysts((an as any)?.data);
+      setDetection((det as any)?.data);
+      setAutomation((aut as any)?.data);
+      setThreats((th as any)?.data);
+      setEndpoints((ep as any)?.data);
+      setVulns((vl as any)?.data);
+      setCompliance((comp as any)?.data);
+      setInfra((inf as any)?.data);
+      setReports(Array.isArray((rp as any)?.data) ? (rp as any).data : []);
+      setNotifs(Array.isArray((nt as any)?.data) ? (nt as any).data : []);
+      setAudit(Array.isArray((au as any)?.data) ? (au as any).data : []);
+    } catch {
+      showToast('Failed to load SOC metrics', 'error');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => { loadAll(); }, [loadAll]);
@@ -1179,7 +1212,7 @@ export default function SOCMetricsPage() {
           <span style={{ position: 'absolute', top: -4, right: -4, width: 16, height: 16, borderRadius: '50%', background: '#ef4444', fontSize: 9, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, pointerEvents: 'none' }}>{unreadCount}</span>
         </div>
       )}
-      <ActionButton variant="primary" icon={Sparkles} onClick={() => setShowAI(v => !v)}>AI Insights</ActionButton>
+      {canWrite && <ActionButton variant="primary" icon={Sparkles} onClick={() => setShowAI(v => !v)}>AI Insights</ActionButton>}
     </div>
   );
 
@@ -1198,9 +1231,9 @@ export default function SOCMetricsPage() {
       case 'vulns':      return <VulnsTab      vulns={vulns} />;
       case 'compliance': return <ComplianceTab compliance={compliance} />;
       case 'infra':      return <InfraTab      infra={infra} />;
-      case 'ai':         return <AIInsightsTab />;
-      case 'reports':    return <ReportsTab    reports={reports} onRefresh={loadAll} />;
-      case 'notifications': return <NotificationsTab notifs={notifs} onRefresh={loadAll} />;
+      case 'ai':         return <AIInsightsTab canWrite={canWrite} />;
+      case 'reports':    return <ReportsTab    reports={reports} onRefresh={loadAll} canWrite={canWrite} />;
+      case 'notifications': return <NotificationsTab notifs={notifs} onRefresh={loadAll} canWrite={canWrite} />;
       case 'audit':      return <AuditTab      audit={audit} />;
       default:           return null;
     }

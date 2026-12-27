@@ -4,6 +4,7 @@ import {
   useEffect, useRef, useState, useCallback, useMemo, ReactNode,
 } from 'react';
 import { RootLayout }    from '@/components/layout/RootLayout';
+import { useUser }       from '@/context/UserContext';
 import { isAxiosError } from 'axios';
 import { agentsAPI, liveLogAPI, iocsAPI, liveStreamAPI } from '@/lib/api';
 import { buildWebSocketURL } from '@/lib/websocket';
@@ -469,13 +470,14 @@ function ParsedView({ logs, selected, onSelect, onContextMenu }: {
 // Context / right panel
 // ─────────────────────────────────────────────────────────────────────────────
 
-function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiResult, aiLoading, onExplain, onSummarize, dbStats, statsUnavailable, summaryCount, notesByLogId, onNoteChange }: {
+function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiResult, aiLoading, onExplain, onSummarize, dbStats, statsUnavailable, summaryCount, notesByLogId, onNoteChange, canWrite }: {
   log: LogEntry | null; logs: LogEntry[]; tab: RightTab; onTabChange: (t: RightTab) => void;
   bookmarked: Set<number>; onBookmark: (id: number) => void;
   aiResult: string; aiLoading: boolean; onExplain: () => void; onSummarize: () => void;
   dbStats: { total_logs: number; last_hour_logs: number } | null;
   statsUnavailable: boolean; summaryCount: number;
   notesByLogId: Record<number, string>; onNoteChange: (id: number, note: string) => void;
+  canWrite: boolean;
 }) {
   const [copied, setCopied] = useState(false);
 
@@ -554,9 +556,11 @@ function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiR
                 {copied ? <Check className="h-3 w-3" style={{ color: 'var(--green)' }} /> : <Copy className="h-3 w-3" />}
                 {copied ? 'Copied' : 'Copy JSON'}
               </button>
-              <button onClick={onExplain} disabled={aiLoading} className="g-btn g-btn-ghost text-[10px] h-7 flex items-center gap-1" style={{ color: 'var(--accent)' }}>
-                <Sparkles className="h-3 w-3" /> Explain
-              </button>
+              {canWrite && (
+                <button onClick={onExplain} disabled={aiLoading} className="g-btn g-btn-ghost text-[10px] h-7 flex items-center gap-1" style={{ color: 'var(--accent)' }}>
+                  <Sparkles className="h-3 w-3" /> Explain
+                </button>
+              )}
             </div>
 
             {copyError && <p role="status">Clipboard unavailable.</p>}
@@ -593,7 +597,7 @@ function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiR
                 local state reset on every log-id change. */}
             <div>
               <p className="text-[9px] uppercase font-semibold mb-1" style={{ color: 'var(--text-3)' }}>Analyst Note (this session)</p>
-              <textarea value={notesByLogId[log.id] ?? ''} onChange={e => onNoteChange(log.id, e.target.value)} rows={2}
+              <textarea id="live-logs-analyst-note" name="analystNote" value={notesByLogId[log.id] ?? ''} onChange={e => onNoteChange(log.id, e.target.value)} rows={2}
                 placeholder="Add a note to this log…"
                 className="w-full rounded-lg p-2 text-[11px] font-mono resize-none g-input" />
             </div>
@@ -672,19 +676,23 @@ function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiR
         {/* ── AI tab ── */}
         {tab === 'ai' && (
           <>
-            <div className="space-y-2">
-              <p className="text-xs">Analysis sends log content to the configured AI provider.</p>
-              <button onClick={onExplain} disabled={!log || aiLoading}
-                className="w-full g-btn g-btn-primary text-xs flex items-center justify-center gap-2 disabled:opacity-40">
-                <Sparkles className="h-3.5 w-3.5" />
-                {aiLoading ? 'Thinking…' : 'Explain Selected Log'}
-              </button>
-              <button onClick={onSummarize} disabled={summaryCount === 0 || aiLoading}
-                className="w-full g-btn g-btn-ghost text-xs flex items-center justify-center gap-2 disabled:opacity-40">
-                <BarChart2 className="h-3.5 w-3.5" />
-                {aiLoading ? 'Thinking…' : `Summarize ${summaryCount} Filtered Logs`}
-              </button>
-            </div>
+            {canWrite ? (
+              <div className="space-y-2">
+                <p className="text-xs">Analysis sends log content to the configured AI provider.</p>
+                <button onClick={onExplain} disabled={!log || aiLoading}
+                  className="w-full g-btn g-btn-primary text-xs flex items-center justify-center gap-2 disabled:opacity-40">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {aiLoading ? 'Thinking…' : 'Explain Selected Log'}
+                </button>
+                <button onClick={onSummarize} disabled={summaryCount === 0 || aiLoading}
+                  className="w-full g-btn g-btn-ghost text-xs flex items-center justify-center gap-2 disabled:opacity-40">
+                  <BarChart2 className="h-3.5 w-3.5" />
+                  {aiLoading ? 'Thinking…' : `Summarize ${summaryCount} Filtered Logs`}
+                </button>
+              </div>
+            ) : (
+              <p className="text-xs" style={{ color: 'var(--text-3)' }}>AI log analysis requires analyst or admin permissions.</p>
+            )}
 
             {aiResult && (
               <div className="rounded-xl p-3"
@@ -702,20 +710,24 @@ function ContextPanel({ log, logs, tab, onTabChange, bookmarked, onBookmark, aiR
                 backend path, so it links to the real Sigma Rules page
                 instead of pretending to generate a rule inline. */}
             <div className="space-y-1">
-              <button onClick={onExplain} disabled={!log || aiLoading}
-                className="w-full text-left px-3 py-2 rounded-lg text-[10px] transition-colors flex items-center gap-2 disabled:opacity-40"
-                style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', color: 'var(--text-2)' }}
-                onMouseEnter={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--accent)'}
-                onMouseLeave={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--border)'}>
-                <ArrowRight className="h-3 w-3 shrink-0" style={{ color: 'var(--text-3)' }} /> Why is this log suspicious?
-              </button>
-              <button onClick={onSummarize} disabled={summaryCount === 0 || aiLoading}
-                className="w-full text-left px-3 py-2 rounded-lg text-[10px] transition-colors flex items-center gap-2 disabled:opacity-40"
-                style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', color: 'var(--text-2)' }}
-                onMouseEnter={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--accent)'}
-                onMouseLeave={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--border)'}>
-                <ArrowRight className="h-3 w-3 shrink-0" style={{ color: 'var(--text-3)' }} /> Identify anomalies in stream
-              </button>
+              {canWrite && (
+                <>
+                  <button onClick={onExplain} disabled={!log || aiLoading}
+                    className="w-full text-left px-3 py-2 rounded-lg text-[10px] transition-colors flex items-center gap-2 disabled:opacity-40"
+                    style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', color: 'var(--text-2)' }}
+                    onMouseEnter={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--accent)'}
+                    onMouseLeave={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--border)'}>
+                    <ArrowRight className="h-3 w-3 shrink-0" style={{ color: 'var(--text-3)' }} /> Why is this log suspicious?
+                  </button>
+                  <button onClick={onSummarize} disabled={summaryCount === 0 || aiLoading}
+                    className="w-full text-left px-3 py-2 rounded-lg text-[10px] transition-colors flex items-center gap-2 disabled:opacity-40"
+                    style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', color: 'var(--text-2)' }}
+                    onMouseEnter={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--accent)'}
+                    onMouseLeave={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--border)'}>
+                    <ArrowRight className="h-3 w-3 shrink-0" style={{ color: 'var(--text-3)' }} /> Identify anomalies in stream
+                  </button>
+                </>
+              )}
               <a href="/sigma-rules" target="_blank" rel="noreferrer"
                 className="w-full text-left px-3 py-2 rounded-lg text-[10px] transition-colors flex items-center gap-2"
                 style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', color: 'var(--text-2)' }}
@@ -755,11 +767,12 @@ function StatList({ title, items, max }: { title: string; items: [string, number
 // Context menu
 // ─────────────────────────────────────────────────────────────────────────────
 
-function CtxMenu({ x, y, log, onClose, onBookmark, bookmarked, onAddFilter, onCreateIOC, notify }: {
+function CtxMenu({ x, y, log, onClose, onBookmark, bookmarked, onAddFilter, onCreateIOC, canWrite, notify }: {
   x: number; y: number; log: LogEntry; onClose: () => void;
   onBookmark: () => void; bookmarked: boolean;
   onAddFilter: (field: string, value: string) => void;
   onCreateIOC: (indicator: string, type: string) => void;
+  canWrite: boolean;
   notify: (m: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -793,9 +806,11 @@ function CtxMenu({ x, y, log, onClose, onBookmark, bookmarked, onAddFilter, onCr
     { label: '─', icon: null, action: () => {} },
     { label: 'Open Network Map', icon: Network, action: () => window.open('/network-map', '_blank', 'noopener') },
     { label: 'Open Timeline', icon: Clock, action: () => window.open('/timeline', '_blank', 'noopener') },
-    { label: '─', icon: null, action: () => {} },
-    ...(src_ip ? [{ label: `Create IOC: ${src_ip}`, icon: Plus, action: () => onCreateIOC(src_ip, 'ip') }] : []),
-    ...(domain ? [{ label: `Create IOC: ${domain}`, icon: Plus, action: () => onCreateIOC(domain, 'domain') }] : []),
+    ...(canWrite && (src_ip || domain) ? [
+      { label: '─', icon: null, action: () => {} },
+      ...(src_ip ? [{ label: `Create IOC: ${src_ip}`, icon: Plus, action: () => onCreateIOC(src_ip, 'ip') }] : []),
+      ...(domain ? [{ label: `Create IOC: ${domain}`, icon: Plus, action: () => onCreateIOC(domain, 'domain') }] : []),
+    ] : []),
   ];
 
   return (
@@ -843,6 +858,8 @@ function storeSavedViews(vs: SavedView[]) { localStorage.setItem(LS_VIEWS, JSON.
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function LiveLogsPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [agents, setAgents]             = useState<Agent[]>([]);
   const [agentId, setAgentId]           = useState<number | null>(null);
   const [logs, setLogs]                 = useState<LogEntry[]>([]);
@@ -1313,7 +1330,7 @@ export default function LiveLogsPage() {
 
         {/* ── Stream controls ── */}
         <div className="flex items-center gap-2 flex-wrap shrink-0">
-          <select aria-label="Endpoint" value={agentId ?? ''} onChange={e => selectAgent(Number(e.target.value))}
+          <select id="live-logs-agent" name="agentId" aria-label="Endpoint" value={agentId ?? ''} onChange={e => selectAgent(Number(e.target.value))}
             className="g-select" style={{ minWidth: 160 }}>
             {agents.map(a => <option key={a.id} value={a.id}>{a.hostname} (#{a.id})</option>)}
           </select>
@@ -1334,7 +1351,7 @@ export default function LiveLogsPage() {
 
           {isDemo && !replaying && (
             <>
-              <select value={replaySpeed} onChange={e => setReplaySpeed(Number(e.target.value))}
+              <select id="live-logs-replay-speed" name="replaySpeed" value={replaySpeed} onChange={e => setReplaySpeed(Number(e.target.value))}
                 className="g-select text-xs" style={{ width: 64 }}>
                 {[1, 5, 10, 20].map(s => <option key={s} value={s}>{s}×</option>)}
               </select>
@@ -1375,7 +1392,7 @@ export default function LiveLogsPage() {
           {/* Search input */}
           <div className="relative flex-1 min-w-[200px] max-w-md">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
-            <input ref={searchRef} value={search} onChange={e => setSearch(e.target.value)}
+            <input id="live-logs-search" name="search" ref={searchRef} value={search} onChange={e => setSearch(e.target.value)}
               placeholder={searchMode === 'regex' ? 'Regex pattern…' : searchMode === 'field' ? 'host:server01 AND user:admin…' : 'Search logs… (-exclude, "phrase")'}
               className="g-input pl-9 pr-8" />
             {search && (
@@ -1448,7 +1465,8 @@ export default function LiveLogsPage() {
           </button>
 
           <div className="relative">
-            <button onClick={() => setShowExport(e => !e)} className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
+            <button onClick={() => setShowExport(e => !e)} disabled={filtered.length === 0}
+              className="g-btn g-btn-ghost text-xs flex items-center gap-1.5 disabled:opacity-40">
               <Download className="h-3.5 w-3.5" /> Export
             </button>
             {showExport && (
@@ -1484,13 +1502,13 @@ export default function LiveLogsPage() {
                 </button>
               </div>
             ))}
-            <select value={addField} onChange={e => setAddField(e.target.value)} className="g-select text-xs h-7" style={{ minWidth: 100 }}>
+            <select id="live-logs-filter-field" name="addField" value={addField} onChange={e => setAddField(e.target.value)} className="g-select text-xs h-7" style={{ minWidth: 100 }}>
               {FILTERABLE_FIELDS.map(f => <option key={f} value={f}>{f}</option>)}
             </select>
-            <input value={addValue} onChange={e => setAddValue(e.target.value)}
+            <input id="live-logs-filter-value" name="addValue" value={addValue} onChange={e => setAddValue(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && addFilter()}
               placeholder="value…" className="g-input text-xs h-7 w-28" />
-            <button onClick={() => addFilter()} className="g-btn g-btn-primary text-xs h-7">Add</button>
+            <button onClick={() => addFilter()} disabled={!addValue.trim()} className="g-btn g-btn-primary text-xs h-7 disabled:opacity-40">Add</button>
             {fieldFilters.length > 0 && (
               <button onClick={() => setFieldFilters([])} className="g-btn g-btn-ghost text-xs h-7">Clear all</button>
             )}
@@ -1501,10 +1519,10 @@ export default function LiveLogsPage() {
         {showViewsPanel && (
           <div className="rounded-xl p-3 shrink-0" style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
             <div className="flex items-center gap-2 mb-2 flex-wrap">
-              <input value={saveName} onChange={e => setSaveName(e.target.value)}
+              <input id="live-logs-save-view" name="saveName" value={saveName} onChange={e => setSaveName(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && saveView()}
                 placeholder="Name this view…" className="g-input text-xs h-7 w-40" />
-              <button onClick={saveView} className="g-btn g-btn-primary text-xs h-7">Save Current</button>
+              <button onClick={saveView} disabled={!saveName.trim()} className="g-btn g-btn-primary text-xs h-7 disabled:opacity-40">Save Current</button>
             </div>
             {savedViews.length === 0 ? (
               <p className="text-xs" style={{ color: 'var(--text-3)' }}>No saved views yet.</p>
@@ -1625,6 +1643,7 @@ export default function LiveLogsPage() {
                 onExplain={() => analyzeLogs('explain')} onSummarize={() => analyzeLogs('summarize')}
                 dbStats={dbStats} statsUnavailable={statsUnavailable} summaryCount={Math.min(filtered.length, 100)}
                 notesByLogId={notesByLogId} onNoteChange={onNoteChange}
+                canWrite={canWrite}
               />
             </div>
           )}
@@ -1646,6 +1665,7 @@ export default function LiveLogsPage() {
           onClose={() => setContextMenu(null)}
           onAddFilter={(f, v) => { addFilter(f, v); setShowFilters(true); }}
           onCreateIOC={createIOCFromLog}
+          canWrite={canWrite}
           notify={notify} />
       )}
 

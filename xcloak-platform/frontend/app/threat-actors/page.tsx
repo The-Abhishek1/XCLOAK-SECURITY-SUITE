@@ -6,7 +6,8 @@ import {
 import { RootLayout } from '@/components/layout/RootLayout';
 import { threatActorsAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard } from '@/components/design-system';
+import { MetricCard, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { Activity, AlertCircle, AlertTriangle, ArrowRight, BarChart3, Brain, Check, CheckCircle2, Clock, Copy, Crosshair, Database, Edit2, Eye, Globe, Layers, Network, Play, Plus, RefreshCw, Search, Shield, Target, Trash2, Users, X, Zap, Lock } from 'lucide-react';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -340,9 +341,9 @@ function KillChainView({ techniques }: { techniques: string[] }) {
 
 // ── Actor List + Profile ───────────────────────────────────────────────────────
 
-function ActorListPanel({ actors, selected, onSelect, onDelete, onEdit }: {
-  actors: Actor[]; selected: Actor | null;
-  onSelect: (a: Actor) => void; onDelete: (id: number) => void; onEdit: (a: Actor) => void;
+function ActorListPanel({ actors, selected, canWrite, onSelect, onDelete, onEdit }: {
+  actors: Actor[]; selected: Actor | null; canWrite: boolean;
+  onSelect: (a: Actor) => void; onDelete: (a: Actor) => void; onEdit: (a: Actor) => void;
 }) {
   const [search, setSearch] = useState('');
   const [motivFilter, setMotivFilter] = useState('all');
@@ -367,10 +368,10 @@ function ActorListPanel({ actors, selected, onSelect, onDelete, onEdit }: {
       <div className="flex flex-wrap gap-2 items-center">
         <div className="relative flex-1 min-w-[180px]">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5" style={{ color: 'var(--text-3)' }} />
-          <input value={search} onChange={e => setSearch(e.target.value)}
+          <input id="ta-search" name="ta-search" value={search} onChange={e => setSearch(e.target.value)}
             placeholder="Search actors, techniques, country…" className="g-input pl-9 w-full text-xs" />
         </div>
-        <select value={motivFilter} onChange={e => setMotivFilter(e.target.value)} className="g-select text-xs">
+        <select id="ta-motivation-filter" name="ta-motivation-filter" value={motivFilter} onChange={e => setMotivFilter(e.target.value)} className="g-select text-xs">
           <option value="all">All Motivations</option>
           {MOTIVATIONS.map(m => <option key={m} value={m}>{m}</option>)}
         </select>
@@ -423,18 +424,20 @@ function ActorListPanel({ actors, selected, onSelect, onDelete, onEdit }: {
                     </p>
                   )}
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button onClick={e => { e.stopPropagation(); onEdit(a); }}
-                    className="p-1 rounded hover:opacity-70" style={{ color: 'var(--text-3)' }}>
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-                  {!a.is_builtin && (
-                    <button onClick={e => { e.stopPropagation(); onDelete(a.id); }}
+                {canWrite && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button onClick={e => { e.stopPropagation(); onEdit(a); }}
                       className="p-1 rounded hover:opacity-70" style={{ color: 'var(--text-3)' }}>
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Edit2 className="w-3.5 h-3.5" />
                     </button>
-                  )}
-                </div>
+                    {!a.is_builtin && (
+                      <button onClick={e => { e.stopPropagation(); onDelete(a); }}
+                        className="p-1 rounded hover:opacity-70" style={{ color: 'var(--text-3)' }}>
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           );
@@ -606,12 +609,14 @@ function ActorFormModal({
     mitre_techniques: initial.mitre_techniques ?? '',
   });
   const [saving, setSaving] = useState(false);
+  const [formErr, setFormErr] = useState<string | null>(null);
   const f = (key: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
     setForm(prev => ({ ...prev, [key]: e.target.value }));
 
   const save = async () => {
     if (!form.name) return;
     setSaving(true);
+    setFormErr(null);
     try {
       await onSave({
         name: form.name, origin_country: form.origin_country,
@@ -621,6 +626,8 @@ function ActorFormModal({
         targeted_sectors: form.targeted_sectors.split(',').map(s => s.trim()).filter(Boolean),
         mitre_techniques: form.mitre_techniques.split(',').map(s => s.trim()).filter(Boolean),
       });
+    } catch {
+      setFormErr('Failed to save threat actor. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -634,42 +641,43 @@ function ActorFormModal({
           <button onClick={onClose} style={{ color: 'var(--text-2)', fontSize: 18, lineHeight: 1 }} title="Close">×</button>
         </div>
         <div className="p-5 space-y-3 max-h-[65vh] overflow-y-auto">
+          {formErr && <div className="text-xs px-3 py-2 rounded-lg" style={{ background: 'rgba(248,81,73,0.12)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.3)' }}>{formErr}</div>}
           <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2">
-              <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Name *</label>
-              <input value={form.name} onChange={f('name')} className="g-input w-full text-xs" placeholder="APT28, Lazarus Group…" />
+              <label htmlFor="ta-form-name" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Name *</label>
+              <input id="ta-form-name" name="name" value={form.name} onChange={f('name')} className="g-input w-full text-xs" placeholder="APT28, Lazarus Group…" />
             </div>
             <div>
-              <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Origin Country</label>
-              <input value={form.origin_country} onChange={f('origin_country')} className="g-input w-full text-xs" placeholder="Russia, China, DPRK…" />
+              <label htmlFor="ta-form-country" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Origin Country</label>
+              <input id="ta-form-country" name="origin_country" value={form.origin_country} onChange={f('origin_country')} className="g-input w-full text-xs" placeholder="Russia, China, DPRK…" />
             </div>
             <div>
-              <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Motivation</label>
-              <select value={form.motivation} onChange={f('motivation')} className="g-select w-full text-xs">
+              <label htmlFor="ta-form-motivation" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Motivation</label>
+              <select id="ta-form-motivation" name="motivation" value={form.motivation} onChange={f('motivation')} className="g-select w-full text-xs">
                 {MOTIVATIONS.map(m => <option key={m} value={m}>{m}</option>)}
               </select>
             </div>
             <div>
-              <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Sophistication</label>
-              <select value={form.sophistication} onChange={f('sophistication')} className="g-select w-full text-xs">
+              <label htmlFor="ta-form-sophistication" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Sophistication</label>
+              <select id="ta-form-sophistication" name="sophistication" value={form.sophistication} onChange={f('sophistication')} className="g-select w-full text-xs">
                 {SOPHISTICATION.map(s => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
             <div>
-              <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Aliases (comma-sep)</label>
-              <input value={form.aliases} onChange={f('aliases')} className="g-input w-full text-xs" placeholder="Fancy Bear, Sofacy…" />
+              <label htmlFor="ta-form-aliases" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Aliases (comma-sep)</label>
+              <input id="ta-form-aliases" name="aliases" value={form.aliases} onChange={f('aliases')} className="g-input w-full text-xs" placeholder="Fancy Bear, Sofacy…" />
             </div>
             <div className="col-span-2">
-              <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>MITRE Techniques (comma-sep)</label>
-              <input value={form.mitre_techniques} onChange={f('mitre_techniques')} className="g-input w-full text-xs font-mono" placeholder="T1566, T1059, T1003" />
+              <label htmlFor="ta-form-mitre" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>MITRE Techniques (comma-sep)</label>
+              <input id="ta-form-mitre" name="mitre_techniques" value={form.mitre_techniques} onChange={f('mitre_techniques')} className="g-input w-full text-xs font-mono" placeholder="T1566, T1059, T1003" />
             </div>
             <div className="col-span-2">
-              <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Targeted Sectors (comma-sep)</label>
-              <input value={form.targeted_sectors} onChange={f('targeted_sectors')} className="g-input w-full text-xs" placeholder="Government, Energy, Finance" />
+              <label htmlFor="ta-form-sectors" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Targeted Sectors (comma-sep)</label>
+              <input id="ta-form-sectors" name="targeted_sectors" value={form.targeted_sectors} onChange={f('targeted_sectors')} className="g-input w-full text-xs" placeholder="Government, Energy, Finance" />
             </div>
             <div className="col-span-2">
-              <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Description</label>
-              <textarea value={form.description} onChange={f('description')} className="g-input w-full text-xs resize-none" rows={3} />
+              <label htmlFor="ta-form-description" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Description</label>
+              <textarea id="ta-form-description" name="description" value={form.description} onChange={f('description')} className="g-input w-full text-xs resize-none" rows={3} />
             </div>
           </div>
         </div>
@@ -686,7 +694,7 @@ function ActorFormModal({
 
 // ── AI Panel ──────────────────────────────────────────────────────────────────
 
-function AIPanel({ actor }: { actor: Actor | null }) {
+function AIPanel({ actor, canWrite }: { actor: Actor | null; canWrite: boolean }) {
   const [action, setAction] = useState('summarize');
   const [context, setContext] = useState('');
   const [loading, setLoading] = useState(false);
@@ -750,15 +758,19 @@ function AIPanel({ actor }: { actor: Actor | null }) {
 
       <div className="g-card p-4 space-y-3">
         <div>
-          <label className="text-xs mb-1 block" style={{ color: 'var(--text-3)' }}>Additional Context (optional)</label>
-          <textarea value={context} onChange={e => setContext(e.target.value)}
+          <label htmlFor="ta-ai-context" className="text-xs mb-1 block" style={{ color: 'var(--text-3)' }}>Additional Context (optional)</label>
+          <textarea id="ta-ai-context" name="ta-ai-context" value={context} onChange={e => setContext(e.target.value)}
             placeholder="Environment notes, specific concern, related incident…"
-            className="g-input w-full text-xs resize-none" rows={2} />
+            className="g-input w-full text-xs resize-none" rows={2} disabled={!canWrite} />
         </div>
-        <button onClick={run} disabled={loading} className="g-btn g-btn-primary text-xs">
-          <Brain className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          {loading ? 'Analyzing…' : 'Run AI Analysis'}
-        </button>
+        {canWrite ? (
+          <button onClick={run} disabled={loading} className="g-btn g-btn-primary text-xs">
+            <Brain className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            {loading ? 'Analyzing…' : 'Run AI Analysis'}
+          </button>
+        ) : (
+          <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to run AI analysis.</p>
+        )}
       </div>
 
       {error && <div className="g-card p-3 text-xs" style={{ color: 'var(--red)' }}>{error}</div>}
@@ -806,10 +818,13 @@ function AIPanel({ actor }: { actor: Actor | null }) {
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function ThreatActorsPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab]             = useState<ViewTab>('dashboard');
   const [actors, setActors]       = useState<Actor[]>([]);
   const [selected, setSelected]   = useState<Actor | null>(null);
   const [loadingActors, setLoadingActors] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast]         = useState<string | null>(null);
   const loaded = useRef<Partial<Record<string, boolean>>>({});
 
@@ -848,15 +863,24 @@ export default function ThreatActorsPage() {
   // Modals
   const [showCreate, setShowCreate] = useState(false);
   const [editActor, setEditActor]   = useState<Actor | null>(null);
+  const [confirmDeleteActor, setConfirmDeleteActor] = useState<Actor | null>(null);
+  const [deletingActor, setDeletingActor] = useState(false);
+  const [confirmResponseAction, setConfirmResponseAction] = useState<{ action: string; label: string; desc: string } | null>(null);
 
   const notify = (m: string) => { setToast(m); setTimeout(() => setToast(null), 3000); };
 
   // Load actor list
   const loadActors = useCallback(async () => {
     setLoadingActors(true);
-    const r = await threatActorsAPI.getAll();
-    setActors(r.data || []);
-    setLoadingActors(false);
+    setLoadError(null);
+    try {
+      const r = await threatActorsAPI.getAll();
+      setActors(r.data || []);
+    } catch {
+      setLoadError('Failed to load threat actors.');
+    } finally {
+      setLoadingActors(false);
+    }
   }, []);
 
   useEffect(() => { loadActors(); }, [loadActors]);
@@ -947,6 +971,9 @@ export default function ThreatActorsPage() {
             default: break;
           }
       }
+    } catch {
+      delete loaded.current[cacheKey];
+      setLoadError('Failed to load threat actor data.');
     } finally {
       setLoadingTab(false);
     }
@@ -987,19 +1014,29 @@ export default function ThreatActorsPage() {
     delete loaded.current[`actors_${editActor.id}`];
   };
   const deleteActor = async (id: number) => {
-    await threatActorsAPI.remove(id);
-    setActors(prev => prev.filter(a => a.id !== id));
-    if (selected?.id === id) setSelected(null);
-    notify('Actor deleted');
+    setDeletingActor(true);
+    try {
+      await threatActorsAPI.remove(id);
+      setActors(prev => prev.filter(a => a.id !== id));
+      if (selected?.id === id) setSelected(null);
+      setConfirmDeleteActor(null);
+      notify('Actor deleted');
+    } catch {
+      setLoadError('Failed to delete threat actor.');
+    } finally {
+      setDeletingActor(false);
+    }
   };
 
   // Hunt
   const runHunt = async () => {
     if (!selected) return;
-    setHunting(true); setHuntResult(null);
+    setHunting(true); setHuntResult(null); setLoadError(null);
     try {
       const r = await threatActorsAPI.hunt(selected.id, huntType);
       setHuntResult(r.data as Record<string, unknown>);
+    } catch {
+      setLoadError('Failed to generate hunt parameters.');
     } finally { setHunting(false); }
   };
 
@@ -1031,11 +1068,21 @@ export default function ThreatActorsPage() {
           <button onClick={() => { loaded.current = {}; loadActors(); loadTab(tab, selected?.id ?? null, true); }} className="g-btn g-btn-ghost text-xs">
             <RefreshCw className={`w-3.5 h-3.5 ${loadingTab ? 'animate-spin' : ''}`} />
           </button>
-          <button onClick={() => setShowCreate(true)} className="g-btn g-btn-primary text-xs">
-            <Plus className="w-3.5 h-3.5" /> Add Actor
-          </button>
+          {canWrite && (
+            <button onClick={() => setShowCreate(true)} className="g-btn g-btn-primary text-xs">
+              <Plus className="w-3.5 h-3.5" /> Add Actor
+            </button>
+          )}
         </div>
       }>
+
+      {loadError && (
+        <div className="mb-3 px-4 py-2.5 rounded-xl text-xs flex items-center justify-between"
+          style={{ background: 'rgba(248,81,73,0.12)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.3)' }}>
+          <span>{loadError}</span>
+          <button onClick={() => setLoadError(null)} className="opacity-70 hover:opacity-100"><X className="w-3.5 h-3.5" /></button>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 g-card px-4 py-2.5 text-sm" style={{ color: 'var(--text-1)' }}>{toast}</div>
@@ -1155,9 +1202,9 @@ export default function ThreatActorsPage() {
       {/* ── Actors Tab ── */}
       {tab === 'actors' && (
         <div className={`grid gap-4 ${selected ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
-          <ActorListPanel actors={actors} selected={selected}
+          <ActorListPanel actors={actors} selected={selected} canWrite={canWrite}
             onSelect={a => { selectActor(a); }}
-            onDelete={deleteActor}
+            onDelete={a => setConfirmDeleteActor(a)}
             onEdit={a => setEditActor(a)} />
           {selected && (
             <div className="space-y-3">
@@ -1663,10 +1710,14 @@ export default function ThreatActorsPage() {
               ))}
             </div>
 
-            <button onClick={runHunt} disabled={hunting} className="g-btn g-btn-primary text-xs">
-              <Play className={`w-3.5 h-3.5 ${hunting ? 'animate-spin' : ''}`} />
-              {hunting ? 'Generating…' : 'Generate Hunt Parameters'}
-            </button>
+            {canWrite ? (
+              <button onClick={runHunt} disabled={hunting} className="g-btn g-btn-primary text-xs">
+                <Play className={`w-3.5 h-3.5 ${hunting ? 'animate-spin' : ''}`} />
+                {hunting ? 'Generating…' : 'Generate Hunt Parameters'}
+              </button>
+            ) : (
+              <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to generate hunt parameters.</p>
+            )}
             <p className="text-[11px] mt-3" style={{ color: 'var(--text-3)' }}>
               Need log/DNS/network-specific hunt guidance? Use <span className="font-medium">AI Intel → Hunt Guide</span> for an LLM-generated hunting playbook covering those categories.
             </p>
@@ -1733,21 +1784,22 @@ export default function ThreatActorsPage() {
           )}
 
           {/* Response Actions section */}
+          {canWrite && (
           <div className="g-card p-4">
             <p className="text-xs font-semibold mb-3" style={{ color: 'var(--text-1)' }}>Response Actions</p>
             <div className="space-y-3">
               <div>
-                <label className="text-xs mb-1 block" style={{ color: 'var(--text-3)' }}>Note (optional)</label>
-                <input value={responseNote} onChange={e => setResponseNote(e.target.value)}
+                <label htmlFor="ta-response-note" className="text-xs mb-1 block" style={{ color: 'var(--text-3)' }}>Note (optional)</label>
+                <input id="ta-response-note" name="ta-response-note" value={responseNote} onChange={e => setResponseNote(e.target.value)}
                   placeholder="Analyst note for the action log…" className="g-input w-full text-xs" />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {[
-                  { action: 'block_iocs',    label: 'Block IOCs',         icon: Shield, desc: 'Add actor IOCs to block list' },
-                  { action: 'create_sigma',  label: 'Create Sigma Rule',  icon: FileCodeIcon, desc: 'Auto-generate Sigma rule for primary technique' },
-                  { action: 'notify',        label: 'Notify Analysts',    icon: AlertTriangle, desc: 'Send analyst notification' },
+                  { action: 'block_iocs',    label: 'Block IOCs',         icon: Shield, desc: 'Add actor IOCs to block list', confirm: true },
+                  { action: 'create_sigma',  label: 'Create Sigma Rule',  icon: FileCodeIcon, desc: 'Auto-generate Sigma rule for primary technique', confirm: true },
+                  { action: 'notify',        label: 'Notify Analysts',    icon: AlertTriangle, desc: 'Send analyst notification', confirm: false },
                 ].map(act => (
-                  <button key={act.action} onClick={() => runResponse(act.action)}
+                  <button key={act.action} onClick={() => act.confirm ? setConfirmResponseAction({ action: act.action, label: act.label, desc: act.desc }) : runResponse(act.action)}
                     disabled={responding}
                     className="g-card p-3 text-left hover:opacity-80 transition-opacity">
                     <act.icon className="w-4 h-4 mb-1.5" style={{ color: 'var(--accent)' }} />
@@ -1764,6 +1816,7 @@ export default function ThreatActorsPage() {
               )}
             </div>
           </div>
+          )}
         </div>
       )}
 
@@ -1850,7 +1903,7 @@ export default function ThreatActorsPage() {
       )}
 
       {/* ── AI Intel ── */}
-      {tab === 'ai' && selected && <AIPanel actor={selected} />}
+      {tab === 'ai' && selected && <AIPanel actor={selected} canWrite={canWrite} />}
 
       {/* ── Modals ── */}
       {showCreate && (
@@ -1872,6 +1925,36 @@ export default function ThreatActorsPage() {
           onClose={() => setEditActor(null)}
           onSave={updateActor}
         />
+      )}
+      {confirmDeleteActor && (
+        <Modal open onClose={() => !deletingActor && setConfirmDeleteActor(null)} title="Delete Threat Actor">
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Delete threat actor <span className="font-semibold" style={{ color: 'var(--text-1)' }}>{confirmDeleteActor.name}</span>? This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmDeleteActor(null)} disabled={deletingActor} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={() => deleteActor(confirmDeleteActor.id)} disabled={deletingActor} className="g-btn g-btn-danger text-xs">
+                {deletingActor ? 'Deleting…' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {confirmResponseAction && selected && (
+        <Modal open onClose={() => !responding && setConfirmResponseAction(null)} title={confirmResponseAction.label}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Execute <span className="font-semibold" style={{ color: 'var(--text-1)' }}>{confirmResponseAction.label}</span> for <span className="font-semibold" style={{ color: 'var(--text-1)' }}>{selected.name}</span>? ({confirmResponseAction.desc})
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmResponseAction(null)} disabled={responding} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={async () => { const a = confirmResponseAction.action; setConfirmResponseAction(null); await runResponse(a); }} disabled={responding} className="g-btn g-btn-primary text-xs">
+                {responding ? 'Executing…' : 'Confirm'}
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </RootLayout>
   );

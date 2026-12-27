@@ -4,7 +4,8 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { huntWorkbenchAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard } from '@/components/design-system';
+import { MetricCard, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { Activity, AlertCircle, AlertTriangle, BookOpen, Brain, CheckCircle, ChevronDown, ChevronRight, Clock, Download, Eye, FileText, Globe, Grid3X3, Play, Plus, RefreshCw, Search, Shield, Target, Trash2, TrendingUp, Users, X } from 'lucide-react';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -56,11 +57,12 @@ function SparkTrend({ data, key1, key2 }: { data: any[]; key1: string; key2?: st
 
 // ── Existing RunCard (preserved) ─────────────────────────────────────────────
 
-function RunCard({ run, onExpand, expanded, onUpdateNotes, onRespond, respondingKey }: {
+function RunCard({ run, onExpand, expanded, onUpdateNotes, onRespond, respondingKey, canWrite }: {
   run: HuntRun; expanded: boolean; onExpand: () => void;
   onUpdateNotes: (id: number, notes: string, severity: string) => void;
-  onRespond: (action: string, opts: { agent_id?: number; target?: string; reason?: string }, key: string) => void;
+  onRespond: (action: string, opts: { agent_id?: number; target?: string; reason?: string; hostname?: string }, key: string) => void;
   respondingKey: string | null;
+  canWrite: boolean;
 }) {
   const [notes, setNotes] = useState(run.notes);
   const [severity, setSeverity] = useState(run.severity || 'medium');
@@ -109,9 +111,9 @@ function RunCard({ run, onExpand, expanded, onUpdateNotes, onRespond, responding
                         </div>
                         <p className="text-[11px] truncate" style={{ color: 'var(--text-2)' }}>{f.message}</p>
                       </div>
-                      {f.agent_id > 0 && (
+                      {canWrite && f.agent_id > 0 && (
                         <button
-                          onClick={() => onRespond('isolate_host', { agent_id: f.agent_id, reason: `Hunt finding: ${f.message.slice(0, 120)}` }, key)}
+                          onClick={() => onRespond('isolate_host', { agent_id: f.agent_id, hostname: f.hostname, reason: `Hunt finding: ${f.message.slice(0, 120)}` }, key)}
                           disabled={respondingKey === key}
                           title={`Isolate ${f.hostname}`}
                           className="text-[10px] px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
@@ -125,16 +127,17 @@ function RunCard({ run, onExpand, expanded, onUpdateNotes, onRespond, responding
               </div>
             </div>
           )}
+          {canWrite && (
           <div className="flex gap-2 items-end">
             <div>
-              <label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Severity</label>
-              <select value={severity} onChange={e => setSeverity(e.target.value)} className="g-select text-xs">
+              <label htmlFor={`run-sev-${run.id}`} className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Severity</label>
+              <select id={`run-sev-${run.id}`} name="severity" value={severity} onChange={e => setSeverity(e.target.value)} className="g-select text-xs">
                 {['critical','high','medium','low'].map(s => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
             <div className="flex-1">
-              <label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Notes</label>
-              <input value={notes} onChange={e => setNotes(e.target.value)} className="g-input text-xs w-full" placeholder="False positive / confirmed / escalated…" />
+              <label htmlFor={`run-notes-${run.id}`} className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Notes</label>
+              <input id={`run-notes-${run.id}`} name="notes" value={notes} onChange={e => setNotes(e.target.value)} className="g-input text-xs w-full" placeholder="False positive / confirmed / escalated…" />
             </div>
             <button onClick={save} disabled={saving} className="g-btn g-btn-primary text-xs">{saving ? 'Saving…' : 'Save'}</button>
             {run.hit_count > 0 && (
@@ -146,6 +149,7 @@ function RunCard({ run, onExpand, expanded, onUpdateNotes, onRespond, responding
               </button>
             )}
           </div>
+          )}
         </div>
       )}
     </div>
@@ -195,8 +199,14 @@ const TABS = [
 type TabKey = typeof TABS[number]['key'];
 
 export default function HuntWorkbenchPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<TabKey>('dashboard');
   const loaded = useRef<Partial<Record<TabKey, boolean>>>({});
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [confirmDeleteTpl, setConfirmDeleteTpl] = useState<HuntTemplate | null>(null);
+  const [confirmDeleteNote, setConfirmDeleteNote] = useState<NoteEntry | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
 
   // dashboard / analytics / mitre data
   const [dash, setDash] = useState<any>(null);
@@ -263,9 +273,13 @@ export default function HuntWorkbenchPage() {
   // ── Data loading ─────────────────────────────────────────────────────────
 
   const loadBase = useCallback(async () => {
-    const [t, r] = await Promise.all([huntWorkbenchAPI.getTemplates(), huntWorkbenchAPI.getRuns()]);
-    setTemplates(t.data || []);
-    setRuns(r.data || []);
+    try {
+      const [t, r] = await Promise.all([huntWorkbenchAPI.getTemplates(), huntWorkbenchAPI.getRuns()]);
+      setTemplates(t.data || []);
+      setRuns(r.data || []);
+    } catch {
+      setLoadError('Failed to load hunt templates and runs.');
+    }
   }, []);
 
   useEffect(() => { loadBase(); }, [loadBase]);
@@ -280,18 +294,22 @@ export default function HuntWorkbenchPage() {
   useEffect(() => {
     if (loaded.current[tab]) return;
     loaded.current[tab] = true;
+    const onErr = (msg: string) => () => {
+      delete loaded.current[tab];
+      setLoadError(msg);
+    };
     switch (tab) {
       case 'dashboard':
-        huntWorkbenchAPI.dashboard().then(r => setDash(r.data));
+        huntWorkbenchAPI.dashboard().then(r => setDash(r.data)).catch(onErr('Failed to load hunt dashboard.'));
         break;
       case 'analytics':
-        huntWorkbenchAPI.analytics().then(r => setAnalytics(r.data));
+        huntWorkbenchAPI.analytics().then(r => setAnalytics(r.data)).catch(onErr('Failed to load hunt analytics.'));
         break;
       case 'mitre':
-        huntWorkbenchAPI.mitreCoverage().then(r => setMitre(r.data));
+        huntWorkbenchAPI.mitreCoverage().then(r => setMitre(r.data)).catch(onErr('Failed to load MITRE coverage.'));
         break;
       case 'notebook':
-        huntWorkbenchAPI.notebook().then(r => setNotebook(r.data || []));
+        huntWorkbenchAPI.notebook().then(r => setNotebook(r.data || [])).catch(onErr('Failed to load notebook.'));
         break;
     }
   }, [tab]);
@@ -306,33 +324,38 @@ export default function HuntWorkbenchPage() {
     if (!sess || !sess.query) return;
     patchSession(sid, { running: true, run: null });
     setAiResult(null);
-    const r = await huntWorkbenchAPI.execute({ kql_query: sess.query, name: sess.name });
-    if (r.data) {
-      let currentRun = r.data;
-      patchSession(sid, { running: currentRun.status === 'running', run: currentRun });
-      setRuns(prev => [currentRun, ...prev.filter(x => x.id !== currentRun.id)]);
-      notify(`Hunt "${sess.name}" started`);
+    try {
+      const r = await huntWorkbenchAPI.execute({ kql_query: sess.query, name: sess.name });
+      if (r.data) {
+        let currentRun = r.data;
+        patchSession(sid, { running: currentRun.status === 'running', run: currentRun });
+        setRuns(prev => [currentRun, ...prev.filter(x => x.id !== currentRun.id)]);
+        notify(`Hunt "${sess.name}" started`);
 
-      // Poll until the async backend hunt finishes so inline Workspace results update automatically.
-      if (currentRun.id && currentRun.status !== 'completed' && currentRun.status !== 'failed') {
-        for (let attempt = 0; attempt < 20; attempt++) {
-          await new Promise(res => setTimeout(res, 700));
-          try {
-            const detail = await huntWorkbenchAPI.getRunDetail(currentRun.id);
-            if (detail?.data) {
-              currentRun = detail.data;
-              patchSession(sid, { running: currentRun.status === 'running', run: currentRun });
-              setRuns(prev => [currentRun, ...prev.filter(x => x.id !== currentRun.id)]);
-              if (currentRun.status === 'completed' || currentRun.status === 'failed') break;
+        // Poll until the async backend hunt finishes so inline Workspace results update automatically.
+        if (currentRun.id && currentRun.status !== 'completed' && currentRun.status !== 'failed') {
+          for (let attempt = 0; attempt < 20; attempt++) {
+            await new Promise(res => setTimeout(res, 700));
+            try {
+              const detail = await huntWorkbenchAPI.getRunDetail(currentRun.id);
+              if (detail?.data) {
+                currentRun = detail.data;
+                patchSession(sid, { running: currentRun.status === 'running', run: currentRun });
+                setRuns(prev => [currentRun, ...prev.filter(x => x.id !== currentRun.id)]);
+                if (currentRun.status === 'completed' || currentRun.status === 'failed') break;
+              }
+            } catch {
+              break;
             }
-          } catch {
-            break;
           }
+          patchSession(sid, { running: false });
         }
+      } else {
         patchSession(sid, { running: false });
       }
-    } else {
+    } catch {
       patchSession(sid, { running: false });
+      notify('Hunt execution failed');
     }
   };
 
@@ -387,28 +410,38 @@ export default function HuntWorkbenchPage() {
   };
 
   const executeHunt = async (kql: string, name: string, templateID?: number) => {
-    const r = await huntWorkbenchAPI.execute({ kql_query: kql, name, ...(templateID ? { template_id: templateID } : {}) });
-    if (r.data) { setRuns(prev => [r.data, ...prev]); setTab('history'); setExpandedRun(r.data.id); notify('Hunt started'); }
+    try {
+      const r = await huntWorkbenchAPI.execute({ kql_query: kql, name, ...(templateID ? { template_id: templateID } : {}) });
+      if (r.data) { setRuns(prev => [r.data, ...prev]); setTab('history'); setExpandedRun(r.data.id); notify('Hunt started'); }
+    } catch { notify('Hunt execution failed'); }
   };
 
   const createTemplate = async () => {
     if (!newTpl.name || !newTpl.kql_query) return;
-    await huntWorkbenchAPI.createTemplate(newTpl);
-    setShowCreateTpl(false);
-    setNewTpl({ name: '', description: '', mitre_tactic: '', mitre_technique: '', kql_query: '', schedule: '' });
-    loadBase();
-    notify('Template saved');
+    try {
+      await huntWorkbenchAPI.createTemplate(newTpl);
+      setShowCreateTpl(false);
+      setNewTpl({ name: '', description: '', mitre_tactic: '', mitre_technique: '', kql_query: '', schedule: '' });
+      loadBase();
+      notify('Template saved');
+    } catch { notify('Failed to save template'); }
   };
 
   const deleteTemplate = async (id: number) => {
-    await huntWorkbenchAPI.deleteTemplate(id);
-    setTemplates(prev => prev.filter(t => t.id !== id));
-    notify('Template deleted');
+    try {
+      await huntWorkbenchAPI.deleteTemplate(id);
+      setTemplates(prev => prev.filter(t => t.id !== id));
+      setConfirmDeleteTpl(null);
+      notify('Template deleted');
+    } catch { notify('Failed to delete template'); }
   };
 
   const updateNotes = async (id: number, notes: string, severity: string) => {
-    await huntWorkbenchAPI.updateNotes(id, notes, severity);
-    setRuns(prev => prev.map(r => r.id === id ? { ...r, notes, severity } : r));
+    try {
+      await huntWorkbenchAPI.updateNotes(id, notes, severity);
+      setRuns(prev => prev.map(r => r.id === id ? { ...r, notes, severity } : r));
+      notify('Notes saved');
+    } catch { notify('Failed to save notes'); }
   };
 
   const runIOCHunt = async () => {
@@ -467,8 +500,12 @@ export default function HuntWorkbenchPage() {
   };
 
   const deleteNote = async (id: number) => {
-    await huntWorkbenchAPI.deleteNote(id);
-    setNotebook(prev => prev.filter(n => n.id !== id));
+    try {
+      await huntWorkbenchAPI.deleteNote(id);
+      setNotebook(prev => prev.filter(n => n.id !== id));
+      setConfirmDeleteNote(null);
+      notify('Note deleted');
+    } catch { notify('Failed to delete note'); }
   };
 
   const filteredTemplates = useMemo(() =>
@@ -479,6 +516,13 @@ export default function HuntWorkbenchPage() {
 
   return (
     <RootLayout title="Hunt Workbench" subtitle="Threat hunting · IOC & TTP pivoting · Evidence collection · MITRE coverage">
+      {loadError && (
+        <div className="mb-3 px-4 py-2.5 rounded-xl text-xs flex items-center justify-between"
+          style={{ background: 'rgba(248,81,73,0.12)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.3)' }}>
+          <span>{loadError}</span>
+          <button onClick={() => setLoadError(null)} className="opacity-70 hover:opacity-100"><X className="h-3.5 w-3.5" /></button>
+        </div>
+      )}
       {toast && <div className="fixed bottom-5 right-5 z-50 g-panel px-4 py-3 text-sm" style={{ color: 'var(--text-1)' }}>{toast}</div>}
 
       {/* Tab bar */}
@@ -590,12 +634,13 @@ export default function HuntWorkbenchPage() {
               {/* Session header */}
               <div className="flex items-center gap-3">
                 <input
+                  id="hunt-session-name" name="hunt-session-name"
                   value={curSession.name}
                   onChange={e => patchSession(curSession.id, { name: e.target.value })}
                   className="g-input text-sm font-medium flex-1"
                   placeholder="Hunt name…"
                 />
-                <select value={curSession.queryLang} onChange={e => patchSession(curSession.id, { queryLang: e.target.value as any })} className="g-select text-xs">
+                <select id="hunt-query-lang" name="hunt-query-lang" value={curSession.queryLang} onChange={e => patchSession(curSession.id, { queryLang: e.target.value as any })} className="g-select text-xs">
                   <option value="kql">KQL</option>
                   <option value="nl">Natural Language</option>
                   <option value="sigma">Sigma</option>
@@ -607,26 +652,30 @@ export default function HuntWorkbenchPage() {
               {curSession.queryLang === 'nl' && (
                 <div className="space-y-2">
                   <textarea
+                    id="hunt-nl-query" name="hunt-nl-query"
                     value={curSession.nlQuery}
                     onChange={e => patchSession(curSession.id, { nlQuery: e.target.value })}
                     className="g-input w-full text-sm resize-none"
                     rows={2}
                     placeholder="Describe what you're hunting: e.g. 'Find PowerShell commands that download files from the internet'"
                   />
-                  <button onClick={() => generateKQL(curSession.id)} disabled={aiGenerating || !curSession.nlQuery}
-                    className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
-                    <Brain className="h-3.5 w-3.5" />
-                    {aiGenerating ? 'Generating…' : 'Generate KQL'}
-                  </button>
+                  {canWrite && (
+                    <button onClick={() => generateKQL(curSession.id)} disabled={aiGenerating || !curSession.nlQuery}
+                      className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
+                      <Brain className="h-3.5 w-3.5" />
+                      {aiGenerating ? 'Generating…' : 'Generate KQL'}
+                    </button>
+                  )}
                 </div>
               )}
 
               {/* Query editor */}
               <div>
-                <label className="block text-[10px] mb-1 font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>
+                <label htmlFor="hunt-query-editor" className="block text-[10px] mb-1 font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>
                   {curSession.queryLang === 'nl' ? 'Generated KQL' : curSession.queryLang.toUpperCase() + ' Query'}
                 </label>
                 <textarea
+                  id="hunt-query-editor" name="hunt-query-editor"
                   value={curSession.query}
                   onChange={e => patchSession(curSession.id, { query: e.target.value })}
                   className="g-input w-full font-mono text-sm resize-none"
@@ -639,26 +688,30 @@ export default function HuntWorkbenchPage() {
               </div>
 
               {/* Action row */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  onClick={() => executeHuntInSession(curSession.id)}
-                  disabled={curSession.running || !curSession.query}
-                  className="g-btn g-btn-primary flex items-center gap-2">
-                  <Play className="h-3.5 w-3.5" />
-                  {curSession.running ? 'Hunting…' : 'Execute Hunt'}
-                </button>
-                <button
-                  onClick={() => { setNewTpl(prev => ({ ...prev, kql_query: curSession.query, name: curSession.name })); setTab('templates'); setShowCreateTpl(true); }}
-                  className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
-                  <Plus className="h-3 w-3" /> Save as Template
-                </button>
-                <button
-                  onClick={() => explainSessionResults(curSession.id)}
-                  disabled={aiRunning || !curSession.run?.findings?.length}
-                  className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
-                  <Brain className="h-3 w-3" /> {aiRunning ? 'Analyzing…' : 'AI Explain'}
-                </button>
-              </div>
+              {canWrite ? (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    onClick={() => executeHuntInSession(curSession.id)}
+                    disabled={curSession.running || !curSession.query}
+                    className="g-btn g-btn-primary flex items-center gap-2">
+                    <Play className="h-3.5 w-3.5" />
+                    {curSession.running ? 'Hunting…' : 'Execute Hunt'}
+                  </button>
+                  <button
+                    onClick={() => { setNewTpl(prev => ({ ...prev, kql_query: curSession.query, name: curSession.name })); setTab('templates'); setShowCreateTpl(true); }}
+                    className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
+                    <Plus className="h-3 w-3" /> Save as Template
+                  </button>
+                  <button
+                    onClick={() => explainSessionResults(curSession.id)}
+                    disabled={aiRunning || !curSession.run?.findings?.length}
+                    className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
+                    <Brain className="h-3 w-3" /> {aiRunning ? 'Analyzing…' : 'AI Explain'}
+                  </button>
+                </div>
+              ) : (
+                <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to execute hunts or save templates.</p>
+              )}
 
               {/* Inline results */}
               {curSession.run && (
@@ -720,29 +773,31 @@ export default function HuntWorkbenchPage() {
             <p className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>Hunt by Indicator of Compromise</p>
             <div className="flex gap-3 flex-wrap">
               <div>
-                <label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>IOC Type</label>
-                <select value={iocType} onChange={e => setIocType(e.target.value)} className="g-select text-sm">
+                <label htmlFor="hunt-ioc-type" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>IOC Type</label>
+                <select id="hunt-ioc-type" name="ioc_type" value={iocType} onChange={e => setIocType(e.target.value)} className="g-select text-sm">
                   {['ip', 'domain', 'sha256', 'md5', 'ja3', 'email', 'url', 'cve'].map(t => <option key={t} value={t}>{t.toUpperCase()}</option>)}
                 </select>
               </div>
               <div className="flex-1 min-w-[200px]">
-                <label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Value</label>
-                <input value={iocValue} onChange={e => setIocValue(e.target.value)} className="g-input w-full text-sm font-mono"
+                <label htmlFor="hunt-ioc-value" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Value</label>
+                <input id="hunt-ioc-value" name="ioc_value" value={iocValue} onChange={e => setIocValue(e.target.value)} className="g-input w-full text-sm font-mono"
                   placeholder={iocType === 'ip' ? '185.220.101.47' : iocType === 'sha256' ? 'e3b0c44298fc1c149afb...' : iocType === 'domain' ? 'evil.example.com' : `Enter ${iocType.toUpperCase()} value`} />
               </div>
               <div>
-                <label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Time Range</label>
-                <select value={iocRange} onChange={e => setIocRange(e.target.value)} className="g-select text-sm">
+                <label htmlFor="hunt-ioc-range" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Time Range</label>
+                <select id="hunt-ioc-range" name="ioc_range" value={iocRange} onChange={e => setIocRange(e.target.value)} className="g-select text-sm">
                   <option value="24h">Last 24h</option>
                   <option value="7d">Last 7 days</option>
                   <option value="30d">Last 30 days</option>
                 </select>
               </div>
-              <div className="flex items-end">
-                <button onClick={runIOCHunt} disabled={iocRunning || !iocValue} className="g-btn g-btn-primary flex items-center gap-2">
-                  <Search className="h-3.5 w-3.5" />{iocRunning ? 'Hunting…' : 'Hunt IOC'}
-                </button>
-              </div>
+              {canWrite && (
+                <div className="flex items-end">
+                  <button onClick={runIOCHunt} disabled={iocRunning || !iocValue} className="g-btn g-btn-primary flex items-center gap-2">
+                    <Search className="h-3.5 w-3.5" />{iocRunning ? 'Hunting…' : 'Hunt IOC'}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -753,9 +808,13 @@ export default function HuntWorkbenchPage() {
                 <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: iocResults.total_hits > 0 ? 'rgba(248,81,73,0.15)' : 'var(--glass-bg-2)', color: iocResults.total_hits > 0 ? '#f85149' : 'var(--text-3)' }}>
                   {iocResults.total_hits} total hits
                 </span>
-                {iocResults.total_hits > 0 && (iocResults.ioc_type === 'ip' || iocResults.ioc_type === 'domain') && (
+                {canWrite && iocResults.total_hits > 0 && (iocResults.ioc_type === 'ip' || iocResults.ioc_type === 'domain') && (
                   <button
-                    onClick={() => dispatchResponse('block_ip', { target: iocResults.value, reason: `IOC hunt match (${iocResults.total_hits} hits)` }, 'ioc-block')}
+                    onClick={() => setConfirmAction({
+                      title: 'Block Indicator',
+                      message: `Block ${iocResults.ioc_type?.toUpperCase()} "${iocResults.value}" across endpoints?`,
+                      onConfirm: () => dispatchResponse('block_ip', { target: iocResults.value, reason: `IOC hunt match (${iocResults.total_hits} hits)` }, 'ioc-block'),
+                    })}
                     disabled={respondingKey === 'ioc-block'}
                     className="g-btn g-btn-ghost text-xs ml-auto">
                     {respondingKey === 'ioc-block' ? 'Blocking…' : 'Block'}
@@ -813,7 +872,7 @@ export default function HuntWorkbenchPage() {
         <div className="space-y-4">
           <div className="flex items-center gap-3">
             <p className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>Hunt by Tactic, Technique & Procedure</p>
-            <select value={ttpRange} onChange={e => setTtpRange(e.target.value)} className="g-select text-xs ml-auto">
+            <select id="hunt-ttp-range" name="ttp_range" value={ttpRange} onChange={e => setTtpRange(e.target.value)} className="g-select text-xs ml-auto">
               <option value="24h">Last 24h</option>
               <option value="7d">Last 7 days</option>
               <option value="30d">Last 30 days</option>
@@ -832,10 +891,12 @@ export default function HuntWorkbenchPage() {
                       <p className="text-[10px] mt-1" style={{ color: 'var(--text-3)' }}>{t.desc}</p>
                     </div>
                   </div>
-                  <button onClick={() => runTTPHunt(t.key as TTPKEY)} disabled={!!running}
-                    className="g-btn g-btn-ghost text-xs w-full flex items-center justify-center gap-1.5">
-                    <Play className="h-3 w-3" />{running ? 'Hunting…' : `Hunt ${t.label}`}
-                  </button>
+                  {canWrite && (
+                    <button onClick={() => runTTPHunt(t.key as TTPKEY)} disabled={!!running}
+                      className="g-btn g-btn-ghost text-xs w-full flex items-center justify-center gap-1.5">
+                      <Play className="h-3 w-3" />{running ? 'Hunting…' : `Hunt ${t.label}`}
+                    </button>
+                  )}
                   {res && (
                     <div className="border-t pt-2" style={{ borderColor: 'var(--border)' }}>
                       <p className="text-[10px] font-semibold" style={{ color: res.total_hits > 0 ? '#f85149' : '#22c55e' }}>
@@ -860,20 +921,22 @@ export default function HuntWorkbenchPage() {
             <p className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>Hunt by Threat Actor</p>
             <div className="flex gap-3 flex-wrap items-end">
               <div className="flex-1 min-w-[200px]">
-                <label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Actor Name</label>
-                <input value={actorName} onChange={e => setActorName(e.target.value)} className="g-input w-full text-sm"
+                <label htmlFor="hunt-actor-name" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Actor Name</label>
+                <input id="hunt-actor-name" name="actor_name" value={actorName} onChange={e => setActorName(e.target.value)} className="g-input w-full text-sm"
                   placeholder="APT29, Lazarus Group, FIN7…" />
               </div>
               <div>
-                <label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Time Range</label>
-                <select value={actorRange} onChange={e => setActorRange(e.target.value)} className="g-select text-sm">
+                <label htmlFor="hunt-actor-range" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Time Range</label>
+                <select id="hunt-actor-range" name="actor_range" value={actorRange} onChange={e => setActorRange(e.target.value)} className="g-select text-sm">
                   <option value="7d">Last 7 days</option>
                   <option value="30d">Last 30 days</option>
                 </select>
               </div>
-              <button onClick={runActorHunt} disabled={actorRunning || !actorName} className="g-btn g-btn-primary flex items-center gap-2">
-                <Users className="h-3.5 w-3.5" />{actorRunning ? 'Hunting…' : 'Hunt Actor'}
-              </button>
+              {canWrite && (
+                <button onClick={runActorHunt} disabled={actorRunning || !actorName} className="g-btn g-btn-primary flex items-center gap-2">
+                  <Users className="h-3.5 w-3.5" />{actorRunning ? 'Hunting…' : 'Hunt Actor'}
+                </button>
+              )}
             </div>
           </div>
 
@@ -927,27 +990,29 @@ export default function HuntWorkbenchPage() {
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
-              <input value={tplSearch} onChange={e => setTplSearch(e.target.value)} className="g-input w-full pl-8 text-sm" placeholder="Search templates…" />
+              <input id="hunt-tpl-search" name="tpl_search" value={tplSearch} onChange={e => setTplSearch(e.target.value)} className="g-input w-full pl-8 text-sm" placeholder="Search templates…" />
             </div>
-            <button onClick={() => setShowCreateTpl(!showCreateTpl)} className="g-btn g-btn-primary text-xs flex items-center gap-1.5">
-              <Plus className="h-3.5 w-3.5" /> Save Template
-            </button>
+            {canWrite && (
+              <button onClick={() => setShowCreateTpl(!showCreateTpl)} className="g-btn g-btn-primary text-xs flex items-center gap-1.5">
+                <Plus className="h-3.5 w-3.5" /> Save Template
+              </button>
+            )}
           </div>
 
-          {showCreateTpl && (
+          {showCreateTpl && canWrite && (
             <div className="g-card p-4 space-y-3">
               <p className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>New Hunt Template</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div><label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Name</label>
-                  <input value={newTpl.name} onChange={e => setNewTpl(p => ({ ...p, name: e.target.value }))} className="g-input w-full text-xs" /></div>
-                <div><label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>MITRE Technique</label>
-                  <input value={newTpl.mitre_technique} onChange={e => setNewTpl(p => ({ ...p, mitre_technique: e.target.value }))} className="g-input w-full text-xs font-mono" placeholder="T1059" /></div>
-                <div className="sm:col-span-2"><label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>KQL Query</label>
-                  <textarea value={newTpl.kql_query} onChange={e => setNewTpl(p => ({ ...p, kql_query: e.target.value }))} className="g-input w-full text-xs font-mono resize-none" rows={3} /></div>
-                <div><label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Schedule (cron)</label>
-                  <input value={newTpl.schedule} onChange={e => setNewTpl(p => ({ ...p, schedule: e.target.value }))} className="g-input w-full text-xs font-mono" placeholder="0 6 * * 1" /></div>
-                <div><label className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Description</label>
-                  <input value={newTpl.description} onChange={e => setNewTpl(p => ({ ...p, description: e.target.value }))} className="g-input w-full text-xs" /></div>
+                <div><label htmlFor="hunt-tpl-name" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Name</label>
+                  <input id="hunt-tpl-name" name="tpl_name" value={newTpl.name} onChange={e => setNewTpl(p => ({ ...p, name: e.target.value }))} className="g-input w-full text-xs" /></div>
+                <div><label htmlFor="hunt-tpl-mitre" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>MITRE Technique</label>
+                  <input id="hunt-tpl-mitre" name="tpl_mitre" value={newTpl.mitre_technique} onChange={e => setNewTpl(p => ({ ...p, mitre_technique: e.target.value }))} className="g-input w-full text-xs font-mono" placeholder="T1059" /></div>
+                <div className="sm:col-span-2"><label htmlFor="hunt-tpl-kql" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>KQL Query</label>
+                  <textarea id="hunt-tpl-kql" name="tpl_kql" value={newTpl.kql_query} onChange={e => setNewTpl(p => ({ ...p, kql_query: e.target.value }))} className="g-input w-full text-xs font-mono resize-none" rows={3} /></div>
+                <div><label htmlFor="hunt-tpl-sched" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Schedule (cron)</label>
+                  <input id="hunt-tpl-sched" name="tpl_schedule" value={newTpl.schedule} onChange={e => setNewTpl(p => ({ ...p, schedule: e.target.value }))} className="g-input w-full text-xs font-mono" placeholder="0 6 * * 1" /></div>
+                <div><label htmlFor="hunt-tpl-desc" className="block text-[10px] mb-1" style={{ color: 'var(--text-3)' }}>Description</label>
+                  <input id="hunt-tpl-desc" name="tpl_description" value={newTpl.description} onChange={e => setNewTpl(p => ({ ...p, description: e.target.value }))} className="g-input w-full text-xs" /></div>
               </div>
               <div className="flex justify-end gap-2">
                 <button onClick={() => setShowCreateTpl(false)} className="g-btn g-btn-ghost text-xs">Cancel</button>
@@ -988,15 +1053,19 @@ export default function HuntWorkbenchPage() {
                       <p className="text-[11px]" style={{ color: 'var(--text-3)' }}>{t.description}</p>
                       <p className="font-mono text-[10px] mt-1 truncate" style={{ color: 'var(--text-3)' }}>{t.kql_query}</p>
                     </div>
-                    <button onClick={() => executeHunt(t.kql_query, t.name, t.id)} className="g-btn g-btn-ghost text-xs flex items-center gap-1.5 shrink-0">
-                      <Play className="h-3 w-3" /> Run
-                    </button>
+                    {canWrite && (
+                      <button onClick={() => executeHunt(t.kql_query, t.name, t.id)} className="g-btn g-btn-ghost text-xs flex items-center gap-1.5 shrink-0">
+                        <Play className="h-3 w-3" /> Run
+                      </button>
+                    )}
                     <button onClick={() => loadTemplateIntoSession(t.kql_query, t.name)} className="g-btn g-btn-ghost text-xs flex items-center gap-1.5 shrink-0">
                       <Eye className="h-3 w-3" /> Edit
                     </button>
-                    <button onClick={() => deleteTemplate(t.id)} className="p-1.5 rounded hover:bg-[var(--glass-bg-2)]">
-                      <Trash2 className="h-3.5 w-3.5" style={{ color: '#f85149' }} />
-                    </button>
+                    {canWrite && (
+                      <button onClick={() => setConfirmDeleteTpl(t)} className="p-1.5 rounded hover:bg-[var(--glass-bg-2)]">
+                        <Trash2 className="h-3.5 w-3.5" style={{ color: '#f85149' }} />
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1022,7 +1091,18 @@ export default function HuntWorkbenchPage() {
               expanded={expandedRun === r.id}
               onExpand={() => setExpandedRun(prev => prev === r.id ? null : r.id)}
               onUpdateNotes={updateNotes}
-              onRespond={(action, opts, key) => dispatchResponse(action, { ...opts, run_id: r.id }, key)}
+              canWrite={canWrite}
+              onRespond={(action, opts, key) => {
+                if (action === 'isolate_host') {
+                  setConfirmAction({
+                    title: 'Isolate Host',
+                    message: `Isolate host ${opts.hostname || `Agent #${opts.agent_id}`} from the network?`,
+                    onConfirm: () => dispatchResponse(action, { agent_id: opts.agent_id, reason: opts.reason, run_id: r.id }, key),
+                  });
+                } else {
+                  dispatchResponse(action, { ...opts, run_id: r.id }, key);
+                }
+              }}
               respondingKey={respondingKey} />
           ))}
         </div>
@@ -1032,20 +1112,25 @@ export default function HuntWorkbenchPage() {
       {tab === 'notebook' && (
         <div className="space-y-4">
           <div className="g-card p-4 space-y-3">
-            <p className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>Add Evidence / Note</p>
-            <div className="flex gap-2">
-              <select value={noteType} onChange={e => setNoteType(e.target.value)} className="g-select text-xs">
-                <option value="note">Note</option>
-                <option value="query">Query</option>
-                <option value="evidence">Evidence</option>
-                <option value="bookmark">Bookmark</option>
-              </select>
-            </div>
-            <textarea value={noteContent} onChange={e => setNoteContent(e.target.value)}
-              className="g-input w-full text-sm resize-none font-mono" rows={4}
-              placeholder="Write notes, paste queries, record evidence…&#10;&#10;Markdown supported." />
+            {canWrite && (
+              <>
+                <p className="text-sm font-semibold" style={{ color: 'var(--text-1)' }}>Add Evidence / Note</p>
+                <div className="flex gap-2">
+                  <select id="hunt-note-type" name="note_type" value={noteType} onChange={e => setNoteType(e.target.value)} className="g-select text-xs">
+                    <option value="note">Note</option>
+                    <option value="query">Query</option>
+                    <option value="evidence">Evidence</option>
+                    <option value="bookmark">Bookmark</option>
+                  </select>
+                </div>
+                <textarea id="hunt-note-content" name="note_content" value={noteContent} onChange={e => setNoteContent(e.target.value)}
+                  className="g-input w-full text-sm resize-none font-mono" rows={4}
+                  placeholder="Write notes, paste queries, record evidence…&#10;&#10;Markdown supported." />
+              </>
+            )}
             <div className="flex justify-between items-center">
               <button
+                disabled={notebook.length === 0}
                 onClick={() => {
                   const md = notebook.map(n => `## ${n.content_type} — ${n.created_at}\n\n${n.content}`).join('\n\n---\n\n');
                   const blob = new Blob([md], { type: 'text/markdown' });
@@ -1055,9 +1140,11 @@ export default function HuntWorkbenchPage() {
                 className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
                 <Download className="h-3 w-3" /> Export Markdown
               </button>
-              <button onClick={addNote} disabled={noteSaving || !noteContent} className="g-btn g-btn-primary text-xs">
-                {noteSaving ? 'Saving…' : 'Add Entry'}
-              </button>
+              {canWrite && (
+                <button onClick={addNote} disabled={noteSaving || !noteContent} className="g-btn g-btn-primary text-xs">
+                  {noteSaving ? 'Saving…' : 'Add Entry'}
+                </button>
+              )}
             </div>
           </div>
 
@@ -1074,9 +1161,11 @@ export default function HuntWorkbenchPage() {
                     <span className="text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--accent-glow)', color: 'var(--accent)' }}>{n.content_type}</span>
                     <span className="text-[10px]" style={{ color: 'var(--text-3)' }}>{n.created_by} · {timeAgo(n.created_at)}</span>
                   </div>
-                  <button onClick={() => deleteNote(n.id)} className="p-1 rounded hover:bg-[var(--glass-bg-2)]">
-                    <Trash2 className="h-3 w-3" style={{ color: '#f85149' }} />
-                  </button>
+                  {canWrite && (
+                    <button onClick={() => setConfirmDeleteNote(n)} className="p-1 rounded hover:bg-[var(--glass-bg-2)]">
+                      <Trash2 className="h-3 w-3" style={{ color: '#f85149' }} />
+                    </button>
+                  )}
                 </div>
                 <pre className="text-xs whitespace-pre-wrap font-mono" style={{ color: 'var(--text-2)' }}>{n.content}</pre>
               </div>
@@ -1204,6 +1293,45 @@ export default function HuntWorkbenchPage() {
             </div>
           </div>
         </div>
+      )}
+      {confirmDeleteTpl && (
+        <Modal open onClose={() => setConfirmDeleteTpl(null)} title="Delete Hunt Template">
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Delete template <span className="font-semibold" style={{ color: 'var(--text-1)' }}>{confirmDeleteTpl.name}</span>? This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmDeleteTpl(null)} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={() => deleteTemplate(confirmDeleteTpl.id)} className="g-btn g-btn-danger text-xs">Delete</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {confirmDeleteNote && (
+        <Modal open onClose={() => setConfirmDeleteNote(null)} title="Delete Notebook Entry">
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Delete this {confirmDeleteNote.content_type} entry? This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmDeleteNote(null)} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={() => deleteNote(confirmDeleteNote.id)} className="g-btn g-btn-danger text-xs">Delete</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {confirmAction && (
+        <Modal open onClose={() => setConfirmAction(null)} title={confirmAction.title}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>{confirmAction.message}</p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmAction(null)} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={async () => { const fn = confirmAction.onConfirm; setConfirmAction(null); await fn(); }} className="g-btn g-btn-danger text-xs">Confirm</button>
+            </div>
+          </div>
+        </Modal>
       )}
     </RootLayout>
   );

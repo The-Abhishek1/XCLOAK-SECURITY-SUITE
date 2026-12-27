@@ -4,10 +4,11 @@ import {
   useState, useEffect, useCallback, useMemo, useRef,
 } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { useUser } from '@/context/UserContext';
 import { correlationAPI, pbAPI, playbooksAPI } from '@/lib/api';
 import { CorrelationMatch } from '@/types';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard } from '@/components/design-system';
+import { MetricCard, Modal } from '@/components/design-system';
 import { Activity, AlertTriangle, ArrowRight, BarChart3, Brain, Check, CheckCircle2, ChevronDown, ChevronUp, Copy, Cpu, Database, Filter, GitBranch, GitMerge, Layers, Network, Play, Plus, Search, Shield, Target, ToggleLeft, ToggleRight, Trash2, Zap, Lock } from 'lucide-react';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -508,7 +509,7 @@ function BlockEditor({ block, onUpdate, onRemove, depth = 0 }: {
   );
 }
 
-function VisualBuilderPanel({ onCreateRule }: { onCreateRule: (form: typeof EMPTY_FORM) => void }) {
+function VisualBuilderPanel({ canWrite, onCreateRule }: { canWrite: boolean; onCreateRule: (form: typeof EMPTY_FORM) => void }) {
   const [tree, setTree] = useState<BuilderBlock>({
     id: 'root', type: 'if', value: 'VPN Login',
     children: [
@@ -572,22 +573,28 @@ function VisualBuilderPanel({ onCreateRule }: { onCreateRule: (form: typeof EMPT
           ))}
         </div>
 
-        <div className="grid grid-cols-2 gap-3 mb-3">
-          <div>
-            <label className="text-[10px] uppercase tracking-wider mb-1 block" style={{ color: 'var(--text-3)' }}>Rule Name</label>
-            <input value={ruleName} onChange={e => setRuleName(e.target.value)}
-              placeholder="e.g. VPN Lateral Movement Chain" className="g-input text-xs w-full" />
-          </div>
-          <div>
-            <label className="text-[10px] uppercase tracking-wider mb-1 block" style={{ color: 'var(--text-3)' }}>Action</label>
-            <select value={action} onChange={e => setAction(e.target.value)} className="g-select text-xs w-full">
-              {ACTIONS.map(a => <option key={a} value={a}>{a}</option>)}
-            </select>
-          </div>
-        </div>
-        <button onClick={handleCreate} disabled={!ruleName} className="g-btn g-btn-primary text-xs">
-          <Plus className="w-3.5 h-3.5" /> Create Rule from Builder
-        </button>
+        {canWrite ? (
+          <>
+            <div className="grid grid-cols-2 gap-3 mb-3">
+              <div>
+                <label className="text-[10px] uppercase tracking-wider mb-1 block" style={{ color: 'var(--text-3)' }}>Rule Name</label>
+                <input id="corr-builder-name" name="builderRuleName" value={ruleName} onChange={e => setRuleName(e.target.value)}
+                  placeholder="e.g. VPN Lateral Movement Chain" className="g-input text-xs w-full" />
+              </div>
+              <div>
+                <label className="text-[10px] uppercase tracking-wider mb-1 block" style={{ color: 'var(--text-3)' }}>Action</label>
+                <select id="corr-builder-action" name="builderAction" value={action} onChange={e => setAction(e.target.value)} className="g-select text-xs w-full">
+                  {ACTIONS.map(a => <option key={a} value={a}>{a}</option>)}
+                </select>
+              </div>
+            </div>
+            <button onClick={handleCreate} disabled={!ruleName.trim()} className="g-btn g-btn-primary text-xs disabled:opacity-40">
+              <Plus className="w-3.5 h-3.5" /> Create Rule from Builder
+            </button>
+          </>
+        ) : (
+          <p className="text-xs" style={{ color: 'var(--text-3)' }}>Creating correlation rules requires analyst or admin permissions.</p>
+        )}
       </div>
 
       {/* Architecture diagram */}
@@ -633,12 +640,20 @@ function VisualBuilderPanel({ onCreateRule }: { onCreateRule: (form: typeof EMPT
 
 // ── AI Analysis Panel ──────────────────────────────────────────────────────────
 
-function AIAnalysisPanel() {
+function AIAnalysisPanel({ canWrite }: { canWrite: boolean }) {
   const [action, setAction] = useState('analyze');
   const [context, setContext] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<AIResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  if (!canWrite) {
+    return (
+      <div className="g-card p-6 text-xs" style={{ color: 'var(--text-3)' }}>
+        AI correlation analysis requires analyst or admin permissions.
+      </div>
+    );
+  }
 
   const AI_ACTIONS = [
     { id: 'analyze',  label: 'Analyze Matches',   icon: Brain,      desc: 'Analyze recent correlation matches for patterns and campaigns' },
@@ -679,7 +694,7 @@ function AIAnalysisPanel() {
 
       <div className="g-card p-4 space-y-3">
         <label className="text-xs font-medium" style={{ color: 'var(--text-2)' }}>Additional Context (optional)</label>
-        <textarea value={context} onChange={e => setContext(e.target.value)}
+        <textarea id="correlation-ai-context" name="aiContext" value={context} onChange={e => setContext(e.target.value)}
           placeholder="Describe environment, active incidents, threat actor context, etc."
           className="g-input w-full text-xs resize-none" rows={3} />
         <button onClick={run} disabled={loading} className="g-btn g-btn-primary text-xs">
@@ -781,7 +796,7 @@ function SimulationPanel() {
           ))}
           <div className="flex items-center gap-2">
             <span className="text-[11px] w-5 text-right shrink-0 font-mono" style={{ color: 'var(--text-3)' }}>{chain.length + 1}.</span>
-            <input value={newStage} onChange={e => setNewStage(e.target.value)}
+            <input id="corr-sim-stage" name="newStage" value={newStage} onChange={e => setNewStage(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && addStage()}
               placeholder="Add stage (e.g. DNS Tunnel)…"
               className="flex-1 g-input text-xs" />
@@ -791,7 +806,7 @@ function SimulationPanel() {
 
         <div className="flex items-center gap-3">
           <label className="text-xs shrink-0" style={{ color: 'var(--text-2)' }}>Window (min)</label>
-          <input type="number" value={window} onChange={e => setWindow(Number(e.target.value))}
+          <input id="corr-sim-window" name="simWindow" type="number" value={window} onChange={e => setWindow(Number(e.target.value))}
             className="g-input text-xs w-20" min={1} max={1440} />
           <button onClick={run} disabled={loading || !chain.length} className="g-btn g-btn-primary text-xs ml-auto">
             <Play className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -880,11 +895,12 @@ function SimulationPanel() {
 
 // ── Rule list (from existing page, preserved) ─────────────────────────────────
 
-function RulesTab({ rules, playbooks, onToggle, onDelete, onToggleMatches, expandedId, matches, matchesLoading }: {
+function RulesTab({ rules, playbooks, canWrite, onToggle, onDelete, onToggleMatches, expandedId, matches, matchesLoading }: {
   rules: Rule[];
   playbooks: { id: number; name: string }[];
+  canWrite: boolean;
   onToggle: (id: number, enabled: boolean) => void;
-  onDelete: (id: number) => void;
+  onDelete: (rule: Rule) => void;
   onToggleMatches: (id: number) => void;
   expandedId: number | null;
   matches: CorrelationMatch[];
@@ -941,10 +957,10 @@ function RulesTab({ rules, playbooks, onToggle, onDelete, onToggleMatches, expan
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-40">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5" style={{ color: 'var(--text-3)' }} />
-          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search rules…"
+          <input id="corr-rules-search" name="rulesSearch" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search rules…"
             className="g-input pl-8 py-1.5 text-xs w-full" />
         </div>
-        <select value={typeF} onChange={e => setTypeF(e.target.value)} className="g-select text-xs py-1">
+        <select id="corr-rules-type" name="rulesType" value={typeF} onChange={e => setTypeF(e.target.value)} className="g-select text-xs py-1">
           <option value="">All types</option>
           {CORRELATION_TYPES.map(t => <option key={t.id} value={t.id}>{t.id}</option>)}
         </select>
@@ -985,11 +1001,19 @@ function RulesTab({ rules, playbooks, onToggle, onDelete, onToggleMatches, expan
         ) : filtered.map(r => (
           <div key={r.id} className="g-card mb-2">
             <div className="flex items-start gap-3 px-4 py-3">
-              <button onClick={() => onToggle(r.id, r.enabled)} className="mt-0.5 shrink-0">
-                {r.enabled
-                  ? <ToggleRight className="h-5 w-5" style={{ color: 'var(--accent)' }} />
-                  : <ToggleLeft  className="h-5 w-5" style={{ color: 'var(--text-3)' }} />}
-              </button>
+              {canWrite ? (
+                <button onClick={() => onToggle(r.id, r.enabled)} className="mt-0.5 shrink-0">
+                  {r.enabled
+                    ? <ToggleRight className="h-5 w-5" style={{ color: 'var(--accent)' }} />
+                    : <ToggleLeft  className="h-5 w-5" style={{ color: 'var(--text-3)' }} />}
+                </button>
+              ) : (
+                <span className="mt-0.5 shrink-0">
+                  {r.enabled
+                    ? <ToggleRight className="h-5 w-5" style={{ color: 'var(--accent)' }} />
+                    : <ToggleLeft  className="h-5 w-5" style={{ color: 'var(--text-3)' }} />}
+                </span>
+              )}
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 mb-1 flex-wrap">
                   <p className="text-xs font-medium" style={{ color: 'var(--text-1)' }}>{r.name}</p>
@@ -1013,9 +1037,11 @@ function RulesTab({ rules, playbooks, onToggle, onDelete, onToggleMatches, expan
                   {expandedId === r.id ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                 </button>
                 <span>{timeAgo(r.created_at)}</span>
-                <button onClick={() => onDelete(r.id)} style={{ color: 'var(--text-3)' }}>
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                {canWrite && (
+                  <button onClick={() => onDelete(r)} style={{ color: 'var(--text-3)' }} title="Delete rule">
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             </div>
             {expandedId === r.id && (
@@ -1104,24 +1130,24 @@ function CreateRuleModal({ onClose, onCreated }: { onClose: () => void; onCreate
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="text-xs mb-1 block" style={{ color: 'var(--text-3)' }}>Rule Name *</label>
-              <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
+              <input id="corr-create-name" name="name" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
                 placeholder="e.g. T1078 Lateral Movement" className="g-input w-full" />
             </div>
             <div>
               <label className="text-xs mb-1 block" style={{ color: 'var(--text-3)' }}>Action *</label>
-              <select value={form.action} onChange={e => setForm(f => ({ ...f, action: e.target.value }))} className="g-select w-full">
+              <select id="corr-create-action" name="action" value={form.action} onChange={e => setForm(f => ({ ...f, action: e.target.value }))} className="g-select w-full">
                 {ACTIONS.map(a => <option key={a} value={a}>{a}</option>)}
               </select>
             </div>
           </div>
           <div>
             <label className="text-xs mb-1 block" style={{ color: 'var(--text-3)' }}>Description</label>
-            <input value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
+            <input id="corr-create-desc" name="description" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
               placeholder="What does this rule detect?" className="g-input w-full" />
           </div>
           <div>
             <label className="text-xs mb-1 block" style={{ color: 'var(--text-3)' }}>Correlation Type *</label>
-            <select value={form.correlation_type} onChange={e => setForm(f => ({ ...f, correlation_type: e.target.value }))} className="g-select w-full">
+            <select id="corr-create-type" name="correlationType" value={form.correlation_type} onChange={e => setForm(f => ({ ...f, correlation_type: e.target.value }))} className="g-select w-full">
               {CORRELATION_TYPES.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
             </select>
           </div>
@@ -1217,8 +1243,11 @@ function CreateRuleModal({ onClose, onCreated }: { onClose: () => void; onCreate
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function CorrelationPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<ViewTab>('overview');
   const [hours, setHours] = useState(24);
+  const [confirmDeleteRule, setConfirmDeleteRule] = useState<Rule | null>(null);
   const loaded = useRef<Partial<Record<ViewTab, boolean>>>({});
 
   const [overview,    setOverview]    = useState<Overview | null>(null);
@@ -1289,6 +1318,8 @@ export default function CorrelationPage() {
         default:
           break;
       }
+    } catch {
+      notify('Could not load section data');
     } finally {
       setLoadingTab(false);
     }
@@ -1296,8 +1327,8 @@ export default function CorrelationPage() {
 
   useEffect(() => {
     loaded.current = {};
-    loadTab(tab);
-  }, [tab, hours]);
+    void loadTab(tab);
+  }, [tab, hours, loadTab]);
 
   useEffect(() => {
     pbAPI.getLibrary()
@@ -1317,15 +1348,23 @@ export default function CorrelationPage() {
   };
 
   const toggleRule = async (id: number, enabled: boolean) => {
-    await correlationAPI.toggle(id, !enabled);
-    setRules(rs => rs.map(r => r.id === id ? { ...r, enabled: !enabled } : r));
-    notify(enabled ? 'Rule disabled' : 'Rule enabled');
+    try {
+      await correlationAPI.toggle(id, !enabled);
+      setRules(rs => rs.map(r => r.id === id ? { ...r, enabled: !enabled } : r));
+      notify(enabled ? 'Rule disabled' : 'Rule enabled');
+    } catch {
+      notify('Failed to toggle rule');
+    }
   };
 
   const deleteRule = async (id: number) => {
-    await correlationAPI.delete(id);
-    setRules(rs => rs.filter(r => r.id !== id));
-    notify('Rule deleted');
+    try {
+      await correlationAPI.delete(id);
+      setRules(rs => rs.filter(r => r.id !== id));
+      notify('Rule deleted');
+    } catch {
+      notify('Failed to delete rule');
+    }
   };
 
   const toggleMatches = async (ruleId: number) => {
@@ -1349,16 +1388,18 @@ export default function CorrelationPage() {
       subtitle="Multi-stage attack detection · Temporal correlation · Alert grouping"
       actions={
         <div className="flex items-center gap-2">
-          <select value={hours} onChange={e => { setHours(Number(e.target.value)); loaded.current = {}; }}
+          <select id="correlation-window" name="hours" value={hours} onChange={e => { setHours(Number(e.target.value)); loaded.current = {}; }}
             className="g-select text-xs py-1">
             {[6, 12, 24, 48, 168].map(h => <option key={h} value={h}>{h === 168 ? '7d' : `${h}h`}</option>)}
           </select>
           <button onClick={() => { loaded.current = {}; loadTab(tab, true); }} className="g-btn g-btn-ghost text-xs" title="Refresh">
             <span className={loadingTab ? 'animate-spin' : ''} style={{ display: 'inline-block' }}>↻</span>
           </button>
-          <button onClick={() => setShowCreate(true)} className="g-btn g-btn-primary text-xs">
-            <Plus className="h-3.5 w-3.5" /> New Rule
-          </button>
+          {canWrite && (
+            <button onClick={() => setShowCreate(true)} className="g-btn g-btn-primary text-xs">
+              <Plus className="h-3.5 w-3.5" /> New Rule
+            </button>
+          )}
         </div>
       }>
 
@@ -1453,15 +1494,15 @@ export default function CorrelationPage() {
 
       {/* ── Rules ── */}
       {tab === 'rules' && (
-        <RulesTab rules={rules} playbooks={playbooks}
-          onToggle={toggleRule} onDelete={deleteRule}
+        <RulesTab rules={rules} playbooks={playbooks} canWrite={canWrite}
+          onToggle={toggleRule} onDelete={setConfirmDeleteRule}
           onToggleMatches={toggleMatches}
           expandedId={expandedId} matches={matches} matchesLoading={matchesLoading} />
       )}
 
       {/* ── Builder ── */}
       {tab === 'builder' && (
-        <VisualBuilderPanel onCreateRule={async (form) => {
+        <VisualBuilderPanel canWrite={canWrite} onCreateRule={async (form) => {
           try {
             await correlationAPI.create(form);
             notify('Rule created from builder');
@@ -1618,7 +1659,7 @@ export default function CorrelationPage() {
       )}
 
       {/* ── AI Analysis ── */}
-      {tab === 'ai' && <AIAnalysisPanel />}
+      {tab === 'ai' && <AIAnalysisPanel canWrite={canWrite} />}
 
       {/* ── Simulation ── */}
       {tab === 'testing' && <SimulationPanel />}
@@ -1661,6 +1702,30 @@ export default function CorrelationPage() {
             <div className="py-16 text-center text-sm animate-pulse" style={{ color: 'var(--text-3)' }}>Loading…</div>
           )}
         </div>
+      )}
+
+      {confirmDeleteRule && (
+        <Modal open={Boolean(confirmDeleteRule)} title={`Delete correlation rule "${confirmDeleteRule.name}"?`} onClose={() => setConfirmDeleteRule(null)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              This will permanently remove this correlation rule.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmDeleteRule(null)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={() => {
+                  const target = confirmDeleteRule;
+                  setConfirmDeleteRule(null);
+                  void deleteRule(target.id);
+                }}>
+                Delete Rule
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </RootLayout>
   );

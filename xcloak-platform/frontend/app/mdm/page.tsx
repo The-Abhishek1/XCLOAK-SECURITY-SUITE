@@ -1153,7 +1153,7 @@ function AnalyticsTab({ d, liveDevices }: { d: MDMEFleetAnalytics; liveDevices: 
 
 // ── Tab: AI Insights ──────────────────────────────────────────────────────────
 
-function AIInsightsTab({ device }: { device: any }) {
+function AIInsightsTab({ device, canWrite }: { device: any; canWrite: boolean }) {
   const [action, setAction] = useState('device_health_summary');
   const [loading, setLoading] = useState(false);
   const [response, setResponse] = useState('');
@@ -1178,12 +1178,16 @@ function AIInsightsTab({ device }: { device: any }) {
           {pill(device.platform)}{pill(device.compliance_status)}
         </div>
       )}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        {AI_ACTIONS.map(a => (
-          <ActionButton key={a.id} variant={action === a.id ? 'primary' : 'ghost'}
-            onClick={() => run(a.id)} style={{ fontSize: 13 }}>{a.label}</ActionButton>
-        ))}
-      </div>
+      {canWrite ? (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {AI_ACTIONS.map(a => (
+            <ActionButton key={a.id} variant={action === a.id ? 'primary' : 'ghost'}
+              onClick={() => run(a.id)} style={{ fontSize: 13 }}>{a.label}</ActionButton>
+          ))}
+        </div>
+      ) : (
+        <EmptyState title="Read-only access" message="AI MDM Advisor requires analyst or admin permissions." />
+      )}
       {loading && <div className="g-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-2)', fontStyle: 'italic' }}>Analyzing fleet telemetry…</div>}
       {!loading && response && (
         <div className="g-card" style={{ padding: 24 }}>
@@ -1201,12 +1205,14 @@ function AIInsightsTab({ device }: { device: any }) {
 
 // ── Tab: Reports ──────────────────────────────────────────────────────────────
 
-function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => void }) {
+function ReportsTab({ reports, onRefresh, canWrite }: { reports: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [title, setTitle] = useState('');
   const [rtype, setRtype] = useState('device_inventory');
   const [format, setFormat] = useState('pdf');
   const [gen, setGen] = useState(false);
   const [viewing, setViewing] = useState<any>(null);
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
 
   const generate = async () => {
     if (!title.trim()) return;
@@ -1224,41 +1230,47 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
   };
 
   const removeReport = async (reportId: string) => {
+    setDeleting(reportId);
     try {
       await mdmeAPI.deleteReport(reportId);
       if (viewing?.report_id === reportId) setViewing(null);
+      setConfirmDelete(null);
       showToast('Report deleted', 'info');
       onRefresh();
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to delete report', 'error');
+    } finally {
+      setDeleting(null);
     }
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <SectionCard title="Generate Report">
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <input className="g-input" value={title} onChange={e => setTitle(e.target.value)}
-            placeholder="Report title…" style={{ minWidth: 240 }} />
-          <select className="g-input" value={rtype} onChange={e => setRtype(e.target.value)}>
-            <option value="device_inventory">Device Inventory</option>
-            <option value="compliance_report">Compliance Report</option>
-            <option value="security_policy_report">Security Policy Report</option>
-            <option value="application_inventory">Application Inventory</option>
-            <option value="lost_device_report">Lost Device Report</option>
-            <option value="executive_mdm_summary">Executive MDM Summary</option>
-            <option value="audit_report">Audit Report</option>
-          </select>
-          <select className="g-input" value={format} onChange={e => setFormat(e.target.value)}>
-            <option value="pdf">PDF</option>
-            <option value="csv">CSV</option>
-            <option value="xlsx">XLSX</option>
-          </select>
-          <ActionButton variant="primary" icon={FilePlus2} onClick={generate} disabled={!title.trim() || gen}>
-            {gen ? 'Generating…' : 'Generate'}
-          </ActionButton>
-        </div>
-      </SectionCard>
+      {canWrite && (
+        <SectionCard title="Generate Report">
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <input id="mdm-report-title" name="mdm_report_title" className="g-input" value={title} onChange={e => setTitle(e.target.value)}
+              placeholder="Report title…" style={{ minWidth: 240 }} />
+            <select id="mdm-report-type" name="mdm_report_type" className="g-input" value={rtype} onChange={e => setRtype(e.target.value)}>
+              <option value="device_inventory">Device Inventory</option>
+              <option value="compliance_report">Compliance Report</option>
+              <option value="security_policy_report">Security Policy Report</option>
+              <option value="application_inventory">Application Inventory</option>
+              <option value="lost_device_report">Lost Device Report</option>
+              <option value="executive_mdm_summary">Executive MDM Summary</option>
+              <option value="audit_report">Audit Report</option>
+            </select>
+            <select id="mdm-report-format" name="mdm_report_format" className="g-input" value={format} onChange={e => setFormat(e.target.value)}>
+              <option value="pdf">PDF</option>
+              <option value="csv">CSV</option>
+              <option value="xlsx">XLSX</option>
+            </select>
+            <ActionButton variant="primary" icon={FilePlus2} onClick={generate} disabled={!title.trim() || gen}>
+              {gen ? 'Generating…' : 'Generate'}
+            </ActionButton>
+          </div>
+        </SectionCard>
+      )}
       <DataTable<any>
         rows={reports ?? []}
         rowKey={(r: any) => r.report_id}
@@ -1275,11 +1287,24 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
             <div className="flex items-center gap-1">
               <ActionButton variant="ghost" icon={Eye} onClick={() => setViewing(r)} style={{ padding: '2px 8px', fontSize: 11 }}>View</ActionButton>
               <ActionButton variant="ghost" icon={Download} onClick={() => downloadReportFile(r)} style={{ padding: '2px 8px', fontSize: 11 }}>Export</ActionButton>
-              <ActionButton variant="ghost" icon={Trash2} onClick={() => void removeReport(r.report_id)} style={{ padding: '2px 6px', fontSize: 11, color: '#ef4444' }}>{''}</ActionButton>
+              {canWrite && <ActionButton variant="ghost" icon={Trash2} disabled={deleting === r.report_id} onClick={() => setConfirmDelete(r)} style={{ padding: '2px 6px', fontSize: 11, color: '#ef4444' }}>{''}</ActionButton>}
             </div>
           ) },
         ]}
       />
+      <Modal open={!!confirmDelete} onClose={() => { if (!deleting) setConfirmDelete(null); }} title="Delete MDM Report" maxWidth={420}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+            Delete report <strong>{confirmDelete?.title}</strong>? This action cannot be undone.
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <ActionButton variant="ghost" disabled={!!deleting} onClick={() => setConfirmDelete(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="danger" disabled={deleting === confirmDelete?.report_id} onClick={() => confirmDelete && void removeReport(confirmDelete.report_id)} style={{ fontSize: 12 }}>
+              {deleting === confirmDelete?.report_id ? 'Deleting…' : 'Delete Report'}
+            </ActionButton>
+          </div>
+        </div>
+      </Modal>
       <Modal open={!!viewing} onClose={() => setViewing(null)} title={viewing?.title} maxWidth={600}>
         {viewing && (
           <div className="space-y-4">
@@ -1300,13 +1325,13 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
 
 // ── Tab: Notifications ───────────────────────────────────────────────────────
 
-function NotificationsTab({ notifs, onMarkRead }: { notifs: any[]; onMarkRead: () => void }) {
+function NotificationsTab({ notifs, onMarkRead, canWrite }: { notifs: any[]; onMarkRead: () => void; canWrite: boolean }) {
   const sevColor: Record<string, string> = { critical: '#ef4444', high: '#f97316', medium: '#eab308', low: '#22c55e', info: '#3b82f6' };
   const unread = notifs.filter(n => !n.read).length;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        {unread > 0 && (
+        {canWrite && unread > 0 && (
           <ActionButton variant="ghost" onClick={onMarkRead} style={{ fontSize: 11 }}>
             Mark all read ({unread})
           </ActionButton>
@@ -1352,9 +1377,9 @@ function AuditTab({ entries }: { entries: any[] }) {
       padded={false}
       actions={
         <div className="flex flex-wrap gap-2">
-          <input className="g-input" style={{ fontSize: 12, padding: '5px 10px', width: 200 }}
+          <input id="mdm-audit-search" name="mdm_audit_search" className="g-input" style={{ fontSize: 12, padding: '5px 10px', width: 200 }}
             placeholder="Filter actor, object, details…" value={search} onChange={e => setSearch(e.target.value)} />
-          <select className="g-input" style={{ fontSize: 12, padding: '5px 10px' }}
+          <select id="mdm-audit-action" name="mdm_audit_action" className="g-input" style={{ fontSize: 12, padding: '5px 10px' }}
             value={actionFilter} onChange={e => setActionFilter(e.target.value)}>
             <option value="all">All Actions</option>
             {actions.map(a => <option key={a} value={a}>{a.replace(/_/g, ' ')}</option>)}
@@ -1398,6 +1423,8 @@ const TABS: { key: Tab; label: string; icon: any }[] = [
 ];
 
 export default function MDMPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab]               = useState<Tab>('enrollment');
   const [enrollmentRefresh, setEnrollmentRefresh] = useState(0);
   const [extendedTab, setExtendedTab] = useState<'devices' | 'policies' | 'compliance'>('devices');
@@ -1437,17 +1464,21 @@ export default function MDMPage() {
 
   const loadAll = useCallback(async () => {
     extendedLoaded.current = true;
-    const [rpts, notifs, aud] = await Promise.all([
-      mdmeAPI.getReports(),
-      mdmeAPI.getNotifications(),
-      mdmeAPI.getAudit(),
-      loadDevices(),
-    ]);
-    setReports(Array.isArray(rpts.data) ? rpts.data : []);
-    const notifArr = Array.isArray(notifs.data) ? notifs.data : [];
-    setNotifications(notifArr);
-    setUnread(notifArr.filter((n: any) => !n.read).length);
-    setAudit(Array.isArray(aud.data) ? aud.data : []);
+    try {
+      const [rpts, notifs, aud] = await Promise.all([
+        mdmeAPI.getReports(),
+        mdmeAPI.getNotifications(),
+        mdmeAPI.getAudit(),
+        loadDevices(),
+      ]);
+      setReports(Array.isArray(rpts.data) ? rpts.data : []);
+      const notifArr = Array.isArray(notifs.data) ? notifs.data : [];
+      setNotifications(notifArr);
+      setUnread(notifArr.filter((n: any) => !n.read).length);
+      setAudit(Array.isArray(aud.data) ? aud.data : []);
+    } catch {
+      showToast('Failed to load MDM data', 'error');
+    }
   }, [loadDevices]);
 
   // Keep header notification badge accurate even before switching to extended tabs
@@ -1502,7 +1533,7 @@ export default function MDMPage() {
               </span>
             )}
           </div>
-          <ActionButton variant="ghost" icon={Sparkles} onClick={() => setShowAI(v => !v)}>AI Assistant</ActionButton>
+          {canWrite && <ActionButton variant="ghost" icon={Sparkles} onClick={() => setShowAI(v => !v)}>AI Assistant</ActionButton>}
         </div>
       }
     >
@@ -1529,9 +1560,9 @@ export default function MDMPage() {
       {tab === 'compliance' && <EnrollmentCompliance refresh={enrollmentRefresh} />}
       {tab === 'remote'     && <RemoteActionsTab refresh={actionHistoryRefresh} />}
       {tab === 'threats'    && <ThreatsTab refresh={threatsRefresh} />}
-      {tab === 'ai'         && <AIInsightsTab device={selectedDevice} />}
-      {tab === 'reports'    && <ReportsTab reports={reports} onRefresh={() => mdmeAPI.getReports().then(r => setReports(r.data ?? []))} />}
-      {tab === 'notifications' && <NotificationsTab notifs={notifications} onMarkRead={markRead} />}
+      {tab === 'ai'         && <AIInsightsTab device={selectedDevice} canWrite={canWrite} />}
+      {tab === 'reports'    && <ReportsTab reports={reports} onRefresh={() => mdmeAPI.getReports().then(r => setReports(r.data ?? []))} canWrite={canWrite} />}
+      {tab === 'notifications' && <NotificationsTab notifs={notifications} onMarkRead={markRead} canWrite={canWrite} />}
       {tab === 'audit'      && <AuditTab entries={audit} />}
 
       {showDevicePanel && selectedDevice && (

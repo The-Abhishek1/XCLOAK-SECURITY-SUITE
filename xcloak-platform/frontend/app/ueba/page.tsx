@@ -2,6 +2,8 @@
 
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { uebaAPI } from '@/lib/api';
 import { UserRiskProfile, UEBAEvent } from '@/types';
 import { timeAgo, formatDate } from '@/lib/utils';
@@ -430,27 +432,32 @@ function RiskScoreCard({ profile }: { profile: UserRiskProfile }) {
 
 // ── AI Insights Panel ─────────────────────────────────────────────────────────
 
-function AIInsightsPanel({ username }: { username: string }) {
+function AIInsightsPanel({ username, canWrite }: { username: string; canWrite: boolean }) {
   const [insights, setInsights] = useState<AIInsights | null>(null);
   const [loading,  setLoading]  = useState(false);
+  const [error,    setError]    = useState('');
 
   const run = async () => {
-    setLoading(true); setInsights(null);
+    if (!canWrite || loading) return;
+    setLoading(true); setInsights(null); setError('');
     try {
       const r = await uebaAPI.getAIInsights(username);
       setInsights(r.data as AIInsights);
-    } catch {}
+    } catch { setError('AI behavioral analysis is unavailable.'); }
     finally { setLoading(false); }
   };
 
   return (
     <div className="p-4 space-y-3">
       {loading && <div className="flex justify-center py-4"><Spinner /></div>}
+      {error && <p role="alert" className="text-xs text-[var(--red)]">{error}</p>}
       {!loading && !insights && (
         <div className="text-center py-6 space-y-2">
           <Bot className="h-8 w-8 mx-auto opacity-15" style={{ color:'var(--accent)' }} />
-          <p className="text-xs" style={{ color:'var(--text-3)' }}>AI will analyze login patterns, device usage, and behavioral anomalies.</p>
-          <button onClick={run} className="g-btn g-btn-primary text-xs mx-auto"><Bot className="h-3.5 w-3.5" /> Run AI Analysis</button>
+          <p className="text-xs" style={{ color:'var(--text-3)' }}>
+            {canWrite ? 'AI will analyze login patterns, device usage, and behavioral anomalies.' : 'AI behavioral analysis requires analyst or admin permissions.'}
+          </p>
+          {canWrite && <button onClick={run} className="g-btn g-btn-primary text-xs mx-auto"><Bot className="h-3.5 w-3.5" /> Run AI Analysis</button>}
         </div>
       )}
       {insights && (
@@ -489,9 +496,9 @@ function AIInsightsPanel({ username }: { username: string }) {
               <p className="text-xs" style={{ color:'var(--green)' }}>{insights.recommendation}</p>
             </div>
           )}
-          <button onClick={run} className="g-btn g-btn-ghost text-[10px] w-full justify-center">
+          {canWrite && <button onClick={run} className="g-btn g-btn-ghost text-[10px] w-full justify-center">
             <RefreshCw className="h-3 w-3" /> Re-analyze
-          </button>
+          </button>}
         </div>
       )}
     </div>
@@ -506,10 +513,12 @@ function AIInsightsPanel({ username }: { username: string }) {
 // logging a fake "completed" entry into the user's own timeline. Removed
 // rather than left as a lie an analyst could act on.
 
-function ResponseActionsPanel({ username, onAction }: { username: string; onAction: (msg: string) => void }) {
+function ResponseActionsPanel({ username, canWrite, onAction }: { username: string; canWrite: boolean; onAction: (msg: string) => void }) {
   const [running, setRunning] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
 
   const dispatch = async () => {
+    if (!canWrite || running) return;
     setRunning(true);
     try {
       const r = await uebaAPI.responseAction(username, 'force_logout', {});
@@ -518,9 +527,13 @@ function ResponseActionsPanel({ username, onAction }: { username: string; onActi
     finally { setRunning(false); }
   };
 
+  if (!canWrite) {
+    return <p className="p-4 text-xs" style={{ color: 'var(--text-3)' }}>Response actions require analyst or admin permissions.</p>;
+  }
+
   return (
     <div className="p-3">
-      <button onClick={dispatch} disabled={running}
+      <button onClick={() => setConfirmLogout(true)} disabled={running}
         className="flex items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-[var(--glass-hover)] transition-colors"
         style={{ background:'var(--glass-bg)', border:'1px solid var(--red)33' }}>
         {running
@@ -531,6 +544,28 @@ function ResponseActionsPanel({ username, onAction }: { username: string; onActi
           <p className="text-[9px]" style={{ color:'var(--text-3)' }}>Revoke all sessions</p>
         </div>
       </button>
+      {confirmLogout && (
+        <Modal open={confirmLogout} title={`Force logout ${username}?`} onClose={() => setConfirmLogout(false)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              This will immediately revoke all active sessions for <strong>{username}</strong>.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmLogout(false)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={() => {
+                  setConfirmLogout(false);
+                  void dispatch();
+                }}>
+                Force Logout
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -605,28 +640,35 @@ function AnalyticsDashboard({ analytics }: { analytics: Analytics | null }) {
 // ── Watchlist Manager ─────────────────────────────────────────────────────────
 
 function WatchlistPanel({
-  watchlist, onAdd, onRemove, loadingUsername,
+  watchlist, onAdd, onRemove, loadingUsername, canWrite,
 }: {
   watchlist: WatchEntry[];
   onAdd: (u: string, cat: string) => void;
   onRemove: (u: string) => void;
   loadingUsername: string | null;
+  canWrite: boolean;
 }) {
   const [newUser, setNewUser] = useState('');
   const [newCat, setNewCat] = useState('General');
+  const submit = () => {
+    const trimmed = newUser.trim();
+    if (!canWrite || !trimmed) return;
+    onAdd(trimmed, newCat);
+    setNewUser('');
+  };
   return (
     <div className="p-3 space-y-3">
-      <div className="flex items-center gap-2">
-        <input value={newUser} onChange={e=>setNewUser(e.target.value)}
+      {canWrite && <div className="flex items-center gap-2">
+        <input id="ueba-watchlist-username" name="watchlistUsername" value={newUser} onChange={e=>setNewUser(e.target.value)}
           placeholder="Username to watch…" className="g-input flex-1 text-xs"
-          onKeyDown={e=>e.key==='Enter'&&newUser.trim()&&onAdd(newUser.trim(),newCat)} />
-        <select value={newCat} onChange={e=>setNewCat(e.target.value)} className="g-select text-xs" style={{ width:110 }}>
+          onKeyDown={e=>e.key==='Enter'&&submit()} />
+        <select id="ueba-watchlist-category" name="watchlistCategory" value={newCat} onChange={e=>setNewCat(e.target.value)} className="g-select text-xs" style={{ width:110 }}>
           {WATCH_CATEGORIES.map(c=><option key={c} value={c}>{c}</option>)}
         </select>
-        <button onClick={()=>newUser.trim()&&onAdd(newUser.trim(),newCat)} className="g-btn g-btn-primary text-xs px-3">
+        <button onClick={submit} disabled={!newUser.trim()} className="g-btn g-btn-primary text-xs px-3 disabled:opacity-40">
           <Plus className="h-3.5 w-3.5"/>
         </button>
-      </div>
+      </div>}
       {watchlist.length === 0
         ? <p className="text-xs text-center py-4" style={{ color:'var(--text-3)' }}>No users on watchlist. Add executives, admins, or contractors to apply stricter detection thresholds.</p>
         : watchlist.map(w => (
@@ -641,9 +683,9 @@ function WatchlistPanel({
               <p className="text-[10px]" style={{ color:'var(--text-3)' }}>{w.category} · Added {timeAgo(w.added_at)}</p>
             </div>
             <RiskBadge score={w.risk_score} />
-            <button onClick={()=>onRemove(w.username)} className="g-btn g-btn-ghost text-xs px-2">
+            {canWrite && <button onClick={()=>onRemove(w.username)} className="g-btn g-btn-ghost text-xs px-2">
               {loadingUsername===w.username ? <Loader2 className="h-3 w-3 animate-spin"/> : <Trash2 className="h-3 w-3"/>}
-            </button>
+            </button>}
           </div>
         ))
       }
@@ -654,9 +696,10 @@ function WatchlistPanel({
 // ── User Detail Panel ─────────────────────────────────────────────────────────
 
 function UserDetailPanel({
-  profile, onClose,
+  profile, canWrite, onClose,
 }: {
   profile: UserRiskProfile;
+  canWrite: boolean;
   onClose: () => void;
 }) {
   const [detail,   setDetail]   = useState<UserDetail | null>(null);
@@ -675,16 +718,13 @@ function UserDetailPanel({
 
     uebaAPI.getUserDetail(profile.username).then(r => {
       setDetail(r.data as UserDetail);
-      setLoadingDetail(false);
-    });
+    }).catch(() => setDetail(null)).finally(() => setLoadingDetail(false));
     uebaAPI.getUserTimeline(profile.username).then(r => {
       setTimeline(r.data?.events ?? []);
-      setLoadingTimeline(false);
-    });
+    }).catch(() => setTimeline([])).finally(() => setLoadingTimeline(false));
     uebaAPI.getPeerComparison(profile.username).then(r => {
       setPeerData(r.data as PeerComparison);
-      setLoadingPeer(false);
-    });
+    }).catch(() => setPeerData(null)).finally(() => setLoadingPeer(false));
   }, [profile.username]);
 
   const CARD = "g-card flex flex-col overflow-hidden";
@@ -772,7 +812,7 @@ function UserDetailPanel({
           <div className={CARD} style={{ maxHeight:420 }}>
             <SectionHeader icon={Bot} title="AI Behavioral Insights" />
             <div className="flex-1 overflow-y-auto">
-              <AIInsightsPanel username={profile.username} />
+              <AIInsightsPanel username={profile.username} canWrite={canWrite} />
             </div>
           </div>
           <div className={CARD}>
@@ -846,7 +886,7 @@ function UserDetailPanel({
         {/* Row 7: Response Actions (full width) */}
         <div className={CARD}>
           <SectionHeader icon={Zap} title="Response Actions" />
-          <ResponseActionsPanel username={profile.username} onAction={notify} />
+          <ResponseActionsPanel username={profile.username} canWrite={canWrite} onAction={notify} />
         </div>
 
       </div>
@@ -857,6 +897,8 @@ function UserDetailPanel({
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function UEBAPage() {
+  const { profile: currentUser } = useUser();
+  const canWrite = currentUser?.role !== 'viewer';
   const [profiles,     setProfiles]     = useState<UserRiskProfile[]>([]);
   const [analytics,    setAnalytics]    = useState<Analytics | null>(null);
   const [watchlist,    setWatchlist]    = useState<WatchEntry[]>([]);
@@ -888,9 +930,15 @@ export default function UEBAPage() {
   useEffect(() => { load(); }, [load]);
 
   const analyze = async () => {
+    if (!canWrite || analyzing) return;
     setAnalyzing(true);
-    await uebaAPI.analyze();
-    setTimeout(() => { load(true); setAnalyzing(false); }, 3000);
+    try {
+      await uebaAPI.analyze();
+      setTimeout(() => { load(true); setAnalyzing(false); }, 3000);
+    } catch {
+      notify('Re-analysis failed');
+      setAnalyzing(false);
+    }
   };
 
   const addToWatchlist = async (username: string, category: string) => {
@@ -938,7 +986,7 @@ export default function UEBAPage() {
           <div className="px-3 py-3 space-y-2 shrink-0" style={{ borderBottom:'1px solid var(--border)', background:'var(--bg-1)' }}>
             <div className="relative">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color:'var(--text-3)' }} />
-              <input value={searchQuery} onChange={e=>setSearchQuery(e.target.value)}
+              <input id="ueba-sidebar-search" name="sidebarSearch" value={searchQuery} onChange={e=>setSearchQuery(e.target.value)}
                 placeholder="Search users…" className="g-input w-full text-xs pl-8" />
             </div>
           </div>
@@ -967,7 +1015,7 @@ export default function UEBAPage() {
         </div>
         {/* Right: detail */}
         <div className="flex-1 overflow-hidden" data-testid="ueba-user-detail">
-          <UserDetailPanel profile={selected} onClose={() => setSelected(null)} />
+          <UserDetailPanel profile={selected} canWrite={canWrite} onClose={() => setSelected(null)} />
         </div>
       </div>
       </RootLayout>
@@ -977,12 +1025,12 @@ export default function UEBAPage() {
   return (
     <RootLayout title="UEBA" subtitle="User & Entity Behavior Analytics"
       onRefresh={() => load(true)} refreshing={refreshing}
-      actions={
+      actions={canWrite ? (
         <button onClick={analyze} disabled={analyzing} className="g-btn g-btn-ghost text-xs">
           <RefreshCw className={`h-3.5 w-3.5 ${analyzing?'animate-spin':''}`} />
           {analyzing ? 'Analyzing…' : 'Re-analyze'}
         </button>
-      }>
+      ) : undefined}>
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg text-sm font-medium shadow-xl"
@@ -1067,6 +1115,7 @@ export default function UEBAPage() {
               onAdd={addToWatchlist}
               onRemove={removeFromWatchlist}
               loadingUsername={watchLoading}
+              canWrite={canWrite}
             />
           </div>
         )}
@@ -1077,7 +1126,7 @@ export default function UEBAPage() {
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative flex-1 min-w-[200px]">
                 <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color:'var(--text-3)' }} />
-                <input value={searchQuery} onChange={e=>setSearchQuery(e.target.value)}
+                <input id="ueba-search" name="search" value={searchQuery} onChange={e=>setSearchQuery(e.target.value)}
                   placeholder="Search users or flags…" className="g-input w-full text-xs pl-8" />
                 {searchQuery && (
                   <button onClick={()=>setSearchQuery('')} className="absolute right-2.5 top-1/2 -translate-y-1/2">

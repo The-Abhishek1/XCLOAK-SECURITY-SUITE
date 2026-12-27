@@ -2,6 +2,8 @@
 
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { nbaAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import Link from 'next/link';
@@ -646,7 +648,7 @@ function TimelinePanel({ events, loading, searchHost, onSearchHost }: {
     <div className="p-3 space-y-2">
       <div className="relative">
         <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
-        <input value={searchHost} onChange={e => onSearchHost(e.target.value)}
+        <input id="nba-timeline-host" name="timeHost" value={searchHost} onChange={e => onSearchHost(e.target.value)}
           placeholder="Filter by host…" className="g-input w-full text-xs pl-8" />
       </div>
       {events.length === 0
@@ -780,12 +782,15 @@ const RESPONSE_ACTIONS = [
   { key: 'run_playbook',      label: 'Run SOAR Playbook',  icon: Play,      color: 'var(--accent)', needs: 'playbook_id', placeholder: 'Playbook ID' },
 ] as const;
 
-function ResponseActionsPanel({ onToast }: { onToast: (m: string) => void }) {
+function ResponseActionsPanel({ canWrite, canManageAgents, onToast }: { canWrite: boolean; canManageAgents: boolean; onToast: (m: string) => void }) {
   const [active, setActive] = useState<string | null>(null);
   const [param, setParam] = useState('');
   const [param2, setParam2] = useState('');
   const [reason, setReason] = useState('');
   const [running, setRunning] = useState<string | null>(null);
+  const [confirmAct, setConfirmAct] = useState<{ key: string; action: typeof RESPONSE_ACTIONS[number] } | null>(null);
+
+  const visibleActions = RESPONSE_ACTIONS.filter(a => a.key === 'create_incident' ? canWrite : canManageAgents);
 
   const dispatch = async (key: string, a: typeof RESPONSE_ACTIONS[number]) => {
     setRunning(key);
@@ -812,26 +817,35 @@ function ResponseActionsPanel({ onToast }: { onToast: (m: string) => void }) {
     finally { setRunning(null); }
   };
 
+  if (visibleActions.length === 0) {
+    return <p className="p-4 text-xs" style={{ color: 'var(--text-3)' }}>Network response actions require analyst or endpoint management permissions.</p>;
+  }
+
   return (
     <div className="p-3 space-y-3">
       {active && (() => {
         const a = RESPONSE_ACTIONS.find(x => x.key === active)!;
         const needs2 = 'needs2' in a ? a.needs2 : undefined;
         const placeholder2 = 'placeholder2' in a ? a.placeholder2 : undefined;
+        const trigger = () => {
+          if (!param || (!!needs2 && !param2) || running !== null) return;
+          if (a.key === 'create_incident') void dispatch(active, a);
+          else setConfirmAct({ key: active, action: a });
+        };
         return a.needs && (
           <div className="flex items-center gap-2 rounded-lg px-3 py-2.5"
             style={{ background: 'var(--glass-bg)', border: '1px solid var(--accent-border)' }}>
-            <input value={param} onChange={e => setParam(e.target.value)}
+            <input id="nba-response-param" name="param" value={param} onChange={e => setParam(e.target.value)}
               placeholder={a.placeholder} className="g-input flex-1 text-xs"
-              onKeyDown={e => e.key === 'Enter' && param && (!needs2 || param2) && dispatch(active, a)} />
+              onKeyDown={e => e.key === 'Enter' && trigger()} />
             {needs2 && (
-              <input value={param2} onChange={e => setParam2(e.target.value)}
+              <input id="nba-response-param2" name="param2" value={param2} onChange={e => setParam2(e.target.value)}
                 placeholder={placeholder2} className="g-input flex-1 text-xs"
-                onKeyDown={e => e.key === 'Enter' && param && param2 && dispatch(active, a)} />
+                onKeyDown={e => e.key === 'Enter' && trigger()} />
             )}
-            <input value={reason} onChange={e => setReason(e.target.value)}
+            <input id="nba-response-reason" name="reason" value={reason} onChange={e => setReason(e.target.value)}
               placeholder="Reason…" className="g-input flex-1 text-xs" />
-            <button onClick={() => dispatch(active, a)} disabled={!param || (!!needs2 && !param2) || running !== null} className="g-btn g-btn-primary text-xs px-3">
+            <button onClick={trigger} disabled={!param || (!!needs2 && !param2) || running !== null} className="g-btn g-btn-primary text-xs px-3 disabled:opacity-40">
               {running === active ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Execute'}
             </button>
             <button onClick={() => { setActive(null); setParam(''); setParam2(''); }} className="g-btn g-btn-ghost text-xs px-2">
@@ -841,7 +855,7 @@ function ResponseActionsPanel({ onToast }: { onToast: (m: string) => void }) {
         );
       })()}
       <div className="grid grid-cols-3 gap-1.5">
-        {RESPONSE_ACTIONS.map(a => (
+        {visibleActions.map(a => (
           <button key={a.key}
             onClick={() => { setActive(a.key); setParam(''); setParam2(''); }}
             disabled={running !== null}
@@ -854,19 +868,44 @@ function ResponseActionsPanel({ onToast }: { onToast: (m: string) => void }) {
           </button>
         ))}
       </div>
+      {confirmAct && (
+        <Modal open={Boolean(confirmAct)} title={`Confirm ${confirmAct.action.label}?`} onClose={() => setConfirmAct(null)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              This will execute <strong>{confirmAct.action.label}</strong> with target <span className="font-mono">{param}</span>
+              {param2 ? <> / <span className="font-mono">{param2}</span></> : null}.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmAct(null)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={() => {
+                  const target = confirmAct;
+                  setConfirmAct(null);
+                  void dispatch(target.key, target.action);
+                }}>
+                Confirm {confirmAct.action.label}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
 
 // ── AI Insights Panel ──────────────────────────────────────────────────────
 
-function AIInsightsPanel({ onResult }: { onResult?: (ai: AIInsight) => void }) {
+function AIInsightsPanel({ canWrite, onResult }: { canWrite: boolean; onResult?: (ai: AIInsight) => void }) {
   const [ai,      setAi]      = useState<AIInsight | null>(null);
   const [loading, setLoading] = useState(false);
   const [error,   setError]   = useState('');
   const [ctx,     setCtx]     = useState('');
 
   const run = async () => {
+    if (!canWrite || loading) return;
     setLoading(true); setError(''); setAi(null);
     try {
       const r = await nbaAPI.aiInsights({ context: ctx });
@@ -876,11 +915,15 @@ function AIInsightsPanel({ onResult }: { onResult?: (ai: AIInsight) => void }) {
     finally { setLoading(false); }
   };
 
+  if (!canWrite) {
+    return <p className="p-4 text-xs" style={{ color: 'var(--text-3)' }}>AI network analysis requires analyst or admin permissions.</p>;
+  }
+
   return (
     <div className="p-4 space-y-3">
       {!ai && !loading && (
         <div className="space-y-2">
-          <textarea value={ctx} onChange={e => setCtx(e.target.value)}
+          <textarea id="nba-ai-context" name="aiContext" value={ctx} onChange={e => setCtx(e.target.value)}
             placeholder="Optional context: which hosts to focus on, recent events to consider…"
             rows={2} className="g-input w-full text-xs resize-none" />
           <button onClick={run} className="g-btn g-btn-primary text-xs w-full justify-center">
@@ -1035,13 +1078,13 @@ function TrafficPanel({ data, loading }: { data: TrafficAnalysis | null; loading
 
 // ── PCAP Panel ─────────────────────────────────────────────────────────────
 
-function PCAPPanel({ onToast }: { onToast: (m: string) => void }) {
+function PCAPPanel({ canManageAgents, onToast }: { canManageAgents: boolean; onToast: (m: string) => void }) {
   const [agentId, setAgentId] = useState('');
   const [duration, setDuration] = useState('60');
   const [running, setRunning] = useState(false);
 
   const startCapture = async () => {
-    if (!agentId) return;
+    if (!canManageAgents || !agentId || running) return;
     setRunning(true);
     try {
       const r = await nbaAPI.responseAction('start_pcap', { agent_id: parseInt(agentId), reason: `PCAP capture for ${duration}s` });
@@ -1058,16 +1101,16 @@ function PCAPPanel({ onToast }: { onToast: (m: string) => void }) {
       <p className="text-xs" style={{ color: 'var(--text-3)' }}>
         Initiate packet capture on any agent. Requires NGFW/DPI integration for session reconstruction, HTTP object extraction, and file carving.
       </p>
-      <div className="flex items-center gap-2">
-        <input value={agentId} onChange={e => setAgentId(e.target.value)}
+      {canManageAgents ? <div className="flex items-center gap-2">
+        <input id="nba-pcap-agent-id" name="pcapAgentId" value={agentId} onChange={e => setAgentId(e.target.value)}
           placeholder="Agent ID" type="number" className="g-input w-28 text-xs" />
-        <select value={duration} onChange={e => setDuration(e.target.value)} className="g-select text-xs">
+        <select id="nba-pcap-duration" name="pcapDuration" value={duration} onChange={e => setDuration(e.target.value)} className="g-select text-xs">
           {['30', '60', '120', '300', '600'].map(d => <option key={d} value={d}>{d}s</option>)}
         </select>
-        <button onClick={startCapture} disabled={!agentId || running} className="g-btn g-btn-primary text-xs px-3">
+        <button onClick={startCapture} disabled={!agentId || running} className="g-btn g-btn-primary text-xs px-3 disabled:opacity-40">
           {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />} Start PCAP
         </button>
-      </div>
+      </div> : <p className="text-xs" style={{ color: 'var(--text-3)' }}>Packet capture requires endpoint management permissions.</p>}
       <div className="grid grid-cols-2 gap-2">
         {[
           { l: 'Open PCAP',              icon: Eye,      desc: 'View in Wireshark-style viewer' },
@@ -1100,6 +1143,9 @@ type ViewTab = 'overview' | 'flows' | 'traffic' | 'dns' | 'tls' | 'protocols' |
                'timeline' | 'mitre' | 'pcap' | 'analytics' | 'response';
 
 export default function NBAPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
+  const canManageAgents = profile?.can_manage_agents === true;
   const [overview,   setOverview]   = useState<Overview | null>(null);
   const [flows,      setFlows]      = useState<Flow[]>([]);
   const [traffic,    setTraffic]    = useState<TrafficAnalysis | null>(null);
@@ -1156,30 +1202,39 @@ export default function NBAPage() {
     if (spin) setRefreshing(true);
     setLoadingO(true);
     const requestedFor = minutes;
-    const r = await nbaAPI.getOverview(minutes);
-    if (requestedFor === minutesRef.current) {
-      if (r.data) setOverview(r.data as Overview);
-      setLoadingO(false); setRefreshing(false);
+    try {
+      const r = await nbaAPI.getOverview(minutes);
+      if (requestedFor === minutesRef.current && r.data) setOverview(r.data as Overview);
+    } catch {
+      if (requestedFor === minutesRef.current) setOverview(null);
+    } finally {
+      if (requestedFor === minutesRef.current) { setLoadingO(false); setRefreshing(false); }
     }
   }, [minutes]);
 
   const loadFlows = useCallback(async () => {
     setLoadingF(true);
     const requestedFor = minutes;
-    const r = await nbaAPI.getFlows({ minutes });
-    if (requestedFor === minutesRef.current) {
-      setFlows((r.data as any)?.flows ?? []);
-      setLoadingF(false);
+    try {
+      const r = await nbaAPI.getFlows({ minutes });
+      if (requestedFor === minutesRef.current) setFlows((r.data as any)?.flows ?? []);
+    } catch {
+      if (requestedFor === minutesRef.current) setFlows([]);
+    } finally {
+      if (requestedFor === minutesRef.current) setLoadingF(false);
     }
   }, [minutes]);
 
   const loadTraffic = useCallback(async () => {
     setLoadingT(true);
     const requestedFor = minutes;
-    const r = await nbaAPI.getTrafficAnalysis(Math.ceil(minutes / 60));
-    if (requestedFor === minutesRef.current) {
-      if (r.data) setTraffic(r.data as TrafficAnalysis);
-      setLoadingT(false);
+    try {
+      const r = await nbaAPI.getTrafficAnalysis(Math.ceil(minutes / 60));
+      if (requestedFor === minutesRef.current && r.data) setTraffic(r.data as TrafficAnalysis);
+    } catch {
+      if (requestedFor === minutesRef.current) setTraffic(null);
+    } finally {
+      if (requestedFor === minutesRef.current) setLoadingT(false);
     }
   }, [minutes]);
 
@@ -1189,22 +1244,22 @@ export default function NBAPage() {
 
   // Lazy-load panels when the tab is first opened
   useEffect(() => {
-    if (view === 'dns'       && !dns)        { setLoadingD(true);  nbaAPI.getDnsAnalytics().then(r => { setDns(r.data as DNSAnalytics); setLoadingD(false); }); }
-    if (view === 'tls'       && !tls)        { setLoadingTLS(true); nbaAPI.getTlsAnalytics().then(r => { setTls(r.data as TLSAnalytics); setLoadingTLS(false); }); }
-    if (view === 'beacons'   && !beacons)    { setLoadingB(true);  nbaAPI.getBeacons().then(r => { setBeacons(r.data as BeaconData); setLoadingB(false); }); }
-    if (view === 'lateral'   && !lateral)    { setLoadingL(true);  nbaAPI.getLateralMovement().then(r => { setLateral(r.data as LateralData); setLoadingL(false); }); }
-    if (view === 'threat-intel' && !threatIntel) { setLoadingTI(true); nbaAPI.getThreatIntel().then(r => { setThreatIntel(r.data as ThreatIntelData); setLoadingTI(false); }); }
-    if (view === 'mitre'     && !mitre.length) { setLoadingM(true); nbaAPI.getMitreMapping().then(r => { setMitre((r.data as any)?.techniques ?? []); setLoadingM(false); }); }
-    if (view === 'protocols' && !protocols.length) { setLoadingP(true); nbaAPI.getProtocolBreakdown().then(r => { setProtocols((r.data as any)?.protocols ?? []); setLoadingP(false); }); }
-    if (view === 'timeline')  { setLoadingTL(true); nbaAPI.getHostTimeline(timeHost).then(r => { setTimeline((r.data as any)?.events ?? []); setLoadingTL(false); }); }
-    if (view === 'analytics' && !analytics)  { setLoadingA(true);  nbaAPI.getAnalytics().then(r => { setAnalytics(r.data as AnalyticsData); setLoadingA(false); }); }
+    if (view === 'dns'       && !dns)        { setLoadingD(true);  nbaAPI.getDnsAnalytics().then(r => setDns(r.data as DNSAnalytics)).catch(() => setDns(null)).finally(() => setLoadingD(false)); }
+    if (view === 'tls'       && !tls)        { setLoadingTLS(true); nbaAPI.getTlsAnalytics().then(r => setTls(r.data as TLSAnalytics)).catch(() => setTls(null)).finally(() => setLoadingTLS(false)); }
+    if (view === 'beacons'   && !beacons)    { setLoadingB(true);  nbaAPI.getBeacons().then(r => setBeacons(r.data as BeaconData)).catch(() => setBeacons(null)).finally(() => setLoadingB(false)); }
+    if (view === 'lateral'   && !lateral)    { setLoadingL(true);  nbaAPI.getLateralMovement().then(r => setLateral(r.data as LateralData)).catch(() => setLateral(null)).finally(() => setLoadingL(false)); }
+    if (view === 'threat-intel' && !threatIntel) { setLoadingTI(true); nbaAPI.getThreatIntel().then(r => setThreatIntel(r.data as ThreatIntelData)).catch(() => setThreatIntel(null)).finally(() => setLoadingTI(false)); }
+    if (view === 'mitre'     && !mitre.length) { setLoadingM(true); nbaAPI.getMitreMapping().then(r => setMitre((r.data as any)?.techniques ?? [])).catch(() => setMitre([])).finally(() => setLoadingM(false)); }
+    if (view === 'protocols' && !protocols.length) { setLoadingP(true); nbaAPI.getProtocolBreakdown().then(r => setProtocols((r.data as any)?.protocols ?? [])).catch(() => setProtocols([])).finally(() => setLoadingP(false)); }
+    if (view === 'timeline')  { setLoadingTL(true); nbaAPI.getHostTimeline(timeHost).then(r => setTimeline((r.data as any)?.events ?? [])).catch(() => setTimeline([])).finally(() => setLoadingTL(false)); }
+    if (view === 'analytics' && !analytics)  { setLoadingA(true);  nbaAPI.getAnalytics().then(r => setAnalytics(r.data as AnalyticsData)).catch(() => setAnalytics(null)).finally(() => setLoadingA(false)); }
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Reload timeline when host filter changes
   useEffect(() => {
     if (view !== 'timeline') return;
     setLoadingTL(true);
-    nbaAPI.getHostTimeline(timeHost).then(r => { setTimeline((r.data as any)?.events ?? []); setLoadingTL(false); });
+    nbaAPI.getHostTimeline(timeHost).then(r => setTimeline((r.data as any)?.events ?? [])).catch(() => setTimeline([])).finally(() => setLoadingTL(false));
   }, [timeHost]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const TABS: { id: ViewTab; label: string; icon: any }[] = [
@@ -1269,11 +1324,11 @@ export default function NBAPage() {
         <div className="flex items-center gap-2 flex-wrap">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
-            <input value={searchQ} onChange={e => setSearchQ(e.target.value)}
+            <input id="nba-search" name="search" value={searchQ} onChange={e => setSearchQ(e.target.value)}
               placeholder="Search IPs, hosts, protocols…" className="g-input w-full text-xs pl-8" />
             {searchQ && <button onClick={() => setSearchQ('')} className="absolute right-2.5 top-1/2 -translate-y-1/2"><X className="h-3 w-3" style={{ color: 'var(--text-3)' }} /></button>}
           </div>
-          <select value={minutes} onChange={e => setMinutes(+e.target.value)} className="g-select text-xs">
+          <select id="nba-window" name="minutes" value={minutes} onChange={e => setMinutes(+e.target.value)} className="g-select text-xs">
             {WINDOW_OPTIONS.map(([v, l]) => (
               <option key={v} value={v}>{l}</option>
             ))}
@@ -1390,7 +1445,7 @@ export default function NBAPage() {
             <SectionHeader icon={Network} title={`Live Network Flows (${flows.length})`}
               action={
                 <span className="text-[10px]" style={{ color: 'var(--text-3)' }}>
-                  Last {minutes}m · click column to sort
+                  Last {formatWindow(minutes)}
                 </span>
               } />
             <div className="flex-1 overflow-y-auto" style={{ maxHeight: 600 }}>
@@ -1501,26 +1556,19 @@ export default function NBAPage() {
               </div>
             </div>
             <div className={CARD}>
-              <SectionHeader icon={Info} title="Attack Path Visualization" />
+              <SectionHeader icon={Info} title="Attack Path Graph" />
               <div className="p-4 space-y-3">
-                <p className="text-[10px]" style={{ color: 'var(--text-3)' }}>Typical lateral movement chain:</p>
-                {[
-                  { host: 'Workstation (WS-014)', color: 'var(--accent)' },
-                  { host: 'SMB → File Server', color: 'var(--orange)', arrow: true },
-                  { host: 'RDP → Server-02', color: 'var(--orange)', arrow: true },
-                  { host: 'PsExec → Domain Controller', color: 'var(--red)', arrow: true },
-                ].map((s, i) => (
-                  <div key={i} className="flex items-center gap-2">
-                    {s.arrow && <ArrowRight className="h-3.5 w-3.5 shrink-0" style={{ color: s.color }} />}
-                    <div className={`${s.arrow ? '' : 'ml-5'} flex-1 rounded-lg px-3 py-2`}
-                      style={{ background: `${s.color}10`, border: `1px solid ${s.color}33` }}>
-                      <p className="text-xs" style={{ color: s.color }}>{s.host}</p>
-                    </div>
-                  </div>
-                ))}
-                <p className="text-[10px] mt-2" style={{ color: 'var(--text-3)' }}>
-                  See full attack path in <Link href="/attack-path" className="underline" style={{ color: 'var(--accent)' }}>Attack Path</Link>
+                <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+                  {lateral && lateral.total > 0
+                    ? `${lateral.total} lateral movement signal${lateral.total === 1 ? '' : 's'} detected in the current telemetry window.`
+                    : 'No lateral movement chains detected in the current telemetry window.'}
                 </p>
+                <p className="text-[11px]" style={{ color: 'var(--text-3)' }}>
+                  Explore live host-to-host lateral movement paths and pivot targets in the Attack Path graph.
+                </p>
+                <Link href="/attack-path" className="g-btn g-btn-ghost text-xs inline-flex items-center gap-1.5">
+                  <GitBranch className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} /> Open Attack Path
+                </Link>
               </div>
             </div>
           </div>
@@ -1554,7 +1602,7 @@ export default function NBAPage() {
         {view === 'pcap' && (
           <div className={CARD}>
             <SectionHeader icon={FlaskConical} title="PCAP Integration" />
-            <PCAPPanel onToast={notify} />
+            <PCAPPanel canManageAgents={canManageAgents} onToast={notify} />
           </div>
         )}
 
@@ -1571,11 +1619,11 @@ export default function NBAPage() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <div className={CARD}>
               <SectionHeader icon={Zap} title="Response Actions" />
-              <ResponseActionsPanel onToast={notify} />
+              <ResponseActionsPanel canWrite={canWrite} canManageAgents={canManageAgents} onToast={notify} />
             </div>
             <div className={CARD}>
               <SectionHeader icon={Bot} title="AI Network Insights" />
-              <AIInsightsPanel />
+              <AIInsightsPanel canWrite={canWrite} />
             </div>
           </div>
         )}

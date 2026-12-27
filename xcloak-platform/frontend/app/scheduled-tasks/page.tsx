@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { agentsAPI, steAPI } from '@/lib/api';
+import { useUser } from '@/context/UserContext';
 import { timeAgo } from '@/lib/utils';
 import { SchedulerReports } from './SchedulerReports';
 import type { Agent } from '@/types';
@@ -165,6 +166,8 @@ function TasksTab({ tasks, canManage, collectors, onRefresh, onNew }: { tasks: a
   const [filterStatus, setFilterStatus] = useState('');
   const [filterSched, setFilterSched] = useState('');
   const [running, setRunning] = useState<number | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
+  const [deleting, setDeleting] = useState<number | null>(null);
   const [toast, setToast] = useState('');
   const notify = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000); };
 
@@ -200,26 +203,29 @@ function TasksTab({ tasks, canManage, collectors, onRefresh, onNew }: { tasks: a
     finally { setRunning(null); }
   };
   const del = async (t: any) => {
+    setDeleting(t.id);
     try {
       await steAPI.deleteTask(t.id);
+      setConfirmDelete(null);
       onRefresh();
     } catch { notify('Failed to delete task'); }
+    finally { setDeleting(null); }
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {toast && <div className="g-card" style={{ padding: '8px 14px', borderLeft: '3px solid var(--accent)', fontSize: 13 }}>{toast}</div>}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input className="g-input" placeholder="Search tasks…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, width: 220 }} />
-        <select className="g-select" value={filterCat} onChange={e => setFilterCat(e.target.value)} style={{ fontSize: 11 }}>
+        <input id="ste-tasks-search" name="ste_tasks_search" className="g-input" placeholder="Search tasks…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, width: 220 }} />
+        <select id="ste-tasks-cat" name="ste_tasks_cat" className="g-select" value={filterCat} onChange={e => setFilterCat(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Categories</option>
           {CATEGORIES.map(c => <option key={c} value={c}>{c.replace(/_/g, ' ')}</option>)}
         </select>
-        <select className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11 }}>
+        <select id="ste-tasks-status" name="ste_tasks_status" className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Status</option>
           {['enabled','disabled'].map(s => <option key={s} value={s}>{s}</option>)}
         </select>
-        <select className="g-select" value={filterSched} onChange={e => setFilterSched(e.target.value)} style={{ fontSize: 11 }}>
+        <select id="ste-tasks-sched" name="ste_tasks_sched" className="g-select" value={filterSched} onChange={e => setFilterSched(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Schedules</option>
           {SCHEDULE_TYPES.map(s => <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>)}
         </select>
@@ -274,12 +280,25 @@ function TasksTab({ tasks, canManage, collectors, onRefresh, onNew }: { tasks: a
                 <ActionButton variant="primary" icon={Play} style={{ fontSize: 10 }} onClick={() => runNow(t)} disabled={running === t.id || !supported(t.task_type)}>
                   {running === t.id ? '…' : 'Run'}
                 </ActionButton>
-                <ActionButton variant="danger" icon={Trash2} onClick={() => del(t)} />
+                <ActionButton variant="danger" icon={Trash2} disabled={deleting === t.id} onClick={() => setConfirmDelete(t)} />
               </div>
             ) },
           ]}
         />
       </SectionCard>
+      <Modal open={!!confirmDelete} onClose={() => setConfirmDelete(null)} title="Delete Scheduled Task" maxWidth={420}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+            Delete scheduled task <strong>{confirmDelete?.name}</strong>? This action cannot be undone.
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <ActionButton variant="ghost" onClick={() => setConfirmDelete(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="danger" onClick={() => confirmDelete && del(confirmDelete)} disabled={deleting === confirmDelete?.id} style={{ fontSize: 12 }}>
+              {deleting === confirmDelete?.id ? 'Deleting…' : 'Delete Task'}
+            </ActionButton>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
@@ -332,12 +351,12 @@ function HistoryTab({ execs }: { execs: any[] }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input className="g-input" placeholder="Search executions…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, width: 220 }} />
-        <select className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11 }}>
+        <input id="ste-history-search" name="ste_history_search" className="g-input" placeholder="Search executions…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, width: 220 }} />
+        <select id="ste-history-status" name="ste_history_status" className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Status</option>
           {['running','completed','failed','cancelled'].map(s => <option key={s} value={s}>{s}</option>)}
         </select>
-        <select className="g-select" value={filterTrigger} onChange={e => setFilterTrigger(e.target.value)} style={{ fontSize: 11 }}>
+        <select id="ste-history-trigger" name="ste_history_trigger" className="g-select" value={filterTrigger} onChange={e => setFilterTrigger(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Triggers</option>
           {['scheduled','manual','alert','incident','playbook'].map(t => <option key={t} value={t}>{t}</option>)}
         </select>
@@ -416,7 +435,7 @@ function ApprovalsTab({ approvals, canManage, onRefresh }: { approvals: any[]; c
             </div>
             {a.reason && <div style={{ fontSize: 12, color: 'var(--text-2)', marginBottom: 10, fontStyle: 'italic' }}>&quot;{a.reason}&quot;</div>}
             {canManage && <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <input className="g-input" placeholder="Decision note (optional)…" value={notes[a.id] ?? ''} onChange={e => setNotes({ ...notes, [a.id]: e.target.value })} style={{ fontSize: 11, flex: 1 }} />
+              <input id={`ste-approval-note-${a.id}`} name={`ste_approval_note_${a.id}`} className="g-input" placeholder="Decision note (optional)…" value={notes[a.id] ?? ''} onChange={e => setNotes({ ...notes, [a.id]: e.target.value })} style={{ fontSize: 11, flex: 1 }} />
               <ActionButton variant="primary" icon={Check} style={{ fontSize: 11 }} onClick={() => decide(a.id, 'approved')} disabled={deciding === a.id}>Approve</ActionButton>
               <ActionButton variant="danger" icon={X} style={{ fontSize: 11 }} onClick={() => decide(a.id, 'rejected')} disabled={deciding === a.id}>Reject</ActionButton>
             </div>}
@@ -569,7 +588,7 @@ function AIPanel({ onClose }: { onClose: () => void }) {
           <ActionButton variant="ghost" icon={X} onClick={onClose} />
         </div>
         <div style={{ padding: 16, flex: 1, display: 'flex', flexDirection: 'column', gap: 12, overflow: 'auto' }}>
-          <textarea className="g-input" placeholder="Describe your task, environment, or paste a config…" value={input} onChange={e => setInput(e.target.value)} style={{ fontSize: 12, minHeight: 80, resize: 'vertical' }} />
+          <textarea id="ste-ai-input" name="ste_ai_input" className="g-input" placeholder="Describe your task, environment, or paste a config…" value={input} onChange={e => setInput(e.target.value)} style={{ fontSize: 12, minHeight: 80, resize: 'vertical' }} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {actions.map(a => (
               <ActionButton key={a.id} variant="ghost" style={{ fontSize: 11, justifyContent: 'flex-start' }} onClick={() => ask(a.id)} disabled={loading}>
@@ -636,41 +655,41 @@ function NewTaskModal({ collectors, onClose, onCreated }: { collectors: string[]
     <Modal open onClose={onClose} title="New Scheduled Task" maxWidth={560}>
       <form className="space-y-4" onSubmit={save}>
         <label className="block text-xs">Name
-          <input className="g-input w-full mt-1" value={form.name} onChange={e => set('name', e.target.value)} required maxLength={255} />
+          <input id="ste-new-name" name="ste_new_name" className="g-input w-full mt-1" value={form.name} onChange={e => set('name', e.target.value)} required maxLength={255} />
         </label>
         <label className="block text-xs">Description
-          <textarea className="g-input w-full mt-1" value={form.description} onChange={e => set('description', e.target.value)} />
+          <textarea id="ste-new-desc" name="ste_new_desc" className="g-input w-full mt-1" value={form.description} onChange={e => set('description', e.target.value)} />
         </label>
         <label className="block text-xs">Inventory collector
-          <select className="g-select w-full mt-1" value={form.task_type} onChange={e => set('task_type', e.target.value)} required>
+          <select id="ste-new-type" name="ste_new_type" className="g-select w-full mt-1" value={form.task_type} onChange={e => set('task_type', e.target.value)} required>
             {collectors.map(kind => <option key={kind} value={kind}>{taskTypeLabel(kind)}</option>)}
           </select>
         </label>
         <label className="block text-xs">Schedule
-          <select className="g-select w-full mt-1" value={form.schedule_type} onChange={e => set('schedule_type', e.target.value)}>
+          <select id="ste-new-sched" name="ste_new_sched" className="g-select w-full mt-1" value={form.schedule_type} onChange={e => set('schedule_type', e.target.value)}>
             {SCHEDULE_TYPES.map(kind => <option key={kind} value={kind}>{kind.replace(/_/g, ' ')}</option>)}
           </select>
         </label>
         {form.schedule_type === 'cron' && <div>
           <label className="block text-xs">Cron expression (UTC)
-            <input className="g-input w-full mt-1 mono" value={form.cron_expr} onChange={e => set('cron_expr', e.target.value)} required />
+            <input id="ste-new-cron" name="ste_new_cron" className="g-input w-full mt-1 mono" value={form.cron_expr} onChange={e => set('cron_expr', e.target.value)} required />
           </label>
           <div className="flex flex-wrap gap-2 mt-1">
             {CRON_PRESETS.map(preset => <button type="button" key={preset.value} className="g-btn g-btn-ghost text-xs" onClick={() => set('cron_expr', preset.value)}>{preset.label}</button>)}
           </div>
         </div>}
         {form.schedule_type === 'one_time' && <label className="block text-xs">Run at (local time)
-          <input type="datetime-local" className="g-input w-full mt-1" value={form.run_at} onChange={e => set('run_at', e.target.value)} required />
+          <input id="ste-new-runat" name="ste_new_runat" type="datetime-local" className="g-input w-full mt-1" value={form.run_at} onChange={e => set('run_at', e.target.value)} required />
         </label>}
         <label className="block text-xs">Target
-          <select className="g-select w-full mt-1" aria-label="Target" value={form.target_type} onChange={e => { set('target_type', e.target.value); setTargets([]); }}>
+          <select id="ste-new-target-type" name="ste_new_target_type" className="g-select w-full mt-1" aria-label="Target" value={form.target_type} onChange={e => { set('target_type', e.target.value); setTargets([]); }}>
             <option value="all">All enrolled desktop endpoints</option>
             <option value="single_endpoint">One endpoint</option>
             <option value="multiple_endpoints">Selected endpoints</option>
           </select>
         </label>
         {requiresTargets && <label className="block text-xs">Endpoints
-          <select className="g-select w-full mt-1" aria-label="Endpoints" value={form.target_type === 'multiple_endpoints' ? targets.map(String) : String(targets[0] ?? '')}
+          <select id="ste-new-endpoints" name="ste_new_endpoints" className="g-select w-full mt-1" aria-label="Endpoints" value={form.target_type === 'multiple_endpoints' ? targets.map(String) : String(targets[0] ?? '')}
             onChange={e => setTargets(Array.from(e.target.selectedOptions, option => Number(option.value)).filter(id => id > 0))}
             multiple={form.target_type === 'multiple_endpoints'} required>
             {form.target_type === 'single_endpoint' && <option value="">Select an endpoint</option>}
@@ -678,7 +697,7 @@ function NewTaskModal({ collectors, onClose, onCreated }: { collectors: string[]
           </select>
         </label>}
         {targetError && requiresTargets && <p className="text-xs" role="alert">Could not load eligible endpoints.</p>}
-        <label className="flex gap-2 text-xs"><input type="checkbox" checked={form.requires_approval}
+        <label className="flex gap-2 text-xs"><input id="ste-new-approval" name="ste_new_approval" type="checkbox" checked={form.requires_approval}
           onChange={e => set('requires_approval', e.target.checked)} /> Require approval before each run</label>
         {error && <p className="text-xs" role="alert">{error}</p>}
         <div className="flex justify-end gap-2">
@@ -724,6 +743,8 @@ function schedulerData(key: SchedulerRead, value: unknown) {
 }
 
 export default function ScheduledTasksPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<Tab>('dashboard');
   const [snapshots, setSnapshots] = useState<Partial<Record<SchedulerRead, SchedulerSnapshot>>>({});
   const pending = useRef(new Map<SchedulerRead, AbortController>());
@@ -824,7 +845,7 @@ export default function ScheduledTasksPage() {
       refreshing={!!section?.loading}
       actions={
         <div style={{ display: 'flex', gap: 8 }}>
-          <ActionButton variant="ghost" icon={Sparkles} style={{ fontSize: 11 }} onClick={() => setShowAI(v => !v)}>AI Assistant</ActionButton>
+          {canWrite && <ActionButton variant="ghost" icon={Sparkles} style={{ fontSize: 11 }} onClick={() => setShowAI(v => !v)}>AI Assistant</ActionButton>}
           {canManage && <ActionButton variant="primary" icon={Plus} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>New Task</ActionButton>}
         </div>
       }

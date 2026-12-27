@@ -3,6 +3,7 @@ import { showToast } from '@/lib/toast';
 import React, { useState, useEffect, useCallback } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { cmdbAPI } from '@/lib/api';
+import { useUser } from '@/context/UserContext';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
   LayoutDashboard, Boxes, LayoutGrid, Share2, Radar, HeartPulse, ShieldAlert,
@@ -147,7 +148,7 @@ function AIPanel({ onClose, selectedAsset }: { onClose: () => void; selectedAsse
 
 // ── Asset Detail Panel ────────────────────────────────────────────────────────
 
-function AssetDetailPanel({ assetId, onClose, onMutated }: { assetId: string; onClose: () => void; onMutated: () => void }) {
+function AssetDetailPanel({ assetId, onClose, onMutated, canWrite }: { assetId: string; onClose: () => void; onMutated: () => void; canWrite: boolean }) {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
@@ -212,7 +213,7 @@ function AssetDetailPanel({ assetId, onClose, onMutated }: { assetId: string; on
             {data && <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>{data.hostname} · {data.asset_type} · {data.category}</div>}
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
-            {!loading && data && !editing && (
+            {canWrite && !loading && data && !editing && (
               <>
                 <ActionButton variant="ghost" icon={Pencil} onClick={() => setEditing(true)} style={{ padding: '4px 8px' }} />
                 <ActionButton variant="ghost" icon={Trash2} onClick={() => setConfirmDelete(true)} style={{ padding: '4px 8px', color: '#ef4444' }} />
@@ -228,24 +229,24 @@ function AssetDetailPanel({ assetId, onClose, onMutated }: { assetId: string; on
           <SectionCard title="Edit Asset">
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <label style={{ fontSize: 12, color: 'var(--text-2)' }}>Owner
-                <input className="g-input" style={{ width: '100%', marginTop: 4 }} value={form.owner} onChange={e => setForm(f => ({ ...f, owner: e.target.value }))} />
+                <input id="ace-edit-owner" name="ace_edit_owner" className="g-input" style={{ width: '100%', marginTop: 4 }} value={form.owner} onChange={e => setForm(f => ({ ...f, owner: e.target.value }))} />
               </label>
               <label style={{ fontSize: 12, color: 'var(--text-2)' }}>Business Unit
-                <input className="g-input" style={{ width: '100%', marginTop: 4 }} value={form.business_unit} onChange={e => setForm(f => ({ ...f, business_unit: e.target.value }))} />
+                <input id="ace-edit-bu" name="ace_edit_bu" className="g-input" style={{ width: '100%', marginTop: 4 }} value={form.business_unit} onChange={e => setForm(f => ({ ...f, business_unit: e.target.value }))} />
               </label>
               <label style={{ fontSize: 12, color: 'var(--text-2)' }}>Department
-                <input className="g-input" style={{ width: '100%', marginTop: 4 }} value={form.department} onChange={e => setForm(f => ({ ...f, department: e.target.value }))} />
+                <input id="ace-edit-dept" name="ace_edit_dept" className="g-input" style={{ width: '100%', marginTop: 4 }} value={form.department} onChange={e => setForm(f => ({ ...f, department: e.target.value }))} />
               </label>
               <label style={{ fontSize: 12, color: 'var(--text-2)' }}>Location
-                <input className="g-input" style={{ width: '100%', marginTop: 4 }} value={form.location} onChange={e => setForm(f => ({ ...f, location: e.target.value }))} />
+                <input id="ace-edit-loc" name="ace_edit_loc" className="g-input" style={{ width: '100%', marginTop: 4 }} value={form.location} onChange={e => setForm(f => ({ ...f, location: e.target.value }))} />
               </label>
               <label style={{ fontSize: 12, color: 'var(--text-2)' }}>Criticality
-                <select className="g-input" style={{ width: '100%', marginTop: 4 }} value={form.criticality} onChange={e => setForm(f => ({ ...f, criticality: e.target.value }))}>
+                <select id="ace-edit-crit" name="ace_edit_crit" className="g-input" style={{ width: '100%', marginTop: 4 }} value={form.criticality} onChange={e => setForm(f => ({ ...f, criticality: e.target.value }))}>
                   {['critical', 'high', 'medium', 'low'].map(v => <option key={v} value={v}>{v}</option>)}
                 </select>
               </label>
               <label style={{ fontSize: 12, color: 'var(--text-2)' }}>Status
-                <select className="g-input" style={{ width: '100%', marginTop: 4 }} value={form.status} onChange={e => setForm(f => ({ ...f, status: e.target.value }))}>
+                <select id="ace-edit-status" name="ace_edit_status" className="g-input" style={{ width: '100%', marginTop: 4 }} value={form.status} onChange={e => setForm(f => ({ ...f, status: e.target.value }))}>
                   {['online', 'offline', 'in-maintenance', 'quarantine', 'retired'].map(v => <option key={v} value={v}>{v}</option>)}
                 </select>
               </label>
@@ -452,7 +453,7 @@ function DashboardTab({ d }: { d: any }) {
 
 // ── Tab: Asset Inventory ──────────────────────────────────────────────────────
 
-function InventoryTab({ assets, onSelect, onRefresh }: { assets: any[]; onSelect: (a: any) => void; onRefresh: () => void }) {
+function InventoryTab({ assets, onSelect, onRefresh, canWrite }: { assets: any[]; onSelect: (a: any) => void; onRefresh: () => void; canWrite: boolean }) {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -520,17 +521,17 @@ function InventoryTab({ assets, onSelect, onRefresh }: { assets: any[]; onSelect
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* filters */}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input className="g-input" value={search} onChange={e => setSearch(e.target.value)}
+        <input id="ace-inv-search" name="ace_inv_search" className="g-input" value={search} onChange={e => setSearch(e.target.value)}
           placeholder="Search name, hostname, IP…" style={{ minWidth: 220 }} />
-        <select className="g-input" value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
+        <select id="ace-inv-type" name="ace_inv_type" className="g-input" value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
           <option value="">All Types</option>
           {['endpoint','server','network','cloud','application','ot-iot'].map(t => <option key={t} value={t}>{t}</option>)}
         </select>
-        <select className="g-input" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+        <select id="ace-inv-status" name="ace_inv_status" className="g-input" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
           <option value="">All Status</option>
           {['online','offline','in-maintenance','quarantine','retired'].map(s => <option key={s} value={s}>{s}</option>)}
         </select>
-        <select className="g-input" value={critFilter} onChange={e => setCritFilter(e.target.value)}>
+        <select id="ace-inv-crit" name="ace_inv_crit" className="g-input" value={critFilter} onChange={e => setCritFilter(e.target.value)}>
           <option value="">All Criticality</option>
           {['critical','high','medium','low'].map(c => <option key={c} value={c}>{c}</option>)}
         </select>
@@ -540,24 +541,24 @@ function InventoryTab({ assets, onSelect, onRefresh }: { assets: any[]; onSelect
           </ActionButton>
         )}
         <span style={{ fontSize: 12, color: 'var(--text-3)', marginLeft: 'auto' }}>{filtered.length.toLocaleString()} assets</span>
-        <ActionButton variant="primary" icon={Plus} onClick={() => setAddOpen(true)}>Add Asset</ActionButton>
+        {canWrite && <ActionButton variant="primary" icon={Plus} onClick={() => setAddOpen(true)}>Add Asset</ActionButton>}
       </div>
 
       {/* bulk bar */}
-      {selected.size > 0 && (
+      {canWrite && selected.size > 0 && (
         <SectionCard>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
             <span style={{ fontSize: 13, color: 'var(--accent)', fontWeight: 600 }}>{selected.size} selected</span>
-            <select className="g-input" value={bulkOp} onChange={e => { setBulkOp(e.target.value); setBulkVal(e.target.value === 'update_criticality' ? 'high' : ''); }} style={{ width: 180 }}>
+            <select id="ace-bulk-op" name="ace_bulk_op" className="g-input" value={bulkOp} onChange={e => { setBulkOp(e.target.value); setBulkVal(e.target.value === 'update_criticality' ? 'high' : ''); }} style={{ width: 180 }}>
               <option value="assign_owner">Assign Owner</option>
               <option value="update_criticality">Update Criticality</option>
             </select>
             {bulkOp === 'update_criticality' ? (
-              <select className="g-input" value={bulkVal || 'medium'} onChange={e => setBulkVal(e.target.value)} style={{ width: 160 }}>
+              <select id="ace-bulk-crit" name="ace_bulk_crit" className="g-input" value={bulkVal || 'medium'} onChange={e => setBulkVal(e.target.value)} style={{ width: 160 }}>
                 {['critical', 'high', 'medium', 'low'].map(c => <option key={c} value={c}>{c}</option>)}
               </select>
             ) : (
-              <input className="g-input" value={bulkVal} onChange={e => setBulkVal(e.target.value)}
+              <input id="ace-bulk-owner" name="ace_bulk_owner" className="g-input" value={bulkVal} onChange={e => setBulkVal(e.target.value)}
                 placeholder="Owner name / email…" style={{ width: 180 }} />
             )}
             <ActionButton variant="primary" icon={Check} onClick={doBulk} style={{ fontSize: 13 }}>Apply</ActionButton>
@@ -570,42 +571,42 @@ function InventoryTab({ assets, onSelect, onRefresh }: { assets: any[]; onSelect
         <div className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="text-xs text-[var(--text-2)]">Asset Name *
-              <input className="g-input w-full mt-1" placeholder="e.g. prod-db-01" value={newAsset.name}
+              <input id="ace-new-name" name="ace_new_name" className="g-input w-full mt-1" placeholder="e.g. prod-db-01" value={newAsset.name}
                 onChange={e => setNewAsset(a => ({ ...a, name: e.target.value }))} />
             </label>
             <label className="text-xs text-[var(--text-2)]">Hostname / FQDN
-              <input className="g-input w-full mt-1" placeholder="prod-db-01.internal" value={newAsset.hostname}
+              <input id="ace-new-hostname" name="ace_new_hostname" className="g-input w-full mt-1" placeholder="prod-db-01.internal" value={newAsset.hostname}
                 onChange={e => setNewAsset(a => ({ ...a, hostname: e.target.value }))} />
             </label>
             <label className="text-xs text-[var(--text-2)]">Asset Type
-              <select className="g-input w-full mt-1" value={newAsset.asset_type} onChange={e => setNewAsset(a => ({ ...a, asset_type: e.target.value }))}>
+              <select id="ace-new-type" name="ace_new_type" className="g-input w-full mt-1" value={newAsset.asset_type} onChange={e => setNewAsset(a => ({ ...a, asset_type: e.target.value }))}>
                 {['endpoint', 'server', 'network', 'cloud', 'application', 'ot-iot'].map(t => <option key={t} value={t}>{t}</option>)}
               </select>
             </label>
             <label className="text-xs text-[var(--text-2)]">Criticality
-              <select className="g-input w-full mt-1" value={newAsset.criticality} onChange={e => setNewAsset(a => ({ ...a, criticality: e.target.value }))}>
+              <select id="ace-new-crit" name="ace_new_crit" className="g-input w-full mt-1" value={newAsset.criticality} onChange={e => setNewAsset(a => ({ ...a, criticality: e.target.value }))}>
                 {['critical', 'high', 'medium', 'low'].map(c => <option key={c} value={c}>{c}</option>)}
               </select>
             </label>
             <label className="text-xs text-[var(--text-2)]">IP Address
-              <input className="g-input w-full mt-1" placeholder="10.0.1.25" value={newAsset.ip_address}
+              <input id="ace-new-ip" name="ace_new_ip" className="g-input w-full mt-1" placeholder="10.0.1.25" value={newAsset.ip_address}
                 onChange={e => setNewAsset(a => ({ ...a, ip_address: e.target.value }))} />
             </label>
             <label className="text-xs text-[var(--text-2)]">OS / Platform
-              <input className="g-input w-full mt-1" placeholder="Ubuntu 24.04 / Cisco IOS" value={newAsset.os_name}
+              <input id="ace-new-os" name="ace_new_os" className="g-input w-full mt-1" placeholder="Ubuntu 24.04 / Cisco IOS" value={newAsset.os_name}
                 onChange={e => setNewAsset(a => ({ ...a, os_name: e.target.value }))} />
             </label>
             <label className="text-xs text-[var(--text-2)]">Owner
-              <input className="g-input w-full mt-1" placeholder="Infra Team" value={newAsset.owner}
+              <input id="ace-new-owner" name="ace_new_owner" className="g-input w-full mt-1" placeholder="Infra Team" value={newAsset.owner}
                 onChange={e => setNewAsset(a => ({ ...a, owner: e.target.value }))} />
             </label>
             <label className="text-xs text-[var(--text-2)]">Location / Region
-              <input className="g-input w-full mt-1" placeholder="us-east-1 / DC-1" value={newAsset.location}
+              <input id="ace-new-loc" name="ace_new_loc" className="g-input w-full mt-1" placeholder="us-east-1 / DC-1" value={newAsset.location}
                 onChange={e => setNewAsset(a => ({ ...a, location: e.target.value }))} />
             </label>
           </div>
           <label className="inline-flex items-center gap-2 text-xs text-[var(--text-2)] cursor-pointer">
-            <input type="checkbox" checked={newAsset.internet_facing}
+            <input id="ace-new-inet" name="ace_new_inet" type="checkbox" checked={newAsset.internet_facing}
               onChange={e => setNewAsset(a => ({ ...a, internet_facing: e.target.checked }))} />
             Internet-facing asset
           </label>
@@ -626,13 +627,13 @@ function InventoryTab({ assets, onSelect, onRefresh }: { assets: any[]; onSelect
           rowStyle={(a: any) => selected.has(a.asset_id) ? { background: 'var(--accent-glow)' } : undefined}
           emptyState={<EmptyState title="No assets match filters" />}
           columns={[
-            { key: 'select', header: (
+            ...(canWrite ? [{ key: 'select', header: (
               <input type="checkbox" checked={selected.size === filtered.length && filtered.length > 0} onChange={toggleAll} />
             ), render: (a: any) => (
               <span onClick={e => { e.stopPropagation(); toggleSelect(a.asset_id); }}>
                 <input type="checkbox" checked={selected.has(a.asset_id)} onChange={() => {}} />
               </span>
-            ) },
+            ) }] : []),
             { key: 'name', header: 'Name', render: (a: any) => (
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13 }}>{a.name}</div>
@@ -746,7 +747,7 @@ function CategoriesTab({ assets, onSelect }: { assets: any[]; onSelect: (a: any)
 
 // ── Tab: Relationships ────────────────────────────────────────────────────────
 
-function RelationshipsTab({ rel, assets, onRefresh }: { rel: any; assets: any[]; onRefresh: () => void }) {
+function RelationshipsTab({ rel, assets, onRefresh, canWrite }: { rel: any; assets: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [srcId, setSrcId] = useState('');
   const [tgtId, setTgtId] = useState('');
@@ -785,9 +786,11 @@ function RelationshipsTab({ rel, assets, onRefresh }: { rel: any; assets: any[];
           <MetricCard label="Relationships" value={edges.length} />
           <MetricCard label="Unique Types" value={new Set(edges.map(e => e.type)).size} />
         </div>
-        <ActionButton variant="primary" icon={Plus} onClick={() => setModalOpen(true)} disabled={assets.length < 2}>
-          Map Relationship
-        </ActionButton>
+        {canWrite && (
+          <ActionButton variant="primary" icon={Plus} onClick={() => setModalOpen(true)} disabled={assets.length < 2}>
+            Map Relationship
+          </ActionButton>
+        )}
       </div>
 
       {/* relationship type breakdown */}
@@ -833,26 +836,26 @@ function RelationshipsTab({ rel, assets, onRefresh }: { rel: any; assets: any[];
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Map Asset Relationship" maxWidth={480}>
         <div className="space-y-3">
           <label className="block text-xs text-[var(--text-2)]">Source Asset
-            <select className="g-input w-full mt-1" value={srcId} onChange={e => setSrcId(e.target.value)}>
+            <select id="ace-rel-src" name="ace_rel_src" className="g-input w-full mt-1" value={srcId} onChange={e => setSrcId(e.target.value)}>
               <option value="">Select source asset…</option>
               {assets.map(a => <option key={a.asset_id} value={a.asset_id}>{a.name} ({a.asset_type})</option>)}
             </select>
           </label>
           <label className="block text-xs text-[var(--text-2)]">Relationship Type
-            <select className="g-input w-full mt-1" value={relType} onChange={e => setRelType(e.target.value)}>
+            <select id="ace-rel-type" name="ace_rel_type" className="g-input w-full mt-1" value={relType} onChange={e => setRelType(e.target.value)}>
               {['depends_on', 'connects_to', 'hosted_on', 'authenticates_to', 'backs_up_to', 'managed_by'].map(r => (
                 <option key={r} value={r}>{r.replace(/_/g, ' ')}</option>
               ))}
             </select>
           </label>
           <label className="block text-xs text-[var(--text-2)]">Target Asset
-            <select className="g-input w-full mt-1" value={tgtId} onChange={e => setTgtId(e.target.value)}>
+            <select id="ace-rel-tgt" name="ace_rel_tgt" className="g-input w-full mt-1" value={tgtId} onChange={e => setTgtId(e.target.value)}>
               <option value="">Select target asset…</option>
               {assets.map(a => <option key={a.asset_id} value={a.asset_id}>{a.name} ({a.asset_type})</option>)}
             </select>
           </label>
           <label className="block text-xs text-[var(--text-2)]">Description (optional)
-            <input className="g-input w-full mt-1" placeholder="e.g. PostgreSQL primary connection" value={desc} onChange={e => setDesc(e.target.value)} />
+            <input id="ace-rel-desc" name="ace_rel_desc" className="g-input w-full mt-1" placeholder="e.g. PostgreSQL primary connection" value={desc} onChange={e => setDesc(e.target.value)} />
           </label>
           <div className="flex justify-end gap-2 pt-2">
             <ActionButton variant="ghost" onClick={() => setModalOpen(false)}>Cancel</ActionButton>
@@ -1194,7 +1197,7 @@ function AnalyticsTab({ d }: { d: any }) {
 
 // ── Tab: AI Insights ──────────────────────────────────────────────────────────
 
-function AIInsightsTab({ selectedAsset }: { selectedAsset: any }) {
+function AIInsightsTab({ selectedAsset, canWrite }: { selectedAsset: any; canWrite: boolean }) {
   const [action, setAction] = useState('asset_summary');
   const [loading, setLoading] = useState(false);
   const [response, setResponse] = useState('');
@@ -1226,14 +1229,18 @@ function AIInsightsTab({ selectedAsset }: { selectedAsset: any }) {
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        {AI_ACTIONS.map(a => (
-          <ActionButton key={a.id} variant={action === a.id ? 'primary' : 'ghost'}
-            onClick={() => run(a.id)} style={{ fontSize: 13 }}>
-            {a.label}
-          </ActionButton>
-        ))}
-      </div>
+      {canWrite ? (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {AI_ACTIONS.map(a => (
+            <ActionButton key={a.id} variant={action === a.id ? 'primary' : 'ghost'}
+              onClick={() => run(a.id)} style={{ fontSize: 13 }}>
+              {a.label}
+            </ActionButton>
+          ))}
+        </div>
+      ) : (
+        <EmptyState title="Read-only access" message="AI Asset Advisor requires analyst or admin permissions." />
+      )}
 
       {loading && (
         <div className="g-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-2)', fontStyle: 'italic' }}>
@@ -1275,12 +1282,14 @@ function downloadCMDBReport(r: any) {
   URL.revokeObjectURL(url);
 }
 
-function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => void }) {
+function ReportsTab({ reports, onRefresh, canWrite }: { reports: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [title, setTitle] = useState('');
   const [rtype, setRtype] = useState('asset_inventory');
   const [format, setFormat] = useState('pdf');
   const [gen, setGen] = useState(false);
   const [viewing, setViewing] = useState<any>(null);
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
 
   const generate = async () => {
     if (!title.trim()) return;
@@ -1298,42 +1307,48 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
   };
 
   const removeReport = async (reportId: string) => {
+    setDeleting(reportId);
     try {
       await cmdbAPI.deleteReport(reportId);
       if (viewing?.report_id === reportId) setViewing(null);
+      setConfirmDelete(null);
       showToast('Report deleted', 'info');
       onRefresh();
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to delete report', 'error');
+    } finally {
+      setDeleting(null);
     }
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <SectionCard title="Generate Report">
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <input className="g-input" value={title} onChange={e => setTitle(e.target.value)}
-            placeholder="Report title…" style={{ minWidth: 240 }} />
-          <select className="g-input" value={rtype} onChange={e => setRtype(e.target.value)}>
-            <option value="asset_inventory">Asset Inventory</option>
-            <option value="risk_report">Risk Report</option>
-            <option value="compliance_report">Compliance Report</option>
-            <option value="health_report">Health Report</option>
-            <option value="discovery_report">Discovery Report</option>
-            <option value="vulnerability_report">Vulnerability Report</option>
-            <option value="executive_summary">Executive Summary</option>
-          </select>
-          <select className="g-input" value={format} onChange={e => setFormat(e.target.value)}>
-            <option value="pdf">PDF</option>
-            <option value="csv">CSV</option>
-            <option value="json">JSON</option>
-            <option value="xlsx">XLSX</option>
-          </select>
-          <ActionButton variant="primary" icon={FilePlus2} onClick={generate} disabled={!title || gen}>
-            {gen ? 'Generating…' : 'Generate'}
-          </ActionButton>
-        </div>
-      </SectionCard>
+      {canWrite && (
+        <SectionCard title="Generate Report">
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <input id="ace-report-title" name="ace_report_title" className="g-input" value={title} onChange={e => setTitle(e.target.value)}
+              placeholder="Report title…" style={{ minWidth: 240 }} />
+            <select id="ace-report-type" name="ace_report_type" className="g-input" value={rtype} onChange={e => setRtype(e.target.value)}>
+              <option value="asset_inventory">Asset Inventory</option>
+              <option value="risk_report">Risk Report</option>
+              <option value="compliance_report">Compliance Report</option>
+              <option value="health_report">Health Report</option>
+              <option value="discovery_report">Discovery Report</option>
+              <option value="vulnerability_report">Vulnerability Report</option>
+              <option value="executive_summary">Executive Summary</option>
+            </select>
+            <select id="ace-report-format" name="ace_report_format" className="g-input" value={format} onChange={e => setFormat(e.target.value)}>
+              <option value="pdf">PDF</option>
+              <option value="csv">CSV</option>
+              <option value="json">JSON</option>
+              <option value="xlsx">XLSX</option>
+            </select>
+            <ActionButton variant="primary" icon={FilePlus2} onClick={generate} disabled={!title.trim() || gen}>
+              {gen ? 'Generating…' : 'Generate'}
+            </ActionButton>
+          </div>
+        </SectionCard>
+      )}
 
       <SectionCard padded={false}>
         <DataTable<any>
@@ -1352,12 +1367,25 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
               <div className="flex items-center gap-1">
                 <ActionButton variant="ghost" icon={Eye} onClick={() => setViewing(r)} style={{ padding: '2px 8px', fontSize: 11 }}>View</ActionButton>
                 <ActionButton variant="ghost" icon={Download} onClick={() => downloadCMDBReport(r)} style={{ padding: '2px 8px', fontSize: 11 }}>Export</ActionButton>
-                <ActionButton variant="ghost" icon={Trash2} onClick={() => void removeReport(r.report_id)} style={{ padding: '2px 6px', fontSize: 11, color: '#ef4444' }}>{''}</ActionButton>
+                {canWrite && <ActionButton variant="ghost" icon={Trash2} disabled={deleting === r.report_id} onClick={() => setConfirmDelete(r)} style={{ padding: '2px 6px', fontSize: 11, color: '#ef4444' }}>{''}</ActionButton>}
               </div>
             ) },
           ]}
         />
       </SectionCard>
+      <Modal open={!!confirmDelete} onClose={() => { if (!deleting) setConfirmDelete(null); }} title="Delete CMDB Report" maxWidth={420}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+            Delete report <strong>{confirmDelete?.title}</strong>? This action cannot be undone.
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <ActionButton variant="ghost" disabled={!!deleting} onClick={() => setConfirmDelete(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="danger" disabled={deleting === confirmDelete?.report_id} onClick={() => confirmDelete && void removeReport(confirmDelete.report_id)} style={{ fontSize: 12 }}>
+              {deleting === confirmDelete?.report_id ? 'Deleting…' : 'Delete Report'}
+            </ActionButton>
+          </div>
+        </div>
+      </Modal>
       <Modal open={!!viewing} onClose={() => setViewing(null)} title={viewing?.title} maxWidth={560}>
         {viewing && (
           <div className="space-y-4">
@@ -1378,12 +1406,12 @@ function ReportsTab({ reports, onRefresh }: { reports: any[]; onRefresh: () => v
 
 // ── Tab: Notifications ───────────────────────────────────────────────────────
 
-function NotificationsTab({ notifs, onMarkRead }: { notifs: any[]; onMarkRead: () => void }) {
+function NotificationsTab({ notifs, onMarkRead, canWrite }: { notifs: any[]; onMarkRead: () => void; canWrite: boolean }) {
   const unread = notifs.filter(n => !n.read).length;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        {unread > 0 && (
+        {canWrite && unread > 0 && (
           <ActionButton variant="ghost" onClick={onMarkRead} style={{ fontSize: 11 }}>
             Mark all read ({unread})
           </ActionButton>
@@ -1427,9 +1455,9 @@ function AuditTab({ entries }: { entries: any[] }) {
       padded={false}
       actions={
         <div className="flex flex-wrap gap-2">
-          <input className="g-input" style={{ fontSize: 12, padding: '5px 10px', width: 200 }}
+          <input id="ace-audit-search" name="ace_audit_search" className="g-input" style={{ fontSize: 12, padding: '5px 10px', width: 200 }}
             placeholder="Filter actor, object, details…" value={search} onChange={e => setSearch(e.target.value)} />
-          <select className="g-input" style={{ fontSize: 12, padding: '5px 10px' }}
+          <select id="ace-audit-action" name="ace_audit_action" className="g-input" style={{ fontSize: 12, padding: '5px 10px' }}
             value={actionFilter} onChange={e => setActionFilter(e.target.value)}>
             <option value="all">All Actions</option>
             {actions.map(a => <option key={a} value={a}>{a.replace(/_/g, ' ')}</option>)}
@@ -1473,6 +1501,8 @@ const TABS: { key: Tab; label: string; icon: any }[] = [
 ];
 
 export default function AssetsPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab]           = useState<Tab>('dashboard');
   const [showAI, setShowAI]     = useState(false);
   const [selectedAsset, setSelectedAsset] = useState<any>(null);
@@ -1492,32 +1522,36 @@ export default function AssetsPage() {
   const [audit, setAudit]               = useState<any[]>([]);
 
   const loadAll = useCallback(async () => {
-    const [dash, asst, rel, disc, hlth, rsk, anal, comp, rpts, notifs, aud] = await Promise.all([
-      cmdbAPI.getDashboard(),
-      cmdbAPI.getAssets(),
-      cmdbAPI.getRelationships(),
-      cmdbAPI.getDiscovery(),
-      cmdbAPI.getHealth(),
-      cmdbAPI.getRisk(),
-      cmdbAPI.getAnalytics(),
-      cmdbAPI.getCompliance(),
-      cmdbAPI.getReports(),
-      cmdbAPI.getNotifications(),
-      cmdbAPI.getAudit(),
-    ]);
-    setDashboard(dash.data);
-    setAssets(Array.isArray(asst.data) ? asst.data : []);
-    setRelationships(rel.data);
-    setDiscovery(disc.data);
-    setHealth(hlth.data);
-    setRisk(rsk.data);
-    setAnalytics(anal.data);
-    setCompliance(comp.data);
-    setReports(Array.isArray(rpts.data) ? rpts.data : []);
-    const notifArr = Array.isArray(notifs.data) ? notifs.data : [];
-    setNotifications(notifArr);
-    setUnread(notifArr.filter((n: any) => !n.read).length);
-    setAudit(Array.isArray(aud.data) ? aud.data : []);
+    try {
+      const [dash, asst, rel, disc, hlth, rsk, anal, comp, rpts, notifs, aud] = await Promise.all([
+        cmdbAPI.getDashboard(),
+        cmdbAPI.getAssets(),
+        cmdbAPI.getRelationships(),
+        cmdbAPI.getDiscovery(),
+        cmdbAPI.getHealth(),
+        cmdbAPI.getRisk(),
+        cmdbAPI.getAnalytics(),
+        cmdbAPI.getCompliance(),
+        cmdbAPI.getReports(),
+        cmdbAPI.getNotifications(),
+        cmdbAPI.getAudit(),
+      ]);
+      setDashboard(dash.data);
+      setAssets(Array.isArray(asst.data) ? asst.data : []);
+      setRelationships(rel.data);
+      setDiscovery(disc.data);
+      setHealth(hlth.data);
+      setRisk(rsk.data);
+      setAnalytics(anal.data);
+      setCompliance(comp.data);
+      setReports(Array.isArray(rpts.data) ? rpts.data : []);
+      const notifArr = Array.isArray(notifs.data) ? notifs.data : [];
+      setNotifications(notifArr);
+      setUnread(notifArr.filter((n: any) => !n.read).length);
+      setAudit(Array.isArray(aud.data) ? aud.data : []);
+    } catch {
+      showToast('Failed to load CMDB assets', 'error');
+    }
   }, []);
 
   useEffect(() => { loadAll(); }, [loadAll]);
@@ -1552,7 +1586,7 @@ export default function AssetsPage() {
               </span>
             )}
           </div>
-          <ActionButton variant="ghost" icon={Sparkles} onClick={() => setShowAI(v => !v)}>AI Advisor</ActionButton>
+          {canWrite && <ActionButton variant="ghost" icon={Sparkles} onClick={() => setShowAI(v => !v)}>AI Advisor</ActionButton>}
         </div>
       }
     >
@@ -1562,21 +1596,21 @@ export default function AssetsPage() {
       </div>
 
       {tab === 'dashboard'     && <DashboardTab d={dashboard} />}
-      {tab === 'inventory'     && <InventoryTab assets={assets} onSelect={handleAssetSelect} onRefresh={loadAll} />}
+      {tab === 'inventory'     && <InventoryTab assets={assets} onSelect={handleAssetSelect} onRefresh={loadAll} canWrite={canWrite} />}
       {tab === 'categories'    && <CategoriesTab assets={assets} onSelect={handleAssetSelect} />}
-      {tab === 'relationships' && <RelationshipsTab rel={relationships} assets={assets} onRefresh={loadAll} />}
+      {tab === 'relationships' && <RelationshipsTab rel={relationships} assets={assets} onRefresh={loadAll} canWrite={canWrite} />}
       {tab === 'discovery'     && <DiscoveryTab d={discovery} />}
       {tab === 'health'        && <HealthTab d={health} />}
       {tab === 'risk'          && <RiskTab d={risk} />}
       {tab === 'compliance'    && <ComplianceTab d={compliance} />}
       {tab === 'analytics'     && <AnalyticsTab d={analytics} />}
-      {tab === 'ai'            && <AIInsightsTab selectedAsset={selectedAsset} />}
-      {tab === 'reports'       && <ReportsTab reports={reports} onRefresh={() => cmdbAPI.getReports().then(r => setReports(r.data ?? []))} />}
-      {tab === 'notifications' && <NotificationsTab notifs={notifications} onMarkRead={markRead} />}
+      {tab === 'ai'            && <AIInsightsTab selectedAsset={selectedAsset} canWrite={canWrite} />}
+      {tab === 'reports'       && <ReportsTab reports={reports} onRefresh={() => cmdbAPI.getReports().then(r => setReports(r.data ?? []))} canWrite={canWrite} />}
+      {tab === 'notifications' && <NotificationsTab notifs={notifications} onMarkRead={markRead} canWrite={canWrite} />}
       {tab === 'audit'         && <AuditTab entries={audit} />}
 
       {showDetail && selectedAsset && (
-        <AssetDetailPanel assetId={selectedAsset.asset_id} onClose={() => setShowDetail(false)} onMutated={loadAll} />
+        <AssetDetailPanel assetId={selectedAsset.asset_id} onClose={() => setShowDetail(false)} onMutated={loadAll} canWrite={canWrite} />
       )}
       {showAI && (
         <AIPanel onClose={() => setShowAI(false)} selectedAsset={selectedAsset} />

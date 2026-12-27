@@ -6,6 +6,7 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { networkMapAPI, iocsAPI, agentsAPI, alertsAPI, tasksAPI, dpiAPI } from '@/lib/api';
 import { NetworkMapGraph, NetworkMapNode, NetworkMapEdge, IPEnrichment } from '@/types';
 import { sevClass, timeAgo } from '@/lib/utils';
@@ -876,6 +877,11 @@ function ActionsTab({ node, onToast }: { node: NetworkMapNode; onToast: (m: stri
   // case for "restart_host", it would just log "unknown task type", and
   // Whois Lookup — no whois service exists anywhere) were removed rather
   // than wired to something that silently does nothing.
+  const { profile } = useUser();
+  const canManageAgents = profile?.can_manage_agents === true;
+  const canWrite = profile ? profile.role !== 'viewer' : false;
+  const [confirmNetAction, setConfirmNetAction] = useState<{ title: string; body: string; cta: string; run: () => void } | null>(null);
+
   const dispatchTask = async (taskType: string, label: string) => {
     if (!node.agent_id) return;
     try {
@@ -886,11 +892,21 @@ function ActionsTab({ node, onToast }: { node: NetworkMapNode; onToast: (m: stri
     }
   };
   const agentActions = [
-    { label: 'Isolate Endpoint',    icon: Shield,   color: 'var(--red)',    action: () => dispatchTask('isolate_host', 'Isolation') },
-    { label: 'Collect Package Inventory',  icon: Bug,      color: 'var(--orange)', action: () => dispatchTask('collect_packages', 'Package inventory') },
-    { label: 'Collect Processes',   icon: Activity, color: 'var(--accent)', action: () => dispatchTask('collect_processes', 'Process collection') },
-    { label: 'Collect Auth Logs',   icon: FileText, color: 'var(--accent)', action: () => dispatchTask('collect_auth_logs', 'Auth log collection') },
-    {
+    ...(canManageAgents ? [
+      {
+        label: 'Isolate Endpoint', icon: Shield, color: 'var(--red)',
+        action: () => setConfirmNetAction({
+          title: `Isolate ${node.hostname || node.ip || `Agent #${node.agent_id}`}?`,
+          body: 'This will block all network traffic on the endpoint except communication with the Xcloak server.',
+          cta: 'Isolate Endpoint',
+          run: () => { void dispatchTask('isolate_host', 'Isolation'); },
+        }),
+      },
+      { label: 'Collect Package Inventory', icon: Bug,      color: 'var(--orange)', action: () => dispatchTask('collect_packages', 'Package inventory') },
+      { label: 'Collect Processes',         icon: Activity, color: 'var(--accent)', action: () => dispatchTask('collect_processes', 'Process collection') },
+      { label: 'Collect Auth Logs',         icon: FileText, color: 'var(--accent)', action: () => dispatchTask('collect_auth_logs', 'Auth log collection') },
+    ] : []),
+    ...(canWrite ? [{
       label: 'Create Incident', icon: AlertCircle, color: 'var(--red)',
       action: async () => {
         try {
@@ -900,22 +916,29 @@ function ActionsTab({ node, onToast }: { node: NetworkMapNode; onToast: (m: stri
           onToast('Failed to create incident');
         }
       },
-    },
+    }] : []),
   ];
   const ipActions = [
-    {
+    ...(canManageAgents ? [{
       label: 'Block IP', icon: Shield, color: 'var(--red)',
-      action: async () => {
+      action: () => {
         if (!node.ip) return;
-        try {
-          const res = await dpiAPI.responseAction('block_ip', { ip: node.ip, reason: 'Blocked from Network Map' });
-          onToast(res.data?.result || 'IP blocked');
-        } catch {
-          onToast('Failed to block IP');
-        }
+        setConfirmNetAction({
+          title: `Block IP ${node.ip}?`,
+          body: `This will create a firewall block rule for ${node.ip}.`,
+          cta: 'Block IP',
+          run: async () => {
+            try {
+              const res = await dpiAPI.responseAction('block_ip', { ip: node.ip, reason: 'Blocked from Network Map' });
+              onToast(res.data?.result || 'IP blocked');
+            } catch {
+              onToast('Failed to block IP');
+            }
+          },
+        });
       },
-    },
-    {
+    }] : []),
+    ...(canWrite ? [{
       label: 'Add to IOC', icon: AlertTriangle, color: 'var(--orange)',
       action: async () => {
         if (!node.ip) return;
@@ -926,11 +949,32 @@ function ActionsTab({ node, onToast }: { node: NetworkMapNode; onToast: (m: stri
           onToast('Failed to add to IOC list');
         }
       },
-    },
+    }] : []),
   ];
   const actions = node.type === 'agent' ? agentActions : ipActions;
   return (
     <div className="grid grid-cols-2 gap-2">
+      {confirmNetAction && (
+        <Modal open={true} title={confirmNetAction.title} onClose={() => setConfirmNetAction(null)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>{confirmNetAction.body}</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmNetAction(null)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={() => {
+                  const fn = confirmNetAction.run;
+                  setConfirmNetAction(null);
+                  fn();
+                }}>
+                {confirmNetAction.cta}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {actions.map(({ label, icon: Icon, color, action }) => (
         <button key={label} onClick={action}
           className="flex flex-col items-center gap-2 p-3 rounded-xl text-xs font-medium transition-all hover:opacity-80"
@@ -1218,17 +1262,21 @@ export default function NetworkMapPage() {
     });
   }, []);
 
+  const [loadError, setLoadError] = useState(false);
+
   const load = useCallback(async (minutes: number, spin = false) => {
     if (spin) setRefreshing(true);
     setLoading(true);
+    setLoadError(false);
     try {
       const [mapRes, alertRes] = await Promise.allSettled([
         networkMapAPI.get(minutes),
         alertsAPI.getAll(),
       ]);
       if (mapRes.status   === 'fulfilled') setGraph(mapRes.value.data);
+      else setLoadError(true);
       if (alertRes.status === 'fulfilled') setAllAlerts(alertRes.value.data || []);
-    } catch { setGraph(null); }
+    } catch { setGraph(null); setLoadError(true); }
     finally { setLoading(false); setRefreshing(false); }
   }, []);
 
@@ -1248,14 +1296,17 @@ export default function NetworkMapPage() {
   }, [selected, enrichMap]);
 
   // Load agent detail data when an agent node is selected
+  const selectedId = selected?.id;
+  const selectedType = selected?.type;
+  const selectedAgentId = selected?.agent_id;
   useEffect(() => {
-    if (!selected || selected.type !== 'agent' || !selected.agent_id) {
+    if (!selectedId || selectedType !== 'agent' || !selectedAgentId) {
       setNodeVulns([]); setNodeProcesses([]); setNodeTimeline([]);
       return;
     }
     setNodeTab('overview');
     setNodeLoading(true);
-    const id = selected.agent_id as number;
+    const id = selectedAgentId as number;
     Promise.allSettled([
       agentsAPI.getVulnerabilities(id),
       agentsAPI.getProcesses(id),
@@ -1265,7 +1316,7 @@ export default function NetworkMapPage() {
       if (pr.status === 'fulfilled') setNodeProcesses(pr.value.data || []);
       if (tr.status === 'fulfilled') setNodeTimeline(tr.value.data || []);
     }).finally(() => setNodeLoading(false));
-  }, [selected?.id]);
+  }, [selectedId, selectedType, selectedAgentId]);
 
   const filteredNodeIds = useMemo(() => {
     if (!graph) return new Set<string>();
@@ -1779,10 +1830,16 @@ export default function NetworkMapPage() {
     const a = document.createElement('a'); a.href = url; a.download = `network-map-${Date.now()}.json`; a.click();
     URL.revokeObjectURL(url);
   };
+  const csvCell = (val: unknown) => {
+    const s = String(val ?? '');
+    const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
   const exportCSV = () => {
     const header = 'id,hostname,ip,type,zone,vlan,risk_level,risk_score,alert_count,status\n';
     const rows = data.nodes.map(n =>
-      `${n.id},"${n.hostname||''}","${n.ip||''}",${n.type},${n.zone},${n.vlan||''},${n.risk_level},${n.risk_score},${n.alert_count||0},${n.status||'online'}`
+      [n.id, n.hostname || '', n.ip || '', n.type, n.zone, n.vlan || '', n.risk_level, n.risk_score, n.alert_count || 0, n.status || 'online']
+        .map(csvCell).join(',')
     ).join('\n');
     const blob = new Blob([header + rows], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
@@ -1790,7 +1847,7 @@ export default function NetworkMapPage() {
     URL.revokeObjectURL(url);
   };
 
-  const activeFilters = (filterVlan ? 1 : 0) + (filterType ? 1 : 0) + (filterRisk ? 1 : 0);
+  const activeFilters = (zoneFilter !== 'all' ? 1 : 0) + (filterVlan ? 1 : 0) + (filterType ? 1 : 0) + (filterRisk ? 1 : 0);
   const vlans = graph ? [...new Set(graph.nodes.map(n => n.vlan).filter(Boolean))] as string[] : [];
   const types = graph ? [...new Set(graph.nodes.map(n => n.type))] : [];
 
@@ -1803,6 +1860,12 @@ export default function NetworkMapPage() {
       onRefresh={() => load(sinceMinutes, true)} refreshing={refreshing}>
 
       <div className="space-y-4">
+
+        {loadError && (
+          <p role="alert" className="g-panel px-4 py-3 text-xs" style={{ color: 'var(--red)', border: '1px solid var(--red-border)' }}>
+            Network topology could not be loaded. Use Refresh to retry.
+          </p>
+        )}
 
         {/* Toast */}
         {toast && (
@@ -1843,7 +1906,7 @@ export default function NetworkMapPage() {
             {/* Search */}
             <div className="relative flex-1 min-w-[160px] max-w-xs">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
-              <input value={search} onChange={e => setSearch(e.target.value)}
+              <input id="netmap-search" name="q" value={search} onChange={e => setSearch(e.target.value)}
                 placeholder="Search hostname, IP, VLAN…" className="g-input pl-8 text-xs" />
             </div>
 
@@ -1873,7 +1936,7 @@ export default function NetworkMapPage() {
                 <div className="space-y-3">
                   <div>
                     <p className="text-[10px] font-bold uppercase tracking-wider mb-1.5" style={{ color: 'var(--text-3)' }}>Zone</p>
-                    <select value={zoneFilter} onChange={e => setZoneFilter(e.target.value)} className="g-select w-full text-xs">
+                    <select id="netmap-zone" name="zone" value={zoneFilter} onChange={e => setZoneFilter(e.target.value)} className="g-select w-full text-xs">
                       <option value="all">All zones</option>
                       <option value="internal">Internal</option>
                       <option value="dmz">DMZ</option>
@@ -1883,7 +1946,7 @@ export default function NetworkMapPage() {
                   {vlans.length > 0 && (
                     <div>
                       <p className="text-[10px] font-bold uppercase tracking-wider mb-1.5" style={{ color: 'var(--text-3)' }}>VLAN</p>
-                      <select value={filterVlan} onChange={e => setFilterVlan(e.target.value)} className="g-select w-full text-xs">
+                      <select id="netmap-vlan" name="vlan" value={filterVlan} onChange={e => setFilterVlan(e.target.value)} className="g-select w-full text-xs">
                         <option value="">All VLANs</option>
                         {vlans.map(v => <option key={v} value={v}>{v}</option>)}
                       </select>
@@ -1891,7 +1954,7 @@ export default function NetworkMapPage() {
                   )}
                   <div>
                     <p className="text-[10px] font-bold uppercase tracking-wider mb-1.5" style={{ color: 'var(--text-3)' }}>Device Type</p>
-                    <select value={filterType} onChange={e => setFilterType(e.target.value)} className="g-select w-full text-xs">
+                    <select id="netmap-type" name="type" value={filterType} onChange={e => setFilterType(e.target.value)} className="g-select w-full text-xs">
                       <option value="">All Types</option>
                       {types.map(t => <option key={t} value={t}>{INFRA_LABELS[t] || t}</option>)}
                     </select>
@@ -1940,7 +2003,7 @@ export default function NetworkMapPage() {
             </div>
 
             {/* View mode */}
-            <select value={viewMode} onChange={e => setViewMode(e.target.value as ViewMode)}
+            <select id="netmap-view" name="view" value={viewMode} onChange={e => setViewMode(e.target.value as ViewMode)}
               className="g-select text-xs" style={{ minWidth: 130 }}>
               {VIEW_MODES.map(m => <option key={m} value={m}>{m} View</option>)}
             </select>

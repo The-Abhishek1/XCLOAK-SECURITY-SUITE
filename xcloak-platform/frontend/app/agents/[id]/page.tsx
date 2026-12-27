@@ -303,7 +303,7 @@ function DataTable({ data, loading, search, setSearch, onCollect, dispatching, c
       <div className="flex items-center justify-between gap-3 flex-wrap">
         {setSearch && <div className="relative flex-1 min-w-[180px] max-w-xs">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
-          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Filter…" aria-label={searchLabel} maxLength={searchMaxLength}
+          <input id={searchLabel ? `filter-${searchLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : 'table-filter'} name="filter" value={search} onChange={e => setSearch(e.target.value)} placeholder="Filter…" aria-label={searchLabel} maxLength={searchMaxLength}
             className="g-input pl-8" style={{ height: 32, fontSize: 12 }} />
         </div>}
         {onCollect && (
@@ -767,10 +767,22 @@ function AgentDetail({ agentId }: { agentId: number }) {
   const heartbeat = agent.heartbeat_state ?? 'unavailable';
   const vulnsKnown = !loadingTabs.vulnerabilities && !issues.vulnerabilities;
 
+  const MOBILE_TABS = new Set(['alerts', 'timeline', 'network', 'performance', 'software', 'security', 'tasks', 'audit_history']);
+  const visibleTabGroups = TAB_GROUPS
+    .map(g => ({
+      ...g,
+      tabs: g.tabs.filter(t => {
+        if (t.id === 'registry' && !isWindows) return false;
+        if (isMobile && !MOBILE_TABS.has(t.id)) return false;
+        return true;
+      }),
+    }))
+    .filter(g => g.tabs.length > 0);
+
   return (
-    <RootLayout title={agent.hostname} subtitle={`${agent.os} · ${agent.ip_address}`} onRefresh={() => {
+    <RootLayout title={agent.hostname} subtitle={[agent.os, agent.ip_address].filter(Boolean).join(' · ') || undefined} onRefresh={() => {
       void load();
-      for (const tab of new Set(['alerts', 'vulnerabilities', 'security', activeTab])) {
+      for (const tab of new Set(['alerts', ...(isMobile ? [] : ['vulnerabilities']), 'security', activeTab])) {
         if (tab === 'network') void refreshConnections();
         else if (tab === 'processes') void refreshProcesses();
         else if (tab === 'software') {
@@ -779,9 +791,16 @@ function AgentDetail({ agentId }: { agentId: number }) {
       }
     }}
       actions={
-        <Link href="/agents" className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
-          <ArrowLeft className="h-3.5 w-3.5" /> All Agents
-        </Link>
+        <div className="flex items-center gap-2">
+          {isMobile && (
+            <Link href="/mdm" className="g-btn g-btn-primary text-xs flex items-center gap-1.5">
+              <Shield className="h-3.5 w-3.5" /> Manage in Mobile (MDM)
+            </Link>
+          )}
+          <Link href="/agents" className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
+            <ArrowLeft className="h-3.5 w-3.5" /> All Agents
+          </Link>
+        </div>
       }>
 
       {toast && (
@@ -792,16 +811,11 @@ function AgentDetail({ agentId }: { agentId: number }) {
 
       <div className="space-y-4">
 
-        {/* ── Status & breadcrumb ──────────────────────────────────── */}
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <Link href="/agents" className="flex items-center gap-1 text-xs" style={{ color: 'var(--text-2)' }}>
-            <ArrowLeft className="h-3.5 w-3.5" /> All agents
-          </Link>
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className={heartbeat === 'current' ? 's-online' : 's-offline'}>
-              {heartbeat === 'awaiting_reconnect' ? 'Awaiting reconnect' : heartbeat}
-            </span>
-          </div>
+        {/* ── Status badge ─────────────────────────────────────────── */}
+        <div className="flex items-center justify-end flex-wrap gap-2">
+          <span className={heartbeat === 'current' ? 's-online' : 's-offline'}>
+            {heartbeat === 'awaiting_reconnect' ? 'Awaiting reconnect' : heartbeat}
+          </span>
         </div>
 
         {canManage && (isWindows || isLinux) && !agent.machine_id?.startsWith('logsource-') && (
@@ -826,13 +840,13 @@ function AgentDetail({ agentId }: { agentId: number }) {
                 { l: 'Agent ID',       v: String(agent.id) },
                 { l: 'Hostname',       v: agent.hostname },
                 { l: 'Host UUID',      v: agent.machine_id ? agent.machine_id : '—' },
-                { l: 'IP Address',     v: agent.ip_address },
+                { l: 'IP Address',     v: agent.ip_address || '—' },
                 { l: 'OS',             v: agent.os },
                 { l: 'Platform',       v: agent.platform_category || '—' },
                 { l: 'Agent Version',  v: agent.version || '—' },
                 { l: 'Last Seen',      v: timeAgo(agent.last_seen) },
                 { l: 'Installed',      v: agent.created_at ? formatDate(agent.created_at) : agent.created_At ? formatDate(agent.created_At) : '—' },
-                { l: 'Uptime',         v: formatUptime(agent.uptime_seconds) },
+                { l: 'Uptime',         v: isMobile && !agent.uptime_seconds ? '—' : formatUptime(agent.uptime_seconds) },
               ].map(({ l, v }) => (
                 <div key={l}>
                   <p style={{ color: 'var(--text-3)' }}>{l}</p>
@@ -847,17 +861,20 @@ function AgentDetail({ agentId }: { agentId: number }) {
             <p className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>Hardware</p>
             <div className="grid grid-cols-2 gap-2 text-xs">
               {[
-                { l: 'Agent Memory',   v: agent.mem_alloc_mb != null ? `${agent.mem_alloc_mb} MB` : '—' },
-                { l: 'Goroutines',     v: agent.goroutines ?? '—' },
-                { l: 'Load (1m)',      v: agent.load_avg_1m != null ? agent.load_avg_1m.toFixed(2) : '—' },
-                { l: 'Load (5m)',      v: agent.load_avg_5m != null ? agent.load_avg_5m.toFixed(2) : '—' },
-                { l: 'Load (15m)',     v: agent.load_avg_15m != null ? agent.load_avg_15m.toFixed(2) : '—' },
-                { l: 'Open FDs',       v: agent.open_fds ?? '—' },
+                ...(!isMobile ? [
+                  { l: 'Agent Memory',   v: agent.mem_alloc_mb != null ? `${agent.mem_alloc_mb} MB` : '—' },
+                  { l: 'Goroutines',     v: agent.goroutines ?? '—' },
+                  { l: 'Load (1m)',      v: agent.load_avg_1m != null ? agent.load_avg_1m.toFixed(2) : '—' },
+                  { l: 'Load (5m)',      v: agent.load_avg_5m != null ? agent.load_avg_5m.toFixed(2) : '—' },
+                  { l: 'Load (15m)',     v: agent.load_avg_15m != null ? agent.load_avg_15m.toFixed(2) : '—' },
+                  { l: 'Open FDs',       v: agent.open_fds ?? '—' },
+                ] : []),
                 { l: 'Storage Free',   v: agent.storage_free_gb != null ? `${agent.storage_free_gb.toFixed(1)} GB` : '—' },
                 { l: 'Storage Total',  v: agent.storage_total_gb != null ? `${agent.storage_total_gb.toFixed(1)} GB` : '—' },
                 ...(isMobile ? [
                   { l: 'Battery',      v: agent.battery_level != null ? `${agent.battery_level}%${agent.battery_charging ? ' (Charging)' : ''}` : '—' },
                   { l: 'Network Type', v: agent.network_type || '—' },
+                  { l: 'VPN',          v: agent.vpn_active == null ? '—' : agent.vpn_active ? 'Active' : 'Inactive' },
                 ] : []),
               ].map(({ l, v }) => (
                 <div key={l}>
@@ -904,7 +921,7 @@ function AgentDetail({ agentId }: { agentId: number }) {
         {/* ── Tab navigation ──────────────────────────────────────── */}
         <div className="g-card overflow-hidden">
           <nav aria-label="Agent detail tabs" style={{ borderBottom: '1px solid var(--border)', background: 'var(--bg-1)' }}>
-            {TAB_GROUPS.map(group => (
+            {visibleTabGroups.map(group => (
               <div key={group.label}>
                 <div className="px-4 pt-2 pb-0.5">
                   <p className="text-[9px] font-semibold uppercase tracking-widest" style={{ color: 'var(--text-3)' }}>{group.label}</p>
@@ -1037,14 +1054,20 @@ function AgentDetail({ agentId }: { agentId: number }) {
                   </button>}
                 </div>
                 <div className="rounded-lg p-3 space-y-1 text-xs" style={{ border: '1px solid var(--border)', color: 'var(--text-2)' }} aria-live="polite">
-                  <p>Checks stored dpkg inventory for Debian 11, 12, and 13 against OSV.</p>
-                  {advisoryView?.last_attempt ? (
-                    <p>Last check {formatDate(advisoryView.last_attempt.finished_at)} · {packageAdvisoryStatus(advisoryView.last_attempt)}</p>
-                  ) : <p>Package advisory coverage has yet to be verified for this endpoint.</p>}
-                  {advisoryView?.last_complete?.inventory_at && (
-                    <p>Last completed check used dpkg inventory from {formatDate(advisoryView.last_complete.inventory_at)}.</p>
+                  {isMobile ? (
+                    <p>Package advisory scanning is available for Linux/Debian endpoints. Use Mobile (MDM) to review Android app posture.</p>
+                  ) : (
+                    <>
+                      <p>Checks stored dpkg inventory for Debian 11, 12, and 13 against OSV.</p>
+                      {advisoryView?.last_attempt ? (
+                        <p>Last check {formatDate(advisoryView.last_attempt.finished_at)} · {packageAdvisoryStatus(advisoryView.last_attempt)}</p>
+                      ) : <p>Package advisory coverage has yet to be verified for this endpoint.</p>}
+                      {advisoryView?.last_complete?.inventory_at && (
+                        <p>Last completed check used dpkg inventory from {formatDate(advisoryView.last_complete.inventory_at)}.</p>
+                      )}
+                      {advisoryView?.inventory_changed && <p style={{ color: 'var(--orange)' }}>The dpkg inventory has changed, failed, or become overdue since the last completed check.</p>}
+                    </>
                   )}
-                  {advisoryView?.inventory_changed && <p style={{ color: 'var(--orange)' }}>The dpkg inventory has changed, failed, or become overdue since the last completed check.</p>}
                 </div>
                 {vulns.length === 0 ? <EmptyState msg={
                   advisoryView?.last_attempt?.coverage === 'advisory' && !advisoryView.inventory_changed
@@ -1330,7 +1353,12 @@ function AgentDetail({ agentId }: { agentId: number }) {
                   <CollectorHealth health={agent.collector_health} lastSeen={agent.last_seen} unavailable={collectorReportError} />
                 )}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {[
+                  {(isMobile ? [
+                    { label: 'Battery',        val: agent.battery_level != null ? `${agent.battery_level}%${agent.battery_charging ? ' (Charging)' : ''}` : '—', icon: Zap, color: (agent.battery_level ?? 100) <= 15 ? 'var(--red)' : 'var(--green)' },
+                    { label: 'Network Type',   val: agent.network_type || '—', icon: Wifi, color: 'var(--accent)' },
+                    { label: 'VPN',            val: agent.vpn_active == null ? '—' : agent.vpn_active ? 'Active' : 'Inactive', icon: Shield, color: agent.vpn_active ? 'var(--green)' : 'var(--text-3)' },
+                    { label: 'Last Check-in',  val: timeAgo(agent.last_seen), icon: Radio, color: heartbeat === 'current' ? 'var(--green)' : 'var(--text-3)' },
+                  ] : [
                     { label: 'Load Avg (1m)',  val: agent.load_avg_1m != null ? agent.load_avg_1m.toFixed(2) : '—', icon: Gauge,    color: (agent.load_avg_1m ?? 0) > 2 ? 'var(--red)' : 'var(--green)' },
                     { label: 'Load Avg (5m)',  val: agent.load_avg_5m != null ? agent.load_avg_5m.toFixed(2) : '—', icon: TrendingUp, color: 'var(--text-2)' },
                     { label: 'Load Avg (15m)', val: agent.load_avg_15m != null ? agent.load_avg_15m.toFixed(2) : '—', icon: TrendingDown, color: 'var(--text-2)' },
@@ -1339,7 +1367,7 @@ function AgentDetail({ agentId }: { agentId: number }) {
                     { label: 'Goroutines',     val: agent.goroutines ?? '—', icon: Layers,   color: 'var(--text-2)' },
                     { label: 'Uptime',         val: formatUptime(agent.uptime_seconds), icon: Clock, color: 'var(--green)' },
                     { label: 'Last Check-in',  val: timeAgo(agent.last_seen), icon: Radio,   color: heartbeat === 'current' ? 'var(--green)' : 'var(--text-3)' },
-                  ].map(({ label, val, icon: Icon, color }) => (
+                  ]).map(({ label, val, icon: Icon, color }) => (
                     <div key={label} className="g-card p-3">
                       <div className="flex items-center gap-1.5 mb-1">
                         <Icon className="h-3.5 w-3.5" style={{ color }} />
@@ -1704,6 +1732,7 @@ function AgentDetail({ agentId }: { agentId: number }) {
                   <div className="flex items-center gap-2 px-3 py-2 border-t" style={{ borderColor: '#30363d' }}>
                     <span className="mono text-[11px]" style={{ color: '#22c55e' }}>$</span>
                     <input
+                      id="live-response-command" name="command"
                       value={lrInput} onChange={e => setLrInput(e.target.value)}
                       onKeyDown={e => e.key === 'Enter' && runLRCommand()}
                       disabled={lrRunning || heartbeat !== 'current'}

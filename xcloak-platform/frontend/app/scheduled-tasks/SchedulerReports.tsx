@@ -100,7 +100,7 @@ export function SchedulerReports({ canExportAudit }: { canExportAudit: boolean }
     <div className="space-y-4">
       <label className="flex flex-wrap items-center gap-2 text-sm">
         Report period
-        <select className="g-select" value={days} onChange={event => setDays(Number(event.target.value))} disabled={generating !== null}>
+        <select id="ste-report-period" name="ste_report_period" className="g-select" value={days} onChange={event => setDays(Number(event.target.value))} disabled={generating !== null}>
           {[7, 30, 90].map(period => <option key={period} value={period}>Last {period} days</option>)}
         </select>
         <span className="text-xs text-[var(--text-3)]">The schedule inventory shows the current configuration.</span>

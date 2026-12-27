@@ -3,6 +3,8 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { firewallAPI, fweAPI } from '@/lib/api';
+import { useUser } from '@/context/UserContext';
+import { showToast } from '@/lib/toast';
 import { timeAgo } from '@/lib/utils';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
@@ -120,10 +122,12 @@ function DashboardTab({ dash, onTabChange }: { dash: any; onTabChange: (t: Tab) 
 }
 
 // ── Policies ───────────────────────────────────────────────────────────────
-function PoliciesTab({ policies, onRefresh }: { policies: any[]; onRefresh: () => void }) {
+function PoliciesTab({ policies, onRefresh, canWrite }: { policies: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState({ name: '', description: '', priority: 100, owner: '', tags: '' });
   const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
+  const [deleting, setDeleting] = useState<number | null>(null);
   const [toast, setToast] = useState('');
   const notify = (m: string) => { setToast(m); setTimeout(() => setToast(''), 3000); };
 
@@ -136,8 +140,10 @@ function PoliciesTab({ policies, onRefresh }: { policies: any[]; onRefresh: () =
     } catch { notify('Failed'); } finally { setSaving(false); }
   };
   const del = async (id: number, name: string) => {
-    try { await fweAPI.deletePolicy(id); onRefresh(); notify(`Policy '${name}' deleted`); }
+    setDeleting(id);
+    try { await fweAPI.deletePolicy(id); setConfirmDelete(null); onRefresh(); notify(`Policy '${name}' deleted`); }
     catch { notify('Failed to delete policy'); }
+    finally { setDeleting(null); }
   };
 
   return (
@@ -145,7 +151,7 @@ function PoliciesTab({ policies, onRefresh }: { policies: any[]; onRefresh: () =
       {toast && <div className="g-card" style={{ padding: '8px 14px', borderLeft: '3px solid var(--accent)', fontSize: 13 }}>{toast}</div>}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ fontSize: 13, color: 'var(--text-3)' }}>{policies.length} policies</div>
-        <ActionButton variant="primary" icon={Plus} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>New Policy</ActionButton>
+        {canWrite && <ActionButton variant="primary" icon={Plus} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>New Policy</ActionButton>}
       </div>
       <SectionCard padded={false}>
         <DataTable<any>
@@ -171,10 +177,24 @@ function PoliciesTab({ policies, onRefresh }: { policies: any[]; onRefresh: () =
             { key: 'owner', header: 'Owner', render: (p: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{p.owner || '—'}</span> },
             { key: 'version', header: 'Version', render: (p: any) => <span style={{ fontSize: 11, fontFamily: 'monospace', color: 'var(--text-3)' }}>v{p.version}</span> },
             { key: 'updated_at', header: 'Last Modified', render: (p: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{timeAgo(p.updated_at)}</span> },
-            { key: 'actions', header: '', render: (p: any) => <ActionButton variant="danger" icon={Trash2} onClick={() => del(p.id, p.name)} /> },
+            { key: 'actions', header: '', render: (p: any) => canWrite ? <ActionButton variant="danger" icon={Trash2} disabled={deleting === p.id} onClick={() => setConfirmDelete(p)} /> : null },
           ]}
         />
       </SectionCard>
+
+      <Modal open={!!confirmDelete} onClose={() => setConfirmDelete(null)} title="Delete Policy" maxWidth={420}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+            Delete firewall policy <strong>{confirmDelete?.name}</strong>? This action cannot be undone.
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <ActionButton variant="ghost" onClick={() => setConfirmDelete(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="danger" onClick={() => confirmDelete && del(confirmDelete.id, confirmDelete.name)} disabled={deleting === confirmDelete?.id} style={{ fontSize: 12 }}>
+              {deleting === confirmDelete?.id ? 'Deleting…' : 'Delete Policy'}
+            </ActionButton>
+          </div>
+        </div>
+      </Modal>
 
       <Modal open={showNew} onClose={() => setShowNew(false)} title="New Firewall Policy" maxWidth={480}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -183,14 +203,14 @@ function PoliciesTab({ policies, onRefresh }: { policies: any[]; onRefresh: () =
             ['Owner', 'owner', 'text', 'network-team@corp.com'],
             ['Tags', 'tags', 'text', 'perimeter, internet, production']].map(([label, key, type, ph]) => (
             <div key={key}>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>{label}</label>
-              <input className="g-input w-full" type={type} placeholder={ph as string}
+              <label htmlFor={`fwe-pol-${key}`} style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>{label}</label>
+              <input id={`fwe-pol-${key}`} name={`fwe_pol_${key}`} className="g-input w-full" type={type} placeholder={ph as string}
                 value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))} />
             </div>
           ))}
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Priority</label>
-            <input className="g-input w-full" type="number" value={form.priority} onChange={e => setForm(f => ({ ...f, priority: +e.target.value }))} />
+            <label htmlFor="fwe-pol-priority" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Priority</label>
+            <input id="fwe-pol-priority" name="fwe_pol_priority" className="g-input w-full" type="number" value={form.priority} onChange={e => setForm(f => ({ ...f, priority: +e.target.value }))} />
           </div>
         </div>
         <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 16 }}>
@@ -203,7 +223,7 @@ function PoliciesTab({ policies, onRefresh }: { policies: any[]; onRefresh: () =
 }
 
 // ── Firewall Rules ─────────────────────────────────────────────────────────
-function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void }) {
+function RulesTab({ rules, onRefresh, canWrite }: { rules: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [search, setSearch] = useState('');
   const [filterAction, setFilterAction] = useState('');
   const [filterProto, setFilterProto] = useState('');
@@ -211,6 +231,8 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
   const [validating, setValidating] = useState(false);
   const [validation, setValidation] = useState<any>(null);
   const [showNew, setShowNew] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
+  const [deleting, setDeleting] = useState<number | null>(null);
   const [form, setForm] = useState({ name: '', description: '', source_ip: '', destination_ip: '', protocol: 'tcp', port_range: '', direction: 'in', action: 'allow', priority: 100, group_name: 'default', log_enabled: false, enabled: true, tags: '' });
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState('');
@@ -229,12 +251,15 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
 
   const validate = async () => {
     setValidating(true);
-    try { const r = await fweAPI.validate(); setValidation(r.data); } catch {}
+    try { const r = await fweAPI.validate(); setValidation(r.data); }
+    catch { notify('Failed to validate rules'); }
     finally { setValidating(false); }
   };
   const del = async (id: number) => {
-    try { await firewallAPI.delete(id); onRefresh(); notify('Rule deleted'); }
+    setDeleting(id);
+    try { await firewallAPI.delete(id); setConfirmDelete(null); onRefresh(); notify('Rule deleted'); }
     catch { notify('Failed to delete rule'); }
+    finally { setDeleting(null); }
   };
   const toggle = async (r: any) => {
     try { await firewallAPI.update(r.id, { ...r, enabled: !r.enabled }); onRefresh(); }
@@ -253,22 +278,22 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {toast && <div className="g-card" style={{ padding: '8px 14px', borderLeft: '3px solid var(--accent)', fontSize: 13 }}>{toast}</div>}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input className="g-input" placeholder="Search rules…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, width: 200 }} />
-        <select className="g-select" value={filterAction} onChange={e => setFilterAction(e.target.value)} style={{ fontSize: 11 }}>
+        <input id="fwe-rules-search" name="fwe_rules_search" className="g-input" placeholder="Search rules…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, width: 200 }} />
+        <select id="fwe-rules-action" name="fwe_rules_action" className="g-select" value={filterAction} onChange={e => setFilterAction(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Actions</option>
           {['allow','deny','drop','reject','log'].map(a => <option key={a} value={a}>{a}</option>)}
         </select>
-        <select className="g-select" value={filterProto} onChange={e => setFilterProto(e.target.value)} style={{ fontSize: 11 }}>
+        <select id="fwe-rules-proto" name="fwe_rules_proto" className="g-select" value={filterProto} onChange={e => setFilterProto(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Protocols</option>
           {PROTOS.map(p => <option key={p} value={p}>{p}</option>)}
         </select>
-        <select className="g-select" value={filterDir} onChange={e => setFilterDir(e.target.value)} style={{ fontSize: 11 }}>
+        <select id="fwe-rules-dir" name="fwe_rules_dir" className="g-select" value={filterDir} onChange={e => setFilterDir(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Directions</option>
           {['in','out','both'].map(d => <option key={d} value={d}>{d}</option>)}
         </select>
         <ActionButton variant="ghost" icon={RefreshCw} onClick={onRefresh} />
-        <ActionButton variant="ghost" icon={CheckCircle2} onClick={validate} disabled={validating}>{validating ? 'Validating…' : 'Validate'}</ActionButton>
-        <ActionButton variant="primary" icon={Plus} style={{ marginLeft: 'auto' }} onClick={() => setShowNew(true)}>New Rule</ActionButton>
+        {canWrite && <ActionButton variant="ghost" icon={CheckCircle2} onClick={validate} disabled={validating}>{validating ? 'Validating…' : 'Validate'}</ActionButton>}
+        {canWrite && <ActionButton variant="primary" icon={Plus} style={{ marginLeft: 'auto' }} onClick={() => setShowNew(true)}>New Rule</ActionButton>}
       </div>
 
       {validation && (
@@ -315,53 +340,67 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
             { key: 'group_name', header: 'Group', render: (r: any) => <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{r.group_name || '—'}</span> },
             { key: 'log_enabled', header: 'Log', render: (r: any) => r.log_enabled ? <Check className="h-3.5 w-3.5" style={{ color: '#22c55e' }} /> : <span style={{ color: 'var(--text-3)' }}>—</span> },
             { key: 'enabled', header: 'Status', render: (r: any) => pill(r.enabled ? 'enabled' : 'disabled', r.enabled ? '#22c55e' : '#6b7280') },
-            { key: 'actions', header: '', render: (r: any) => (
+            { key: 'actions', header: '', render: (r: any) => canWrite ? (
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <ActionButton variant="ghost" style={{ fontSize: 10 }} onClick={() => toggle(r)}>{r.enabled ? 'Disable' : 'Enable'}</ActionButton>
-                <ActionButton variant="danger" icon={Trash2} onClick={() => del(r.id)} />
+                <ActionButton variant="danger" icon={Trash2} disabled={deleting === r.id} onClick={() => setConfirmDelete(r)} />
               </div>
-            ) },
+            ) : null },
           ]}
         />
       </SectionCard>
+
+      <Modal open={!!confirmDelete} onClose={() => setConfirmDelete(null)} title="Delete Firewall Rule" maxWidth={420}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+            Delete firewall rule <strong>{confirmDelete?.name}</strong>? This action cannot be undone.
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <ActionButton variant="ghost" onClick={() => setConfirmDelete(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="danger" onClick={() => confirmDelete && del(confirmDelete.id)} disabled={deleting === confirmDelete?.id} style={{ fontSize: 12 }}>
+              {deleting === confirmDelete?.id ? 'Deleting…' : 'Delete Rule'}
+            </ActionButton>
+          </div>
+        </div>
+      </Modal>
 
       <Modal open={showNew} onClose={() => setShowNew(false)} title="New Firewall Rule" maxWidth={560}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxHeight: '60vh', overflow: 'auto' }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12 }}>
             {[['Rule Name *', 'name', 'text'], ['Group', 'group_name', 'text'], ['Source IP/CIDR', 'source_ip', 'text'], ['Destination IP/CIDR', 'destination_ip', 'text'], ['Port / Range', 'port_range', 'text'], ['Tags', 'tags', 'text']].map(([label, key, type]) => (
               <div key={key}>
-                <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>{label}</label>
-                <input className="g-input w-full" type={type} value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))} />
+                <label htmlFor={`fwe-rule-${key}`} style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>{label}</label>
+                <input id={`fwe-rule-${key}`} name={`fwe_rule_${key}`} className="g-input w-full" type={type} value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))} />
               </div>
             ))}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 12 }}>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Action</label>
-              <select className="g-select w-full" value={form.action} onChange={e => setForm(f => ({ ...f, action: e.target.value }))}>
+              <label htmlFor="fwe-rule-action" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Action</label>
+              <select id="fwe-rule-action" name="fwe_rule_action" className="g-select w-full" value={form.action} onChange={e => setForm(f => ({ ...f, action: e.target.value }))}>
                 {['allow','deny','drop','reject','log'].map(a => <option key={a} value={a}>{a}</option>)}
               </select>
             </div>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Protocol</label>
-              <select className="g-select w-full" value={form.protocol} onChange={e => setForm(f => ({ ...f, protocol: e.target.value }))}>
+              <label htmlFor="fwe-rule-protocol" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Protocol</label>
+              <select id="fwe-rule-protocol" name="fwe_rule_protocol" className="g-select w-full" value={form.protocol} onChange={e => setForm(f => ({ ...f, protocol: e.target.value }))}>
                 {PROTOS.map(p => <option key={p} value={p}>{p}</option>)}
               </select>
             </div>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Direction</label>
-              <select className="g-select w-full" value={form.direction} onChange={e => setForm(f => ({ ...f, direction: e.target.value }))}>
+              <label htmlFor="fwe-rule-direction" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Direction</label>
+              <select id="fwe-rule-direction" name="fwe_rule_direction" className="g-select w-full" value={form.direction} onChange={e => setForm(f => ({ ...f, direction: e.target.value }))}>
                 {['in','out','both'].map(d => <option key={d} value={d}>{d}</option>)}
               </select>
             </div>
           </div>
           <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
-              <input type="checkbox" checked={form.log_enabled} onChange={e => setForm(f => ({ ...f, log_enabled: e.target.checked }))} />
+              <input id="fwe-rule-log" name="fwe_rule_log" type="checkbox" checked={form.log_enabled} onChange={e => setForm(f => ({ ...f, log_enabled: e.target.checked }))} />
               Enable Logging
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
-              <input type="checkbox" checked={form.enabled} onChange={e => setForm(f => ({ ...f, enabled: e.target.checked }))} />
+              <input id="fwe-rule-enabled" name="fwe_rule_enabled" type="checkbox" checked={form.enabled} onChange={e => setForm(f => ({ ...f, enabled: e.target.checked }))} />
               Enabled
             </label>
           </div>
@@ -376,8 +415,10 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
 }
 
 // ── NAT ────────────────────────────────────────────────────────────────────
-function NATTab({ items, onRefresh }: { items: any[]; onRefresh: () => void }) {
+function NATTab({ items, onRefresh, canWrite }: { items: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [showNew, setShowNew] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
+  const [deleting, setDeleting] = useState<number | null>(null);
   const [form, setForm] = useState({ name: '', nat_type: 'snat', src_ip: '', dst_ip: '', translated_ip: '', src_port: '', dst_port: '', translated_port: '', protocol: 'tcp', interface: '' });
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState('');
@@ -390,14 +431,19 @@ function NATTab({ items, onRefresh }: { items: any[]; onRefresh: () => void }) {
     try { await fweAPI.createNAT(form); onRefresh(); setShowNew(false); notify('NAT rule created'); }
     catch { notify('Failed'); } finally { setSaving(false); }
   };
-  const del = async (id: number) => { await fweAPI.deleteNAT(id); onRefresh(); notify('NAT rule deleted'); };
+  const del = async (id: number) => {
+    setDeleting(id);
+    try { await fweAPI.deleteNAT(id); setConfirmDelete(null); onRefresh(); notify('NAT rule deleted'); }
+    catch { notify('Failed to delete NAT rule'); }
+    finally { setDeleting(null); }
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {toast && <div className="g-card" style={{ padding: '8px 14px', borderLeft: '3px solid var(--accent)', fontSize: 13 }}>{toast}</div>}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ fontSize: 13, color: 'var(--text-3)' }}>{items.length} NAT rules</div>
-        <ActionButton variant="primary" icon={Plus} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>New NAT Rule</ActionButton>
+        {canWrite && <ActionButton variant="primary" icon={Plus} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>New NAT Rule</ActionButton>}
       </div>
       <SectionCard padded={false}>
         <DataTable<any>
@@ -414,21 +460,35 @@ function NATTab({ items, onRefresh }: { items: any[]; onRefresh: () => void }) {
             { key: 'protocol', header: 'Protocol', render: (n: any) => <span style={{ fontSize: 11, color: 'var(--text-2)', textTransform: 'uppercase' }}>{n.protocol}</span> },
             { key: 'hit_count', header: 'Hits', render: (n: any) => <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent)' }}>{(n.hit_count || 0).toLocaleString()}</span> },
             { key: 'enabled', header: 'Status', render: (n: any) => pill(n.enabled ? 'enabled' : 'disabled', n.enabled ? '#22c55e' : '#6b7280') },
-            { key: 'actions', header: '', render: (n: any) => <ActionButton variant="danger" icon={Trash2} onClick={() => del(n.id)} /> },
+            { key: 'actions', header: '', render: (n: any) => canWrite ? <ActionButton variant="danger" icon={Trash2} disabled={deleting === n.id} onClick={() => setConfirmDelete(n)} /> : null },
           ]}
         />
       </SectionCard>
+
+      <Modal open={!!confirmDelete} onClose={() => setConfirmDelete(null)} title="Delete NAT Rule" maxWidth={420}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+            Delete NAT rule <strong>{confirmDelete?.name}</strong>? This action cannot be undone.
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <ActionButton variant="ghost" onClick={() => setConfirmDelete(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="danger" onClick={() => confirmDelete && del(confirmDelete.id)} disabled={deleting === confirmDelete?.id} style={{ fontSize: 12 }}>
+              {deleting === confirmDelete?.id ? 'Deleting…' : 'Delete NAT Rule'}
+            </ActionButton>
+          </div>
+        </div>
+      </Modal>
 
       <Modal open={showNew} onClose={() => setShowNew(false)} title="New NAT Rule" maxWidth={560}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Name *</label>
-              <input className="g-input w-full" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Web Server DNAT" />
+              <label htmlFor="fwe-nat-name" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Name *</label>
+              <input id="fwe-nat-name" name="fwe_nat_name" className="g-input w-full" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Web Server DNAT" />
             </div>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>NAT Type</label>
-              <select className="g-select w-full" value={form.nat_type} onChange={e => setForm(f => ({ ...f, nat_type: e.target.value }))}>
+              <label htmlFor="fwe-nat-type" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>NAT Type</label>
+              <select id="fwe-nat-type" name="fwe_nat_type" className="g-select w-full" value={form.nat_type} onChange={e => setForm(f => ({ ...f, nat_type: e.target.value }))}>
                 {NAT_TYPES.map(t => <option key={t} value={t}>{t.replace(/_/g, ' ')}</option>)}
               </select>
             </div>
@@ -437,21 +497,21 @@ function NATTab({ items, onRefresh }: { items: any[]; onRefresh: () => void }) {
             {[['Source IP', 'src_ip'], ['Source Port', 'src_port'], ['Destination IP', 'dst_ip'],
               ['Destination Port', 'dst_port'], ['Translated IP', 'translated_ip'], ['Translated Port', 'translated_port']].map(([label, key]) => (
               <div key={key}>
-                <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>{label}</label>
-                <input className="g-input w-full" value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))} placeholder={label.includes('IP') ? '10.0.0.1' : '80'} />
+                <label htmlFor={`fwe-nat-${key}`} style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>{label}</label>
+                <input id={`fwe-nat-${key}`} name={`fwe_nat_${key}`} className="g-input w-full" value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))} placeholder={label.includes('IP') ? '10.0.0.1' : '80'} />
               </div>
             ))}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Protocol</label>
-              <select className="g-select w-full" value={form.protocol} onChange={e => setForm(f => ({ ...f, protocol: e.target.value }))}>
+              <label htmlFor="fwe-nat-proto" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Protocol</label>
+              <select id="fwe-nat-proto" name="fwe_nat_proto" className="g-select w-full" value={form.protocol} onChange={e => setForm(f => ({ ...f, protocol: e.target.value }))}>
                 {PROTOS.map(p => <option key={p} value={p}>{p}</option>)}
               </select>
             </div>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Interface</label>
-              <input className="g-input w-full" value={form.interface} onChange={e => setForm(f => ({ ...f, interface: e.target.value }))} placeholder="eth0" />
+              <label htmlFor="fwe-nat-iface" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Interface</label>
+              <input id="fwe-nat-iface" name="fwe_nat_iface" className="g-input w-full" value={form.interface} onChange={e => setForm(f => ({ ...f, interface: e.target.value }))} placeholder="eth0" />
             </div>
           </div>
         </div>
@@ -465,7 +525,7 @@ function NATTab({ items, onRefresh }: { items: any[]; onRefresh: () => void }) {
 }
 
 // ── Zones ──────────────────────────────────────────────────────────────────
-function ZonesTab({ zones, onRefresh }: { zones: any[]; onRefresh: () => void }) {
+function ZonesTab({ zones, onRefresh, canWrite }: { zones: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState({ name: '', zone_type: 'custom', description: '', cidr_ranges: '', trust_level: 'medium' });
   const [saving, setSaving] = useState(false);
@@ -476,14 +536,14 @@ function ZonesTab({ zones, onRefresh }: { zones: any[]; onRefresh: () => void })
     if (!form.name) return;
     setSaving(true);
     try { await fweAPI.createZone({ ...form, cidr_ranges: JSON.stringify(form.cidr_ranges.split(',').map((s: string) => s.trim()).filter(Boolean)) }); onRefresh(); setShowNew(false); }
-    catch {} finally { setSaving(false); }
+    catch { showToast('Failed to create zone', 'error'); } finally { setSaving(false); }
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ fontSize: 13, color: 'var(--text-3)' }}>{zones.length} zones</div>
-        <ActionButton variant="primary" icon={Plus} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>New Zone</ActionButton>
+        {canWrite && <ActionButton variant="primary" icon={Plus} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>New Zone</ActionButton>}
       </div>
       {zones.length === 0 && <EmptyState title="No zones configured" />}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 14 }}>
@@ -514,30 +574,30 @@ function ZonesTab({ zones, onRefresh }: { zones: any[]; onRefresh: () => void })
       <Modal open={showNew} onClose={() => setShowNew(false)} title="New Network Zone" maxWidth={460}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Zone Name *</label>
-            <input className="g-input w-full" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Production DMZ" />
+            <label htmlFor="fwe-zone-name" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Zone Name *</label>
+            <input id="fwe-zone-name" name="fwe_zone_name" className="g-input w-full" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Production DMZ" />
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Zone Type</label>
-              <select className="g-select w-full" value={form.zone_type} onChange={e => setForm(f => ({ ...f, zone_type: e.target.value }))}>
+              <label htmlFor="fwe-zone-type" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Zone Type</label>
+              <select id="fwe-zone-type" name="fwe_zone_type" className="g-select w-full" value={form.zone_type} onChange={e => setForm(f => ({ ...f, zone_type: e.target.value }))}>
                 {ZONE_TYPES.map(t => <option key={t} value={t}>{t.toUpperCase()}</option>)}
               </select>
             </div>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Trust Level</label>
-              <select className="g-select w-full" value={form.trust_level} onChange={e => setForm(f => ({ ...f, trust_level: e.target.value }))}>
+              <label htmlFor="fwe-zone-trust" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Trust Level</label>
+              <select id="fwe-zone-trust" name="fwe_zone_trust" className="g-select w-full" value={form.trust_level} onChange={e => setForm(f => ({ ...f, trust_level: e.target.value }))}>
                 {['high','medium','low','untrusted'].map(t => <option key={t} value={t}>{t}</option>)}
               </select>
             </div>
           </div>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>CIDR Ranges (comma-separated)</label>
-            <input className="g-input w-full" value={form.cidr_ranges} onChange={e => setForm(f => ({ ...f, cidr_ranges: e.target.value }))} placeholder="10.0.1.0/24, 10.0.2.0/24" />
+            <label htmlFor="fwe-zone-cidrs" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>CIDR Ranges (comma-separated)</label>
+            <input id="fwe-zone-cidrs" name="fwe_zone_cidrs" className="g-input w-full" value={form.cidr_ranges} onChange={e => setForm(f => ({ ...f, cidr_ranges: e.target.value }))} placeholder="10.0.1.0/24, 10.0.2.0/24" />
           </div>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Description</label>
-            <input className="g-input w-full" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
+            <label htmlFor="fwe-zone-desc" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Description</label>
+            <input id="fwe-zone-desc" name="fwe_zone_desc" className="g-input w-full" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
           </div>
         </div>
         <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 16 }}>
@@ -569,11 +629,11 @@ function ThreatsTab({ threats }: { threats: any[] }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-        <select className="g-select" value={filterType} onChange={e => setFilterType(e.target.value)} style={{ fontSize: 11 }}>
+        <select id="fwe-threats-type" name="fwe_threats_type" className="g-select" value={filterType} onChange={e => setFilterType(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Types</option>
           {types.map(t => <option key={t} value={t}>{THREAT_LABELS[t] || t}</option>)}
         </select>
-        <select className="g-select" value={filterSev} onChange={e => setFilterSev(e.target.value)} style={{ fontSize: 11 }}>
+        <select id="fwe-threats-sev" name="fwe_threats_sev" className="g-select" value={filterSev} onChange={e => setFilterSev(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Severities</option>
           {['critical','high','medium','low'].map(s => <option key={s} value={s}>{s}</option>)}
         </select>
@@ -634,7 +694,7 @@ function ConnectionsTab({ conns }: { conns: any[] }) {
 }
 
 // ── Blocked List ───────────────────────────────────────────────────────────
-function BlockedTab({ items, onRefresh }: { items: any[]; onRefresh: () => void }) {
+function BlockedTab({ items, onRefresh, canWrite }: { items: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState({ block_type: 'ip', value: '', reason: '', expires_in_hours: 0 });
   const [saving, setSaving] = useState(false);
@@ -654,7 +714,7 @@ function BlockedTab({ items, onRefresh }: { items: any[]; onRefresh: () => void 
       {toast && <div className="g-card" style={{ padding: '8px 14px', borderLeft: '3px solid #ef4444', fontSize: 13 }}>{toast}</div>}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ fontSize: 13, color: 'var(--text-3)' }}>{items.length} active blocks</div>
-        <ActionButton variant="danger" icon={Ban} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>Block</ActionButton>
+        {canWrite && <ActionButton variant="danger" icon={Ban} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>Block</ActionButton>}
       </div>
       <SectionCard padded={false}>
         <DataTable<any>
@@ -685,16 +745,16 @@ function BlockedTab({ items, onRefresh }: { items: any[]; onRefresh: () => void 
             </div>
           </div>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Value *</label>
-            <input className="g-input w-full" value={form.value} onChange={e => setForm(f => ({ ...f, value: e.target.value }))} placeholder={form.block_type === 'ip' ? '203.0.113.0/24' : form.block_type === 'domain' ? 'evil.example.com' : form.block_type === 'country' ? 'CN' : 'BitTorrent'} />
+            <label htmlFor="fwe-block-value" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Value *</label>
+            <input id="fwe-block-value" name="fwe_block_value" className="g-input w-full" value={form.value} onChange={e => setForm(f => ({ ...f, value: e.target.value }))} placeholder={form.block_type === 'ip' ? '203.0.113.0/24' : form.block_type === 'domain' ? 'evil.example.com' : form.block_type === 'country' ? 'CN' : 'BitTorrent'} />
           </div>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Reason</label>
-            <input className="g-input w-full" value={form.reason} onChange={e => setForm(f => ({ ...f, reason: e.target.value }))} placeholder="Threat intel match" />
+            <label htmlFor="fwe-block-reason" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Reason</label>
+            <input id="fwe-block-reason" name="fwe_block_reason" className="g-input w-full" value={form.reason} onChange={e => setForm(f => ({ ...f, reason: e.target.value }))} placeholder="Threat intel match" />
           </div>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Expires in (hours, 0 = never)</label>
-            <input className="g-input w-full" type="number" value={form.expires_in_hours} onChange={e => setForm(f => ({ ...f, expires_in_hours: +e.target.value }))} />
+            <label htmlFor="fwe-block-expires" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Expires in (hours, 0 = never)</label>
+            <input id="fwe-block-expires" name="fwe_block_expires" className="g-input w-full" type="number" value={form.expires_in_hours} onChange={e => setForm(f => ({ ...f, expires_in_hours: +e.target.value }))} />
           </div>
         </div>
         <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 16 }}>
@@ -756,9 +816,9 @@ function AnalyticsTab({ data }: { data: any }) {
 }
 
 // ── Approvals ──────────────────────────────────────────────────────────────
-function ApprovalsTab({ approvals, onRefresh }: { approvals: any[]; onRefresh: () => void }) {
+function ApprovalsTab({ approvals, onRefresh, canWrite }: { approvals: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [deciding, setDeciding] = useState<number | null>(null);
-  const [note, setNote] = useState('');
+  const [notes, setNotes] = useState<Record<number, string>>({});
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState({ change_type: 'internet_facing', description: '', priority: 'high', policy: '' });
   const [toast, setToast] = useState('');
@@ -766,8 +826,8 @@ function ApprovalsTab({ approvals, onRefresh }: { approvals: any[]; onRefresh: (
 
   const decide = async (id: number, decision: string) => {
     setDeciding(id);
-    try { await fweAPI.decideApproval(id, { decision, note }); onRefresh(); notify(`${decision}`); }
-    catch { notify('Failed'); } finally { setDeciding(null); setNote(''); }
+    try { await fweAPI.decideApproval(id, { decision, note: notes[id] || '' }); setNotes(prev => { const next = { ...prev }; delete next[id]; return next; }); onRefresh(); notify(`${decision}`); }
+    catch { notify('Failed'); } finally { setDeciding(null); }
   };
   const submit = async () => {
     try { await fweAPI.createApproval(form); onRefresh(); setShowNew(false); notify('Approval request submitted'); }
@@ -785,7 +845,7 @@ function ApprovalsTab({ approvals, onRefresh }: { approvals: any[]; onRefresh: (
       {toast && <div className="g-card" style={{ padding: '8px 14px', borderLeft: '3px solid var(--accent)', fontSize: 13 }}>{toast}</div>}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ fontWeight: 600 }}>Pending ({pending.length})</div>
-        <ActionButton variant="ghost" icon={Plus} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>Request Approval</ActionButton>
+        {canWrite && <ActionButton variant="ghost" icon={Plus} style={{ fontSize: 11 }} onClick={() => setShowNew(true)}>Request Approval</ActionButton>}
       </div>
       {pending.length === 0 && <EmptyState title="No pending approvals" />}
       {pending.map(a => (
@@ -799,11 +859,13 @@ function ApprovalsTab({ approvals, onRefresh }: { approvals: any[]; onRefresh: (
             </div>
             {pill(a.priority, SEVERITY_COLOR[a.priority] || '#6b7280')}
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input className="g-input" placeholder="Decision note…" value={deciding === a.id ? note : ''} onChange={e => setNote(e.target.value)} style={{ fontSize: 11, flex: 1 }} />
-            <ActionButton variant="primary" icon={Check} style={{ fontSize: 11 }} onClick={() => decide(a.id, 'approved')} disabled={deciding === a.id}>Approve</ActionButton>
-            <ActionButton variant="danger" icon={X} style={{ fontSize: 11 }} onClick={() => decide(a.id, 'rejected')} disabled={deciding === a.id}>Reject</ActionButton>
-          </div>
+          {canWrite && (
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input id={`fwe-approval-note-${a.id}`} name={`fwe_approval_note_${a.id}`} className="g-input" placeholder="Decision note…" value={notes[a.id] ?? ''} onChange={e => setNotes(prev => ({ ...prev, [a.id]: e.target.value }))} style={{ fontSize: 11, flex: 1 }} />
+              <ActionButton variant="primary" icon={Check} style={{ fontSize: 11 }} onClick={() => decide(a.id, 'approved')} disabled={deciding === a.id}>Approve</ActionButton>
+              <ActionButton variant="danger" icon={X} style={{ fontSize: 11 }} onClick={() => decide(a.id, 'rejected')} disabled={deciding === a.id}>Reject</ActionButton>
+            </div>
+          )}
         </div>
       ))}
       {past.length > 0 && (
@@ -826,18 +888,18 @@ function ApprovalsTab({ approvals, onRefresh }: { approvals: any[]; onRefresh: (
       <Modal open={showNew} onClose={() => setShowNew(false)} title="Request Approval" maxWidth={460}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Change Type</label>
-            <select className="g-select w-full" value={form.change_type} onChange={e => setForm(f => ({ ...f, change_type: e.target.value }))}>
+            <label htmlFor="fwe-app-type" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Change Type</label>
+            <select id="fwe-app-type" name="fwe_app_type" className="g-select w-full" value={form.change_type} onChange={e => setForm(f => ({ ...f, change_type: e.target.value }))}>
               {APPROVAL_POLICIES.map(p => <option key={p} value={p}>{CHANGE_LABELS[p] || p}</option>)}
             </select>
           </div>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Description *</label>
-            <textarea className="g-input w-full" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} placeholder="Describe the change you need approval for…" style={{ minHeight: 70, resize: 'vertical' }} />
+            <label htmlFor="fwe-app-desc" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Description *</label>
+            <textarea id="fwe-app-desc" name="fwe_app_desc" className="g-input w-full" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} placeholder="Describe the change you need approval for…" style={{ minHeight: 70, resize: 'vertical' }} />
           </div>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Priority</label>
-            <select className="g-select w-full" value={form.priority} onChange={e => setForm(f => ({ ...f, priority: e.target.value }))}>
+            <label htmlFor="fwe-app-priority" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Priority</label>
+            <select id="fwe-app-priority" name="fwe_app_priority" className="g-select w-full" value={form.priority} onChange={e => setForm(f => ({ ...f, priority: e.target.value }))}>
               {['critical','high','medium','low'].map(p => <option key={p} value={p}>{p}</option>)}
             </select>
           </div>
@@ -852,13 +914,13 @@ function ApprovalsTab({ approvals, onRefresh }: { approvals: any[]; onRefresh: (
 }
 
 // ── Notifications ──────────────────────────────────────────────────────────
-function NotificationsTab({ items, onMarkRead }: { items: any[]; onMarkRead: () => void }) {
+function NotificationsTab({ items, onMarkRead, canWrite }: { items: any[]; onMarkRead: () => void; canWrite: boolean }) {
   const unread = items.filter(n => !n.read).length;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ fontWeight: 600 }}>Notifications {unread > 0 && <span style={{ fontSize: 11, background: '#3b82f622', color: '#3b82f6', borderRadius: 10, padding: '1px 8px', marginLeft: 6 }}>{unread} unread</span>}</div>
-        {unread > 0 && <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={onMarkRead}>Mark all read</ActionButton>}
+        {canWrite && unread > 0 && <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={onMarkRead}>Mark all read</ActionButton>}
       </div>
       {items.length === 0 && <EmptyState title="No notifications" />}
       {items.map(n => (
@@ -901,7 +963,7 @@ function AuditTab({ items }: { items: any[] }) {
 }
 
 // ── Reports ────────────────────────────────────────────────────────────────
-function ReportsTab({ onGenerate }: { onGenerate: (t: string) => Promise<any> }) {
+function ReportsTab({ onGenerate, canWrite }: { onGenerate: (t: string) => Promise<any>; canWrite: boolean }) {
   const [gen, setGen] = useState('');
   const [toast, setToast] = useState('');
   const [result, setResult] = useState<any>(null);
@@ -934,9 +996,11 @@ function ReportsTab({ onGenerate }: { onGenerate: (t: string) => Promise<any> })
           <SectionCard key={r.id}>
             <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{r.label}</div>
             <div style={{ fontSize: 12, color: 'var(--text-3)', marginBottom: 12 }}>{r.desc}</div>
-            <ActionButton variant="primary" icon={Download} style={{ fontSize: 11 }} onClick={() => go(r.id)} disabled={gen === r.id}>
-              {gen === r.id ? 'Generating…' : 'Generate'}
-            </ActionButton>
+            {canWrite && (
+              <ActionButton variant="primary" icon={Download} style={{ fontSize: 11 }} onClick={() => go(r.id)} disabled={gen === r.id}>
+                {gen === r.id ? 'Generating…' : 'Generate'}
+              </ActionButton>
+            )}
           </SectionCard>
         ))}
       </div>
@@ -1002,7 +1066,7 @@ function AIPanel({ onClose }: { onClose: () => void }) {
         <ActionButton variant="ghost" icon={X} onClick={onClose} />
       </div>
       <div style={{ padding: 16, flex: 1, display: 'flex', flexDirection: 'column', gap: 12, overflow: 'auto' }}>
-        <textarea className="g-input" placeholder="Describe traffic, paste rule config, or ask about a connection…" value={input} onChange={e => setInput(e.target.value)} style={{ fontSize: 12, minHeight: 80, resize: 'vertical' }} />
+        <textarea id="fwe-ai-input" name="fwe_ai_input" className="g-input" placeholder="Describe traffic, paste rule config, or ask about a connection…" value={input} onChange={e => setInput(e.target.value)} style={{ fontSize: 12, minHeight: 80, resize: 'vertical' }} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {actions.map(a => (
             <ActionButton key={a.id} variant="ghost" style={{ fontSize: 11, justifyContent: 'flex-start' }} onClick={() => ask(a.id)} disabled={loading}>{a.label}</ActionButton>
@@ -1020,6 +1084,8 @@ function AIPanel({ onClose }: { onClose: () => void }) {
 
 // ── Page ───────────────────────────────────────────────────────────────────
 export default function FirewallPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<Tab>('dashboard');
   const [dash, setDash] = useState<any>(null);
   const [policies, setPolicies] = useState<any[]>([]);
@@ -1065,6 +1131,8 @@ export default function FirewallPage() {
       setApprovals((ap.data as any) || []);
       setNotifications((notif.data as any) || []);
       setAudit((au.data as any) || []);
+    } catch {
+      showToast('Failed to load firewall data', 'error');
     } finally { setRefreshing(false); }
   }, []);
 
@@ -1093,7 +1161,7 @@ export default function FirewallPage() {
       onRefresh={() => loadAll(true)}
       refreshing={refreshing}
       actions={
-        <ActionButton variant="ghost" icon={Sparkles} style={{ fontSize: 11 }} onClick={() => setShowAI(v => !v)}>AI Assistant</ActionButton>
+        canWrite ? <ActionButton variant="ghost" icon={Sparkles} style={{ fontSize: 11 }} onClick={() => setShowAI(v => !v)}>AI Assistant</ActionButton> : undefined
       }
     >
       {/* Tab bar */}
@@ -1102,18 +1170,18 @@ export default function FirewallPage() {
       </div>
 
       {tab === 'dashboard'     && <DashboardTab dash={dash} onTabChange={setTab} />}
-      {tab === 'policies'      && <PoliciesTab policies={policies} onRefresh={() => loadAll()} />}
-      {tab === 'rules'         && <RulesTab rules={rules} onRefresh={() => loadAll()} />}
-      {tab === 'nat'           && <NATTab items={nat} onRefresh={() => loadAll()} />}
-      {tab === 'zones'         && <ZonesTab zones={zones} onRefresh={() => loadAll()} />}
+      {tab === 'policies'      && <PoliciesTab policies={policies} onRefresh={() => loadAll()} canWrite={canWrite} />}
+      {tab === 'rules'         && <RulesTab rules={rules} onRefresh={() => loadAll()} canWrite={canWrite} />}
+      {tab === 'nat'           && <NATTab items={nat} onRefresh={() => loadAll()} canWrite={canWrite} />}
+      {tab === 'zones'         && <ZonesTab zones={zones} onRefresh={() => loadAll()} canWrite={canWrite} />}
       {tab === 'threats'       && <ThreatsTab threats={threats} />}
       {tab === 'connections'   && <ConnectionsTab conns={conns} />}
-      {tab === 'blocked'       && <BlockedTab items={blocked} onRefresh={() => loadAll()} />}
+      {tab === 'blocked'       && <BlockedTab items={blocked} onRefresh={() => loadAll()} canWrite={canWrite} />}
       {tab === 'analytics'     && <AnalyticsTab data={analytics} />}
-      {tab === 'approvals'     && <ApprovalsTab approvals={approvals} onRefresh={() => loadAll()} />}
-      {tab === 'notifications' && <NotificationsTab items={notifications} onMarkRead={markRead} />}
+      {tab === 'approvals'     && <ApprovalsTab approvals={approvals} onRefresh={() => loadAll()} canWrite={canWrite} />}
+      {tab === 'notifications' && <NotificationsTab items={notifications} onMarkRead={markRead} canWrite={canWrite} />}
       {tab === 'audit'         && <AuditTab items={audit} />}
-      {tab === 'reports'       && <ReportsTab onGenerate={async (t) => { const r = await fweAPI.report({ report_type: t }); return r.data; }} />}
+      {tab === 'reports'       && <ReportsTab canWrite={canWrite} onGenerate={async (t) => { const r = await fweAPI.report({ report_type: t }); return r.data; }} />}
 
       {showAI && <AIPanel onClose={() => setShowAI(false)} />}
     </RootLayout>

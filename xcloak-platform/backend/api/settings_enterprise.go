@@ -232,11 +232,16 @@ func InitSTTETables() {
 			hallucination_warnings BOOLEAN DEFAULT TRUE,
 			audit_all_queries BOOLEAN DEFAULT TRUE,
 			max_context_length INTEGER DEFAULT 8192,
+			monthly_budget_usd REAL DEFAULT 0,
+			max_tokens_per_request INTEGER DEFAULT 2048,
 			allowed_roles TEXT DEFAULT '["admin","analyst","manager"]',
 			blocked_topics TEXT DEFAULT '[]',
 			pii_masking_fields TEXT DEFAULT '["ssn","credit_card","password"]',
 			updated_by TEXT,
 			updated_at TIMESTAMP DEFAULT NOW())`,
+
+		`ALTER TABLE stte_ai_guardrails ADD COLUMN IF NOT EXISTS monthly_budget_usd REAL DEFAULT 0`,
+		`ALTER TABLE stte_ai_guardrails ADD COLUMN IF NOT EXISTS max_tokens_per_request INTEGER DEFAULT 2048`,
 
 		`CREATE TABLE IF NOT EXISTS stte_backups (
 			id SERIAL PRIMARY KEY,
@@ -532,23 +537,47 @@ func GetSTTEAIConfig(c *gin.Context) {
 	// guardrails
 	var guardrails map[string]interface{}
 	gr := db.QueryRow(`SELECT require_approval_for_actions,rbac_enabled,data_masking_enabled,
-		hallucination_warnings,audit_all_queries,max_context_length,allowed_roles,pii_masking_fields
+		hallucination_warnings,audit_all_queries,max_context_length,
+		COALESCE(monthly_budget_usd,0),COALESCE(max_tokens_per_request,2048),
+		allowed_roles,pii_masking_fields
 		FROM stte_ai_guardrails WHERE tenant_id=$1`, tidStr)
 	var reqApproval, rbacEn, masking, hallWarn, auditQ bool
-	var maxCtx int
+	var maxCtx, maxTokReq int
+	var monthlyBudget float64
 	var allowedRoles, piiFields *string
-	if err := gr.Scan(&reqApproval, &rbacEn, &masking, &hallWarn, &auditQ, &maxCtx, &allowedRoles, &piiFields); err == nil {
+	if err := gr.Scan(&reqApproval, &rbacEn, &masking, &hallWarn, &auditQ, &maxCtx, &monthlyBudget, &maxTokReq, &allowedRoles, &piiFields); err == nil {
+		rolesOut := []string{"admin", "analyst", "manager"}
+		if allowedRoles != nil && strings.TrimSpace(*allowedRoles) != "" {
+			var parsed []string
+			if err := json.Unmarshal([]byte(*allowedRoles), &parsed); err == nil {
+				rolesOut = parsed
+			} else {
+				parts := strings.Split(*allowedRoles, ",")
+				clean := make([]string, 0, len(parts))
+				for _, p := range parts {
+					if s := strings.TrimSpace(p); s != "" {
+						clean = append(clean, s)
+					}
+				}
+				if len(clean) > 0 {
+					rolesOut = clean
+				}
+			}
+		}
 		guardrails = map[string]interface{}{
 			"require_approval_for_actions": reqApproval, "rbac_enabled": rbacEn,
 			"data_masking_enabled": masking, "hallucination_warnings": hallWarn,
 			"audit_all_queries": auditQ, "max_context_length": maxCtx,
-			"allowed_roles": allowedRoles, "pii_masking_fields": piiFields,
+			"monthly_budget_usd": monthlyBudget, "max_tokens_per_request": maxTokReq,
+			"allowed_roles": rolesOut, "pii_masking_fields": piiFields,
 		}
 	} else {
 		guardrails = map[string]interface{}{
 			"require_approval_for_actions": true, "rbac_enabled": true,
 			"data_masking_enabled": true, "hallucination_warnings": true,
 			"audit_all_queries": true, "max_context_length": 8192,
+			"monthly_budget_usd": 0, "max_tokens_per_request": 2048,
+			"allowed_roles": []string{"admin", "analyst", "manager"},
 		}
 	}
 
@@ -562,22 +591,25 @@ func PatchSTTEAIConfig(c *gin.Context) {
 	actor := usernameFromContext(c)
 
 	var body struct {
-		Provider  string  `json:"provider"`
-		Model     string  `json:"model"`
-		APIKey    string  `json:"api_key"`
-		Endpoint  string  `json:"endpoint"`
-		Enabled   *bool   `json:"enabled"`
-		IsDefault *bool   `json:"is_default"`
-		MaxTokens int     `json:"max_tokens"`
-		Temp      float64 `json:"temperature"`
-		RPMLimit  int     `json:"rate_limit_rpm"`
-		Budget    float64 `json:"monthly_budget_usd"`
+		Provider  string   `json:"provider"`
+		Model     string   `json:"model"`
+		APIKey    string   `json:"api_key"`
+		Endpoint  string   `json:"endpoint"`
+		Enabled   *bool    `json:"enabled"`
+		IsDefault *bool    `json:"is_default"`
+		MaxTokens int      `json:"max_tokens"`
+		Temp      float64  `json:"temperature"`
+		RPMLimit  int      `json:"rate_limit_rpm"`
+		Budget    *float64 `json:"monthly_budget_usd"`
 		// guardrails
-		RequireApproval   *bool `json:"require_approval_for_actions"`
-		RBACEnabled       *bool `json:"rbac_enabled"`
-		DataMasking       *bool `json:"data_masking_enabled"`
-		HallucinationWarn *bool `json:"hallucination_warnings"`
-		AuditAllQueries   *bool `json:"audit_all_queries"`
+		RequireApproval    *bool    `json:"require_approval_for_actions"`
+		RBACEnabled        *bool    `json:"rbac_enabled"`
+		DataMasking        *bool    `json:"data_masking_enabled"`
+		HallucinationWarn  *bool    `json:"hallucination_warnings"`
+		AuditAllQueries    *bool    `json:"audit_all_queries"`
+		MaxContextLength   *int     `json:"max_context_length"`
+		MaxTokensPerReq    *int     `json:"max_tokens_per_request"`
+		AllowedRoles       []string `json:"allowed_roles"`
 	}
 	c.BindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
 
@@ -619,7 +651,10 @@ func PatchSTTEAIConfig(c *gin.Context) {
 		if rpmLimit <= 0 {
 			rpmLimit = 100
 		}
-		// #nosec G104 -- error is intentionally ignored at this call site
+		budgetVal := 0.0
+		if body.Budget != nil {
+			budgetVal = *body.Budget
+		}
 		db.Exec(`INSERT INTO stte_ai_config (tenant_id,provider,model,api_key_masked,api_key_secret,endpoint,enabled,is_default,max_tokens,temperature,rate_limit_rpm,monthly_budget_usd,updated_by)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 			ON CONFLICT (tenant_id,provider) DO UPDATE SET
@@ -628,7 +663,7 @@ func PatchSTTEAIConfig(c *gin.Context) {
 				api_key_secret=COALESCE(EXCLUDED.api_key_secret, stte_ai_config.api_key_secret),
 				endpoint=COALESCE(EXCLUDED.endpoint, stte_ai_config.endpoint),
 				enabled=EXCLUDED.enabled,
-				is_default=EXCLUDED.is_default,
+				is_default=CASE WHEN $18 THEN EXCLUDED.is_default ELSE stte_ai_config.is_default END,
 				max_tokens=CASE WHEN $14 > 0 THEN $14 ELSE stte_ai_config.max_tokens END,
 				temperature=CASE WHEN $15 > 0 THEN $15 ELSE stte_ai_config.temperature END,
 				rate_limit_rpm=CASE WHEN $16 > 0 THEN $16 ELSE stte_ai_config.rate_limit_rpm END,
@@ -637,14 +672,15 @@ func PatchSTTEAIConfig(c *gin.Context) {
 			tidStr, body.Provider, body.Model, stteNullStr(masked), stteNullStr(encryptedKey), stteNullStr(body.Endpoint),
 			body.Enabled != nil && *body.Enabled,
 			body.IsDefault != nil && *body.IsDefault,
-			maxTokens, temp, rpmLimit, body.Budget, actor,
-			body.MaxTokens, body.Temp, body.RPMLimit, body.Budget)
+			maxTokens, temp, rpmLimit, budgetVal, actor,
+			body.MaxTokens, body.Temp, body.RPMLimit, budgetVal, body.IsDefault != nil)
 	}
 
 	// guardrails update
 	if body.RequireApproval != nil || body.RBACEnabled != nil || body.DataMasking != nil ||
-		body.HallucinationWarn != nil || body.AuditAllQueries != nil {
-		// #nosec G104 -- error is intentionally ignored at this call site
+		body.HallucinationWarn != nil || body.AuditAllQueries != nil ||
+		body.MaxContextLength != nil || body.MaxTokensPerReq != nil ||
+		(body.Provider == "" && body.Budget != nil) || len(body.AllowedRoles) > 0 {
 		db.Exec(`INSERT INTO stte_ai_guardrails (tenant_id,updated_by) VALUES ($1,$2)
 			ON CONFLICT (tenant_id) DO NOTHING`, tidStr, actor)
 		if body.RequireApproval != nil {
@@ -671,6 +707,30 @@ func PatchSTTEAIConfig(c *gin.Context) {
 			// #nosec G104 -- error is intentionally ignored at this call site
 			db.Exec(`UPDATE stte_ai_guardrails SET audit_all_queries=$1,updated_by=$2,updated_at=NOW()
 				WHERE tenant_id=$3`, *body.AuditAllQueries, actor, tidStr)
+		}
+		if body.MaxContextLength != nil && *body.MaxContextLength > 0 {
+			db.Exec(`UPDATE stte_ai_guardrails SET max_context_length=$1,updated_by=$2,updated_at=NOW()
+				WHERE tenant_id=$3`, *body.MaxContextLength, actor, tidStr)
+		}
+		if body.Provider == "" && body.Budget != nil && *body.Budget >= 0 {
+			db.Exec(`UPDATE stte_ai_guardrails SET monthly_budget_usd=$1,updated_by=$2,updated_at=NOW()
+				WHERE tenant_id=$3`, *body.Budget, actor, tidStr)
+		}
+		if body.MaxTokensPerReq != nil && *body.MaxTokensPerReq > 0 {
+			db.Exec(`UPDATE stte_ai_guardrails SET max_tokens_per_request=$1,updated_by=$2,updated_at=NOW()
+				WHERE tenant_id=$3`, *body.MaxTokensPerReq, actor, tidStr)
+		}
+		if len(body.AllowedRoles) > 0 {
+			clean := make([]string, 0, len(body.AllowedRoles))
+			for _, r := range body.AllowedRoles {
+				if s := strings.TrimSpace(r); s != "" {
+					clean = append(clean, s)
+				}
+			}
+			if encoded, err := json.Marshal(clean); err == nil {
+				db.Exec(`UPDATE stte_ai_guardrails SET allowed_roles=$1,updated_by=$2,updated_at=NOW()
+					WHERE tenant_id=$3`, string(encoded), actor, tidStr)
+			}
 		}
 	}
 

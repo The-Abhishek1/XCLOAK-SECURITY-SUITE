@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { isAxiosError } from 'axios';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { rpeAPI, exportAPI, type ReportAnalytics, type ReportDashboard, type ReportAuditEvent, type ReportDeliveryAttempt, type ReportExecution, type ReportNotification } from '@/lib/api';
+import { useUser } from '@/context/UserContext';
 import { ReportBuilder, reportError, reportTags, type ReportTemplate, type SavedReport } from './ReportBuilder';
 import { timeAgo } from '@/lib/utils';
 import { safeHref } from '@/lib/safe-url';
@@ -256,12 +257,12 @@ function LibraryTab({ reports, canManage, loaded, loadError, onRefresh, onEdit }
       {message && <div role="status" className="g-card p-3 text-sm">{message}</div>}
       {artifact && safeHref(artifact.url) && <div role="status" className="g-card p-3 text-sm"><a className="g-btn g-btn-ghost" href={safeHref(artifact.url)}>Download {artifact.name}</a></div>}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input className="g-input" placeholder="Search reports…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, width: 220 }} />
-        <select className="g-select" value={filterCat} onChange={e => setFilterCat(e.target.value)} style={{ fontSize: 11 }}>
+        <input id="rpe-lib-search" name="rpe_lib_search" className="g-input" placeholder="Search reports…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, width: 220 }} />
+        <select id="rpe-lib-cat" name="rpe_lib_cat" className="g-select" value={filterCat} onChange={e => setFilterCat(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Categories</option>
           {Object.entries(CATEGORIES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
         </select>
-        <select className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11 }}>
+        <select id="rpe-lib-status" name="rpe_lib_status" className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11 }}>
           <option value="">All Status</option>
           {['active','inactive'].map(s => <option key={s} value={s}>{s}</option>)}
         </select>
@@ -521,43 +522,43 @@ function ScheduledTab({ schedules, reports, canManage, workerEnabled, smtpStatus
           {deliveryIssue && <p className="text-sm">{deliveryIssue}</p>}
           {editing ? <p className="text-sm">{editing.report_name}</p> :
             <label className="flex flex-col gap-1 text-xs">Report
-              <select className="g-select" value={form.report_id} onChange={e => setForm(f => ({ ...f, report_id: e.target.value }))}>
+              <select id="rpe-sched-report" name="rpe_sched_report" className="g-select" value={form.report_id} onChange={e => setForm(f => ({ ...f, report_id: e.target.value }))}>
                 <option value="">Select report…</option>
                 {reports.map(report => <option key={report.report_id} value={report.report_id}>{report.name}</option>)}
               </select>
             </label>}
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1 text-xs">Frequency
-              <select className="g-select" value={form.frequency} onChange={e => setForm(f => ({ ...f, frequency: e.target.value }))}>
+              <select id="rpe-sched-freq" name="rpe_sched_freq" className="g-select" value={form.frequency} onChange={e => setForm(f => ({ ...f, frequency: e.target.value }))}>
                 {!FREQUENCIES.includes(form.frequency) && <option value={form.frequency} disabled>{form.frequency} (unsupported)</option>}
                 {FREQUENCIES.map(value => <option key={value} value={value}>{value.replace(/_/g, ' ')}</option>)}
               </select>
             </label>
             <label className="flex flex-col gap-1 text-xs">Export Format
-              <select className="g-select" value={form.export_format} onChange={e => setForm(f => ({ ...f, export_format: e.target.value }))}>
+              <select id="rpe-sched-format" name="rpe_sched_format" className="g-select" value={form.export_format} onChange={e => setForm(f => ({ ...f, export_format: e.target.value }))}>
                 {!EXPORT_FORMATS.includes(form.export_format) && <option value={form.export_format} disabled>{form.export_format} (unsupported)</option>}
                 {EXPORT_FORMATS.map(value => <option key={value} value={value}>{value.toUpperCase()}</option>)}
               </select>
             </label>
             <label className="flex flex-col gap-1 text-xs">Delivery Method
-              <select className="g-select" value={form.delivery_method} onChange={e => setForm(f => ({ ...f, delivery_method: e.target.value }))}>
+              <select id="rpe-sched-delivery" name="rpe_sched_delivery" className="g-select" value={form.delivery_method} onChange={e => setForm(f => ({ ...f, delivery_method: e.target.value }))}>
                 {!DELIVERY_METHODS[form.delivery_method as keyof typeof DELIVERY_METHODS] && <option value={form.delivery_method} disabled>{deliveryLabel(form.delivery_method)} (unsupported)</option>}
                 {Object.entries(DELIVERY_METHODS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </label>
             {form.frequency === 'cron' && <label className="flex flex-col gap-1 text-xs">Cron Expression (UTC)
-              <input className="g-input" value={form.cron_expr} onChange={e => setForm(f => ({ ...f, cron_expr: e.target.value }))} placeholder="0 8 * * 1" />
+              <input id="rpe-sched-cron" name="rpe_sched_cron" className="g-input" value={form.cron_expr} onChange={e => setForm(f => ({ ...f, cron_expr: e.target.value }))} placeholder="0 8 * * 1" />
             </label>}
             {form.frequency === 'one_time' && <label className="flex flex-col gap-1 text-xs">Run At (local time)
-              <input className="g-input" type="datetime-local" value={form.run_at} onChange={e => setForm(f => ({ ...f, run_at: e.target.value }))} />
+              <input id="rpe-sched-runat" name="rpe_sched_runat" className="g-input" type="datetime-local" value={form.run_at} onChange={e => setForm(f => ({ ...f, run_at: e.target.value }))} />
               {editing?.next_run_at && editing.frequency === 'one_time' && <small>Currently {scheduleDate(editing.next_run_at)}</small>}
             </label>}
           </div>
           {form.delivery_method === 'email' && <label className="flex flex-col gap-1 text-xs">Recipients (comma-separated)
-            <input className="g-input" value={form.recipients} onChange={e => setForm(f => ({ ...f, recipients: e.target.value }))} placeholder="team@example.com" />
+            <input id="rpe-sched-recipients" name="rpe_sched_recipients" className="g-input" value={form.recipients} onChange={e => setForm(f => ({ ...f, recipients: e.target.value }))} placeholder="team@example.com" />
           </label>}
           {!editing && <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={enableOnCreate} onChange={e => setEnableOverride(e.target.checked)} /> Enabled
+            <input id="rpe-sched-enabled" name="rpe_sched_enabled" type="checkbox" checked={enableOnCreate} onChange={e => setEnableOverride(e.target.checked)} /> Enabled
           </label>}
         </div>
         <div className="mt-4 flex justify-end gap-2">
@@ -849,7 +850,7 @@ function AuditTab({ refresh }: { refresh: number }) {
       }}>
         <label className="flex flex-col gap-1 text-xs">
           Search audit events
-          <input className="g-input" value={search} maxLength={200} onChange={event => setSearch(event.target.value)}
+          <input id="rpe-audit-search" name="rpe_audit_search" className="g-input" value={search} maxLength={200} onChange={event => setSearch(event.target.value)}
             placeholder="Action, report, schedule ID, or actor" />
         </label>
         <ActionButton type="submit">Search</ActionButton>
@@ -962,7 +963,7 @@ function AIPanel({ onClose }: { onClose: () => void }) {
           <ActionButton variant="ghost" icon={X} onClick={onClose} />
         </div>
         <div style={{ padding: 16, flex: 1, display: 'flex', flexDirection: 'column', gap: 12, overflow: 'auto' }}>
-          <textarea className="g-input" placeholder="Describe what you want to report on, paste alert data, or specify the audience…" value={input} onChange={e => setInput(e.target.value)} style={{ fontSize: 12, minHeight: 80, resize: 'vertical' }} />
+          <textarea id="rpe-ai-input" name="rpe_ai_input" className="g-input" placeholder="Describe what you want to report on, paste alert data, or specify the audience…" value={input} onChange={e => setInput(e.target.value)} style={{ fontSize: 12, minHeight: 80, resize: 'vertical' }} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {actions.map(a => (
               <ActionButton key={a.id} variant="ghost" icon={a.icon} style={{ fontSize: 11, justifyContent: 'flex-start' }} onClick={() => ask(a.id)} disabled={loading}>{a.label}</ActionButton>
@@ -978,6 +979,8 @@ function AIPanel({ onClose }: { onClose: () => void }) {
 
 // ── Page ───────────────────────────────────────────────────────────────────
 export default function CompliancePage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<Tab>('dashboard');
   const [deliveryAttemptId, setDeliveryAttemptId] = useState<string>();
   const [dash, setDash] = useState<ReportDashboard>();
@@ -1112,7 +1115,7 @@ export default function CompliancePage() {
       onRefresh={() => loadAll(true)}
       refreshing={refreshing}
       actions={
-        <ActionButton variant="ghost" icon={Sparkles} style={{ fontSize: 11 }} onClick={() => setShowAI(v => !v)}>AI Assistant</ActionButton>
+        canWrite ? <ActionButton variant="ghost" icon={Sparkles} style={{ fontSize: 11 }} onClick={() => setShowAI(v => !v)}>AI Assistant</ActionButton> : undefined
       }
     >
       {/* Tab bar */}

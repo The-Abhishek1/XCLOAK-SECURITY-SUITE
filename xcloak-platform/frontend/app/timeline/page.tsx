@@ -607,9 +607,13 @@ export default function TimelinePage() {
   };
 
   const allEventTypes = useMemo(() => {
-    const types = new Set(events.map(e => e.event_type));
+    const types = new Set([
+      ...Object.keys(stats),
+      ...events.map(e => e.event_type),
+      ...catFilter,
+    ]);
     return Array.from(types).sort();
-  }, [events]);
+  }, [stats, events, catFilter]);
 
   const activeFilterCount = [
     catFilter.length > 0,
@@ -636,7 +640,7 @@ export default function TimelinePage() {
             <div className="relative min-w-[200px] flex-1 max-w-sm">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
                 style={{ color: 'var(--text-3)' }} />
-              <input value={search} onChange={e => setSearch(e.target.value)}
+              <input id="timeline-search" name="q" value={search} onChange={e => setSearch(e.target.value)}
                 placeholder="Search message, host, user, process…"
                 className="g-input pl-9" style={{ width: '100%' }} />
               {search && (
@@ -661,7 +665,7 @@ export default function TimelinePage() {
             </div>
 
             {/* Agent selector */}
-            <select aria-label="Endpoint" value={agentId}
+            <select id="timeline-agent" name="agent_id" aria-label="Endpoint" value={agentId}
               onChange={e => setAgentId(e.target.value === 'all' ? 'all' : Number(e.target.value))}
               className="g-select" style={{ minWidth: 160 }}>
               <option value="all">All Agents</option>
@@ -701,6 +705,7 @@ export default function TimelinePage() {
             {/* Export */}
             <div className="relative">
               <button onClick={() => setShowExportMenu(x => !x)}
+                disabled={filtered.length === 0}
                 className="g-btn g-btn-ghost flex items-center gap-1.5">
                 <Download className="h-3.5 w-3.5" />
                 Export

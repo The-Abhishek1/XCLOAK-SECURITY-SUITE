@@ -5,7 +5,8 @@ import type { ComponentType, CSSProperties } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { pbAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, DataTable, SectionCard, TabBar, ActionButton, EmptyState } from '@/components/design-system';
+import { MetricCard, DataTable, SectionCard, TabBar, ActionButton, EmptyState, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import {
   LayoutDashboard, Library, Workflow, History as HistoryIcon, CheckCircle2, BarChart3, LayoutTemplate, Store, Sparkles, FileText,
   AlertTriangle, Flame, FolderOpen, Target, Radio, Unlock, Play, Clock, Webhook as WebhookIcon, Plug,
@@ -368,17 +369,18 @@ function OverviewTab({ dash }: { dash: any }) {
 }
 
 // ── Library Tab ────────────────────────────────────────────────────────────────
-function LibraryTab({ onEdit, onExecute }: { onEdit: (pb: any) => void; onExecute: (pb: any) => void }) {
+function LibraryTab({ onEdit, onExecute, canWrite }: { onEdit: (pb: any) => void; onExecute: (pb: any) => void; canWrite: boolean }) {
   const [list, setList] = useState<any[]>([]);
   const [statusFilter, setStatusFilter] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState({ name: '', description: '', category: 'custom', trigger_type: 'manual', approval_policy: 'automatic' });
   const [creating, setCreating] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
 
   const load = useCallback(() => {
     const params: any = {};
     if (statusFilter) params.status = statusFilter;
-    pbAPI.getLibrary(params).then(r => setList(r.data || []));
+    pbAPI.getLibrary(params).then(r => setList(r.data || [])).catch(() => showToast('Failed to load playbooks', 'error'));
   }, [statusFilter]);
 
   useEffect(() => { load(); }, [load]);
@@ -386,14 +388,20 @@ function LibraryTab({ onEdit, onExecute }: { onEdit: (pb: any) => void; onExecut
   const create = async () => {
     if (!form.name) return;
     setCreating(true);
-    const r = await pbAPI.createPlaybook(form);
-    if (r.data?.ok) { setShowCreate(false); setForm({ name: '', description: '', category: 'custom', trigger_type: 'manual', approval_policy: 'automatic' }); load(); }
-    setCreating(false);
+    try {
+      const r = await pbAPI.createPlaybook(form);
+      if (r.data?.ok) { setShowCreate(false); setForm({ name: '', description: '', category: 'custom', trigger_type: 'manual', approval_policy: 'automatic' }); load(); showToast('Playbook created', 'success'); }
+    } catch { showToast('Failed to create playbook', 'error'); }
+    finally { setCreating(false); }
   };
 
   const del = async (id: number) => {
-    await pbAPI.deletePlaybook(id);
-    load();
+    try {
+      await pbAPI.deletePlaybook(id);
+      setConfirmDelete(null);
+      load();
+      showToast('Playbook deleted', 'success');
+    } catch { showToast('Failed to delete playbook', 'error'); }
   };
 
   const STATUSES = ['', 'active', 'draft', 'archived'];
@@ -402,24 +410,24 @@ function LibraryTab({ onEdit, onExecute }: { onEdit: (pb: any) => void; onExecut
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-        <select className="g-select" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} style={{ fontSize: '0.82rem', width: 160 }}>
+        <select id="pb-status-filter" name="status_filter" className="g-select" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} style={{ fontSize: '0.82rem', width: 160 }}>
           {STATUSES.map(s => <option key={s} value={s}>{s || 'All Statuses'}</option>)}
         </select>
-        <ActionButton variant="primary" onClick={() => setShowCreate(!showCreate)} style={{ marginLeft: 'auto' }}>+ New Playbook</ActionButton>
+        {canWrite && <ActionButton variant="primary" onClick={() => setShowCreate(!showCreate)} style={{ marginLeft: 'auto' }}>+ New Playbook</ActionButton>}
       </div>
 
-      {showCreate && (
+      {showCreate && canWrite && (
         <div className="g-card" style={{ padding: '1.25rem', border: '1px solid rgba(99,102,241,0.3)' }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '0.6rem' }}>
-            <div style={{ gridColumn: '1/-1' }}><input className="g-input" style={{ width: '100%' }} placeholder="Name *" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} /></div>
-            <div style={{ gridColumn: '1/-1' }}><textarea className="g-input" style={{ width: '100%', height: '50px', resize: 'none' }} placeholder="Description" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} /></div>
-            <select className="g-select" value={form.category} onChange={e => setForm(f => ({ ...f, category: e.target.value }))}>
+            <div style={{ gridColumn: '1/-1' }}><input id="pb-new-name" name="name" className="g-input" style={{ width: '100%' }} placeholder="Name *" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} /></div>
+            <div style={{ gridColumn: '1/-1' }}><textarea id="pb-new-desc" name="description" className="g-input" style={{ width: '100%', height: '50px', resize: 'none' }} placeholder="Description" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} /></div>
+            <select id="pb-new-cat" name="category" className="g-select" value={form.category} onChange={e => setForm(f => ({ ...f, category: e.target.value }))}>
               {['custom', 'incident_response', 'email_security', 'endpoint', 'identity', 'cloud', 'ueba', 'threat_intel', 'web_security', 'dlp'].map(v => <option key={v} value={v}>{v.replace(/_/g, ' ')}</option>)}
             </select>
-            <select className="g-select" value={form.trigger_type} onChange={e => setForm(f => ({ ...f, trigger_type: e.target.value }))}>
+            <select id="pb-new-trigger" name="trigger_type" className="g-select" value={form.trigger_type} onChange={e => setForm(f => ({ ...f, trigger_type: e.target.value }))}>
               {['manual', 'alert_critical', 'alert_high', 'alert_medium', 'ioc_match', 'scheduled', 'webhook'].map(v => <option key={v} value={v}>{v.replace(/_/g, ' ')}</option>)}
             </select>
-            <select className="g-select" value={form.approval_policy} onChange={e => setForm(f => ({ ...f, approval_policy: e.target.value }))}>
+            <select id="pb-new-policy" name="approval_policy" className="g-select" value={form.approval_policy} onChange={e => setForm(f => ({ ...f, approval_policy: e.target.value }))}>
               {['automatic', 'manager_approval', 'security_approval', 'dual_approval', 'emergency_override'].map(v => <option key={v} value={v}>{v.replace(/_/g, ' ')}</option>)}
             </select>
           </div>
@@ -457,19 +465,35 @@ function LibraryTab({ onEdit, onExecute }: { onEdit: (pb: any) => void; onExecut
           { key: 'updated_at', header: 'Updated', render: (pb: any) => <span style={{ fontSize: '0.75rem', color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{timeAgo(pb.updated_at)}</span> },
           { key: 'actions', header: '', render: (pb: any) => (
             <div style={{ display: 'flex', gap: '4px' }} onClick={e => e.stopPropagation()}>
-              <ActionButton variant="ghost" onClick={() => onEdit(pb)} style={{ fontSize: '0.72rem', padding: '2px 6px' }}>Edit</ActionButton>
-              <ActionButton variant="primary" icon={Play} onClick={() => onExecute(pb)} style={{ fontSize: '0.72rem', padding: '2px 6px' }}>Run</ActionButton>
-              <ActionButton variant="ghost" icon={X} onClick={() => del(pb.id)} style={{ padding: '2px 4px', color: '#ef4444' }} />
+              <ActionButton variant="ghost" onClick={() => onEdit(pb)} style={{ fontSize: '0.72rem', padding: '2px 6px' }}>{canWrite ? 'Edit' : 'View'}</ActionButton>
+              {canWrite && (
+                <>
+                  <ActionButton variant="primary" icon={Play} onClick={() => onExecute(pb)} style={{ fontSize: '0.72rem', padding: '2px 6px' }}>Run</ActionButton>
+                  <ActionButton variant="ghost" icon={X} onClick={() => setConfirmDelete(pb)} style={{ padding: '2px 4px', color: '#ef4444' }} />
+                </>
+              )}
             </div>
           ) },
         ]}
       />
+
+      {confirmDelete && (
+        <Modal open onClose={() => setConfirmDelete(null)} title="Delete Playbook">
+          <div className="space-y-4">
+            <p className="text-xs text-[var(--text-2)]">Delete playbook <span className="font-semibold text-[var(--text-1)]">{confirmDelete.name}</span>? This cannot be undone.</p>
+            <div className="flex justify-end gap-2">
+              <ActionButton variant="ghost" onClick={() => setConfirmDelete(null)} className="text-xs">Cancel</ActionButton>
+              <ActionButton variant="danger" onClick={() => del(confirmDelete.id)} className="text-xs">Delete</ActionButton>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
 
 // ── Builder Tab ────────────────────────────────────────────────────────────────
-function BuilderTab({ playbook, onSelectPlaybook }: { playbook: any; onSelectPlaybook: () => void }) {
+function BuilderTab({ playbook, onSelectPlaybook, canWrite }: { playbook: any; onSelectPlaybook: () => void; canWrite: boolean }) {
   const [workflow, setWorkflow] = useState<WFState>({ nodes: [], edges: [] });
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -482,31 +506,38 @@ function BuilderTab({ playbook, onSelectPlaybook }: { playbook: any; onSelectPla
     if (!playbook?.id) return;
     pbAPI.getWorkflow(playbook.id).then(r => {
       if (r.data && typeof r.data === 'object') setWorkflow(r.data as WFState);
-    });
-    pbAPI.getVersions(playbook.id).then(r => setVersions(r.data || []));
+    }).catch(() => showToast('Failed to load workflow', 'error'));
+    pbAPI.getVersions(playbook.id).then(r => setVersions(r.data || [])).catch(() => {});
   }, [playbook?.id]);
 
   const save = async () => {
     if (!playbook?.id) return;
     setSaving(true);
-    await pbAPI.saveWorkflow(playbook.id, workflow);
-    setSaving(false);
+    try {
+      await pbAPI.saveWorkflow(playbook.id, workflow);
+      showToast('Workflow saved', 'success');
+    } catch { showToast('Failed to save workflow', 'error'); }
+    finally { setSaving(false); }
   };
 
   const publish = async () => {
     if (!playbook?.id) return;
     setPublishing(true);
-    const r = await pbAPI.publishPlaybook(playbook.id);
-    if (r.data?.version) showToast(`Published as v${r.data.version}`, 'success');
-    setPublishing(false);
+    try {
+      const r = await pbAPI.publishPlaybook(playbook.id);
+      if (r.data?.version) showToast(`Published as v${r.data.version}`, 'success');
+    } catch { showToast('Publish failed', 'error'); }
+    finally { setPublishing(false); }
   };
 
   const runDry = async () => {
     if (!playbook?.id) return;
     setDryRunning(true);
-    const r = await pbAPI.dryRun(playbook.id, { workflow });
-    setDryResult(r.data);
-    setDryRunning(false);
+    try {
+      const r = await pbAPI.dryRun(playbook.id, { workflow });
+      setDryResult(r.data);
+    } catch { showToast('Dry run failed', 'error'); }
+    finally { setDryRunning(false); }
   };
 
   if (!playbook) return (
@@ -530,9 +561,13 @@ function BuilderTab({ playbook, onSelectPlaybook }: { playbook: any; onSelectPla
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', marginLeft: 'auto' }}>
           <ActionButton variant="ghost" icon={HistoryIcon} onClick={() => setShowVersions(!showVersions)} style={{ fontSize: '0.78rem' }}>History</ActionButton>
-          <ActionButton variant="ghost" icon={Play} onClick={runDry} disabled={dryRunning} style={{ fontSize: '0.78rem' }}>{dryRunning ? 'Testing…' : 'Dry Run'}</ActionButton>
-          <ActionButton variant="ghost" icon={Save} onClick={save} disabled={saving} style={{ fontSize: '0.78rem' }}>{saving ? 'Saving…' : 'Save'}</ActionButton>
-          <ActionButton variant="primary" icon={Rocket} onClick={publish} disabled={publishing} style={{ fontSize: '0.78rem' }}>{publishing ? 'Publishing…' : 'Publish'}</ActionButton>
+          {canWrite && (
+            <>
+              <ActionButton variant="ghost" icon={Play} onClick={runDry} disabled={dryRunning} style={{ fontSize: '0.78rem' }}>{dryRunning ? 'Testing…' : 'Dry Run'}</ActionButton>
+              <ActionButton variant="ghost" icon={Save} onClick={save} disabled={saving} style={{ fontSize: '0.78rem' }}>{saving ? 'Saving…' : 'Save'}</ActionButton>
+              <ActionButton variant="primary" icon={Rocket} onClick={publish} disabled={publishing} style={{ fontSize: '0.78rem' }}>{publishing ? 'Publishing…' : 'Publish'}</ActionButton>
+            </>
+          )}
         </div>
       </div>
 
@@ -595,7 +630,7 @@ function BuilderTab({ playbook, onSelectPlaybook }: { playbook: any; onSelectPla
 // ── Executions Tab ─────────────────────────────────────────────────────────────
 function ExecutionsTab() {
   const [execs, setExecs] = useState<any[]>([]);
-  useEffect(() => { pbAPI.getExecutions().then(r => setExecs(r.data || [])); }, []);
+  useEffect(() => { pbAPI.getExecutions().then(r => setExecs(r.data || [])).catch(() => {}); }, []);
 
   return (
     <DataTable<any>
@@ -624,13 +659,13 @@ function ExecutionsTab() {
 }
 
 // ── Approvals Tab (HITL) ───────────────────────────────────────────────────────
-function ApprovalsTab() {
+function ApprovalsTab({ canWrite }: { canWrite: boolean }) {
   const [approvals, setApprovals] = useState<any[]>([]);
   const [noteRowId, setNoteRowId] = useState<number | null>(null);
   const [submittingId, setSubmittingId] = useState<number | null>(null);
   const [notes, setNotes] = useState('');
 
-  const load = () => pbAPI.getApprovals().then(r => setApprovals(r.data || []));
+  const load = () => pbAPI.getApprovals().then(r => setApprovals(r.data || [])).catch(() => {});
   useEffect(() => { load(); }, []);
 
   const decide = async (id: number, decision: string) => {
@@ -675,9 +710,9 @@ function ApprovalsTab() {
             </div>
           </div>
           <div style={{ fontSize: '0.73rem', color: 'var(--text-3)', marginBottom: '0.5rem' }}>Requested {timeAgo(a.created_at)}</div>
-          {a.status === 'pending' && (
+          {a.status === 'pending' && canWrite && (
             <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-              <input className="g-input" placeholder="Optional notes…" value={noteRowId === a.id ? notes : ''} style={{ flex: 1, fontSize: '0.78rem', minWidth: '200px' }} onChange={e => { setNoteRowId(a.id); setNotes(e.target.value); }} />
+              <input id={`pb-approval-note-${a.id}`} name="approval_notes" className="g-input" placeholder="Optional notes…" value={noteRowId === a.id ? notes : ''} style={{ flex: 1, fontSize: '0.78rem', minWidth: '200px' }} onChange={e => { setNoteRowId(a.id); setNotes(e.target.value); }} />
               <ActionButton variant="primary" icon={Check} disabled={submittingId === a.id} onClick={() => decide(a.id, 'approved')} style={{ background: 'rgba(34,197,94,0.15)', color: '#22c55e', border: '1px solid rgba(34,197,94,0.3)' }}>Approve</ActionButton>
               <ActionButton variant="ghost" icon={X} disabled={submittingId === a.id} onClick={() => decide(a.id, 'rejected')} style={{ color: '#ef4444', border: '1px solid rgba(239,68,68,0.3)' }}>Reject</ActionButton>
               <ActionButton variant="ghost" icon={Megaphone} disabled={submittingId === a.id} onClick={() => decide(a.id, 'escalated')} style={{ fontSize: '0.75rem' }}>Escalate</ActionButton>
@@ -702,7 +737,9 @@ function ApprovalsTab() {
 // ── Analytics Tab ──────────────────────────────────────────────────────────────
 function AnalyticsTab() {
   const [data, setData] = useState<any>(null);
-  useEffect(() => { pbAPI.getAnalytics().then(r => setData(r.data)); }, []);
+  const [err, setErr] = useState(false);
+  useEffect(() => { pbAPI.getAnalytics().then(r => setData(r.data)).catch(() => setErr(true)); }, []);
+  if (err) return <div style={{ color: 'var(--red)', padding: '2rem', fontSize: '0.85rem' }}>Failed to load playbook analytics.</div>;
   if (!data) return <div style={{ color: 'var(--text-3)', padding: '2rem' }}>Loading…</div>;
 
   const maxTrend = Math.max(...(data.trend?.map((p: any) => p.runs) || [1]), 1);
@@ -773,16 +810,18 @@ function AnalyticsTab() {
 }
 
 // ── Templates Tab ──────────────────────────────────────────────────────────────
-function TemplatesTab({ onInstall }: { onInstall: (t: any) => void }) {
+function TemplatesTab({ onInstall, canWrite }: { onInstall: (t: any) => void; canWrite: boolean }) {
   const [templates, setTemplates] = useState<any[]>([]);
   const [installing, setInstalling] = useState<string | null>(null);
-  useEffect(() => { pbAPI.getTemplates().then(r => setTemplates(r.data || [])); }, []);
+  useEffect(() => { pbAPI.getTemplates().then(r => setTemplates(r.data || [])).catch(() => {}); }, []);
 
   const install = async (t: any) => {
     setInstalling(t.id);
-    const r = await pbAPI.installTemplate(t.id);
-    if (r.data?.ok) onInstall(t);
-    setInstalling(null);
+    try {
+      const r = await pbAPI.installTemplate(t.id);
+      if (r.data?.ok) onInstall(t);
+    } catch { showToast('Failed to install template', 'error'); }
+    finally { setInstalling(null); }
   };
 
   const APPROVAL_COLORS: Record<string, string> = { automatic: '#22c55e', manager_approval: '#3b82f6', security_approval: '#f97316', dual_approval: '#a855f7' };
@@ -804,9 +843,11 @@ function TemplatesTab({ onInstall }: { onInstall: (t: any) => void }) {
             <span style={{ fontSize: '0.68rem', background: `${APPROVAL_COLORS[t.approval_policy] || '#666'}18`, color: APPROVAL_COLORS[t.approval_policy] || '#666', padding: '1px 5px', borderRadius: '3px' }}>{t.approval_policy?.replace(/_/g, ' ')}</span>
             <code style={{ fontSize: '0.68rem', color: 'var(--text-3)', background: 'var(--bg-3)', padding: '1px 5px', borderRadius: '3px' }}>{t.trigger}</code>
           </div>
-          <ActionButton variant="primary" disabled={installing === t.id} onClick={() => install(t)} style={{ marginTop: 'auto', fontSize: '0.78rem', justifyContent: 'center' }}>
-            {installing === t.id ? 'Installing…' : '+ Use Template'}
-          </ActionButton>
+          {canWrite && (
+            <ActionButton variant="primary" disabled={installing === t.id} onClick={() => install(t)} style={{ marginTop: 'auto', fontSize: '0.78rem', justifyContent: 'center' }}>
+              {installing === t.id ? 'Installing…' : '+ Use Template'}
+            </ActionButton>
+          )}
         </div>
       ))}
     </div>
@@ -814,17 +855,19 @@ function TemplatesTab({ onInstall }: { onInstall: (t: any) => void }) {
 }
 
 // ── Marketplace Tab ────────────────────────────────────────────────────────────
-function MarketplaceTab({ onInstall }: { onInstall: (t: any) => void }) {
+function MarketplaceTab({ onInstall, canWrite }: { onInstall: (t: any) => void; canWrite: boolean }) {
   const [items, setItems] = useState<any[]>([]);
   const [installing, setInstalling] = useState<string | null>(null);
   const [catFilter, setCatFilter] = useState('');
-  useEffect(() => { pbAPI.getMarketplace().then(r => setItems(r.data || [])); }, []);
+  useEffect(() => { pbAPI.getMarketplace().then(r => setItems(r.data || [])).catch(() => {}); }, []);
 
   const install = async (item: any) => {
     setInstalling(item.id);
-    const r = await pbAPI.installTemplate(item.id);
-    if (r.data?.ok) onInstall(item);
-    setInstalling(null);
+    try {
+      const r = await pbAPI.installTemplate(item.id);
+      if (r.data?.ok) onInstall(item);
+    } catch { showToast('Failed to install integration', 'error'); }
+    finally { setInstalling(null); }
   };
 
   const cats = ['', ...Array.from(new Set(items.map((i: any) => i.category)))];
@@ -833,7 +876,7 @@ function MarketplaceTab({ onInstall }: { onInstall: (t: any) => void }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-        <select className="g-select" value={catFilter} onChange={e => setCatFilter(e.target.value)} style={{ fontSize: '0.82rem', width: 200 }}>
+        <select id="pb-mkt-cat" name="cat_filter" className="g-select" value={catFilter} onChange={e => setCatFilter(e.target.value)} style={{ fontSize: '0.82rem', width: 200 }}>
           {cats.map(c => <option key={c} value={c}>{c || 'All Categories'}</option>)}
         </select>
         <span style={{ fontSize: '0.78rem', color: 'var(--text-3)', marginLeft: 'auto' }}>{filtered.length} integrations available</span>
@@ -861,9 +904,11 @@ function MarketplaceTab({ onInstall }: { onInstall: (t: any) => void }) {
             <div style={{ display: 'flex', gap: '0.25rem', flexWrap: 'wrap' }}>
               {(item.actions || []).map((a: string) => <span key={a} style={{ fontSize: '0.65rem', background: 'rgba(34,197,94,0.1)', color: '#22c55e', padding: '1px 5px', borderRadius: '3px' }}>{a}</span>)}
             </div>
-            <ActionButton variant="ghost" icon={Download} disabled={installing === item.id} onClick={() => install(item)} style={{ marginTop: 'auto', fontSize: '0.78rem', justifyContent: 'center' }}>
-              {installing === item.id ? 'Installing…' : 'Install'}
-            </ActionButton>
+            {canWrite && (
+              <ActionButton variant="ghost" icon={Download} disabled={installing === item.id} onClick={() => install(item)} style={{ marginTop: 'auto', fontSize: '0.78rem', justifyContent: 'center' }}>
+                {installing === item.id ? 'Installing…' : 'Install'}
+              </ActionButton>
+            )}
           </div>
         ))}
       </div>
@@ -872,7 +917,7 @@ function MarketplaceTab({ onInstall }: { onInstall: (t: any) => void }) {
 }
 
 // ── AI Tab ─────────────────────────────────────────────────────────────────────
-function AITab({ playbook }: { playbook: any }) {
+function AITab({ playbook, canWrite }: { playbook: any; canWrite: boolean }) {
   const [mode, setMode] = useState<'generate' | 'explain' | 'optimize' | 'redundancy' | 'suggest' | 'ask'>('generate');
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -889,9 +934,11 @@ function AITab({ playbook }: { playbook: any }) {
 
   const run = async () => {
     setLoading(true);
-    const r = await pbAPI.analyzeAI({ mode, content: query, context: playbook ? `Playbook: ${playbook.name}, trigger: ${playbook.trigger_type}, status: ${playbook.status}` : '' });
-    setResult(r.data);
-    setLoading(false);
+    try {
+      const r = await pbAPI.analyzeAI({ mode, content: query, context: playbook ? `Playbook: ${playbook.name}, trigger: ${playbook.trigger_type}, status: ${playbook.status}` : '' });
+      setResult(r.data);
+    } catch { showToast('AI analysis failed', 'error'); }
+    finally { setLoading(false); }
   };
 
   return (
@@ -902,11 +949,15 @@ function AITab({ playbook }: { playbook: any }) {
             <ActionButton key={m.id} variant={mode === m.id ? 'primary' : 'ghost'} onClick={() => setMode(m.id)} style={{ fontSize: '0.78rem' }}>{m.label}</ActionButton>
           ))}
         </div>
-        <textarea className="g-input" style={{ width: '100%', height: '80px', resize: 'vertical', marginBottom: '0.5rem' }}
+        <textarea id="pb-ai-query" name="ai_query" className="g-input" style={{ width: '100%', height: '80px', resize: 'vertical', marginBottom: '0.5rem' }}
           placeholder={AI_MODES.find(m => m.id === mode)?.placeholder}
-          value={query} onChange={e => setQuery(e.target.value)} />
+          value={query} onChange={e => setQuery(e.target.value)} disabled={!canWrite} />
         {!playbook && <div style={{ fontSize: '0.75rem', color: 'var(--text-3)', marginBottom: '0.4rem' }}>Select a playbook from Library for context-aware analysis.</div>}
-        <ActionButton variant="primary" icon={Sparkles} onClick={run} disabled={loading}>{loading ? 'Analyzing…' : 'Analyze'}</ActionButton>
+        {canWrite ? (
+          <ActionButton variant="primary" icon={Sparkles} onClick={run} disabled={loading}>{loading ? 'Analyzing…' : 'Analyze'}</ActionButton>
+        ) : (
+          <div style={{ fontSize: '0.75rem', color: 'var(--text-3)' }}>Analyst or Admin role required to run AI Assistant.</div>
+        )}
       </SectionCard>
 
       {result && (
@@ -956,16 +1007,18 @@ function AITab({ playbook }: { playbook: any }) {
 }
 
 // ── Reports Tab ────────────────────────────────────────────────────────────────
-function ReportsTab() {
+function ReportsTab({ canWrite }: { canWrite: boolean }) {
   const [type, setType] = useState('executive');
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<any>(null);
 
   const gen = async () => {
     setLoading(true);
-    const r = await pbAPI.generateReport({ report_type: type });
-    setReport(r.data);
-    setLoading(false);
+    try {
+      const r = await pbAPI.generateReport({ report_type: type });
+      setReport(r.data);
+    } catch { showToast('Failed to generate report', 'error'); }
+    finally { setLoading(false); }
   };
 
   const TYPES = ['executive', 'automation', 'performance', 'compliance', 'lessons_learned'];
@@ -974,10 +1027,14 @@ function ReportsTab() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
       <SectionCard title="Generate Report">
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-          <select className="g-select" value={type} onChange={e => setType(e.target.value)} style={{ width: 220 }}>
+          <select id="pb-report-type" name="report_type" className="g-select" value={type} onChange={e => setType(e.target.value)} style={{ width: 220 }}>
             {TYPES.map(t => <option key={t} value={t}>{t.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}</option>)}
           </select>
-          <ActionButton variant="primary" onClick={gen} disabled={loading}>{loading ? 'Generating…' : 'Generate Report'}</ActionButton>
+          {canWrite ? (
+            <ActionButton variant="primary" onClick={gen} disabled={loading}>{loading ? 'Generating…' : 'Generate Report'}</ActionButton>
+          ) : (
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-3)' }}>Analyst or Admin role required.</span>
+          )}
         </div>
       </SectionCard>
 
@@ -1022,23 +1079,28 @@ function ReportsTab() {
 
 // ── Page ───────────────────────────────────────────────────────────────────────
 export default function PlaybooksPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<Tab>('overview');
   const [dash, setDash] = useState<any>(null);
   const [selectedPlaybook, setSelectedPlaybook] = useState<any>(null);
+  const [confirmExecute, setConfirmExecute] = useState<any>(null);
   const loaded = useRef<Record<string, boolean>>({});
 
-  useEffect(() => { pbAPI.getDashboard().then(r => setDash(r.data)); }, []);
+  useEffect(() => { pbAPI.getDashboard().then(r => setDash(r.data)).catch(() => {}); }, []);
 
   if (!loaded.current[tab]) loaded.current[tab] = true;
 
   const handleEdit = (pb: any) => { setSelectedPlaybook(pb); setTab('builder'); };
   const handleExecute = async (pb: any) => {
-    const r = await pbAPI.executePlaybook(pb.id, { trigger_type: 'manual' });
-    if (r.data?.execution_id) {
-      const statusMsg = r.data.status === 'pending' ? 'paused at an approval gate' : r.data.status === 'failed' ? 'failed' : 'succeeded';
-      showToast(`Execution ${r.data.execution_id} ${statusMsg}`, r.data.status === 'failed' ? 'error' : 'success');
-      setTab('executions');
-    }
+    try {
+      const r = await pbAPI.executePlaybook(pb.id, { trigger_type: 'manual' });
+      if (r.data?.execution_id) {
+        const statusMsg = r.data.status === 'pending' ? 'paused at an approval gate' : r.data.status === 'failed' ? 'failed' : 'succeeded';
+        showToast(`Execution ${r.data.execution_id} ${statusMsg}`, r.data.status === 'failed' ? 'error' : 'success');
+        setTab('executions');
+      }
+    } catch { showToast('Playbook execution failed', 'error'); }
   };
   const handleInstall = (t: any) => { showToast(`"${t.name}" installed. Go to Library to edit it.`, 'success'); setTab('library'); };
 
@@ -1075,33 +1137,45 @@ export default function PlaybooksPage() {
           {loaded.current['overview'] && <OverviewTab dash={dash} />}
         </div>
         <div style={{ display: loaded.current['library'] && tab === 'library' ? 'block' : 'none' }}>
-          {loaded.current['library'] && <LibraryTab onEdit={handleEdit} onExecute={handleExecute} />}
+          {loaded.current['library'] && <LibraryTab onEdit={handleEdit} onExecute={pb => setConfirmExecute(pb)} canWrite={canWrite} />}
         </div>
         <div style={{ display: loaded.current['builder'] && tab === 'builder' ? 'block' : 'none' }}>
-          {loaded.current['builder'] && <BuilderTab playbook={selectedPlaybook} onSelectPlaybook={() => setTab('library')} />}
+          {loaded.current['builder'] && <BuilderTab playbook={selectedPlaybook} onSelectPlaybook={() => setTab('library')} canWrite={canWrite} />}
         </div>
         <div style={{ display: loaded.current['executions'] && tab === 'executions' ? 'block' : 'none' }}>
           {loaded.current['executions'] && <ExecutionsTab />}
         </div>
         <div style={{ display: loaded.current['approvals'] && tab === 'approvals' ? 'block' : 'none' }}>
-          {loaded.current['approvals'] && <ApprovalsTab />}
+          {loaded.current['approvals'] && <ApprovalsTab canWrite={canWrite} />}
         </div>
         <div style={{ display: loaded.current['analytics'] && tab === 'analytics' ? 'block' : 'none' }}>
           {loaded.current['analytics'] && <AnalyticsTab />}
         </div>
         <div style={{ display: loaded.current['templates'] && tab === 'templates' ? 'block' : 'none' }}>
-          {loaded.current['templates'] && <TemplatesTab onInstall={handleInstall} />}
+          {loaded.current['templates'] && <TemplatesTab onInstall={handleInstall} canWrite={canWrite} />}
         </div>
         <div style={{ display: loaded.current['marketplace'] && tab === 'marketplace' ? 'block' : 'none' }}>
-          {loaded.current['marketplace'] && <MarketplaceTab onInstall={handleInstall} />}
+          {loaded.current['marketplace'] && <MarketplaceTab onInstall={handleInstall} canWrite={canWrite} />}
         </div>
         <div style={{ display: loaded.current['ai'] && tab === 'ai' ? 'block' : 'none' }}>
-          {loaded.current['ai'] && <AITab playbook={selectedPlaybook} />}
+          {loaded.current['ai'] && <AITab playbook={selectedPlaybook} canWrite={canWrite} />}
         </div>
         <div style={{ display: loaded.current['reports'] && tab === 'reports' ? 'block' : 'none' }}>
-          {loaded.current['reports'] && <ReportsTab />}
+          {loaded.current['reports'] && <ReportsTab canWrite={canWrite} />}
         </div>
       </div>
+
+      {confirmExecute && (
+        <Modal open onClose={() => setConfirmExecute(null)} title="Execute Playbook">
+          <div className="space-y-4">
+            <p className="text-xs text-[var(--text-2)]">Manually execute playbook <span className="font-semibold text-[var(--text-1)]">{confirmExecute.name}</span>?</p>
+            <div className="flex justify-end gap-2">
+              <ActionButton variant="ghost" onClick={() => setConfirmExecute(null)} className="text-xs">Cancel</ActionButton>
+              <ActionButton variant="primary" onClick={async () => { const pb = confirmExecute; setConfirmExecute(null); await handleExecute(pb); }} className="text-xs">Run Playbook</ActionButton>
+            </div>
+          </div>
+        </Modal>
+      )}
     </RootLayout>
   );
 }

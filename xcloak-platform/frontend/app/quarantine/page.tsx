@@ -6,6 +6,7 @@ import { RootLayout } from '@/components/layout/RootLayout';
 import { qeAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import {
   LayoutDashboard, ListChecks, Sparkles, CheckCircle2, BarChart3, ScrollText, FileText,
   RefreshCw, AlertTriangle, Clock, Download, Check, X, FolderOpen, Brain, Lock,
@@ -143,12 +144,13 @@ function DashboardTab({ dash }: { dash: any }) {
 }
 
 // ─── Queue Tab ────────────────────────────────────────────────────────────
-function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void }) {
+function QueueTab({ items, onRefresh, canWrite }: { items: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [filterType, setFilterType] = useState('');
   const [selected, setSelected] = useState<any>(null);
   const [actionLoading, setActionLoading] = useState(false);
+  const [confirmRelease, setConfirmRelease] = useState(false);
   const [notes, setNotes] = useState('');
   const [activeDetail, setActiveDetail] = useState<'detail' | 'evidence' | 'timeline'>('detail');
   const [evidence, setEvidence] = useState<any[]>([]);
@@ -195,9 +197,11 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
 
   const loadEvidence = async (id: number) => {
     setEvidenceLoading(true);
-    const r = await qeAPI.getEvidence(id);
-    setEvidence(r.data || []);
-    setEvidenceLoading(false);
+    try {
+      const r = await qeAPI.getEvidence(id);
+      setEvidence(r.data || []);
+    } catch { showToast('Failed to load evidence', 'error'); }
+    finally { setEvidenceLoading(false); }
   };
 
   const selectItem = (item: any) => {
@@ -258,19 +262,19 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
       {/* Left list */}
       <div className="g-card" style={{ width: 360, flexShrink: 0, display: 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden' }}>
         <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <input className="g-input" placeholder="Search asset, ID, detection…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12 }} />
+          <input id="qe-search" name="qe_search" className="g-input" placeholder="Search asset, ID, detection…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12 }} />
           <div style={{ display: 'flex', gap: 4 }}>
-            <select className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11, flex: 1, minWidth: 0 }}>
+            <select id="qe-filter-status" name="filter_status" className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11, flex: 1, minWidth: 0 }}>
               <option value="">All Status</option>
               {['active','released','escalated'].map(s => <option key={s} value={s}>{s}</option>)}
             </select>
-            <select className="g-select" value={filterType} onChange={e => setFilterType(e.target.value)} style={{ fontSize: 11, flex: 1, minWidth: 0 }}>
+            <select id="qe-filter-type" name="filter_type" className="g-select" value={filterType} onChange={e => setFilterType(e.target.value)} style={{ fontSize: 11, flex: 1, minWidth: 0 }}>
               <option value="">All Types</option>
               {['endpoint','file','process','user','email','network'].map(t => <option key={t} value={t}>{t}</option>)}
             </select>
             <ActionButton variant="ghost" icon={RefreshCw} onClick={onRefresh} style={{ fontSize: 11, flexShrink: 0 }} />
           </div>
-          <ActionButton variant="primary" icon={Plus} onClick={() => setShowCreate(true)} style={{ fontSize: 11 }}>Quarantine Asset</ActionButton>
+          {canWrite && <ActionButton variant="primary" icon={Plus} onClick={() => setShowCreate(true)} style={{ fontSize: 11 }}>Quarantine Asset</ActionButton>}
           {pendingApprovals.length > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: '#f97316', background: '#f9731610', padding: '4px 8px', borderRadius: 4, border: '1px solid #f9731630' }}>
               <AlertTriangle style={{ width: 11, height: 11 }} />
@@ -326,28 +330,30 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
               {selected.quarantine_id} · {QTYPE_LABEL[selected.quarantine_type] || selected.quarantine_type} · {timeAgo(selected.created_at)}
             </div>
             {/* Actions */}
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {selected.status === 'active' && (
-                <ActionButton variant="primary" onClick={() => doAction('release')} disabled={actionLoading} style={{ fontSize: 11, background: '#22c55e' }}>Release</ActionButton>
-              )}
-              {selected.status === 'active' && (
-                <ActionButton variant="ghost" onClick={() => doAction('extend')} disabled={actionLoading} style={{ fontSize: 11 }}>Extend 24h</ActionButton>
-              )}
-              {!selected.evidence_collected && (
-                <ActionButton variant="ghost" icon={Download} onClick={doCollectEvidence} disabled={collectingEvidence} style={{ fontSize: 11 }}>
-                  {collectingEvidence ? 'Collecting…' : 'Collect Evidence'}
-                </ActionButton>
-              )}
-              {selected.status === 'active' && (
-                <ActionButton variant="ghost" onClick={() => doAction('escalate')} disabled={actionLoading} style={{ fontSize: 11, color: '#a855f7' }}>Escalate</ActionButton>
-              )}
-              {selected.approval_status === 'pending' && (
-                <>
-                  <ActionButton variant="primary" icon={Check} onClick={() => approve('approve')} disabled={actionLoading} style={{ fontSize: 11 }}>Approve</ActionButton>
-                  <ActionButton variant="ghost" icon={X} onClick={() => approve('reject')} disabled={actionLoading} style={{ fontSize: 11, color: '#ef4444' }}>Reject</ActionButton>
-                </>
-              )}
-            </div>
+            {canWrite && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {selected.status === 'active' && (
+                  <ActionButton variant="primary" onClick={() => setConfirmRelease(true)} disabled={actionLoading} style={{ fontSize: 11, background: '#22c55e' }}>Release</ActionButton>
+                )}
+                {selected.status === 'active' && (
+                  <ActionButton variant="ghost" onClick={() => doAction('extend')} disabled={actionLoading} style={{ fontSize: 11 }}>Extend 24h</ActionButton>
+                )}
+                {!selected.evidence_collected && (
+                  <ActionButton variant="ghost" icon={Download} onClick={doCollectEvidence} disabled={collectingEvidence} style={{ fontSize: 11 }}>
+                    {collectingEvidence ? 'Collecting…' : 'Collect Evidence'}
+                  </ActionButton>
+                )}
+                {selected.status === 'active' && (
+                  <ActionButton variant="ghost" onClick={() => doAction('escalate')} disabled={actionLoading} style={{ fontSize: 11, color: '#a855f7' }}>Escalate</ActionButton>
+                )}
+                {selected.approval_status === 'pending' && (
+                  <>
+                    <ActionButton variant="primary" icon={Check} onClick={() => approve('approve')} disabled={actionLoading} style={{ fontSize: 11 }}>Approve</ActionButton>
+                    <ActionButton variant="ghost" icon={X} onClick={() => approve('reject')} disabled={actionLoading} style={{ fontSize: 11, color: '#ef4444' }}>Reject</ActionButton>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Sub-tabs */}
@@ -426,8 +432,8 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
                 )}
                 <div className="g-card" style={{ padding: 12 }}>
                   <div style={{ fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase', marginBottom: 6 }}>Analyst Notes</div>
-                  <textarea className="g-input" rows={3} value={notes || selected.analyst_notes || ''} onChange={e => setNotes(e.target.value)} placeholder="Add analyst notes…" style={{ width: '100%', resize: 'none', fontSize: 12 }} />
-                  {notes && <ActionButton variant="ghost" onClick={() => doAction('update_notes')} style={{ fontSize: 11, marginTop: 6 }}>Save Notes</ActionButton>}
+                  <textarea id="qe-analyst-notes" name="analyst_notes" className="g-input" rows={3} value={notes || selected.analyst_notes || ''} onChange={e => setNotes(e.target.value)} disabled={!canWrite} placeholder="Add analyst notes…" style={{ width: '100%', resize: 'none', fontSize: 12 }} />
+                  {canWrite && notes && <ActionButton variant="ghost" onClick={() => doAction('update_notes')} style={{ fontSize: 11, marginTop: 6 }}>Save Notes</ActionButton>}
                 </div>
               </div>
             )}
@@ -440,11 +446,11 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
                   <EmptyState
                     icon={FolderOpen}
                     title="No evidence collected yet"
-                    action={
+                    action={canWrite ? (
                       <ActionButton variant="primary" onClick={doCollectEvidence} disabled={collectingEvidence} style={{ fontSize: 12 }}>
                         {collectingEvidence ? 'Collecting…' : 'Collect Evidence Now'}
                       </ActionButton>
-                    }
+                    ) : undefined}
                   />
                 ) : evidence.map(ev => {
                   let parsed: any = {};
@@ -496,12 +502,12 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: 10 }}>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Asset Name *</label>
-            <input className="g-input" value={createForm.asset_name} onChange={e => setCreateForm(f => ({ ...f, asset_name: e.target.value }))} placeholder="win-workstation-07" style={{ width: '100%' }} />
+            <label htmlFor="qe-create-asset" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Asset Name *</label>
+            <input id="qe-create-asset" name="asset_name" className="g-input" value={createForm.asset_name} onChange={e => setCreateForm(f => ({ ...f, asset_name: e.target.value }))} placeholder="win-workstation-07" style={{ width: '100%' }} />
           </div>
           <div>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Asset Type</label>
-            <select className="g-select" value={createForm.asset_type} onChange={e => setCreateForm(f => ({ ...f, asset_type: e.target.value }))} style={{ width: '100%' }}>
+            <label htmlFor="qe-create-type" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Asset Type</label>
+            <select id="qe-create-type" name="asset_type" className="g-select" value={createForm.asset_type} onChange={e => setCreateForm(f => ({ ...f, asset_type: e.target.value }))} style={{ width: '100%' }}>
               {['endpoint','file','process','user','email','network'].map(t => <option key={t} value={t}>{t}</option>)}
             </select>
           </div>
@@ -571,12 +577,26 @@ function QueueTab({ items, onRefresh }: { items: any[]; onRefresh: () => void })
         </div>
       </div>
     </Modal>
+
+    {confirmRelease && selected && (
+      <Modal open onClose={() => !actionLoading && setConfirmRelease(false)} title="Release from Quarantine">
+        <div className="space-y-4">
+          <p className="text-xs text-[var(--text-2)]">
+            Release <span className="font-semibold text-[var(--text-1)]">{selected.asset_name}</span> ({selected.quarantine_id}) from quarantine? Ensure the threat has been remediated before restoring access.
+          </p>
+          <div className="flex justify-end gap-2">
+            <ActionButton variant="ghost" onClick={() => setConfirmRelease(false)} disabled={actionLoading} className="text-xs">Cancel</ActionButton>
+            <ActionButton variant="primary" onClick={async () => { setConfirmRelease(false); await doAction('release'); }} disabled={actionLoading} className="text-xs">Release Asset</ActionButton>
+          </div>
+        </div>
+      </Modal>
+    )}
     </>
   );
 }
 
 // ─── AI Analysis Tab ─────────────────────────────────────────────────────
-function AITab({ items }: { items: any[] }) {
+function AITab({ items, canWrite }: { items: any[]; canWrite: boolean }) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [result, setResult] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -587,31 +607,37 @@ function AITab({ items }: { items: any[] }) {
   const analyze = async () => {
     if (!selected) return;
     setLoading(true);
-    const r = await qeAPI.askAI({
-      asset_name: selected.asset_name,
-      asset_type: selected.asset_type,
-      quarantine_type: selected.quarantine_type,
-      severity: selected.severity,
-      source_detection: selected.source_detection,
-      mitre_techniques: selected.mitre_techniques,
-    });
-    if (r.data?.ai_analysis) {
-      try { setResult(JSON.parse(r.data.ai_analysis)); } catch { setResult({ threat_summary: r.data.ai_analysis }); }
-    }
-    setLoading(false);
+    try {
+      const r = await qeAPI.askAI({
+        asset_name: selected.asset_name,
+        asset_type: selected.asset_type,
+        quarantine_type: selected.quarantine_type,
+        severity: selected.severity,
+        source_detection: selected.source_detection,
+        mitre_techniques: selected.mitre_techniques,
+      });
+      if (r.data?.ai_analysis) {
+        try { setResult(JSON.parse(r.data.ai_analysis)); } catch { setResult({ threat_summary: r.data.ai_analysis }); }
+      }
+    } catch { showToast('AI analysis failed', 'error'); }
+    finally { setLoading(false); }
   };
 
   return (
     <div style={{ display: 'flex', gap: 16, minHeight: 500 }}>
       <div style={{ width: 300, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
         <SectionCard title="Select Quarantine Item">
-          <select className="g-select" value={selectedId || ''} onChange={e => setSelectedId(Number(e.target.value))} style={{ width: '100%', marginBottom: 10 }}>
+          <select id="qe-ai-item" name="ai_item" className="g-select" value={selectedId || ''} onChange={e => setSelectedId(Number(e.target.value))} style={{ width: '100%', marginBottom: 10 }}>
             <option value="">Choose an active item…</option>
             {activeItems.map(i => <option key={i.id} value={i.id}>{i.asset_name} ({i.severity})</option>)}
           </select>
-          <ActionButton variant="primary" icon={Brain} onClick={analyze} disabled={!selectedId || loading} style={{ width: '100%', fontSize: 13, justifyContent: 'center' }}>
-            {loading ? 'Analyzing…' : 'Run AI Analysis'}
-          </ActionButton>
+          {canWrite ? (
+            <ActionButton variant="primary" icon={Brain} onClick={analyze} disabled={!selectedId || loading} style={{ width: '100%', fontSize: 13, justifyContent: 'center' }}>
+              {loading ? 'Analyzing…' : 'Run AI Analysis'}
+            </ActionButton>
+          ) : (
+            <div style={{ fontSize: 11, color: 'var(--text-3)' }}>Analyst or Admin role required.</div>
+          )}
         </SectionCard>
         {selected && (
           <div className="g-card" style={{ padding: 12 }}>
@@ -686,7 +712,7 @@ function AITab({ items }: { items: any[] }) {
 }
 
 // ─── Approvals Tab ───────────────────────────────────────────────────────
-function ApprovalsTab({ items, onRefresh }: { items: any[]; onRefresh: () => void }) {
+function ApprovalsTab({ items, onRefresh, canWrite }: { items: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState<number | null>(null);
 
@@ -731,11 +757,15 @@ function ApprovalsTab({ items, onRefresh }: { items: any[]; onRefresh: () => voi
               ))}
             </div>
           </div>
-          <textarea className="g-input" rows={2} placeholder="Approval notes (optional)…" value={notes[item.id] || ''} onChange={e => setNotes(n => ({ ...n, [item.id]: e.target.value }))} style={{ width: '100%', resize: 'none', marginBottom: 10, fontSize: 12 }} />
-          <div style={{ display: 'flex', gap: 8 }}>
-            <ActionButton variant="primary" icon={Check} onClick={() => decide(item.id, 'approve')} disabled={loading === item.id} style={{ fontSize: 12, background: '#22c55e' }}>Approve &amp; Activate</ActionButton>
-            <ActionButton variant="ghost" icon={X} onClick={() => decide(item.id, 'reject')} disabled={loading === item.id} style={{ fontSize: 12, color: '#ef4444' }}>Reject</ActionButton>
-          </div>
+          {canWrite && (
+            <>
+              <textarea id={`qe-app-note-${item.id}`} name="approval_notes" className="g-input" rows={2} placeholder="Approval notes (optional)…" value={notes[item.id] || ''} onChange={e => setNotes(n => ({ ...n, [item.id]: e.target.value }))} style={{ width: '100%', resize: 'none', marginBottom: 10, fontSize: 12 }} />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <ActionButton variant="primary" icon={Check} onClick={() => decide(item.id, 'approve')} disabled={loading === item.id} style={{ fontSize: 12, background: '#22c55e' }}>Approve &amp; Activate</ActionButton>
+                <ActionButton variant="ghost" icon={X} onClick={() => decide(item.id, 'reject')} disabled={loading === item.id} style={{ fontSize: 12, color: '#ef4444' }}>Reject</ActionButton>
+              </div>
+            </>
+          )}
         </div>
       ))}
     </div>
@@ -850,7 +880,7 @@ function AuditTab({ entries }: { entries: any[] }) {
 }
 
 // ─── Reports Tab ─────────────────────────────────────────────────────────
-function ReportsTab() {
+function ReportsTab({ canWrite }: { canWrite: boolean }) {
   const [reportType, setReportType] = useState('quarantine_activity');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
@@ -864,21 +894,27 @@ function ReportsTab() {
   ];
   const generate = async () => {
     setLoading(true);
-    const r = await qeAPI.generateReport({ report_type: reportType });
-    setResult(r.data);
-    setLoading(false);
+    try {
+      const r = await qeAPI.generateReport({ report_type: reportType });
+      setResult(r.data);
+    } catch { showToast('Failed to generate report', 'error'); }
+    finally { setLoading(false); }
   };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 800 }}>
       <SectionCard title="Generate Report">
         <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
           <div style={{ flex: 1 }}>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', display: 'block', marginBottom: 4 }}>Report Type</label>
-            <select className="g-select" value={reportType} onChange={e => setReportType(e.target.value)} style={{ width: '100%' }}>
+            <label htmlFor="qe-rep-type" style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', display: 'block', marginBottom: 4 }}>Report Type</label>
+            <select id="qe-rep-type" name="report_type" className="g-select" value={reportType} onChange={e => setReportType(e.target.value)} style={{ width: '100%' }}>
               {REPORT_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           </div>
-          <ActionButton variant="primary" onClick={generate} disabled={loading}>{loading ? 'Generating…' : 'Generate'}</ActionButton>
+          {canWrite ? (
+            <ActionButton variant="primary" onClick={generate} disabled={loading}>{loading ? 'Generating…' : 'Generate'}</ActionButton>
+          ) : (
+            <span style={{ fontSize: 11, color: 'var(--text-3)' }}>Analyst/Admin required</span>
+          )}
         </div>
       </SectionCard>
       {result && (
@@ -929,6 +965,8 @@ function ReportsTab() {
 
 // ─── Main Page ────────────────────────────────────────────────────────────
 export default function QuarantinePage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<Tab>('dashboard');
   const loaded = useRef<Record<string, boolean>>({});
 
@@ -942,23 +980,23 @@ export default function QuarantinePage() {
     loaded.current['queue'] = true;
     loaded.current['ai'] = true;
     loaded.current['approvals'] = true;
-    qeAPI.getDashboard().then(r => setDash(r.data));
-    qeAPI.getQueue().then(r => setItems(r.data || []));
+    qeAPI.getDashboard().then(r => setDash(r.data)).catch(() => showToast('Failed to load quarantine dashboard', 'error'));
+    qeAPI.getQueue().then(r => setItems(r.data || [])).catch(() => showToast('Failed to load quarantine queue', 'error'));
   }, []);
 
   const refreshAll = () => {
-    qeAPI.getDashboard().then(r => setDash(r.data));
-    qeAPI.getQueue().then(r => setItems(r.data || []));
-    if (loaded.current['audit']) qeAPI.getAudit().then(r => setAudit(r.data || []));
-    if (loaded.current['analytics']) qeAPI.getAnalytics().then(r => setAnalytics(r.data));
+    qeAPI.getDashboard().then(r => setDash(r.data)).catch(() => {});
+    qeAPI.getQueue().then(r => setItems(r.data || [])).catch(() => {});
+    if (loaded.current['audit']) qeAPI.getAudit().then(r => setAudit(r.data || [])).catch(() => {});
+    if (loaded.current['analytics']) qeAPI.getAnalytics().then(r => setAnalytics(r.data)).catch(() => {});
   };
 
   const switchTab = (t: Tab) => {
     setTab(t);
     if (!loaded.current[t]) {
       loaded.current[t] = true;
-      if (t === 'audit') qeAPI.getAudit().then(r => setAudit(r.data || []));
-      if (t === 'analytics') qeAPI.getAnalytics().then(r => setAnalytics(r.data));
+      if (t === 'audit') qeAPI.getAudit().then(r => setAudit(r.data || [])).catch(() => showToast('Failed to load audit trail', 'error'));
+      if (t === 'analytics') qeAPI.getAnalytics().then(r => setAnalytics(r.data)).catch(() => showToast('Failed to load analytics', 'error'));
     }
   };
 
@@ -991,13 +1029,13 @@ export default function QuarantinePage() {
 
         <div style={{ display: tab === 'dashboard' ? 'block' : 'none' }}><DashboardTab dash={dash} /></div>
         <div style={{ display: tab === 'queue' ? 'block' : 'none' }}>
-          {loaded.current['queue'] && <QueueTab items={items} onRefresh={refreshAll} />}
+          {loaded.current['queue'] && <QueueTab items={items} onRefresh={refreshAll} canWrite={canWrite} />}
         </div>
         <div style={{ display: tab === 'ai' ? 'block' : 'none' }}>
-          {loaded.current['ai'] && <AITab items={items} />}
+          {loaded.current['ai'] && <AITab items={items} canWrite={canWrite} />}
         </div>
         <div style={{ display: tab === 'approvals' ? 'block' : 'none' }}>
-          {loaded.current['approvals'] && <ApprovalsTab items={items} onRefresh={refreshAll} />}
+          {loaded.current['approvals'] && <ApprovalsTab items={items} onRefresh={refreshAll} canWrite={canWrite} />}
         </div>
         <div style={{ display: tab === 'analytics' ? 'block' : 'none' }}>
           {loaded.current['analytics'] && <AnalyticsTab analytics={analytics} />}
@@ -1006,7 +1044,7 @@ export default function QuarantinePage() {
           {loaded.current['audit'] && <AuditTab entries={audit} />}
         </div>
         <div style={{ display: tab === 'reports' ? 'block' : 'none' }}>
-          {loaded.current['reports'] && <ReportsTab />}
+          {loaded.current['reports'] && <ReportsTab canWrite={canWrite} />}
         </div>
       </div>
     </RootLayout>

@@ -10,6 +10,7 @@ import Link from 'next/link';
 import { AlertDetailDrawer } from '@/components/alerts/AlertDetailDrawer';
 import { alertCsvCell, alertStatus, downloadAlertFile } from '@/components/alerts/alertPresentation';
 import { Check } from '@/lib/icon-stubs';
+import { useUser } from '@/context/UserContext';
 
 const SEVERITIES = ['all', 'critical', 'high', 'medium', 'low', 'other'];
 const STATUSES = ['open', 'snoozed', 'acknowledged', 'resolved', 'all'];
@@ -48,14 +49,30 @@ interface PagedResult {
 
 
 export default function AlertsPage() {
+  const { profile } = useUser();
+  const canWrite = profile ? profile.role !== 'viewer' : false;
   const [result, setResult]       = useState<PagedResult | null>(null);
   const [page, setPage]           = useState(1);
-  const [severity, setSeverity]   = useState('');
-  const [statusFilter, setStatusFilter] = useState('open');
+  const [severity, setSeverity]   = useState(() => {
+    if (typeof window === 'undefined') return '';
+    const v = new URLSearchParams(window.location.search).get('severity') || '';
+    return SEVERITIES.includes(v) && v !== 'all' ? v : '';
+  });
+  const [statusFilter, setStatusFilter] = useState(() => {
+    if (typeof window === 'undefined') return 'open';
+    const v = new URLSearchParams(window.location.search).get('status') || '';
+    return STATUSES.includes(v) ? v : 'open';
+  });
   const [agentId, setAgentId]     = useState('');
   const [agents, setAgents]       = useState<Agent[]>([]);
-  const [search, setSearch]       = useState('');
-  const [query, setQuery]         = useState('');
+  const [search, setSearch]       = useState(() => {
+    if (typeof window === 'undefined') return '';
+    return (new URLSearchParams(window.location.search).get('q') || '').slice(0, 160);
+  });
+  const [query, setQuery]         = useState(() => {
+    if (typeof window === 'undefined') return '';
+    return (new URLSearchParams(window.location.search).get('q') || '').slice(0, 160);
+  });
   const [dates, setDates]         = useState(EMPTY_DATES);
   const invalidDates = Boolean(dates.from && dates.to && dates.to < dates.from);
   const [loadError, setLoadError] = useState(false);
@@ -189,7 +206,7 @@ export default function AlertsPage() {
         {/* Filters */}
         <div className="xc-toolbar">
           <div className="relative flex-1 min-w-[180px] max-w-xs">
-            <input value={search} onChange={e => setSearch(e.target.value)}
+            <input id="alerts-search" name="q" value={search} onChange={e => setSearch(e.target.value)}
               aria-label="Search alerts" maxLength={160}
               placeholder="Search rule, message, MITRE…" className="g-input" />
           </div>
@@ -197,7 +214,7 @@ export default function AlertsPage() {
           {/* Agent picker */}
           {agents.length > 0 && (
             <div className="relative">
-              <select aria-label="Alert agent" value={agentId} onChange={e => changeAgent(e.target.value)}
+              <select id="alerts-agent" name="agent_id" aria-label="Alert agent" value={agentId} onChange={e => changeAgent(e.target.value)}
                 className="g-select text-xs" style={{ minWidth: 160 }}>
                 <option value="">All Agents</option>
                 {agents.map(a => (
@@ -252,7 +269,7 @@ export default function AlertsPage() {
         </div>
 
         {/* Bulk action bar */}
-        {selectedIds.size > 0 && (
+        {canWrite && selectedIds.size > 0 && (
           <div className="flex items-center gap-3 px-4 py-2.5 rounded-xl"
             style={{ background: 'var(--accent-glow)', border: '1px solid var(--accent-border)' }}>
             <span className="text-xs font-medium" style={{ color: 'var(--accent)' }}>
@@ -278,7 +295,7 @@ export default function AlertsPage() {
         <div className="overflow-x-auto">
         <div className="g-table min-w-[865px]" aria-busy={listPending}>
           <div className="g-thead grid gap-3 px-4 items-center" style={{ gridTemplateColumns: ALERT_COLUMNS }}>
-            <button onClick={toggleAll} disabled={listPending || filtered.length === 0}
+            {canWrite ? <button onClick={toggleAll} disabled={listPending || filtered.length === 0}
               aria-label="Select alerts on this page" aria-pressed={selectedIds.size > 0 && selectedIds.size === filtered.length}
               className="flex h-4 w-4 items-center justify-center rounded"
               style={{
@@ -288,7 +305,7 @@ export default function AlertsPage() {
               {selectedIds.size > 0 && selectedIds.size === filtered.length && (
                 <span style={{ color: 'var(--accent)', fontSize: 10 }}>✓</span>
               )}
-            </button>
+            </button> : <span />}
             <span>Agent</span><span>Rule / Message</span>
             <span>MITRE</span><span>Tactic</span>
             <span>Severity</span><span>Status</span><span>Time</span><span></span>
@@ -310,7 +327,7 @@ export default function AlertsPage() {
                 opacity: a.status === 'acknowledged' ? 0.6 : 1,
               }}
               onClick={() => openAlert(a)}>
-              <button onClick={e => toggleSelect(a.id, e)}
+              {canWrite ? <button onClick={e => toggleSelect(a.id, e)}
                 aria-label={`Select alert ${a.id}`} aria-pressed={selectedIds.has(a.id)}
                 className="flex h-4 w-4 items-center justify-center rounded shrink-0"
                 style={{
@@ -318,7 +335,7 @@ export default function AlertsPage() {
                   border: `1px solid ${selectedIds.has(a.id) ? 'var(--accent)' : 'var(--border-md)'}`,
                 }}>
                 {selectedIds.has(a.id) && <Check className="h-2.5 w-2.5" style={{ color: 'var(--accent)' }} />}
-              </button>
+              </button> : <span />}
               {a.agent_id > 0 ? <Link href={`/agents/${a.agent_id}`}
                 onClick={e => e.stopPropagation()}
                 className="mono text-xs truncate hover:underline"

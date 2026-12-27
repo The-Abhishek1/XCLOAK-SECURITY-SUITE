@@ -4,12 +4,13 @@ import {
   Fragment, useState, useEffect, useCallback, useMemo, useRef,
 } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { useUser } from '@/context/UserContext';
 import {
   detectionAPI, sigmaAPI, yaraAPI, correlationAPI, mitreAPI, iocsAPI,
   suppressionAPI, threatAPI,
 } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard } from '@/components/design-system';
+import { MetricCard, Modal } from '@/components/design-system';
 import { SigmaReplayPanel } from './SigmaReplayPanel';
 import { Activity, AlertTriangle, BarChart2, BookOpen, Brain, Check, CheckCircle2, ChevronDown, ChevronUp, Code2, Copy, Cpu, Database, Eye, FileText, FlaskConical, GitBranch, Globe, Layers, Play, Plus, RefreshCw, Search, Settings, Shield, Target, ToggleLeft, ToggleRight, Trash2, Upload, Zap, Lock } from 'lucide-react';
 
@@ -340,13 +341,21 @@ function CorrelationSequence({ rule }: { rule: CorrelationRule }) {
 
 // ── AI Assistant Panel ────────────────────────────────────────────────────────
 
-function AIAssistantPanel() {
+function AIAssistantPanel({ canWrite }: { canWrite: boolean }) {
   const [action,   setAction]   = useState('generate');
   const [content,  setContent]  = useState('');
   const [context,  setContext]  = useState('');
   const [loading,  setLoading]  = useState(false);
   const [result,   setResult]   = useState<AIResult | null>(null);
   const [error,    setError]    = useState<string | null>(null);
+
+  if (!canWrite) {
+    return (
+      <div className="g-card p-6 text-xs" style={{ color: 'var(--text-3)' }}>
+        AI detection assistant requires analyst or admin permissions.
+      </div>
+    );
+  }
 
   const actions = [
     { id: 'generate',   label: 'Generate Sigma',        icon: Code2,       placeholder: 'Describe the threat behavior you want to detect…' },
@@ -399,6 +408,8 @@ function AIAssistantPanel() {
             {currentAction.label}
           </label>
           <textarea
+            id="td-ai-content"
+            name="aiContent"
             value={content}
             onChange={e => setContent(e.target.value)}
             placeholder={currentAction.placeholder}
@@ -412,6 +423,8 @@ function AIAssistantPanel() {
               Additional context (optional)
             </label>
             <textarea
+              id="td-ai-context"
+              name="aiContext"
               value={context}
               onChange={e => setContext(e.target.value)}
               placeholder="Environment details, platform, existing coverage…"
@@ -495,7 +508,7 @@ function TestingPanel({ sigmaRules }: { sigmaRules: SigmaRule[] }) {
     <div className="space-y-4">
       <label className="block max-w-xs space-y-1 text-xs">
         <span>Detection test</span>
-        <select value={tool} onChange={e => {
+        <select id="td-test-tool" name="testTool" value={tool} onChange={e => {
           const value = e.target.value;
           setTool(value === 'yara' || value === 'correlation' ? value : 'sigma');
         }} className="g-select text-xs w-full">
@@ -541,13 +554,13 @@ function HistoricalMatchesPanel({ ruleType }: { ruleType: 'yara' | 'correlation'
           {needsRule && (
             <label className="text-[10px] uppercase tracking-wider mb-1 block font-semibold" style={{ color: 'var(--text-3)' }}>
               Rule ID
-              <input type="number" min={1} value={selectedRule || ''} onChange={e => setSelectedRule(Number(e.target.value))}
+              <input id="td-sim-rule-id" name="simRuleId" type="number" min={1} value={selectedRule || ''} onChange={e => setSelectedRule(Number(e.target.value))}
                 className="g-input text-xs w-full" />
             </label>
           )}
           <div>
             <label className="text-[10px] uppercase tracking-wider mb-1 block font-semibold" style={{ color: 'var(--text-3)' }}>Time Window</label>
-            <select value={hours} onChange={e => setHours(Number(e.target.value))} className="g-select text-xs w-full">
+            <select id="td-sim-hours" name="simHours" value={hours} onChange={e => setHours(Number(e.target.value))} className="g-select text-xs w-full">
               {[1, 6, 12, 24, 48, 168].map(h => <option key={h} value={h}>{h === 168 ? '7d' : `${h}h`}</option>)}
             </select>
           </div>
@@ -597,10 +610,11 @@ function HistoricalMatchesPanel({ ruleType }: { ruleType: 'yara' | 'correlation'
 
 // ── Rules Table ───────────────────────────────────────────────────────────────
 
-function SigmaRulesTable({ rules, onToggle, onDelete }: {
+function SigmaRulesTable({ rules, canWrite, onToggle, onDelete }: {
   rules: SigmaRule[];
+  canWrite: boolean;
   onToggle: (id: number, enabled: boolean) => void;
-  onDelete: (id: number) => void;
+  onDelete: (rule: SigmaRule) => void;
 }) {
   const [search, setSearch] = useState('');
   const [sevF, setSevF]     = useState('');
@@ -620,10 +634,10 @@ function SigmaRulesTable({ rules, onToggle, onDelete }: {
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-40">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5" style={{ color: 'var(--text-3)' }} />
-          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search rules…"
+          <input id="td-rules-search" name="rulesSearch" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search rules…"
             className="g-input pl-8 py-1.5 text-xs w-full" />
         </div>
-        <select value={sevF} onChange={e => setSevF(e.target.value)} className="g-select text-xs py-1">
+        <select id="td-rules-severity" name="rulesSeverity" value={sevF} onChange={e => setSevF(e.target.value)} className="g-select text-xs py-1">
           <option value="">All severities</option>
           {['critical','high','medium','low','informational'].map(s => (
             <option key={s} value={s} className="capitalize">{s}</option>
@@ -671,20 +685,22 @@ function SigmaRulesTable({ rules, onToggle, onDelete }: {
                       </div>
                     </td>
                     <td className="px-3 py-3">
-                      <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
-                        <button onClick={() => onToggle(r.id, r.enabled)}
-                          className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 6px' }}
-                          title={r.enabled ? 'Disable' : 'Enable'}>
-                          {r.enabled
-                            ? <ToggleRight className="w-3.5 h-3.5" style={{ color: 'var(--green)' }} />
-                            : <ToggleLeft className="w-3.5 h-3.5" style={{ color: 'var(--text-3)' }} />}
-                        </button>
-                        <button onClick={() => onDelete(r.id)}
-                          className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 6px' }}
-                          title="Delete">
-                          <Trash2 className="w-3.5 h-3.5" style={{ color: 'var(--red)' }} />
-                        </button>
-                      </div>
+                      {canWrite ? (
+                        <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
+                          <button onClick={() => onToggle(r.id, r.enabled)}
+                            className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 6px' }}
+                            title={r.enabled ? 'Disable' : 'Enable'}>
+                            {r.enabled
+                              ? <ToggleRight className="w-3.5 h-3.5" style={{ color: 'var(--green)' }} />
+                              : <ToggleLeft className="w-3.5 h-3.5" style={{ color: 'var(--text-3)' }} />}
+                          </button>
+                          <button onClick={() => onDelete(r)}
+                            className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 6px' }}
+                            title="Delete">
+                            <Trash2 className="w-3.5 h-3.5" style={{ color: 'var(--red)' }} />
+                          </button>
+                        </div>
+                      ) : <span style={{ color: 'var(--text-3)' }}>—</span>}
                     </td>
                     <td className="px-3 py-3" style={{ color: 'var(--text-3)' }}>
                       {exp ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -798,8 +814,11 @@ function LibraryPanel() {
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function ThreatDetectionPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<ViewTab>('overview');
   const [hours, setHours] = useState(24);
+  const [confirmDeleteRule, setConfirmDeleteRule] = useState<SigmaRule | null>(null);
 
   // Loaded flags to prevent re-fetching
   const loaded = useRef<Partial<Record<ViewTab, boolean>>>({});
@@ -876,6 +895,8 @@ export default function ThreatDetectionPage() {
         default:
           break;
       }
+    } catch {
+      notify('Could not load section data');
     } finally {
       setLoadingTab(false);
     }
@@ -883,8 +904,8 @@ export default function ThreatDetectionPage() {
 
   useEffect(() => {
     loaded.current = {};
-    loadTab(tab);
-  }, [tab, hours]);
+    void loadTab(tab);
+  }, [tab, hours, loadTab]);
 
   // Sigma rule actions
   const toggleSigma = async (id: number, currentEnabled: boolean) => {
@@ -925,7 +946,7 @@ export default function ThreatDetectionPage() {
       subtitle="Detection Engineering · Rule Management · Coverage Analytics"
       actions={
         <div className="flex items-center gap-2">
-          <select value={hours} onChange={e => { setHours(Number(e.target.value)); loaded.current = {}; }}
+          <select id="threat-detection-window" name="hours" value={hours} onChange={e => { setHours(Number(e.target.value)); loaded.current = {}; }}
             className="g-select text-xs py-1">
             {[6, 12, 24, 48, 168].map(h => (
               <option key={h} value={h}>{h === 168 ? '7d' : `${h}h`}</option>
@@ -1030,16 +1051,18 @@ export default function ThreatDetectionPage() {
             <p className="text-xs" style={{ color: 'var(--text-3)' }}>
               {sigmaRules.length} Sigma rules · {sigmaRules.filter(r => r.enabled).length} active
             </p>
-            <div className="flex gap-2">
-              <button className="g-btn g-btn-ghost text-xs" onClick={() => window.location.assign('/sigma-rules?tab=import')}>
-                <Upload className="w-3.5 h-3.5" /> Import
-              </button>
-              <button className="g-btn g-btn-primary text-xs" onClick={() => window.location.assign('/sigma-rules?tab=editor')}>
-                <Plus className="w-3.5 h-3.5" /> New Rule
-              </button>
-            </div>
+            {canWrite && (
+              <div className="flex gap-2">
+                <button className="g-btn g-btn-ghost text-xs" onClick={() => window.location.assign('/sigma-rules?tab=import')}>
+                  <Upload className="w-3.5 h-3.5" /> Import
+                </button>
+                <button className="g-btn g-btn-primary text-xs" onClick={() => window.location.assign('/sigma-rules?tab=editor')}>
+                  <Plus className="w-3.5 h-3.5" /> New Rule
+                </button>
+              </div>
+            )}
           </div>
-          <SigmaRulesTable rules={sigmaRules} onToggle={toggleSigma} onDelete={deleteSigma} />
+          <SigmaRulesTable rules={sigmaRules} canWrite={canWrite} onToggle={toggleSigma} onDelete={setConfirmDeleteRule} />
         </div>
       )}
 
@@ -1127,12 +1150,12 @@ export default function ThreatDetectionPage() {
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         {sevBadge(r.severity)}
-                        <button onClick={() => toggleCorrelation(r.id, r.enabled)}
+                        {canWrite && <button onClick={() => toggleCorrelation(r.id, r.enabled)}
                           className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 6px' }}>
                           {r.enabled
                             ? <ToggleRight className="w-4 h-4" style={{ color: 'var(--green)' }} />
                             : <ToggleLeft className="w-4 h-4" style={{ color: 'var(--text-3)' }} />}
-                        </button>
+                        </button>}
                       </div>
                     </div>
                     <CorrelationSequence rule={r} />
@@ -1405,7 +1428,7 @@ export default function ThreatDetectionPage() {
       {tab === 'testing' && <TestingPanel sigmaRules={sigmaRules} />}
 
       {/* ── AI Assistant ── */}
-      {tab === 'ai' && <AIAssistantPanel />}
+      {tab === 'ai' && <AIAssistantPanel canWrite={canWrite} />}
 
       {/* ── Pipeline ── */}
       {tab === 'pipeline' && (
@@ -1426,6 +1449,30 @@ export default function ThreatDetectionPage() {
           </p>
           <LibraryPanel />
         </div>
+      )}
+
+      {confirmDeleteRule && (
+        <Modal open={Boolean(confirmDeleteRule)} title={`Delete Sigma rule "${confirmDeleteRule.title}"?`} onClose={() => setConfirmDeleteRule(null)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              This will permanently remove this Sigma detection rule.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmDeleteRule(null)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={() => {
+                  const target = confirmDeleteRule;
+                  setConfirmDeleteRule(null);
+                  void deleteSigma(target.id);
+                }}>
+                Delete Rule
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </RootLayout>
   );

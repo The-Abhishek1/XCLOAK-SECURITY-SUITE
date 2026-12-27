@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { Modal } from '@/components/design-system';
 import { incidentsAPI, aiAPI, authAPI } from '@/lib/api';
 import { Incident } from '@/types';
 import { sevClass, formatDate, timeAgo } from '@/lib/utils';
@@ -191,30 +192,32 @@ function MITREView({ techniques }: { techniques: string[] }) {
 // ── Blast Radius ──────────────────────────────────────────────────────────────
 
 function BlastRadiusView({ asset }: { asset?: DeepDive['affected_asset'] }) {
-  const nodes = [
-    { label: asset?.hostname ?? 'Affected Host', sub: asset?.ip_address ?? '', icon: Server, color: 'var(--red)' },
-    { label: 'Connected Users',   sub: 'AD / local users on host',      icon: Users,   color: 'var(--orange)' },
-    { label: 'Connected Servers', sub: 'SMB, RDP, remote shares',       icon: Network, color: 'var(--yellow)' },
-    { label: 'Cloud Resources',   sub: 'IAM roles, S3, storage',        icon: Database, color: 'var(--accent)' },
-    { label: 'Potential Impact',  sub: 'Estimated blast radius',         icon: Target,  color: 'var(--text-2)' },
-  ];
+  if (!asset) {
+    return <p className="p-4 text-xs" style={{ color: 'var(--text-3)' }}>No affected asset recorded for this incident.</p>;
+  }
   return (
-    <div className="p-3 space-y-2">
-      {nodes.map((n, i) => (
-        <div key={n.label} className="flex flex-col items-start">
-          <div className="flex items-center gap-2 w-full rounded-lg px-3 py-2"
-            style={{ background:'var(--glass-bg)', border:`1px solid ${n.color}44`, paddingLeft: `${12 + i*12}px` }}>
-            <n.icon className="h-3.5 w-3.5 shrink-0" style={{ color:n.color }} />
-            <div className="min-w-0">
-              <p className="text-xs font-medium" style={{ color:'var(--text-1)' }}>{n.label}</p>
-              <p className="text-[10px]" style={{ color:'var(--text-3)' }}>{n.sub}</p>
-            </div>
-          </div>
-          {i < nodes.length - 1 && (
-            <div className="h-2 w-px ml-4" style={{ background:'var(--border)' }} />
-          )}
+    <div className="p-3 space-y-3">
+      <div className="flex items-center gap-2.5 rounded-lg px-3 py-2.5"
+        style={{ background: 'var(--glass-bg)', border: '1px solid rgba(248,81,73,0.35)' }}>
+        <Server className="h-4 w-4 shrink-0" style={{ color: 'var(--red)' }} />
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-medium truncate" style={{ color: 'var(--text-1)' }}>{asset.hostname || `Agent #${asset.agent_id}`}</p>
+          <p className="text-[10px] font-mono truncate" style={{ color: 'var(--text-3)' }}>
+            {[asset.ip_address, asset.os, asset.status].filter(Boolean).join(' · ') || '—'}
+          </p>
         </div>
-      ))}
+      </div>
+      <p className="text-[11px]" style={{ color: 'var(--text-3)' }}>
+        Inspect live lateral-movement paths and connected hosts in Attack Path or Network Map.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Link href="/attack-path" className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
+          <GitBranch className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} /> Attack Path
+        </Link>
+        <Link href="/network-map" className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
+          <Network className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} /> Network Map
+        </Link>
+      </div>
     </div>
   );
 }
@@ -238,6 +241,7 @@ function ResponseActions({ incidentId, onAction }: { incidentId: number; onActio
   const [running, setRunning]   = useState<string | null>(null);
   const [param, setParam]       = useState('');
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [confirmAct, setConfirmAct] = useState<{ key: string; label: string; param: string } | null>(null);
 
   const PARAM_LABELS: Record<string, string> = {
     kill_process: 'PID', quarantine_file: 'File Path', block_ip: 'IP Address',
@@ -274,10 +278,10 @@ function ResponseActions({ incidentId, onAction }: { incidentId: number; onActio
       {activeKey && needsParam && (
         <div className="flex items-center gap-2 rounded-lg px-3 py-2.5 mb-2"
           style={{ background:'var(--glass-bg)', border:'1px solid var(--accent-border)' }}>
-          <input value={param} onChange={e=>setParam(e.target.value)}
+          <input id="incident-response-param" name="response_param" value={param} onChange={e=>setParam(e.target.value)}
             placeholder={needsParam + '…'} className="g-input flex-1 text-xs"
-            onKeyDown={e=>e.key==='Enter' && param && dispatch(activeKey, param)} />
-          <button onClick={()=>param && dispatch(activeKey, param)} disabled={!param || running===activeKey}
+            onKeyDown={e=>e.key==='Enter' && param && setConfirmAct({ key: activeKey, label: RESPONSE_ACTIONS.find(x => x.key === activeKey)?.label || activeKey, param })} />
+          <button onClick={()=>param && setConfirmAct({ key: activeKey, label: RESPONSE_ACTIONS.find(x => x.key === activeKey)?.label || activeKey, param })} disabled={!param || running===activeKey}
             className="g-btn g-btn-primary text-xs px-3">
             {running===activeKey ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Run'}
           </button>
@@ -289,7 +293,7 @@ function ResponseActions({ incidentId, onAction }: { incidentId: number; onActio
           <button key={a.key}
             onClick={() => {
               if (PARAM_LABELS[a.key]) { setActiveKey(a.key); setParam(''); }
-              else dispatch(a.key);
+              else setConfirmAct({ key: a.key, label: a.label, param: '' });
             }}
             disabled={running !== null}
             className="flex items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-[var(--glass-hover)]"
@@ -304,6 +308,30 @@ function ResponseActions({ incidentId, onAction }: { incidentId: number; onActio
           </button>
         ))}
       </div>
+      {confirmAct && (
+        <Modal open={Boolean(confirmAct)} title={`Confirm ${confirmAct.label}?`} onClose={() => setConfirmAct(null)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              This will dispatch <strong>{confirmAct.label}</strong>
+              {confirmAct.param ? <> with parameter <span className="mono">{confirmAct.param}</span></> : null} for incident #{incidentId}.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmAct(null)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={() => {
+                  const { key, param: p } = confirmAct;
+                  setConfirmAct(null);
+                  void dispatch(key, p);
+                }}>
+                Confirm {confirmAct.label}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -371,7 +399,7 @@ function TaskChecklist({ incidentId, canWrite }: { incidentId: number; canWrite:
         </div>
       ))}
       {canWrite && <div className="flex items-center gap-2 pt-1">
-        <input aria-label="Incident task text" value={newTask} onChange={e=>setNewTask(e.target.value)} onKeyDown={e=>e.key==='Enter'&&addTask(newTask)}
+        <input id="incident-new-task" name="task_text" aria-label="Incident task text" value={newTask} onChange={e=>setNewTask(e.target.value)} onKeyDown={e=>e.key==='Enter'&&addTask(newTask)}
           placeholder="Add task…" className="g-input flex-1 text-xs" />
         <button aria-label="Add incident task" onClick={()=>addTask(newTask)} disabled={!newTask.trim()||adding} className="g-btn g-btn-primary text-xs px-3">
           {adding ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
@@ -436,8 +464,8 @@ function IncidentDetail({
       if (Array.isArray(r.data?.timeline)) setDeepDive(r.data as DeepDive);
     }).catch(() => setDeepDive(null)).finally(() => setLoadingDD(false));
 
-    incidentsAPI.getSimilar(incident.id).then(r => setSimilar(r.data ?? []));
-    incidentsAPI.getAnalytics().then(r => r.data && setAnalytics(r.data as Analytics));
+    incidentsAPI.getSimilar(incident.id).then(r => setSimilar(r.data ?? [])).catch(() => setSimilar([]));
+    incidentsAPI.getAnalytics().then(r => r.data && setAnalytics(r.data as Analytics)).catch(() => setAnalytics(null));
   }, [incident.id]);
 
   const runAISummary = async () => {
@@ -673,7 +701,7 @@ function IncidentDetail({
                 </div>
               )}
               {canWrite && <div className="px-4 pb-3 pt-2 flex gap-2" style={{ borderTop:'1px solid var(--border)' }}>
-                <input aria-label="Incident note" value={note} onChange={e=>setNote(e.target.value)} onKeyDown={e=>e.key==='Enter'&&addNote()}
+                <input id="incident-new-note" name="note" aria-label="Incident note" value={note} onChange={e=>setNote(e.target.value)} onKeyDown={e=>e.key==='Enter'&&addNote()}
                   placeholder="Add investigation note…" className="g-input flex-1 text-xs" />
                 <button aria-label="Add incident note" onClick={addNote} disabled={addingNote||!note.trim()} className="g-btn g-btn-primary px-3">
                   {addingNote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
@@ -782,19 +810,21 @@ function IncidentDetail({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           <div className={SEC_CARD}>
             <SectionHeader icon={Bot} title="AI Summary"
-              action={
+              action={canWrite ? (
                 <button onClick={runAISummary} disabled={aiLoading}
                   className="g-btn g-btn-ghost text-[10px] py-1 px-2">
                   {aiLoading ? <><Loader2 className="h-3 w-3 animate-spin" /> Analyzing…</> : 'Run Analysis'}
                 </button>
-              } />
+              ) : undefined} />
             <div className="p-4 space-y-3">
               {aiLoading && <div className="flex justify-center py-4"><Spinner /></div>}
               {!aiLoading && !aiSum && (
                 <div className="text-center py-6 space-y-2">
                   <Bot className="h-8 w-8 mx-auto opacity-20" style={{ color:'var(--accent)' }} />
-                  <p className="text-xs" style={{ color:'var(--text-3)' }}>Click Run Analysis for AI-powered incident summary.</p>
-                  <button onClick={runAISummary} className="g-btn g-btn-primary text-xs mx-auto"><Bot className="h-3.5 w-3.5" /> Analyze Incident</button>
+                  <p className="text-xs" style={{ color:'var(--text-3)' }}>
+                    {canWrite ? 'Click Run Analysis for AI-powered incident summary.' : 'AI incident analysis requires analyst or admin permissions.'}
+                  </p>
+                  {canWrite && <button onClick={runAISummary} className="g-btn g-btn-primary text-xs mx-auto"><Bot className="h-3.5 w-3.5" /> Analyze Incident</button>}
                 </div>
               )}
               {aiSum && (
@@ -826,19 +856,21 @@ function IncidentDetail({
 
           <div className={SEC_CARD}>
             <SectionHeader icon={Crosshair} title="AI Root Cause Analysis"
-              action={
+              action={canWrite ? (
                 <button onClick={runRootCause} disabled={rcLoading}
                   className="g-btn g-btn-ghost text-[10px] py-1 px-2">
                   {rcLoading ? <><Loader2 className="h-3 w-3 animate-spin" /> Analyzing…</> : 'Analyze'}
                 </button>
-              } />
+              ) : undefined} />
             <div className="p-4 space-y-3">
               {rcLoading && <div className="flex justify-center py-4"><Spinner /></div>}
               {!rcLoading && !rootCause && (
                 <div className="text-center py-6 space-y-2">
                   <Crosshair className="h-8 w-8 mx-auto opacity-20" style={{ color:'var(--red)' }} />
-                  <p className="text-xs" style={{ color:'var(--text-3)' }}>AI will identify initial access, root cause, and prevention steps.</p>
-                  <button onClick={runRootCause} className="g-btn g-btn-primary text-xs mx-auto"><Crosshair className="h-3.5 w-3.5" /> Analyze Root Cause</button>
+                  <p className="text-xs" style={{ color:'var(--text-3)' }}>
+                    {canWrite ? 'AI will identify initial access, root cause, and prevention steps.' : 'AI root cause analysis requires analyst or admin permissions.'}
+                  </p>
+                  {canWrite && <button onClick={runRootCause} className="g-btn g-btn-primary text-xs mx-auto"><Crosshair className="h-3.5 w-3.5" /> Analyze Root Cause</button>}
                 </div>
               )}
               {rootCause && (
@@ -1112,6 +1144,8 @@ export default function IncidentsPage() {
       if (!current) return;
       if (data?.incident) setSelected(data.incident as Incident);
       else setIncidentLinkError(`Incident #${id} could not be opened.`);
+    }).catch(() => {
+      if (current) setIncidentLinkError(`Incident #${id} could not be opened.`);
     });
     return () => { current = false; };
   }, []);
@@ -1271,7 +1305,7 @@ export default function IncidentsPage() {
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color:'var(--text-3)' }} />
-            <input aria-label="Search incidents" maxLength={160} value={searchQuery} onChange={e=>setSearchQuery(e.target.value)}
+            <input id="incidents-search" name="q" aria-label="Search incidents" maxLength={160} value={searchQuery} onChange={e=>setSearchQuery(e.target.value)}
               placeholder="Search incidents…" className="g-input w-full text-xs pl-8" />
             {searchQuery && (
               <button aria-label="Clear incident search" onClick={()=>setSearchQuery('')} className="absolute right-2.5 top-1/2 -translate-y-1/2"
@@ -1301,7 +1335,7 @@ export default function IncidentsPage() {
             <CheckCheck className="h-4 w-4" style={{ color:'var(--accent)' }} />
             <span className="text-xs font-medium" style={{ color:'var(--accent)' }}>{selectedIDs.size} selected</span>
             <div className="flex items-center gap-1.5 ml-auto">
-              <select aria-label="Bulk incident status" value={bulkStatus} onChange={e=>setBulkStatus(e.target.value)} className="g-select text-xs" style={{ padding:'3px 8px' }}>
+              <select id="incidents-bulk-status" name="bulk_status" aria-label="Bulk incident status" value={bulkStatus} onChange={e=>setBulkStatus(e.target.value)} className="g-select text-xs" style={{ padding:'3px 8px' }}>
                 <option value="">Set status…</option>
                 {STATUSES.map(s=><option key={s} value={s}>{s}</option>)}
               </select>
@@ -1358,7 +1392,7 @@ export default function IncidentsPage() {
                   {inc.hostname || `#${inc.agent_id}`}
                 </Link> : <span>—</span>}
                 <span className={sevClass(inc.severity)}>{inc.severity}</span>
-                <select aria-label={`Status for incident ${inc.id}`} value={inc.status} disabled={!canWrite || updatingId===inc.id}
+                <select id={`incident-status-${inc.id}`} name={`status_${inc.id}`} aria-label={`Status for incident ${inc.id}`} value={inc.status} disabled={!canWrite || updatingId===inc.id}
                   onChange={e=>{e.stopPropagation();updateStatus(inc.id,e.target.value);}}
                   onClick={e=>e.stopPropagation()}
                   className="g-select text-[11px] py-1" style={{ width:90 }}>

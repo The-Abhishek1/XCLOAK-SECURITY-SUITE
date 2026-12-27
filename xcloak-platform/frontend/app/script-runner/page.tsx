@@ -4,6 +4,7 @@ import { showToast } from '@/lib/toast';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { srAPI } from '@/lib/api';
+import { useUser } from '@/context/UserContext';
 import { timeAgo } from '@/lib/utils';
 import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
 import {
@@ -101,10 +102,10 @@ function DashboardTab({ dash }: { dash: any }) {
         </SectionCard>
         <SectionCard title="Automation Coverage">
           {[
-            ['Scripts Managed', dash.total_scripts, dash.total_scripts, '#3b82f6'],
-            ['Active Scripts', dash.active_scripts, dash.total_scripts, '#22c55e'],
-            ['Scheduled Jobs', dash.scheduled_jobs, 20, '#a855f7'],
-            ['Endpoints Covered', dash.managed_endpoints, 150, '#06b6d4'],
+            ['Scripts Managed', dash.total_scripts, Math.max(1, dash.total_scripts), '#3b82f6'],
+            ['Active Scripts', dash.active_scripts, Math.max(1, dash.total_scripts), '#22c55e'],
+            ['Scheduled Jobs', dash.scheduled_jobs, Math.max(1, dash.total_scripts, dash.scheduled_jobs), '#a855f7'],
+            ['Endpoints Covered', dash.managed_endpoints, Math.max(1, dash.managed_endpoints), '#06b6d4'],
           ].map(([label, val, max, color]) => (
             <div key={label as string} style={{ marginBottom: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 3 }}>
@@ -112,7 +113,7 @@ function DashboardTab({ dash }: { dash: any }) {
                 <span style={{ fontWeight: 700, color: color as string }}>{String(val)}</span>
               </div>
               <div style={{ background: 'var(--border)', borderRadius: 2, height: 5 }}>
-                <div style={{ background: color as string, borderRadius: 2, height: 5, width: `${Math.min(100, Math.round((Number(val) / Number(max)) * 100))}%` }} />
+                <div style={{ background: color as string, borderRadius: 2, height: 5, width: `${Number(val) > 0 ? Math.min(100, Math.round((Number(val) / Number(max)) * 100)) : 0}%` }} />
               </div>
             </div>
           ))}
@@ -123,12 +124,13 @@ function DashboardTab({ dash }: { dash: any }) {
 }
 
 // ─── Script Library ───────────────────────────────────────────────────────
-function ScriptsTab({ scripts, onOpenEditor, onRefresh }: { scripts: any[]; onOpenEditor: (s: any) => void; onRefresh: () => void }) {
+function ScriptsTab({ scripts, onOpenEditor, onRefresh, canWrite }: { scripts: any[]; onOpenEditor: (s: any) => void; onRefresh: () => void; canWrite: boolean }) {
   const [search, setSearch] = useState('');
   const [filterLang, setFilterLang] = useState('');
   const [filterCat, setFilterCat] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [deleting, setDeleting] = useState<number | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
 
   const filtered = useMemo(() => scripts.filter(s => {
     if (filterLang && s.language !== filterLang) return false;
@@ -145,6 +147,7 @@ function ScriptsTab({ scripts, onOpenEditor, onRefresh }: { scripts: any[]; onOp
     setDeleting(id);
     try {
       await srAPI.deleteScript(id);
+      setConfirmDelete(null);
       onRefresh();
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to delete script', 'error');
@@ -158,21 +161,21 @@ function ScriptsTab({ scripts, onOpenEditor, onRefresh }: { scripts: any[]; onOp
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input className="g-input" placeholder="Search scripts…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, width: 220 }} />
-        <select className="g-select" value={filterLang} onChange={e => setFilterLang(e.target.value)} style={{ fontSize: 11, width: 140, flexShrink: 0 }}>
+        <input id="sr-scripts-search" name="sr_scripts_search" className="g-input" placeholder="Search scripts…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, width: 220 }} />
+        <select id="sr-scripts-lang" name="sr_scripts_lang" className="g-select" value={filterLang} onChange={e => setFilterLang(e.target.value)} style={{ fontSize: 11, width: 140, flexShrink: 0 }}>
           <option value="">All Languages</option>
           {langs.map(l => <option key={l} value={l}>{l}</option>)}
         </select>
-        <select className="g-select" value={filterCat} onChange={e => setFilterCat(e.target.value)} style={{ fontSize: 11, width: 140, flexShrink: 0 }}>
+        <select id="sr-scripts-cat" name="sr_scripts_cat" className="g-select" value={filterCat} onChange={e => setFilterCat(e.target.value)} style={{ fontSize: 11, width: 140, flexShrink: 0 }}>
           <option value="">All Categories</option>
           {cats.map(c => <option key={c} value={c}>{c}</option>)}
         </select>
-        <select className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11, width: 120, flexShrink: 0 }}>
+        <select id="sr-scripts-status" name="sr_scripts_status" className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11, width: 120, flexShrink: 0 }}>
           <option value="">All Status</option>
           {['active','deprecated','disabled'].map(s => <option key={s} value={s}>{s}</option>)}
         </select>
         <ActionButton variant="ghost" icon={RefreshCw} onClick={onRefresh} style={{ fontSize: 11 }} />
-        <ActionButton variant="primary" icon={Plus} onClick={() => onOpenEditor(null)} style={{ fontSize: 11, marginLeft: 'auto' }}>New Script</ActionButton>
+        {canWrite && <ActionButton variant="primary" icon={Plus} onClick={() => onOpenEditor(null)} style={{ fontSize: 11, marginLeft: 'auto' }}>New Script</ActionButton>}
       </div>
       <DataTable<any>
         rows={filtered}
@@ -208,20 +211,33 @@ function ScriptsTab({ scripts, onOpenEditor, onRefresh }: { scripts: any[]; onOp
               : <span style={{ fontSize: 10, color: '#22c55e', background: '#22c55e22', padding: '2px 7px', borderRadius: 4, border: '1px solid #22c55e44', fontWeight: 700 }}>NOT REQ.</span>
           ) },
           { key: 'last_modified', header: 'Modified', render: (s: any) => <span style={{ fontSize: 11, color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{timeAgo(s.last_modified)}</span> },
-          { key: 'actions', header: '', render: (s: any) => (
+          { key: 'actions', header: '', render: (s: any) => canWrite ? (
             <div style={{ display: 'flex', gap: 4 }}>
               <ActionButton variant="ghost" onClick={() => onOpenEditor(s)} style={{ fontSize: 11, padding: '3px 8px' }}>Edit</ActionButton>
-              <ActionButton variant="ghost" onClick={() => del(s.id)} disabled={deleting === s.id} style={{ fontSize: 11, padding: '3px 8px', color: '#ef4444' }}>Del</ActionButton>
+              <ActionButton variant="ghost" onClick={() => setConfirmDelete(s)} disabled={deleting === s.id} style={{ fontSize: 11, padding: '3px 8px', color: '#ef4444' }}>Del</ActionButton>
             </div>
-          ) },
+          ) : null },
         ]}
       />
+      <Modal open={!!confirmDelete} onClose={() => setConfirmDelete(null)} title="Delete Script" maxWidth={420}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+            Delete script <strong>{confirmDelete?.name}</strong>? This action cannot be undone.
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <ActionButton variant="ghost" onClick={() => setConfirmDelete(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="primary" onClick={() => confirmDelete && del(confirmDelete.id)} disabled={deleting === confirmDelete?.id} style={{ fontSize: 12, background: '#ef4444' }}>
+              {deleting === confirmDelete?.id ? 'Deleting…' : 'Delete Script'}
+            </ActionButton>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
 
 // ─── Code Editor ─────────────────────────────────────────────────────────
-function EditorTab({ editScript, onSaved }: { editScript: any; onSaved: () => void }) {
+function EditorTab({ editScript, onSaved, canWrite }: { editScript: any; onSaved: () => void; canWrite: boolean }) {
   const [name, setName] = useState(editScript?.name || '');
   const [desc, setDesc] = useState(editScript?.description || '');
   const [lang, setLang] = useState(editScript?.language || 'bash');
@@ -237,6 +253,28 @@ function EditorTab({ editScript, onSaved }: { editScript: any; onSaved: () => vo
   const [executing, setExecuting] = useState(false);
   const [execResult, setExecResult] = useState<any>(null);
   const [lineCount, setLineCount] = useState(1);
+
+  useEffect(() => {
+    setName(editScript?.name || '');
+    setDesc(editScript?.description || '');
+    setLang(editScript?.language || 'bash');
+    setCat(editScript?.category || 'general');
+    setVer(editScript?.version || '1.0.0');
+    const c = editScript?.content || '';
+    setContent(c);
+    setLineCount(Math.max(1, c.split('\n').length));
+    let parsedTags = '';
+    if (editScript?.tags) {
+      try {
+        const arr = JSON.parse(editScript.tags);
+        if (Array.isArray(arr)) parsedTags = arr.join(', ');
+      } catch { parsedTags = ''; }
+    }
+    setTags(parsedTags);
+    setReqApproval(Boolean(editScript?.requires_approval));
+    setExecResult(null);
+    setSaved(false);
+  }, [editScript]);
 
   const LANGS = ['powershell', 'bash', 'python', 'batch', 'shell', 'go', 'custom'];
   const CATS = ['general', 'monitoring', 'remediation', 'forensics', 'patch', 'discovery', 'logging', 'security', 'identity'];
@@ -292,20 +330,20 @@ function EditorTab({ editScript, onSaved }: { editScript: any; onSaved: () => vo
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="g-card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <input className="g-input" placeholder="Script name" value={name} onChange={e => setName(e.target.value)} style={{ flex: 2, minWidth: 180 }} />
-            <select className="g-select" value={lang} onChange={e => setLang(e.target.value)} style={{ flex: 1 }}>
+            <input id="sr-editor-name" name="sr_editor_name" className="g-input" placeholder="Script name" value={name} onChange={e => setName(e.target.value)} style={{ flex: 2, minWidth: 180 }} />
+            <select id="sr-editor-lang" name="sr_editor_lang" className="g-select" value={lang} onChange={e => setLang(e.target.value)} style={{ flex: 1 }}>
               {LANGS.map(l => <option key={l} value={l}>{l}</option>)}
             </select>
-            <select className="g-select" value={cat} onChange={e => setCat(e.target.value)} style={{ flex: 1 }}>
+            <select id="sr-editor-cat" name="sr_editor_cat" className="g-select" value={cat} onChange={e => setCat(e.target.value)} style={{ flex: 1 }}>
               {CATS.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
-            <input className="g-input" placeholder="Version" value={ver} onChange={e => setVer(e.target.value)} style={{ width: 80 }} />
+            <input id="sr-editor-ver" name="sr_editor_ver" className="g-input" placeholder="Version" value={ver} onChange={e => setVer(e.target.value)} style={{ width: 80 }} />
           </div>
-          <input className="g-input" placeholder="Description" value={desc} onChange={e => setDesc(e.target.value)} />
+          <input id="sr-editor-desc" name="sr_editor_desc" className="g-input" placeholder="Description" value={desc} onChange={e => setDesc(e.target.value)} />
           <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-            <input className="g-input" placeholder="Tags (comma-separated)" value={tags} onChange={e => setTags(e.target.value)} style={{ flex: 1 }} />
+            <input id="sr-editor-tags" name="sr_editor_tags" className="g-input" placeholder="Tags (comma-separated)" value={tags} onChange={e => setTags(e.target.value)} style={{ flex: 1 }} />
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-2)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
-              <input type="checkbox" checked={reqApproval} onChange={e => setReqApproval(e.target.checked)} />
+              <input id="sr-editor-req-approval" name="sr_editor_req_approval" type="checkbox" checked={reqApproval} onChange={e => setReqApproval(e.target.checked)} />
               Require Approval
             </label>
           </div>
@@ -317,17 +355,21 @@ function EditorTab({ editScript, onSaved }: { editScript: any; onSaved: () => vo
               <LangPill lang={lang} />
               <span style={{ fontSize: 11, color: '#6b7280', fontFamily: 'monospace' }}>{name || 'untitled'}</span>
             </div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <ActionButton variant="ghost" icon={saved ? Check : Save} onClick={save} disabled={saving} style={{ fontSize: 11 }}>
-                {saved ? 'Saved' : saving ? 'Saving…' : 'Save'}
-              </ActionButton>
-            </div>
+            {canWrite && (
+              <div style={{ display: 'flex', gap: 6 }}>
+                <ActionButton variant="ghost" icon={saved ? Check : Save} onClick={save} disabled={saving || !name.trim()} style={{ fontSize: 11 }}>
+                  {saved ? 'Saved' : saving ? 'Saving…' : 'Save'}
+                </ActionButton>
+              </div>
+            )}
           </div>
           <div style={{ display: 'flex', background: 'var(--code-bg)', minHeight: 320, maxHeight: 500, overflow: 'auto' }}>
             <div style={{ padding: '10px 8px', background: 'var(--bg-1)', borderRight: '1px solid var(--border-md)', minWidth: 40, textAlign: 'right', userSelect: 'none' }}>
               {lines.map(n => <div key={n} style={{ fontSize: 11, fontFamily: 'monospace', lineHeight: '21px', color: '#6e7681' }}>{n}</div>)}
             </div>
             <textarea
+              id="sr-editor-content"
+              name="sr_editor_content"
               value={content}
               onChange={e => updateContent(e.target.value)}
               spellCheck={false}
@@ -338,39 +380,41 @@ function EditorTab({ editScript, onSaved }: { editScript: any; onSaved: () => vo
         </div>
 
         {/* Execute */}
-        <SectionCard title="Execute Script">
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-            <div style={{ flex: 2 }}>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 3 }}>Target</label>
-              <input className="g-input" placeholder="Hostname, IP, Asset Group, Department…" value={execTarget} onChange={e => setExecTarget(e.target.value)} />
+        {canWrite && (
+          <SectionCard title="Execute Script">
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+              <div style={{ flex: 2 }}>
+                <label htmlFor="sr-exec-target" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 3 }}>Target</label>
+                <input id="sr-exec-target" name="sr_exec_target" className="g-input" placeholder="Hostname, IP, Asset Group, Department…" value={execTarget} onChange={e => setExecTarget(e.target.value)} />
+              </div>
+              <div>
+                <label htmlFor="sr-exec-runas" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 3 }}>Run As</label>
+                <select id="sr-exec-runas" name="sr_exec_runas" className="g-select" value={execRunAs} onChange={e => setExecRunAs(e.target.value)}>
+                  {RUN_AS_OPTIONS.map(r => <option key={r} value={r}>{r.replace(/_/g, ' ')}</option>)}
+                </select>
+              </div>
+              <ActionButton variant="primary" icon={Play} onClick={execute} disabled={executing || !execTarget.trim() || !name.trim()} style={{ fontSize: 12 }}>
+                {executing ? 'Running…' : 'Execute'}
+              </ActionButton>
             </div>
-            <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 3 }}>Run As</label>
-              <select className="g-select" value={execRunAs} onChange={e => setExecRunAs(e.target.value)}>
-                {RUN_AS_OPTIONS.map(r => <option key={r} value={r}>{r.replace(/_/g, ' ')}</option>)}
-              </select>
-            </div>
-            <ActionButton variant="primary" icon={Play} onClick={execute} disabled={executing || !execTarget || !name} style={{ fontSize: 12 }}>
-              {executing ? 'Running…' : 'Execute'}
-            </ActionButton>
-          </div>
-          {execResult && (
-            <div style={{ marginTop: 12, padding: 10, background: 'var(--bg)', borderRadius: 6, border: '1px solid var(--border)' }}>
-              {execResult.approval_required ? (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#f97316', fontWeight: 600, fontSize: 12 }}>
-                  <AlertTriangle style={{ width: 13, height: 13 }} />
-                  Approval required. Execution queued — ID: <span style={{ fontFamily: 'monospace' }}>{execResult.execution_id}</span>
-                </div>
-              ) : (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-                  <Play style={{ width: 13, height: 13, color: '#22c55e' }} />
-                  <span style={{ color: '#22c55e', fontWeight: 700 }}>Execution started</span>
-                  <span style={{ color: 'var(--text-3)', fontFamily: 'monospace' }}>{execResult.execution_id}</span>
-                </div>
-              )}
-            </div>
-          )}
-        </SectionCard>
+            {execResult && (
+              <div style={{ marginTop: 12, padding: 10, background: 'var(--bg)', borderRadius: 6, border: '1px solid var(--border)' }}>
+                {execResult.approval_required ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#f97316', fontWeight: 600, fontSize: 12 }}>
+                    <AlertTriangle style={{ width: 13, height: 13 }} />
+                    Approval required. Execution queued — ID: <span style={{ fontFamily: 'monospace' }}>{execResult.execution_id}</span>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                    <Play style={{ width: 13, height: 13, color: '#22c55e' }} />
+                    <span style={{ color: '#22c55e', fontWeight: 700 }}>Execution started</span>
+                    <span style={{ color: 'var(--text-3)', fontFamily: 'monospace' }}>{execResult.execution_id}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </SectionCard>
+        )}
       </div>
 
       {/* Right panel */}
@@ -393,11 +437,6 @@ function EditorTab({ editScript, onSaved }: { editScript: any; onSaved: () => vo
                 </span>
               )}
             </div>
-          ))}
-        </SectionCard>
-        <SectionCard title="Response Actions">
-          {['Kill Process', 'Collect Logs', 'Gather Memory', 'Restart Service', 'Stop Service', 'Delete File', 'Update Config', 'Run Remediation', 'Trigger Script'].map(a => (
-            <div key={a} style={{ padding: '5px 0', fontSize: 12, color: 'var(--text-3)', borderBottom: '1px solid var(--border)' }}>{a}</div>
           ))}
         </SectionCard>
       </div>
@@ -423,8 +462,12 @@ function ExecutionsTab({ executions, onRefresh }: { executions: any[]; onRefresh
 
   const selectExec = async (e: any) => {
     setSelected(e);
-    const r = await srAPI.getExecution(e.id);
-    setDetail(r.data);
+    try {
+      const r = await srAPI.getExecution(e.id);
+      setDetail(r.data);
+    } catch {
+      showToast('Failed to load execution details', 'error');
+    }
   };
 
   const durationMs = (e: any) => {
@@ -437,8 +480,8 @@ function ExecutionsTab({ executions, onRefresh }: { executions: any[]; onRefresh
     <div style={{ display: 'flex', gap: 14, minHeight: 500 }}>
       <div className="g-card" style={{ width: 380, flexShrink: 0, display: 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden' }}>
         <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--border)', display: 'flex', gap: 6 }}>
-          <input className="g-input" placeholder="Search…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, flex: 1, minWidth: 0 }} />
-          <select className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11, width: 108, flexShrink: 0 }}>
+          <input id="sr-exec-search" name="sr_exec_search" className="g-input" placeholder="Search…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12, flex: 1, minWidth: 0 }} />
+          <select id="sr-exec-status" name="sr_exec_status" className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11, width: 108, flexShrink: 0 }}>
             <option value="">All Status</option>
             {['success','running','failed','pending','cancelled'].map(s => <option key={s} value={s}>{s}</option>)}
           </select>
@@ -511,7 +554,7 @@ function ExecutionsTab({ executions, onRefresh }: { executions: any[]; onRefresh
 }
 
 // ─── AI Assistant ─────────────────────────────────────────────────────────
-function AITab({ scripts }: { scripts: any[] }) {
+function AITab({ scripts, canWrite }: { scripts: any[]; canWrite: boolean }) {
   const [action, setAction] = useState<'generate' | 'explain' | 'optimize' | 'detect_unsafe' | 'convert' | 'suggest'>('generate');
   const [lang, setLang] = useState('bash');
   const [targetOS, setTargetOS] = useState('linux');
@@ -531,17 +574,29 @@ function AITab({ scripts }: { scripts: any[] }) {
   ];
   const LANGS = ['powershell', 'bash', 'python', 'batch', 'shell', 'go', 'custom'];
 
-  const loadScript = (id: string) => {
-    const s = scripts.find(s => String(s.id) === id);
-    if (s) setContent(s.content || '');
+  const loadScript = async (id: string) => {
     setSelectedScript(id);
+    if (!id) return;
+    try {
+      const r = await srAPI.getScript(Number(id));
+      if (r.data?.content !== undefined) setContent(r.data.content || '');
+      if (r.data?.language) setLang(r.data.language);
+    } catch {
+      showToast('Failed to load script content', 'error');
+    }
   };
 
   const run = async () => {
     setLoading(true);
-    const r = await srAPI.askAI({ action, language: lang, content, prompt, target_os: targetOS });
-    if (r.data?.result) {
-      try { setResult(JSON.parse(r.data.result)); } catch { setResult({ raw: r.data.result }); }
+    try {
+      const r = await srAPI.askAI({ action, language: lang, content, prompt, target_os: targetOS });
+      if (r.data?.result) {
+        try { setResult(JSON.parse(r.data.result)); } catch { setResult({ raw: r.data.result }); }
+      } else {
+        showToast('AI analysis returned no result', 'error');
+      }
+    } catch {
+      showToast('Failed to run AI analysis', 'error');
     }
     setLoading(false);
   };
@@ -564,21 +619,21 @@ function AITab({ scripts }: { scripts: any[] }) {
         <SectionCard>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 3 }}>Language</label>
-              <select className="g-select" value={lang} onChange={e => setLang(e.target.value)} style={{ width: '100%' }}>
+              <label htmlFor="sr-ai-lang" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 3 }}>Language</label>
+              <select id="sr-ai-lang" name="sr_ai_lang" className="g-select" value={lang} onChange={e => setLang(e.target.value)} style={{ width: '100%' }}>
                 {LANGS.map(l => <option key={l} value={l}>{l}</option>)}
               </select>
             </div>
             <div>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 3 }}>Target OS</label>
-              <select className="g-select" value={targetOS} onChange={e => setTargetOS(e.target.value)} style={{ width: '100%' }}>
+              <label htmlFor="sr-ai-os" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 3 }}>Target OS</label>
+              <select id="sr-ai-os" name="sr_ai_os" className="g-select" value={targetOS} onChange={e => setTargetOS(e.target.value)} style={{ width: '100%' }}>
                 {['linux', 'windows', 'macos', 'any'].map(o => <option key={o} value={o}>{o}</option>)}
               </select>
             </div>
             {scripts.length > 0 && (
               <div>
-                <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 3 }}>Load from Library</label>
-                <select className="g-select" value={selectedScript} onChange={e => loadScript(e.target.value)} style={{ width: '100%' }}>
+                <label htmlFor="sr-ai-script" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 3 }}>Load from Library</label>
+                <select id="sr-ai-script" name="sr_ai_script" className="g-select" value={selectedScript} onChange={e => loadScript(e.target.value)} style={{ width: '100%' }}>
                   <option value="">Choose script…</option>
                   {scripts.map(s => <option key={s.id} value={String(s.id)}>{s.name}</option>)}
                 </select>
@@ -591,7 +646,7 @@ function AITab({ scripts }: { scripts: any[] }) {
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 12 }}>
         {action === 'generate' ? (
           <SectionCard title="Describe the script">
-            <textarea className="g-input" rows={4} value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="e.g., Collect running processes, open network connections, and recent event logs from a Windows endpoint. Output should be structured and easy to parse." style={{ width: '100%', resize: 'none', fontSize: 13, lineHeight: 1.5 }} />
+            <textarea id="sr-ai-prompt" name="sr_ai_prompt" className="g-input" rows={4} value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="e.g., Collect running processes, open network connections, and recent event logs from a Windows endpoint. Output should be structured and easy to parse." style={{ width: '100%', resize: 'none', fontSize: 13, lineHeight: 1.5 }} />
           </SectionCard>
         ) : (
           <div className="g-card" style={{ padding: 0, overflow: 'hidden' }}>
@@ -599,12 +654,14 @@ function AITab({ scripts }: { scripts: any[] }) {
               <LangPill lang={lang} />
               <span style={{ fontSize: 11, color: '#6b7280' }}>Paste script content here</span>
             </div>
-            <textarea value={content} onChange={e => setContent(e.target.value)} style={{ width: '100%', minHeight: 180, background: 'var(--code-bg)', border: 'none', outline: 'none', padding: 12, fontFamily: 'monospace', fontSize: 12, color: 'var(--code-text)', resize: 'vertical', display: 'block' }} placeholder={`# Paste your ${lang} script here…`} />
+            <textarea id="sr-ai-content" name="sr_ai_content" value={content} onChange={e => setContent(e.target.value)} style={{ width: '100%', minHeight: 180, background: 'var(--code-bg)', border: 'none', outline: 'none', padding: 12, fontFamily: 'monospace', fontSize: 12, color: 'var(--code-text)', resize: 'vertical', display: 'block' }} placeholder={`# Paste your ${lang} script here…`} />
           </div>
         )}
-        <ActionButton variant="primary" icon={Brain} onClick={run} disabled={loading || (action === 'generate' ? !prompt : !content)} style={{ fontSize: 13, alignSelf: 'flex-start' }}>
-          {loading ? 'Analyzing…' : 'Run AI Analysis'}
-        </ActionButton>
+        {canWrite && (
+          <ActionButton variant="primary" icon={Brain} onClick={run} disabled={loading || (action === 'generate' ? !prompt.trim() : !content.trim())} style={{ fontSize: 13, alignSelf: 'flex-start' }}>
+            {loading ? 'Analyzing…' : 'Run AI Analysis'}
+          </ActionButton>
+        )}
 
         {result && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -708,7 +765,7 @@ function AITab({ scripts }: { scripts: any[] }) {
 }
 
 // ─── Schedule Tab ─────────────────────────────────────────────────────────
-function ScheduleTab({ schedules, scripts, onRefresh }: { schedules: any[]; scripts: any[]; onRefresh: () => void }) {
+function ScheduleTab({ schedules, scripts, onRefresh, canWrite }: { schedules: any[]; scripts: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [showForm, setShowForm] = useState(false);
   const [formName, setFormName] = useState('');
   const [formScript, setFormScript] = useState('');
@@ -718,6 +775,8 @@ function ScheduleTab({ schedules, scripts, onRefresh }: { schedules: any[]; scri
   const [formRunAs, setFormRunAs] = useState('system');
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState<number | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
+  const [deleting, setDeleting] = useState<number | null>(null);
 
   const create = async () => {
     setSaving(true);
@@ -745,12 +804,15 @@ function ScheduleTab({ schedules, scripts, onRefresh }: { schedules: any[]; scri
   };
 
   const del = async (id: number) => {
+    setDeleting(id);
     try {
       await srAPI.deleteSchedule(id);
+      setConfirmDelete(null);
       onRefresh();
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to delete schedule', 'error');
     }
+    setDeleting(null);
   };
 
   const SCHED_TYPES = ['once', 'hourly', 'daily', 'weekly', 'monthly', 'cron', 'event'];
@@ -759,33 +821,47 @@ function ScheduleTab({ schedules, scripts, onRefresh }: { schedules: any[]; scri
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 1000 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ fontSize: 13, color: 'var(--text-3)' }}>{schedules.length} schedule{schedules.length !== 1 ? 's' : ''} configured</div>
-        <ActionButton variant="primary" icon={Plus} onClick={() => setShowForm(true)} style={{ fontSize: 12 }}>New Schedule</ActionButton>
+        {canWrite && <ActionButton variant="primary" icon={Plus} onClick={() => setShowForm(true)} style={{ fontSize: 12 }}>New Schedule</ActionButton>}
       </div>
 
       <Modal open={showForm} onClose={() => setShowForm(false)} title="New Scheduled Job" maxWidth={520}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <input className="g-input" placeholder="Schedule name" value={formName} onChange={e => setFormName(e.target.value)} />
+          <input id="sr-sched-name" name="sr_sched_name" className="g-input" placeholder="Schedule name" value={formName} onChange={e => setFormName(e.target.value)} />
           <div style={{ display: 'flex', gap: 8 }}>
-            <select className="g-select" value={formScript} onChange={e => setFormScript(e.target.value)} style={{ flex: 2, minWidth: 0 }}>
+            <select id="sr-sched-script" name="sr_sched_script" className="g-select" value={formScript} onChange={e => setFormScript(e.target.value)} style={{ flex: 2, minWidth: 0 }}>
               <option value="">Select script…</option>
               {scripts.filter(s => s.status === 'active').map(s => <option key={s.id} value={String(s.id)}>{s.name}</option>)}
             </select>
-            <select className="g-select" value={formType} onChange={e => setFormType(e.target.value)} style={{ flex: 1, minWidth: 0 }}>
+            <select id="sr-sched-type" name="sr_sched_type" className="g-select" value={formType} onChange={e => setFormType(e.target.value)} style={{ flex: 1, minWidth: 0 }}>
               {SCHED_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
             </select>
           </div>
           {formType === 'cron' && (
-            <input className="g-input" placeholder="Cron expression (e.g. 0 6 * * *)" value={formCron} onChange={e => setFormCron(e.target.value)} style={{ fontFamily: 'monospace' }} />
+            <input id="sr-sched-cron" name="sr_sched_cron" className="g-input" placeholder="Cron expression (e.g. 0 6 * * *)" value={formCron} onChange={e => setFormCron(e.target.value)} style={{ fontFamily: 'monospace' }} />
           )}
           <div style={{ display: 'flex', gap: 8 }}>
-            <input className="g-input" placeholder="Target (hostname / asset group / department)" value={formTarget} onChange={e => setFormTarget(e.target.value)} style={{ flex: 2, minWidth: 0 }} />
-            <select className="g-select" value={formRunAs} onChange={e => setFormRunAs(e.target.value)} style={{ flex: 1, minWidth: 0 }}>
+            <input id="sr-sched-target" name="sr_sched_target" className="g-input" placeholder="Target (hostname / asset group / department)" value={formTarget} onChange={e => setFormTarget(e.target.value)} style={{ flex: 2, minWidth: 0 }} />
+            <select id="sr-sched-runas" name="sr_sched_runas" className="g-select" value={formRunAs} onChange={e => setFormRunAs(e.target.value)} style={{ flex: 1, minWidth: 0 }}>
               {['system', 'administrator', 'root', 'current_user'].map(r => <option key={r} value={r}>{r}</option>)}
             </select>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <ActionButton variant="primary" onClick={create} disabled={saving || !formName || !formScript || !formTarget} style={{ fontSize: 12 }}>{saving ? 'Saving…' : 'Create Schedule'}</ActionButton>
+            <ActionButton variant="primary" onClick={create} disabled={saving || !formName.trim() || !formScript || !formTarget.trim()} style={{ fontSize: 12 }}>{saving ? 'Saving…' : 'Create Schedule'}</ActionButton>
             <ActionButton variant="ghost" onClick={() => setShowForm(false)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal open={!!confirmDelete} onClose={() => setConfirmDelete(null)} title="Delete Schedule" maxWidth={420}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+            Delete scheduled job <strong>{confirmDelete?.name}</strong>? This action cannot be undone.
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <ActionButton variant="ghost" onClick={() => setConfirmDelete(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="primary" onClick={() => confirmDelete && del(confirmDelete.id)} disabled={deleting === confirmDelete?.id} style={{ fontSize: 12, background: '#ef4444' }}>
+              {deleting === confirmDelete?.id ? 'Deleting…' : 'Delete Schedule'}
+            </ActionButton>
           </div>
         </div>
       </Modal>
@@ -809,12 +885,14 @@ function ScheduleTab({ schedules, scripts, onRefresh }: { schedules: any[]; scri
                 {s.cron_expr && <span style={{ marginLeft: 6, fontFamily: 'monospace', color: '#a855f7' }}>{s.cron_expr}</span>}
               </div>
             </div>
-            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-              <ActionButton variant="ghost" onClick={() => toggle(s.id, s.enabled)} disabled={toggling === s.id} style={{ fontSize: 11 }}>
-                {toggling === s.id ? '…' : s.enabled ? 'Disable' : 'Enable'}
-              </ActionButton>
-              <ActionButton variant="ghost" onClick={() => del(s.id)} style={{ fontSize: 11, color: '#ef4444' }}>Delete</ActionButton>
-            </div>
+            {canWrite && (
+              <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                <ActionButton variant="ghost" onClick={() => toggle(s.id, s.enabled)} disabled={toggling === s.id} style={{ fontSize: 11 }}>
+                  {toggling === s.id ? '…' : s.enabled ? 'Disable' : 'Enable'}
+                </ActionButton>
+                <ActionButton variant="ghost" onClick={() => setConfirmDelete(s)} style={{ fontSize: 11, color: '#ef4444' }}>Delete</ActionButton>
+              </div>
+            )}
           </div>
           <div style={{ display: 'flex', gap: 16, fontSize: 11, color: 'var(--text-3)' }}>
             <span>Last run: {s.last_run ? timeAgo(s.last_run) : '—'}</span>
@@ -828,7 +906,7 @@ function ScheduleTab({ schedules, scripts, onRefresh }: { schedules: any[]; scri
 }
 
 // ─── Approvals Tab ─────────────────────────────────────────────────────────
-function ApprovalsTab({ approvals, onRefresh }: { approvals: any[]; onRefresh: () => void }) {
+function ApprovalsTab({ approvals, onRefresh, canWrite }: { approvals: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState<number | null>(null);
 
@@ -872,11 +950,15 @@ function ApprovalsTab({ approvals, onRefresh }: { approvals: any[]; onRefresh: (
               {a.reason}
             </div>
           )}
-          <textarea className="g-input" rows={2} placeholder="Approval notes (optional)…" value={notes[a.id] || ''} onChange={e => setNotes(n => ({ ...n, [a.id]: e.target.value }))} style={{ width: '100%', resize: 'none', marginBottom: 10, fontSize: 12 }} />
-          <div style={{ display: 'flex', gap: 8 }}>
-            <ActionButton variant="primary" icon={Check} onClick={() => decide(a.id, 'approve')} disabled={loading === a.id} style={{ fontSize: 12, background: '#22c55e' }}>Approve &amp; Execute</ActionButton>
-            <ActionButton variant="ghost" icon={X} onClick={() => decide(a.id, 'reject')} disabled={loading === a.id} style={{ fontSize: 12, color: '#ef4444' }}>Reject</ActionButton>
-          </div>
+          {canWrite && (
+            <>
+              <textarea id={`sr-approval-notes-${a.id}`} name={`sr_approval_notes_${a.id}`} className="g-input" rows={2} placeholder="Approval notes (optional)…" value={notes[a.id] || ''} onChange={e => setNotes(n => ({ ...n, [a.id]: e.target.value }))} style={{ width: '100%', resize: 'none', marginBottom: 10, fontSize: 12 }} />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <ActionButton variant="primary" icon={Check} onClick={() => decide(a.id, 'approve')} disabled={loading === a.id} style={{ fontSize: 12, background: '#22c55e' }}>Approve &amp; Execute</ActionButton>
+                <ActionButton variant="ghost" icon={X} onClick={() => decide(a.id, 'reject')} disabled={loading === a.id} style={{ fontSize: 12, color: '#ef4444' }}>Reject</ActionButton>
+              </div>
+            </>
+          )}
         </div>
       ))}
     </div>
@@ -975,7 +1057,7 @@ function AuditTab({ entries }: { entries: any[] }) {
 }
 
 // ─── Reports ─────────────────────────────────────────────────────────────
-function ReportsTab() {
+function ReportsTab({ canWrite }: { canWrite: boolean }) {
   const [reportType, setReportType] = useState('execution');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
@@ -988,8 +1070,13 @@ function ReportsTab() {
   ];
   const generate = async () => {
     setLoading(true);
-    const r = await srAPI.generateReport({ report_type: reportType });
-    setResult(r.data);
+    try {
+      const r = await srAPI.generateReport({ report_type: reportType });
+      if (r.data) setResult(r.data);
+      else showToast('Failed to generate report', 'error');
+    } catch {
+      showToast('Failed to generate report', 'error');
+    }
     setLoading(false);
   };
   return (
@@ -997,12 +1084,12 @@ function ReportsTab() {
       <SectionCard title="Generate Report">
         <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
           <div style={{ flex: 1 }}>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', display: 'block', marginBottom: 4 }}>Report Type</label>
-            <select className="g-select" value={reportType} onChange={e => setReportType(e.target.value)} style={{ width: '100%' }}>
+            <label htmlFor="sr-report-type" style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', display: 'block', marginBottom: 4 }}>Report Type</label>
+            <select id="sr-report-type" name="sr_report_type" className="g-select" value={reportType} onChange={e => setReportType(e.target.value)} style={{ width: '100%' }}>
               {REPORT_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           </div>
-          <ActionButton variant="primary" onClick={generate} disabled={loading}>{loading ? 'Generating…' : 'Generate'}</ActionButton>
+          {canWrite && <ActionButton variant="primary" onClick={generate} disabled={loading}>{loading ? 'Generating…' : 'Generate'}</ActionButton>}
         </div>
       </SectionCard>
       {result && (
@@ -1041,6 +1128,8 @@ function ReportsTab() {
 
 // ─── Main Page ────────────────────────────────────────────────────────────
 export default function ScriptRunnerPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<Tab>('dashboard');
   const loaded = useRef<Record<string, boolean>>({});
   const [editScript, setEditScript] = useState<any>(null);
@@ -1059,34 +1148,44 @@ export default function ScriptRunnerPage() {
     loaded.current['editor'] = true;
     loaded.current['executions'] = true;
     loaded.current['approvals'] = true;
-    srAPI.getDashboard().then(r => setDash(r.data));
-    srAPI.getScripts().then(r => setScripts(r.data || []));
-    srAPI.getExecutions().then(r => setExecutions(r.data || []));
-    srAPI.getApprovals().then(r => setApprovals(r.data || []));
+    srAPI.getDashboard().then(r => setDash(r.data)).catch(() => showToast('Failed to load dashboard', 'error'));
+    srAPI.getScripts().then(r => setScripts(r.data || [])).catch(() => showToast('Failed to load scripts', 'error'));
+    srAPI.getExecutions().then(r => setExecutions(r.data || [])).catch(() => showToast('Failed to load executions', 'error'));
+    srAPI.getApprovals().then(r => setApprovals(r.data || [])).catch(() => showToast('Failed to load approvals', 'error'));
   }, []);
 
   const refreshAll = () => {
-    srAPI.getDashboard().then(r => setDash(r.data));
-    srAPI.getScripts().then(r => setScripts(r.data || []));
-    srAPI.getExecutions().then(r => setExecutions(r.data || []));
-    srAPI.getApprovals().then(r => setApprovals(r.data || []));
-    if (loaded.current['schedule']) srAPI.getSchedules().then(r => setSchedules(r.data || []));
-    if (loaded.current['analytics']) srAPI.getAnalytics().then(r => setAnalytics(r.data));
-    if (loaded.current['audit']) srAPI.getAudit().then(r => setAudit(r.data || []));
+    srAPI.getDashboard().then(r => setDash(r.data)).catch(() => showToast('Failed to refresh dashboard', 'error'));
+    srAPI.getScripts().then(r => setScripts(r.data || [])).catch(() => showToast('Failed to refresh scripts', 'error'));
+    srAPI.getExecutions().then(r => setExecutions(r.data || [])).catch(() => showToast('Failed to refresh executions', 'error'));
+    srAPI.getApprovals().then(r => setApprovals(r.data || [])).catch(() => showToast('Failed to refresh approvals', 'error'));
+    if (loaded.current['schedule']) srAPI.getSchedules().then(r => setSchedules(r.data || [])).catch(() => showToast('Failed to refresh schedules', 'error'));
+    if (loaded.current['analytics']) srAPI.getAnalytics().then(r => setAnalytics(r.data)).catch(() => showToast('Failed to refresh analytics', 'error'));
+    if (loaded.current['audit']) srAPI.getAudit().then(r => setAudit(r.data || [])).catch(() => showToast('Failed to refresh audit trail', 'error'));
   };
 
   const switchTab = (t: Tab) => {
     setTab(t);
     if (!loaded.current[t]) {
       loaded.current[t] = true;
-      if (t === 'schedule') srAPI.getSchedules().then(r => setSchedules(r.data || []));
-      if (t === 'analytics') srAPI.getAnalytics().then(r => setAnalytics(r.data));
-      if (t === 'audit') srAPI.getAudit().then(r => setAudit(r.data || []));
+      if (t === 'schedule') srAPI.getSchedules().then(r => setSchedules(r.data || [])).catch(() => showToast('Failed to load schedules', 'error'));
+      if (t === 'analytics') srAPI.getAnalytics().then(r => setAnalytics(r.data)).catch(() => showToast('Failed to load analytics', 'error'));
+      if (t === 'audit') srAPI.getAudit().then(r => setAudit(r.data || [])).catch(() => showToast('Failed to load audit trail', 'error'));
     }
   };
 
-  const openEditor = (s: any) => {
-    setEditScript(s);
+  const openEditor = async (s: any) => {
+    if (s?.id) {
+      try {
+        const r = await srAPI.getScript(s.id);
+        setEditScript(r.data || s);
+      } catch {
+        showToast('Failed to load full script content', 'error');
+        setEditScript(s);
+      }
+    } else {
+      setEditScript(null);
+    }
     switchTab('editor');
   };
 
@@ -1104,7 +1203,7 @@ export default function ScriptRunnerPage() {
             </div>
           )}
           <ActionButton variant="ghost" icon={RefreshCw} onClick={refreshAll} style={{ fontSize: 12 }}>Refresh</ActionButton>
-          <ActionButton variant="primary" icon={Plus} onClick={() => openEditor(null)} style={{ fontSize: 12 }}>New Script</ActionButton>
+          {canWrite && <ActionButton variant="primary" icon={Plus} onClick={() => openEditor(null)} style={{ fontSize: 12 }}>New Script</ActionButton>}
         </div>
       }>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 20, height: '100%' }}>
@@ -1121,22 +1220,22 @@ export default function ScriptRunnerPage() {
 
         <div style={{ display: tab === 'dashboard' ? 'block' : 'none' }}><DashboardTab dash={dash} /></div>
         <div style={{ display: tab === 'scripts' ? 'block' : 'none' }}>
-          {loaded.current['scripts'] && <ScriptsTab scripts={scripts} onOpenEditor={openEditor} onRefresh={refreshAll} />}
+          {loaded.current['scripts'] && <ScriptsTab scripts={scripts} onOpenEditor={openEditor} onRefresh={refreshAll} canWrite={canWrite} />}
         </div>
         <div style={{ display: tab === 'editor' ? 'block' : 'none' }}>
-          {loaded.current['editor'] && <EditorTab editScript={editScript} onSaved={refreshAll} />}
+          {loaded.current['editor'] && <EditorTab editScript={editScript} onSaved={refreshAll} canWrite={canWrite} />}
         </div>
         <div style={{ display: tab === 'executions' ? 'block' : 'none' }}>
           {loaded.current['executions'] && <ExecutionsTab executions={executions} onRefresh={refreshAll} />}
         </div>
         <div style={{ display: tab === 'ai' ? 'block' : 'none' }}>
-          {loaded.current['ai'] && <AITab scripts={scripts} />}
+          {loaded.current['ai'] && <AITab scripts={scripts} canWrite={canWrite} />}
         </div>
         <div style={{ display: tab === 'schedule' ? 'block' : 'none' }}>
-          {loaded.current['schedule'] && <ScheduleTab schedules={schedules} scripts={scripts} onRefresh={refreshAll} />}
+          {loaded.current['schedule'] && <ScheduleTab schedules={schedules} scripts={scripts} onRefresh={refreshAll} canWrite={canWrite} />}
         </div>
         <div style={{ display: tab === 'approvals' ? 'block' : 'none' }}>
-          {loaded.current['approvals'] && <ApprovalsTab approvals={approvals} onRefresh={refreshAll} />}
+          {loaded.current['approvals'] && <ApprovalsTab approvals={approvals} onRefresh={refreshAll} canWrite={canWrite} />}
         </div>
         <div style={{ display: tab === 'analytics' ? 'block' : 'none' }}>
           {loaded.current['analytics'] && <AnalyticsTab analytics={analytics} />}
@@ -1145,7 +1244,7 @@ export default function ScriptRunnerPage() {
           {loaded.current['audit'] && <AuditTab entries={audit} />}
         </div>
         <div style={{ display: tab === 'reports' ? 'block' : 'none' }}>
-          {loaded.current['reports'] && <ReportsTab />}
+          {loaded.current['reports'] && <ReportsTab canWrite={canWrite} />}
         </div>
       </div>
     </RootLayout>

@@ -2,6 +2,7 @@ package api
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -344,9 +345,9 @@ func GetAIADashboard(c *gin.Context) {
 
 	// action approval/execution stats — real, from aia_actions
 	var approvedActions, rejectedActions, executedActions int
-	db.QueryRow(`SELECT COUNT(*) FROM aia_actions WHERE tenant_id=$1 AND status='approved'`, tidStr).Scan(&approvedActions)       // #nosec G104 -- error is intentionally ignored at this call site
-	db.QueryRow(`SELECT COUNT(*) FROM aia_actions WHERE tenant_id=$1 AND status='rejected'`, tidStr).Scan(&rejectedActions)       // #nosec G104 -- error is intentionally ignored at this call site
-	db.QueryRow(`SELECT COUNT(*) FROM aia_actions WHERE tenant_id=$1 AND executed_at IS NOT NULL`, tidStr).Scan(&executedActions) // #nosec G104 -- error is intentionally ignored at this call site
+	db.QueryRow(`SELECT COUNT(*) FROM aia_actions WHERE tenant_id=$1 AND status='approved'`, tidStr).Scan(&approvedActions)
+	db.QueryRow(`SELECT COUNT(*) FROM aia_actions WHERE tenant_id=$1 AND status='rejected'`, tidStr).Scan(&rejectedActions)
+	db.QueryRow(`SELECT COUNT(*) FROM aia_actions WHERE tenant_id=$1 AND status='approved' AND executed_at IS NOT NULL`, tidStr).Scan(&executedActions)
 	successRate := 100
 	if approvedActions+rejectedActions > 0 {
 		successRate = int(100 * float64(approvedActions) / float64(approvedActions+rejectedActions))
@@ -547,7 +548,45 @@ func PostAIAChat(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "message required"})
 		return
 	}
+
+	// Enforce tenant AI guardrails (allowed_roles + max_tokens_per_request)
+	var rbacEn bool
+	var maxTokReq int
+	var allowedRolesRaw *string
+	if db != nil && db.QueryRow(`SELECT COALESCE(rbac_enabled,TRUE), COALESCE(max_tokens_per_request,0), allowed_roles
+		FROM stte_ai_guardrails WHERE tenant_id=$1`, tidStr).Scan(&rbacEn, &maxTokReq, &allowedRolesRaw) == nil {
+		if rbacEn && allowedRolesRaw != nil && strings.TrimSpace(*allowedRolesRaw) != "" {
+			var allowed []string
+			if json.Unmarshal([]byte(*allowedRolesRaw), &allowed) != nil {
+				for _, p := range strings.Split(*allowedRolesRaw, ",") {
+					if s := strings.TrimSpace(p); s != "" {
+						allowed = append(allowed, s)
+					}
+				}
+			}
+			if len(allowed) > 0 {
+				userRole := strings.ToLower(strings.TrimSpace(c.GetString("role")))
+				if userRole != "" {
+					ok := false
+					for _, r := range allowed {
+						if strings.EqualFold(strings.TrimSpace(r), userRole) {
+							ok = true
+							break
+						}
+					}
+					if !ok {
+						c.JSON(http.StatusForbidden, gin.H{"error": "Your role is not permitted to use AI Assistant by tenant AI Guardrails"})
+						return
+					}
+				}
+			}
+		}
+	}
+
 	llmCfg, llmConfigured := resolveTenantLLMConfig(tid)
+	if llmCfg != nil && maxTokReq > 0 && (llmCfg.MaxTokens == 0 || llmCfg.MaxTokens > maxTokReq) {
+		llmCfg.MaxTokens = maxTokReq
+	}
 	if body.Model == "" {
 		if llmCfg != nil && llmCfg.Model != "" {
 			body.Model = llmCfg.Model
@@ -961,7 +1000,7 @@ func PatchAIAActionApprove(c *gin.Context) {
 	var actType, actDesc string
 	err := db.QueryRow(
 		`UPDATE aia_actions
-		 SET status=$1, approved_by=$2, executed_at=NOW()
+		 SET status=$1, approved_by=$2, executed_at=CASE WHEN $1='approved' THEN NOW() ELSE NULL END
 		 WHERE tenant_id=$3 AND action_id=$4
 		   AND status='pending_approval'
 		   AND COALESCE(requested_by, '') <> $2
@@ -1182,7 +1221,7 @@ func GetAIAAnalytics(c *gin.Context) {
 	topAnalysts := []map[string]interface{}{}
 	// #nosec G104 -- error is intentionally ignored at this call site
 	tar, _ := db.Query(`SELECT s.created_by, COUNT(*), COALESCE(SUM(s.message_count),0),
-		COALESCE((SELECT COUNT(*) FROM aia_actions a WHERE a.tenant_id=$1 AND a.requested_by=s.created_by AND a.executed_at IS NOT NULL),0)
+		COALESCE((SELECT COUNT(*) FROM aia_actions a WHERE a.tenant_id=$1 AND a.requested_by=s.created_by AND a.status='approved' AND a.executed_at IS NOT NULL),0)
 		FROM aia_sessions s WHERE s.tenant_id=$1 GROUP BY s.created_by ORDER BY COUNT(*) DESC LIMIT 10`, tidStr)
 	if tar != nil {
 		defer tar.Close()
@@ -1318,7 +1357,14 @@ func PostAIAReport(c *gin.Context) {
 		Format     string `json:"format"`
 		SessionID  string `json:"session_id"`
 	}
-	c.BindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Title) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "title is required"})
+		return
+	}
+	body.Title = strings.TrimSpace(body.Title)
+	if strings.TrimSpace(body.ReportType) == "" {
+		body.ReportType = "executive_summary"
+	}
 	if body.Format == "" {
 		body.Format = "markdown"
 	}

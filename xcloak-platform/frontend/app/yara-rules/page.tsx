@@ -6,7 +6,8 @@ import { yaraAPI, agentsAPI, schedulerAPI, steAPI } from '@/lib/api';
 import { YaraRule, YaraMatch } from '@/types';
 import { timeAgo, sevClass } from '@/lib/utils';
 import { Agent } from '@/types';
-import { MetricCard } from '@/components/design-system';
+import { MetricCard, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { BarChart, Bot, CheckSquare, ChevronDown, ChevronRight, ChevronUp, Clock, Code2, Copy, Download, Edit2, FileWarning, Grid, Hash, Layers, Network, Plus, Search, Shield, ToggleLeft, ToggleRight, Trash2, Upload, X, Zap } from 'lucide-react';
 
 // ── Types ─────────────────────────────────────────────────────────────────
@@ -212,6 +213,8 @@ function RelGraph({ nodes, edges }: { nodes: RelNode[]; edges: RelEdge[] }) {
 // ── Main page ─────────────────────────────────────────────────────────────
 
 export default function YaraRulesPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab]             = useState('dashboard');
   const [rules, setRules]         = useState<YaraRule[]>([]);
   const [matches, setMatches]     = useState<YaraMatch[]>([]);
@@ -219,6 +222,11 @@ export default function YaraRulesPage() {
   const [scheduledScan, setScheduledScan] = useState<ScheduledTaskLite | null>(null);
   const [loading, setLoading]     = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [confirmDeleteRule, setConfirmDeleteRule] = useState<YaraRule | null>(null);
+  const [deletingRule, setDeletingRule] = useState(false);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [confirmQuarantineMatch, setConfirmQuarantineMatch] = useState<YaraMatch | null>(null);
 
   // Library state
   const [search,     setSearch]     = useState('');
@@ -291,10 +299,14 @@ export default function YaraRulesPage() {
   useEffect(() => {
     if (loaded.current[tab]) return;
     loaded.current[tab] = true;
-    if (tab === 'dashboard')  yaraAPI.dashboard().then(r => setDash(r.data));
-    if (tab === 'analytics')  yaraAPI.analytics().then(r => setAnalytics(r.data));
-    if (tab === 'categories') yaraAPI.categories().then(r => setCategories(r.data?.categories ?? null));
-    if (tab === 'relationships') yaraAPI.relationships().then(r => setRelData(r.data));
+    const onErr = (msg: string) => () => {
+      delete loaded.current[tab];
+      setLoadError(msg);
+    };
+    if (tab === 'dashboard')  yaraAPI.dashboard().then(r => setDash(r.data)).catch(onErr('Failed to load YARA dashboard.'));
+    if (tab === 'analytics')  yaraAPI.analytics().then(r => setAnalytics(r.data)).catch(onErr('Failed to load YARA analytics.'));
+    if (tab === 'categories') yaraAPI.categories().then(r => setCategories(r.data?.categories ?? null)).catch(onErr('Failed to load YARA categories.'));
+    if (tab === 'relationships') yaraAPI.relationships().then(r => setRelData(r.data)).catch(onErr('Failed to load relationship graph.'));
   }, [tab]);
 
   // ── Derived ──────────────────────────────────────────────────────────────
@@ -345,8 +357,15 @@ export default function YaraRulesPage() {
   };
 
   const delRule = async (id: number) => {
-    try { await yaraAPI.delete(id); setRules(p => p.filter(r => r.id !== id)); setSelected(s => { const n = new Set(s); n.delete(id); return n; }); notify('Rule deleted'); }
-    catch { notify('Delete failed'); }
+    setDeletingRule(true);
+    try {
+      await yaraAPI.delete(id);
+      setRules(p => p.filter(r => r.id !== id));
+      setSelected(s => { const n = new Set(s); n.delete(id); return n; });
+      setConfirmDeleteRule(null);
+      notify('Rule deleted');
+    } catch { notify('Delete failed'); }
+    finally { setDeletingRule(false); }
   };
 
   const toggleRule = async (r: YaraRule) => {
@@ -457,22 +476,34 @@ export default function YaraRulesPage() {
               <Clock className="h-3.5 w-3.5" style={{ color: scheduledScan.enabled ? 'var(--green)' : 'var(--text-3)' }} />
               Periodic scan {scheduledScan.enabled ? 'active' : 'paused'}
             </a>
-          ) : (
+          ) : canWrite ? (
             <button onClick={enablePeriodicScan} disabled={scheduling} className="g-btn g-btn-ghost text-xs">
               <Clock className="h-3.5 w-3.5" />{scheduling ? 'Enabling…' : 'Schedule Scan'}
             </button>
+          ) : null}
+          {canWrite && (
+            <>
+              <label className="g-btn g-btn-ghost text-xs cursor-pointer">
+                <Upload className="h-3.5 w-3.5" /> Import .yar
+                <input type="file" multiple accept=".yar,.yara" className="hidden"
+                  onChange={e => { handleImport(e.target.files!); e.target.value = ''; }} />
+              </label>
+              <button onClick={() => { setForm({ ...emptyRule }); setEditMode('create'); setEditTarget(null); setTab('editor'); }}
+                className="g-btn g-btn-primary text-xs">
+                <Plus className="h-3.5 w-3.5" /> New Rule
+              </button>
+            </>
           )}
-          <label className="g-btn g-btn-ghost text-xs cursor-pointer">
-            <Upload className="h-3.5 w-3.5" /> Import .yar
-            <input type="file" multiple accept=".yar,.yara" className="hidden"
-              onChange={e => { handleImport(e.target.files!); e.target.value = ''; }} />
-          </label>
-          <button onClick={() => { setForm({ ...emptyRule }); setEditMode('create'); setEditTarget(null); setTab('editor'); }}
-            className="g-btn g-btn-primary text-xs">
-            <Plus className="h-3.5 w-3.5" /> New Rule
-          </button>
         </div>
       }>
+
+      {loadError && (
+        <div className="mb-3 px-4 py-2.5 rounded-xl text-xs flex items-center justify-between"
+          style={{ background: 'rgba(248,81,73,0.12)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.3)' }}>
+          <span>{loadError}</span>
+          <button onClick={() => setLoadError(null)} className="opacity-70 hover:opacity-100"><X className="h-3.5 w-3.5" /></button>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 g-panel px-4 py-3 text-sm" style={{ color: 'var(--text-1)', minWidth: 200 }}>{toast}</div>
@@ -584,7 +615,7 @@ export default function YaraRulesPage() {
           <div className="flex items-center gap-3 flex-wrap">
             <div className="relative flex-1 min-w-[200px] max-w-sm">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: 'var(--text-3)' }} />
-              <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search rules…" className="g-input pl-9" />
+              <input id="yara-search" name="yara-search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search rules…" className="g-input pl-9" />
             </div>
             {selected.size > 0 && (
               <span className="text-xs rounded-lg px-2 py-1" style={{ background: 'var(--accent-glow)', color: 'var(--accent)' }}>
@@ -623,11 +654,17 @@ export default function YaraRulesPage() {
                   <div>
                     <div className="flex items-center gap-1.5">
                       <p className="text-xs font-semibold font-mono" style={{ color: 'var(--text-1)' }}>{r.name}</p>
-                      <button onClick={() => toggleRule(r)}>
-                        {r.enabled
-                          ? <ToggleRight className="h-4 w-4 shrink-0" style={{ color: 'var(--green)' }} />
-                          : <ToggleLeft className="h-4 w-4 shrink-0" style={{ color: 'var(--text-3)' }} />}
-                      </button>
+                      {canWrite ? (
+                        <button onClick={() => toggleRule(r)}>
+                          {r.enabled
+                            ? <ToggleRight className="h-4 w-4 shrink-0" style={{ color: 'var(--green)' }} />
+                            : <ToggleLeft className="h-4 w-4 shrink-0" style={{ color: 'var(--text-3)' }} />}
+                        </button>
+                      ) : (
+                        r.enabled
+                          ? <ToggleRight className="h-4 w-4 shrink-0 opacity-60" style={{ color: 'var(--green)' }} />
+                          : <ToggleLeft className="h-4 w-4 shrink-0 opacity-60" style={{ color: 'var(--text-3)' }} />
+                      )}
                     </div>
                     <p className="text-[10px] truncate" style={{ color: 'var(--text-3)' }}>{r.description || 'No description'}</p>
                     <p className="text-[10px] mt-0.5" style={{ color: 'var(--text-3)' }}>Added {timeAgo(r.created_at)}</p>
@@ -640,11 +677,15 @@ export default function YaraRulesPage() {
                     {r.enabled ? 'Active' : 'Disabled'}
                   </span>
                   <div className="flex items-center justify-end gap-1">
-                    <button onClick={() => { setModalForm({ name: r.name, description: r.description, rule_content: r.rule_content, enabled: r.enabled }); setModalEdit(r); }}
-                      title="Edit" className="p-1 rounded" style={{ color: 'var(--text-3)' }}><Edit2 className="h-3.5 w-3.5" /></button>
-                    <button onClick={() => delRule(r.id)} title="Delete" className="p-1 rounded" style={{ color: 'var(--text-3)' }}
-                      onMouseEnter={e => (e.currentTarget as HTMLElement).style.color = 'var(--red)'}
-                      onMouseLeave={e => (e.currentTarget as HTMLElement).style.color = 'var(--text-3)'}><Trash2 className="h-3.5 w-3.5" /></button>
+                    {canWrite && (
+                      <>
+                        <button onClick={() => { setModalForm({ name: r.name, description: r.description, rule_content: r.rule_content, enabled: r.enabled }); setModalEdit(r); }}
+                          title="Edit" className="p-1 rounded" style={{ color: 'var(--text-3)' }}><Edit2 className="h-3.5 w-3.5" /></button>
+                        <button onClick={() => setConfirmDeleteRule(r)} title="Delete" className="p-1 rounded" style={{ color: 'var(--text-3)' }}
+                          onMouseEnter={e => (e.currentTarget as HTMLElement).style.color = 'var(--red)'}
+                          onMouseLeave={e => (e.currentTarget as HTMLElement).style.color = 'var(--text-3)'}><Trash2 className="h-3.5 w-3.5" /></button>
+                      </>
+                    )}
                   </div>
                 </div>
               ))}
@@ -669,7 +710,7 @@ export default function YaraRulesPage() {
             {rules.length > 0 && (
               <div className="ml-auto flex items-center gap-2">
                 <span className="text-xs" style={{ color: 'var(--text-3)' }}>Load rule:</span>
-                <select className="g-select text-xs" style={{ width: 220 }} value={editTarget?.id ?? ''}
+                <select id="yara-editor-load" name="yara-editor-load" className="g-select text-xs" style={{ width: 220 }} value={editTarget?.id ?? ''}
                   onChange={e => {
                     const r = rules.find(x => x.id === Number(e.target.value));
                     if (r) { setForm({ name: r.name, description: r.description, rule_content: r.rule_content, enabled: r.enabled }); setEditMode('edit'); setEditTarget(r); }
@@ -685,24 +726,24 @@ export default function YaraRulesPage() {
             {/* Left: metadata + rule textarea */}
             <div className="space-y-3">
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Rule Name *</label>
-                <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
+                <label htmlFor="yara-ed-name" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Rule Name *</label>
+                <input id="yara-ed-name" name="name" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
                   placeholder="DetectMimikatz" className="g-input mono" />
               </div>
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Description</label>
-                <input value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
+                <label htmlFor="yara-ed-desc" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Description</label>
+                <input id="yara-ed-desc" name="description" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
                   placeholder="What this rule detects" className="g-input" />
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs" style={{ color: 'var(--text-3)' }}>Rule Content (.yar syntax) *</label>
+                  <label htmlFor="yara-ed-content" className="text-xs" style={{ color: 'var(--text-3)' }}>Rule Content (.yar syntax) *</label>
                   <button onClick={() => navigator.clipboard.writeText(form.rule_content).catch(() => {})}
                     className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 8px' }}>
                     <Copy className="h-3 w-3" /> Copy
                   </button>
                 </div>
-                <textarea value={form.rule_content} onChange={e => setForm(f => ({ ...f, rule_content: e.target.value }))}
+                <textarea id="yara-ed-content" name="rule_content" value={form.rule_content} onChange={e => setForm(f => ({ ...f, rule_content: e.target.value }))}
                   rows={18} className="g-input mono resize-none w-full"
                   style={{ fontSize: 11, lineHeight: 1.7, fontFamily: 'monospace' }} />
               </div>
@@ -714,13 +755,17 @@ export default function YaraRulesPage() {
                 </button>
                 <span className="text-xs" style={{ color: 'var(--text-2)' }}>{form.enabled ? 'Enabled' : 'Disabled'}</span>
               </div>
-              <div className="flex gap-3">
-                <button onClick={() => { setForm({ ...emptyRule }); setEditMode('create'); setEditTarget(null); }} className="g-btn g-btn-ghost flex-1 justify-center">Reset</button>
-                <button onClick={saveRule} disabled={saving || !form.name.trim() || !form.rule_content.trim()}
-                  className="g-btn g-btn-primary flex-1 justify-center">
-                  {saving ? 'Saving…' : editMode === 'create' ? 'Create Rule' : 'Update Rule'}
-                </button>
-              </div>
+              {canWrite ? (
+                <div className="flex gap-3">
+                  <button onClick={() => { setForm({ ...emptyRule }); setEditMode('create'); setEditTarget(null); }} className="g-btn g-btn-ghost flex-1 justify-center">Reset</button>
+                  <button onClick={saveRule} disabled={saving || !form.name.trim() || !form.rule_content.trim()}
+                    className="g-btn g-btn-primary flex-1 justify-center">
+                    {saving ? 'Saving…' : editMode === 'create' ? 'Create Rule' : 'Update Rule'}
+                  </button>
+                </div>
+              ) : (
+                <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to create or modify YARA rules.</p>
+              )}
             </div>
 
             {/* Right: syntax-highlighted preview */}
@@ -820,13 +865,15 @@ export default function YaraRulesPage() {
                           ))}
                         </div>
                       )}
-                      <div className="flex gap-2 mt-2">
-                        <button onClick={e => { e.stopPropagation(); quarantineMatchFile(m.id); }}
-                          disabled={respondingMatchId === m.id}
-                          className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 8px' }}>
-                          <Shield className="h-3 w-3" /> {respondingMatchId === m.id ? 'Dispatching…' : 'Quarantine File'}
-                        </button>
-                      </div>
+                      {canWrite && (
+                        <div className="flex gap-2 mt-2">
+                          <button onClick={e => { e.stopPropagation(); setConfirmQuarantineMatch(m); }}
+                            disabled={respondingMatchId === m.id}
+                            className="g-btn g-btn-ghost text-[10px]" style={{ padding: '2px 8px' }}>
+                            <Shield className="h-3 w-3" /> {respondingMatchId === m.id ? 'Dispatching…' : 'Quarantine File'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -954,8 +1001,8 @@ export default function YaraRulesPage() {
 
             <div className="grid grid-cols-2 gap-4 mb-4">
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Action</label>
-                <select value={aiAction} onChange={e => setAiAction(e.target.value)} className="g-select">
+                <label htmlFor="yara-ai-action" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Action</label>
+                <select id="yara-ai-action" name="yara-ai-action" value={aiAction} onChange={e => setAiAction(e.target.value)} className="g-select">
                   {AI_ACTIONS.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
                 </select>
                 <p className="text-[10px] mt-1" style={{ color: 'var(--text-3)' }}>
@@ -964,8 +1011,8 @@ export default function YaraRulesPage() {
               </div>
               {aiAction !== 'generate' && (
                 <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Select Rule (optional)</label>
-                  <select className="g-select" value={aiRuleID ?? ''} onChange={e => setAiRuleID(Number(e.target.value) || null)}>
+                  <label htmlFor="yara-ai-rule" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Select Rule (optional)</label>
+                  <select id="yara-ai-rule" name="yara-ai-rule" className="g-select" value={aiRuleID ?? ''} onChange={e => setAiRuleID(Number(e.target.value) || null)}>
                     <option value="">— select rule —</option>
                     {rules.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
                   </select>
@@ -975,16 +1022,20 @@ export default function YaraRulesPage() {
 
             {aiAction === 'generate' && (
               <div className="mb-4">
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Detection Requirement</label>
-                <textarea value={aiPrompt} onChange={e => setAiPrompt(e.target.value)} rows={3}
+                <label htmlFor="yara-ai-prompt" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Detection Requirement</label>
+                <textarea id="yara-ai-prompt" name="yara-ai-prompt" value={aiPrompt} onChange={e => setAiPrompt(e.target.value)} rows={3}
                   placeholder="Detect Mimikatz credential dumping tool by looking for its unique strings and process behaviors…"
                   className="g-input w-full resize-none" style={{ fontFamily: 'inherit' }} />
               </div>
             )}
 
-            <button onClick={runAI} disabled={aiLoading} className="g-btn g-btn-primary text-xs">
-              <Zap className="h-3.5 w-3.5" />{aiLoading ? 'Thinking…' : 'Run AI'}
-            </button>
+            {canWrite ? (
+              <button onClick={runAI} disabled={aiLoading} className="g-btn g-btn-primary text-xs">
+                <Zap className="h-3.5 w-3.5" />{aiLoading ? 'Thinking…' : 'Run AI'}
+              </button>
+            ) : (
+              <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to run AI Assistant.</p>
+            )}
           </div>
 
           {aiResult && (
@@ -1056,8 +1107,8 @@ export default function YaraRulesPage() {
 
             <div className="grid grid-cols-2 gap-4 mb-4">
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Action</label>
-                <select value={bulkAction} onChange={e => setBulkAction(e.target.value)} className="g-select">
+                <label htmlFor="yara-bulk-action" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Action</label>
+                <select id="yara-bulk-action" name="yara-bulk-action" value={bulkAction} onChange={e => setBulkAction(e.target.value)} className="g-select">
                   <option value="enable">Enable selected</option>
                   <option value="disable">Disable selected</option>
                   <option value="delete">Delete selected</option>
@@ -1066,9 +1117,13 @@ export default function YaraRulesPage() {
             </div>
 
             <div className="flex items-center gap-3 mb-4">
-              <button onClick={runBulk} disabled={bulkLoading || selected.size === 0} className="g-btn g-btn-primary text-xs">
-                <Zap className="h-3.5 w-3.5" />{bulkLoading ? 'Running…' : `Apply to ${selected.size || 0} rules`}
-              </button>
+              {canWrite ? (
+                <button onClick={() => bulkAction === 'delete' ? setConfirmBulkDelete(true) : runBulk()} disabled={bulkLoading || selected.size === 0} className="g-btn g-btn-primary text-xs">
+                  <Zap className="h-3.5 w-3.5" />{bulkLoading ? 'Running…' : `Apply to ${selected.size || 0} rules`}
+                </button>
+              ) : (
+                <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to run bulk operations.</p>
+              )}
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -1093,19 +1148,20 @@ export default function YaraRulesPage() {
               {selected.size > 0 && <> <span style={{ color: 'var(--accent)' }}>{selected.size} selected.</span></>}
             </p>
             <div className="flex flex-wrap gap-3">
-              <button onClick={() => exportRules('yar')} className="g-btn g-btn-primary text-xs">
+              <button onClick={() => exportRules('yar')} disabled={rules.length === 0} className="g-btn g-btn-primary text-xs">
                 <Download className="h-3.5 w-3.5" /> Export .yar {selected.size > 0 ? `(${selected.size} rules)` : '(all enabled)'}
               </button>
-              <button onClick={() => exportRules('yar', true)} className="g-btn g-btn-ghost text-xs">
+              <button onClick={() => exportRules('yar', true)} disabled={rules.length === 0} className="g-btn g-btn-ghost text-xs">
                 <Download className="h-3.5 w-3.5" /> Export all rules .yar
               </button>
-              <button onClick={() => exportRules('json')} className="g-btn g-btn-ghost text-xs">
+              <button onClick={() => exportRules('json')} disabled={rules.length === 0} className="g-btn g-btn-ghost text-xs">
                 <Download className="h-3.5 w-3.5" /> Export JSON
               </button>
             </div>
           </div>
 
           {/* Import */}
+          {canWrite && (
           <div className="g-card p-5">
             <div className="flex items-center gap-2 mb-3">
               <Upload className="h-4 w-4" style={{ color: 'var(--accent)' }} />
@@ -1143,6 +1199,7 @@ export default function YaraRulesPage() {
               </div>
             </div>
           </div>
+          )}
         </div>
       )}
 
@@ -1156,16 +1213,16 @@ export default function YaraRulesPage() {
             </div>
             <div className="p-5 space-y-3 overflow-y-auto" style={{ maxHeight: '80vh' }}>
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Name *</label>
-                <input value={modalForm.name} onChange={e => setModalForm(f => ({ ...f, name: e.target.value }))} className="g-input mono" />
+                <label htmlFor="yara-modal-name" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Name *</label>
+                <input id="yara-modal-name" name="name" value={modalForm.name} onChange={e => setModalForm(f => ({ ...f, name: e.target.value }))} className="g-input mono" />
               </div>
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Description</label>
-                <input value={modalForm.description} onChange={e => setModalForm(f => ({ ...f, description: e.target.value }))} className="g-input" />
+                <label htmlFor="yara-modal-desc" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Description</label>
+                <input id="yara-modal-desc" name="description" value={modalForm.description} onChange={e => setModalForm(f => ({ ...f, description: e.target.value }))} className="g-input" />
               </div>
               <div>
-                <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Rule Content *</label>
-                <textarea value={modalForm.rule_content} onChange={e => setModalForm(f => ({ ...f, rule_content: e.target.value }))}
+                <label htmlFor="yara-modal-content" className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>Rule Content *</label>
+                <textarea id="yara-modal-content" name="rule_content" value={modalForm.rule_content} onChange={e => setModalForm(f => ({ ...f, rule_content: e.target.value }))}
                   rows={14} className="g-input mono resize-none w-full" style={{ fontSize: 11, lineHeight: 1.6 }} />
               </div>
               <div className="flex items-center gap-2">
@@ -1185,6 +1242,54 @@ export default function YaraRulesPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {confirmDeleteRule && (
+        <Modal open onClose={() => !deletingRule && setConfirmDeleteRule(null)} title="Delete YARA Rule">
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Delete YARA rule <span className="font-semibold font-mono" style={{ color: 'var(--text-1)' }}>{confirmDeleteRule.name}</span>? This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmDeleteRule(null)} disabled={deletingRule} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={() => delRule(confirmDeleteRule.id)} disabled={deletingRule} className="g-btn g-btn-danger text-xs">
+                {deletingRule ? 'Deleting…' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {confirmBulkDelete && (
+        <Modal open onClose={() => !bulkLoading && setConfirmBulkDelete(false)} title="Bulk Delete YARA Rules">
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Permanently delete <span className="font-semibold" style={{ color: 'var(--text-1)' }}>{selected.size}</span> selected YARA rule{selected.size !== 1 ? 's' : ''}? This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmBulkDelete(false)} disabled={bulkLoading} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={async () => { setConfirmBulkDelete(false); await runBulk(); }} disabled={bulkLoading} className="g-btn g-btn-danger text-xs">
+                {bulkLoading ? 'Deleting…' : 'Delete Selected'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {confirmQuarantineMatch && (
+        <Modal open onClose={() => respondingMatchId === null && setConfirmQuarantineMatch(null)} title="Quarantine Matched File">
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Quarantine <span className="font-mono font-semibold" style={{ color: 'var(--text-1)' }}>{confirmQuarantineMatch.file_path}</span> on <span className="font-semibold" style={{ color: 'var(--text-1)' }}>{agentName(confirmQuarantineMatch.agent_id)}</span>?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmQuarantineMatch(null)} disabled={respondingMatchId !== null} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={async () => { const id = confirmQuarantineMatch.id; setConfirmQuarantineMatch(null); await quarantineMatchFile(id); }} disabled={respondingMatchId !== null} className="g-btn g-btn-danger text-xs">
+                Quarantine File
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </RootLayout>
   );

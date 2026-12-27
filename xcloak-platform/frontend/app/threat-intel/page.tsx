@@ -5,6 +5,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { useUser } from '@/context/UserContext';
 import {
   iocsAPI, sigmaAPI, threatFeedsAPI, threatActorsAPI, intelAPI,
 } from '@/lib/api';
@@ -269,13 +270,21 @@ function RelationshipGraph({ nodes, edges }: { nodes: RelNode[]; edges: RelEdge[
 
 // ── AI Intel Panel ─────────────────────────────────────────────────────────────
 
-function AIIntelPanel() {
+function AIIntelPanel({ canWrite }: { canWrite: boolean }) {
   const [action, setAction]     = useState('summarize_ioc');
   const [indicator, setIndicator] = useState('');
   const [context, setContext]   = useState('');
   const [loading, setLoading]   = useState(false);
   const [result, setResult]     = useState<AIResult | null>(null);
   const [error, setError]       = useState<string | null>(null);
+
+  if (!canWrite) {
+    return (
+      <div className="g-card p-6 text-xs" style={{ color: 'var(--text-3)' }}>
+        AI threat intelligence analysis requires analyst or admin permissions.
+      </div>
+    );
+  }
 
   const ACTIONS = [
     { id: 'summarize_ioc',   label: 'IOC Summary',     icon: Shield,  desc: 'Risk assessment & associations for an indicator' },
@@ -318,13 +327,13 @@ function AIIntelPanel() {
             <label className="text-xs mb-1 block" style={{ color: 'var(--text-3)' }}>
               {action === 'summarize_ioc' || action === 'threat_hunt' ? 'Indicator (IP, domain, hash, etc.)' : 'Name or Keyword'}
             </label>
-            <input value={indicator} onChange={e => setIndicator(e.target.value)}
+            <input id="ti-ai-indicator" name="indicator" value={indicator} onChange={e => setIndicator(e.target.value)}
               placeholder={action === 'actor_profile' ? 'e.g. APT28, Lazarus Group' : 'e.g. 185.220.101.1, evil.com, T1566'}
               className="g-input w-full text-xs" />
           </div>
           <div>
             <label className="text-xs mb-1 block" style={{ color: 'var(--text-3)' }}>Additional Context</label>
-            <textarea value={context} onChange={e => setContext(e.target.value)}
+            <textarea id="ti-ai-context" name="aiContext" value={context} onChange={e => setContext(e.target.value)}
               placeholder="Environment notes, related campaign, sector…"
               className="g-input w-full text-xs resize-none" rows={2} />
           </div>
@@ -383,13 +392,17 @@ function SearchPanel() {
   const [query, setQuery]     = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult]   = useState<SearchResult | null>(null);
+  const [error, setError]     = useState('');
 
   const run = async () => {
     if (!query.trim()) return;
     setLoading(true);
+    setError('');
     try {
       const res = await intelAPI.search(query);
       setResult(res.data as SearchResult);
+    } catch {
+      setError('Search failed. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -405,7 +418,7 @@ function SearchPanel() {
         <div className="flex gap-2">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5" style={{ color: 'var(--text-3)' }} />
-            <input value={query} onChange={e => setQuery(e.target.value)}
+            <input id="ti-unified-search" name="query" value={query} onChange={e => setQuery(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && run()}
               placeholder="IP, domain, hash, CVE, actor name, technique ID…"
               className="g-input pl-8 w-full text-xs" />
@@ -415,6 +428,7 @@ function SearchPanel() {
             {loading ? 'Searching…' : 'Search'}
           </button>
         </div>
+        {error && <p role="alert" className="text-xs mt-2" style={{ color: 'var(--red)' }}>{error}</p>}
 
         <div className="flex flex-wrap gap-2 mt-3">
           {['185.220.101.1', 'T1566', 'Lazarus', 'powershell -enc', 'ransomware'].map(hint => (
@@ -533,10 +547,11 @@ interface ThreatActorData {
   is_builtin: boolean; recent_alert_count: number;
 }
 
-function ActorsPanel() {
+function ActorsPanel({ canWrite }: { canWrite: boolean }) {
   const [actors, setActors]   = useState<ThreatActorData[]>([]);
   const [loading, setLoading] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<ThreatActorData | null>(null);
   const [toast, setToast]     = useState<string | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
   const [form, setForm] = useState({
@@ -549,15 +564,20 @@ function ActorsPanel() {
 
   const load = async () => {
     setLoading(true);
-    const r = await threatActorsAPI.getAll();
-    setActors(r.data || []);
-    setLoading(false);
+    try {
+      const r = await threatActorsAPI.getAll();
+      setActors(r.data || []);
+    } catch {
+      setActors([]);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { void load(); }, []);
 
   const create = async () => {
-    if (!form.name) return;
+    if (!canWrite || !form.name) return;
     setSaving(true);
     try {
       await threatActorsAPI.create({
@@ -569,15 +589,21 @@ function ActorsPanel() {
       await load();
       setShowAdd(false);
       notify('Threat actor added');
+    } catch {
+      notify('Failed to add threat actor');
     } finally {
       setSaving(false);
     }
   };
 
   const remove = async (id: number) => {
-    await threatActorsAPI.remove(id);
-    setActors(prev => prev.filter(a => a.id !== id));
-    notify('Actor removed');
+    try {
+      await threatActorsAPI.remove(id);
+      setActors(prev => prev.filter(a => a.id !== id));
+      notify('Actor removed');
+    } catch {
+      notify('Failed to remove actor');
+    }
   };
 
   const SOPs: Record<string, string> = {
@@ -594,9 +620,11 @@ function ActorsPanel() {
 
       <div className="flex items-center justify-between">
         <p className="text-xs" style={{ color: 'var(--text-3)' }}>{actors.length} threat actors</p>
-        <button onClick={() => setShowAdd(true)} className="g-btn g-btn-primary text-xs">
-          <Plus className="w-3.5 h-3.5" /> Add Actor
-        </button>
+        {canWrite && (
+          <button onClick={() => setShowAdd(true)} className="g-btn g-btn-primary text-xs">
+            <Plus className="w-3.5 h-3.5" /> Add Actor
+          </button>
+        )}
       </div>
 
       {loading ? (
@@ -639,10 +667,12 @@ function ActorsPanel() {
                     <p className="text-[11px] truncate" style={{ color: 'var(--text-3)' }}>{a.description}</p>
                   )}
                 </div>
-                <button onClick={e => { e.stopPropagation(); remove(a.id); }}
-                  className="p-1 hover:opacity-70" style={{ color: 'var(--text-3)' }}>
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                {canWrite && (
+                  <button onClick={e => { e.stopPropagation(); setConfirmRemove(a); }}
+                    className="p-1 hover:opacity-70" style={{ color: 'var(--text-3)' }} title="Remove actor">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
               {expanded === a.id && (
@@ -761,6 +791,18 @@ function ActorsPanel() {
           </div>
         </div>
       )}
+
+      {confirmRemove && (
+        <Modal title={`Remove threat actor "${confirmRemove.name}"?`} onClose={() => setConfirmRemove(null)}>
+          <p className="text-xs mb-4" style={{ color: 'var(--text-2)' }}>
+            This will permanently remove this threat actor profile.
+          </p>
+          <div className="flex gap-2 justify-end">
+            <button type="button" onClick={() => setConfirmRemove(null)} className="g-btn g-btn-ghost text-xs">Cancel</button>
+            <button type="button" onClick={() => { const t = confirmRemove; setConfirmRemove(null); void remove(t.id); }} className="g-btn g-btn-danger text-xs">Remove Actor</button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -795,20 +837,22 @@ function ModalActions({ onCancel, onConfirm, saving, disabled, label }: {
 }
 
 function MInput({ label, value, onChange, placeholder, mono }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; mono?: boolean }) {
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   return (
     <div>
-      <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>{label}</label>
-      <input value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder}
+      <label htmlFor={`ti-${slug}`} className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>{label}</label>
+      <input id={`ti-${slug}`} name={slug} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder}
         className={`g-input ${mono ? 'font-mono' : ''}`} />
     </div>
   );
 }
 
 function MSelect({ label, value, onChange, options, capitalize }: { label: string; value: string; onChange: (v: string) => void; options: string[]; capitalize?: boolean }) {
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   return (
     <div>
-      <label className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>{label}</label>
-      <select value={value} onChange={e => onChange(e.target.value)} className="g-select">
+      <label htmlFor={`ti-${slug}`} className="block text-xs mb-1" style={{ color: 'var(--text-3)' }}>{label}</label>
+      <select id={`ti-${slug}`} name={slug} value={value} onChange={e => onChange(e.target.value)} className="g-select">
         {options.map(o => <option key={o} value={o}>{capitalize ? o.charAt(0).toUpperCase() + o.slice(1) : o.toUpperCase()}</option>)}
       </select>
     </div>
@@ -922,8 +966,11 @@ function ToastEl({ msg, isError }: { msg: string; isError?: boolean }) {
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function ThreatIntelPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<ViewTab>('overview');
   const [confirmDeleteFeed, setConfirmDeleteFeed] = useState<ThreatFeed | null>(null);
+  const [confirmDeleteIOC, setConfirmDeleteIOC] = useState<IOC | null>(null);
   const [hours, setHours] = useState(24);
   const loaded = useRef<Partial<Record<ViewTab, boolean>>>({});
 
@@ -1015,8 +1062,12 @@ export default function ThreatIntelPage() {
   }, []);
 
   const loadFeeds = useCallback(async () => {
-    const r = await threatFeedsAPI.getAll();
-    setFeeds(r.data || []);
+    try {
+      const r = await threatFeedsAPI.getAll();
+      setFeeds(r.data || []);
+    } catch {
+      setFeeds([]);
+    }
   }, []);
 
   useEffect(() => { if (tab === 'iocs') loadIOCs(iocPage, debouncedIocSearch, typeFilter); }, [loadIOCs, iocPage, debouncedIocSearch, typeFilter, tab]);
@@ -1070,6 +1121,8 @@ export default function ThreatIntelPage() {
         }
         default: break;
       }
+    } catch {
+      notify('Could not load section data', true);
     } finally {
       setLoadingTab(false);
     }
@@ -1077,8 +1130,8 @@ export default function ThreatIntelPage() {
 
   useEffect(() => {
     loaded.current = {};
-    loadTab(tab);
-  }, [tab, hours]);
+    void loadTab(tab);
+  }, [tab, hours, loadTab]);
 
   // IOC CRUD
   const serializeIocForm = (f: typeof iocForm) => ({ ...f, expires_at: f.expires_at || null });
@@ -1094,8 +1147,20 @@ export default function ThreatIntelPage() {
     try { await iocsAPI.update(showEditIOC.id, serializeIocForm(iocForm)); loadIOCs(iocPage, debouncedIocSearch, typeFilter); setShowEditIOC(null); notify('IOC updated'); }
     finally { setSaving(false); }
   };
-  const deleteIOC = async (id: number) => { await iocsAPI.delete(id); setIocs(p => p.filter(i => i.id !== id)); setIocTotal(t => t - 1); notify('IOC deleted'); };
-  const toggleIOC = async (ioc: IOC) => { ioc.enabled ? await iocsAPI.disable(ioc.id) : await iocsAPI.enable(ioc.id); setIocs(p => p.map(i => i.id === ioc.id ? { ...i, enabled: !i.enabled } : i)); };
+  const deleteIOC = async (id: number) => {
+    try {
+      await iocsAPI.delete(id);
+      setIocs(p => p.filter(i => i.id !== id));
+      setIocTotal(t => t - 1);
+      notify('IOC deleted');
+    } catch { notify('Failed to delete IOC', true); }
+  };
+  const toggleIOC = async (ioc: IOC) => {
+    try {
+      ioc.enabled ? await iocsAPI.disable(ioc.id) : await iocsAPI.enable(ioc.id);
+      setIocs(p => p.map(i => i.id === ioc.id ? { ...i, enabled: !i.enabled } : i));
+    } catch { notify('Failed to update IOC', true); }
+  };
   const openEditIOC = (ioc: IOC) => {
     setIocForm({ indicator: ioc.indicator, type: ioc.type, severity: ioc.severity, description: ioc.description, enabled: ioc.enabled, expires_at: ioc.expires_at ? String(ioc.expires_at).slice(0, 10) : '' });
     setShowEditIOC(ioc);
@@ -1185,7 +1250,7 @@ export default function ThreatIntelPage() {
         : 'Loading…'}
       actions={
         <div className="flex items-center gap-2">
-          <select value={hours} onChange={e => { setHours(Number(e.target.value)); loaded.current = {}; }}
+          <select id="threat-intel-window" name="hours" value={hours} onChange={e => { setHours(Number(e.target.value)); loaded.current = {}; }}
             className="g-select text-xs py-1">
             {[6, 12, 24, 48, 168].map(h => <option key={h} value={h}>{h === 168 ? '7d' : `${h}h`}</option>)}
           </select>
@@ -1289,15 +1354,19 @@ export default function ThreatIntelPage() {
             ))}
             <div className="relative ml-auto">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
-              <input value={iocSearch} onChange={e => setIocSearch(e.target.value)}
+              <input id="ti-ioc-search" name="iocSearch" value={iocSearch} onChange={e => setIocSearch(e.target.value)}
                 placeholder="Search indicator…" className="g-input pl-9" style={{ width: 220, height: 34 }} />
             </div>
-            <button type="button" onClick={() => setShowBulk(true)} className="g-btn g-btn-ghost text-xs">
-              <Upload className="h-3.5 w-3.5" /> Bulk Import
-            </button>
-            <button type="button" onClick={() => { setIocForm({ ...emptyIOC }); setShowAddIOC(true); }} className="g-btn g-btn-primary text-xs">
-              <Plus className="h-3.5 w-3.5" /> Add IOC
-            </button>
+            {canWrite && (
+              <>
+                <button type="button" onClick={() => setShowBulk(true)} className="g-btn g-btn-ghost text-xs">
+                  <Upload className="h-3.5 w-3.5" /> Bulk Import
+                </button>
+                <button type="button" onClick={() => { setIocForm({ ...emptyIOC }); setShowAddIOC(true); }} className="g-btn g-btn-primary text-xs">
+                  <Plus className="h-3.5 w-3.5" /> Add IOC
+                </button>
+              </>
+            )}
           </div>
 
           <div className="g-table">
@@ -1321,14 +1390,24 @@ export default function ThreatIntelPage() {
                     {(ioc.hit_count ?? 0).toLocaleString()}
                   </span>
                   <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>{ioc.last_seen ? timeAgo(String(ioc.last_seen)) : '—'}</span>
-                  <button type="button" onClick={() => toggleIOC(ioc)} className="flex items-center gap-1 text-[10px]"
-                    style={{ color: ioc.enabled ? 'var(--green)' : 'var(--text-3)' }}>
-                    {ioc.enabled ? <ToggleRight className="h-4 w-4" /> : <ToggleLeft className="h-4 w-4" />}
-                    {ioc.enabled ? 'On' : 'Off'}
-                  </button>
+                  {canWrite ? (
+                    <button type="button" onClick={() => toggleIOC(ioc)} className="flex items-center gap-1 text-[10px]"
+                      style={{ color: ioc.enabled ? 'var(--green)' : 'var(--text-3)' }}>
+                      {ioc.enabled ? <ToggleRight className="h-4 w-4" /> : <ToggleLeft className="h-4 w-4" />}
+                      {ioc.enabled ? 'On' : 'Off'}
+                    </button>
+                  ) : (
+                    <span className="flex items-center gap-1 text-[10px]" style={{ color: ioc.enabled ? 'var(--green)' : 'var(--text-3)' }}>
+                      {ioc.enabled ? 'On' : 'Off'}
+                    </span>
+                  )}
                   <div className="flex items-center justify-end gap-1">
-                    <ActionBtn icon={<Edit2 className="h-3.5 w-3.5" />} onClick={() => openEditIOC(ioc)} />
-                    <ActionBtn icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => deleteIOC(ioc.id)} danger />
+                    {canWrite && (
+                      <>
+                        <ActionBtn icon={<Edit2 className="h-3.5 w-3.5" />} onClick={() => openEditIOC(ioc)} />
+                        <ActionBtn icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => setConfirmDeleteIOC(ioc)} danger />
+                      </>
+                    )}
                   </div>
                 </div>
               ))
@@ -1343,9 +1422,11 @@ export default function ThreatIntelPage() {
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <p className="text-xs" style={{ color: 'var(--text-3)' }}>{feeds.length} feeds configured</p>
-            <button type="button" onClick={() => setShowAddFeed(true)} className="g-btn g-btn-primary text-xs">
-              <Plus className="h-3.5 w-3.5" /> Add Feed
-            </button>
+            {canWrite && (
+              <button type="button" onClick={() => setShowAddFeed(true)} className="g-btn g-btn-primary text-xs">
+                <Plus className="h-3.5 w-3.5" /> Add Feed
+              </button>
+            )}
           </div>
 
           {/* Feed provider tiles */}
@@ -1383,15 +1464,19 @@ export default function ThreatIntelPage() {
                     <FeedHealthDot healthy={healthy} />
                     <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>{f.last_sync ? timeAgo(f.last_sync) : 'Never'}</span>
                     <div className="flex justify-end gap-1">
-                      <button type="button" onClick={() => syncFeed(f)} disabled={syncingId === f.id} className="g-btn g-btn-ghost text-[11px]" style={{ padding: '3px 8px' }}>
-                        <RefreshCw className={`h-3 w-3 ${syncingId === f.id ? 'animate-spin' : ''}`} /> Sync
-                      </button>
-                      <button type="button" onClick={() => openEditFeed(f)} className="g-btn g-btn-ghost text-[11px]" style={{ padding: '3px 8px' }}>
-                        <Edit2 className="h-3 w-3" />
-                      </button>
-                      <button type="button" onClick={() => deleteFeed(f)} className="g-btn g-btn-ghost text-[11px]" style={{ padding: '3px 8px', color: 'var(--red)' }}>
-                        <Trash2 className="h-3 w-3" />
-                      </button>
+                      {canWrite && (
+                        <>
+                          <button type="button" onClick={() => syncFeed(f)} disabled={syncingId === f.id} className="g-btn g-btn-ghost text-[11px]" style={{ padding: '3px 8px' }}>
+                            <RefreshCw className={`h-3 w-3 ${syncingId === f.id ? 'animate-spin' : ''}`} /> Sync
+                          </button>
+                          <button type="button" onClick={() => openEditFeed(f)} className="g-btn g-btn-ghost text-[11px]" style={{ padding: '3px 8px' }}>
+                            <Edit2 className="h-3 w-3" />
+                          </button>
+                          <button type="button" onClick={() => deleteFeed(f)} className="g-btn g-btn-ghost text-[11px]" style={{ padding: '3px 8px', color: 'var(--red)' }}>
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );
@@ -1402,7 +1487,7 @@ export default function ThreatIntelPage() {
       )}
 
       {/* ── Threat Actors ── */}
-      {tab === 'actors' && <ActorsPanel />}
+      {tab === 'actors' && <ActorsPanel canWrite={canWrite} />}
 
       {/* ── Campaigns ── */}
       {tab === 'campaigns' && (
@@ -1694,7 +1779,7 @@ export default function ThreatIntelPage() {
       )}
 
       {/* ── AI Intel ── */}
-      {tab === 'ai' && <AIIntelPanel />}
+      {tab === 'ai' && <AIIntelPanel canWrite={canWrite} />}
 
       {/* ── Modals (IOC) ── */}
       {(showAddIOC || showEditIOC) && (
@@ -1780,6 +1865,18 @@ export default function ThreatIntelPage() {
           <div className="flex gap-2 justify-end">
             <button type="button" onClick={() => setConfirmDeleteFeed(null)} className="g-btn g-btn-ghost text-xs">Cancel</button>
             <button type="button" onClick={() => executeDeleteFeed(confirmDeleteFeed)} className="g-btn g-btn-danger text-xs">Delete Feed</button>
+          </div>
+        </Modal>
+      )}
+
+      {confirmDeleteIOC && (
+        <Modal title={`Delete IOC "${confirmDeleteIOC.indicator}"?`} onClose={() => setConfirmDeleteIOC(null)}>
+          <p className="text-xs mb-4" style={{ color: 'var(--text-2)' }}>
+            This will permanently remove this indicator from your tenant IOC list.
+          </p>
+          <div className="flex gap-2 justify-end">
+            <button type="button" onClick={() => setConfirmDeleteIOC(null)} className="g-btn g-btn-ghost text-xs">Cancel</button>
+            <button type="button" onClick={() => { const t = confirmDeleteIOC; setConfirmDeleteIOC(null); void deleteIOC(t.id); }} className="g-btn g-btn-danger text-xs">Delete IOC</button>
           </div>
         </Modal>
       )}

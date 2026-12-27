@@ -5,6 +5,7 @@ import { RootLayout } from '@/components/layout/RootLayout';
 import { dfirAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import { MetricCard, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { Activity, BookOpen, Brain, ChevronDown, ChevronRight, Clock, Database, Download, ExternalLink, Eye, FileText, GitBranch, Globe, Package, Play, Plus, Save, Search, Shield, Trash2, X, Zap } from 'lucide-react';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -91,8 +92,12 @@ const EMPTY_INV: Partial<Investigation> = {
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function DFIRPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<TabKey>('dashboard');
   const loaded = useRef<Partial<Record<TabKey, boolean>>>({});
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [confirmDeleteNote, setConfirmDeleteNote] = useState<NotebookEntry | null>(null);
 
   const [dash, setDash]                   = useState<any>(null);
   const [investigations, setInvestigations] = useState<Investigation[]>([]);
@@ -182,8 +187,12 @@ export default function DFIRPage() {
   // ── Data loading ───────────────────────────────────────────────────────────
 
   const loadInvestigations = useCallback(async () => {
-    const r = await dfirAPI.investigations({ status: invStatusFilter || undefined });
-    setInvestigations(r.data || []);
+    try {
+      const r = await dfirAPI.investigations({ status: invStatusFilter || undefined });
+      setInvestigations(r.data || []);
+    } catch {
+      setLoadError('Failed to load DFIR investigations.');
+    }
   }, [invStatusFilter]);
 
   useEffect(() => { loadInvestigations(); }, [loadInvestigations]);
@@ -191,26 +200,34 @@ export default function DFIRPage() {
   useEffect(() => {
     if (loaded.current[tab]) return;
     loaded.current[tab] = true;
-    if (tab === 'dashboard') dfirAPI.dashboard().then(r => setDash(r.data));
-    if (tab === 'reports')   dfirAPI.analytics().then(r => setAnalytics(r.data));
+    const onErr = (msg: string) => () => {
+      delete loaded.current[tab];
+      setLoadError(msg);
+    };
+    if (tab === 'dashboard') dfirAPI.dashboard().then(r => setDash(r.data)).catch(onErr('Failed to load DFIR dashboard.'));
+    if (tab === 'reports')   dfirAPI.analytics().then(r => setAnalytics(r.data)).catch(onErr('Failed to load DFIR analytics.'));
   }, [tab]);
 
   const loadInvestigationData = useCallback(async (inv: Investigation) => {
     setActiveInv(inv);
-    const [evR, tlR, ptR, netR, nbR, taskR] = await Promise.all([
-      dfirAPI.evidence({ investigation_id: inv.id }),
-      dfirAPI.timeline(inv.id),
-      dfirAPI.processTree(inv.id),
-      dfirAPI.network(inv.id),
-      dfirAPI.notebook(inv.id),
-      dfirAPI.tasks(inv.id),
-    ]);
-    setEvidence(evR.data || []);
-    setTimeline(tlR.data || []);
-    setProcessTree(ptR.data || null);
-    setNetwork(netR.data || []);
-    setNotebook(nbR.data || []);
-    setTasks(taskR.data || []);
+    try {
+      const [evR, tlR, ptR, netR, nbR, taskR] = await Promise.all([
+        dfirAPI.evidence({ investigation_id: inv.id }),
+        dfirAPI.timeline(inv.id),
+        dfirAPI.processTree(inv.id),
+        dfirAPI.network(inv.id),
+        dfirAPI.notebook(inv.id),
+        dfirAPI.tasks(inv.id),
+      ]);
+      setEvidence(evR.data || []);
+      setTimeline(tlR.data || []);
+      setProcessTree(ptR.data || null);
+      setNetwork(netR.data || []);
+      setNotebook(nbR.data || []);
+      setTasks(taskR.data || []);
+    } catch {
+      setLoadError('Failed to load investigation details.');
+    }
   }, []);
 
   const openInvestigation = (inv: Investigation) => {
@@ -266,12 +283,14 @@ export default function DFIRPage() {
   const addTimelineEvent = async () => {
     const id = activeInv?.id || invForm.id;
     if (!id || !manualEvent.description) return;
-    await dfirAPI.addTimelineEvent(id, manualEvent);
-    const r = await dfirAPI.timeline(id);
-    setTimeline(r.data || []);
-    setManualEvent({ description: '', event_type: 'analyst', severity: 'info' });
-    setAddingEvent(false);
-    notify('Event added');
+    try {
+      await dfirAPI.addTimelineEvent(id, manualEvent);
+      const r = await dfirAPI.timeline(id);
+      setTimeline(r.data || []);
+      setManualEvent({ description: '', event_type: 'analyst', severity: 'info' });
+      setAddingEvent(false);
+      notify('Event added');
+    } catch { notify('Failed to add event'); }
   };
 
   const runMemoryAnalysis = async () => {
@@ -302,8 +321,10 @@ export default function DFIRPage() {
   const loadArtifacts = async () => {
     const id = activeInv?.id || invForm.id;
     if (!id) { notify('Open an investigation first'); return; }
-    const r = await dfirAPI.artifacts(id, { platform: artifactPlatform, artifact: artifactType });
-    setArtifactData(r.data);
+    try {
+      const r = await dfirAPI.artifacts(id, { platform: artifactPlatform, artifact: artifactType });
+      setArtifactData(r.data);
+    } catch { notify('Failed to load artifacts'); }
   };
 
   const runAI = async () => {
@@ -318,16 +339,22 @@ export default function DFIRPage() {
   const addNote = async () => {
     const id = activeInv?.id || invForm.id;
     if (!id || !noteForm.content) return;
-    await dfirAPI.addNote(id, noteForm);
-    const r = await dfirAPI.notebook(id);
-    setNotebook(r.data || []);
-    setNoteForm({ entry_type: 'note', title: '', content: '', tags: '' });
-    notify('Note added');
+    try {
+      await dfirAPI.addNote(id, noteForm);
+      const r = await dfirAPI.notebook(id);
+      setNotebook(r.data || []);
+      setNoteForm({ entry_type: 'note', title: '', content: '', tags: '' });
+      notify('Note added');
+    } catch { notify('Failed to add note'); }
   };
 
   const deleteNote = async (nid: number) => {
-    await dfirAPI.deleteNote(nid);
-    setNotebook(prev => prev.filter(n => n.id !== nid));
+    try {
+      await dfirAPI.deleteNote(nid);
+      setNotebook(prev => prev.filter(n => n.id !== nid));
+      setConfirmDeleteNote(null);
+      notify('Note deleted');
+    } catch { notify('Failed to delete note'); }
   };
 
   const generateReport = async () => {
@@ -352,21 +379,27 @@ export default function DFIRPage() {
 
   const loadCustody = async (eid: number) => {
     setSelectedEvidenceId(eid);
-    const r = await dfirAPI.custody(eid);
-    setCustody(r.data || []);
+    try {
+      const r = await dfirAPI.custody(eid);
+      setCustody(r.data || []);
+    } catch { notify('Failed to load chain of custody'); }
   };
 
   const runSearch = async () => {
     if (!searchQ) return;
-    const r = await dfirAPI.search(searchQ);
-    setSearchResults(r.data);
+    try {
+      const r = await dfirAPI.search(searchQ);
+      setSearchResults(r.data);
+    } catch { notify('Search failed'); }
   };
 
   const loadThreatIntel = async () => {
     const id = activeInv?.id || invForm.id;
     if (!id) { notify('Open an investigation first'); return; }
-    const r = await dfirAPI.threatIntel(id);
-    setThreatIntel(r.data);
+    try {
+      const r = await dfirAPI.threatIntel(id);
+      setThreatIntel(r.data);
+    } catch { notify('Threat intel enrichment failed'); }
   };
 
   // ── Derived ────────────────────────────────────────────────────────────────
@@ -409,8 +442,10 @@ export default function DFIRPage() {
             {node.cmdline && <p className="text-[10px] font-mono truncate" style={{ color: suspicious ? '#fb923c' : 'var(--text-3)', maxWidth: 480 }}>{node.cmdline}</p>}
             {node.exe_path && <p className="text-[9px] truncate" style={{ color: 'var(--text-3)' }}>{node.exe_path}</p>}
           </div>
-          <button onClick={() => { setResponseTarget(String(node.pid)); setResponseTargetHost(node.host); setResponseAction('kill_process'); setShowResponse(true); }}
-            className="opacity-0 group-hover:opacity-100 g-btn g-btn-ghost text-[9px] px-1.5 py-0.5 shrink-0">Kill</button>
+          {canWrite && (
+            <button onClick={() => { setResponseTarget(String(node.pid)); setResponseTargetHost(node.host); setResponseAction('kill_process'); setShowResponse(true); }}
+              className="opacity-0 group-hover:opacity-100 g-btn g-btn-ghost text-[9px] px-1.5 py-0.5 shrink-0">Kill</button>
+          )}
         </div>
         {expanded && hasChildren && node.children.map((child: any) => <ProcessNode key={child.pid} node={child} depth={depth + 1} />)}
       </div>
@@ -421,6 +456,14 @@ export default function DFIRPage() {
 
   return (
     <RootLayout title="DFIR" subtitle="Digital Forensics & Incident Response · Evidence · Timeline · Memory · Artifacts">
+
+      {loadError && (
+        <div className="mb-3 px-4 py-2.5 rounded-xl text-xs flex items-center justify-between"
+          style={{ background: 'rgba(248,81,73,0.12)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.3)' }}>
+          <span>{loadError}</span>
+          <button onClick={() => setLoadError(null)} className="opacity-70 hover:opacity-100"><X className="h-3.5 w-3.5" /></button>
+        </div>
+      )}
 
       {toast && <div className="fixed bottom-5 right-5 z-50 g-panel px-4 py-3 text-sm" style={{ color: 'var(--text-1)' }}>{toast}</div>}
 
@@ -433,17 +476,17 @@ export default function DFIRPage() {
         footer={
           <>
             <button onClick={() => setShowResponse(false)} className="g-btn g-btn-ghost text-xs">Cancel</button>
-            <button onClick={sendResponse} className="g-btn g-btn-primary text-xs">Execute</button>
+            <button onClick={sendResponse} disabled={!responseTarget.trim()} className="g-btn g-btn-primary text-xs">Execute</button>
           </>
         }>
         <div className="space-y-3">
-          <select value={responseAction} onChange={e => setResponseAction(e.target.value)} className="g-select w-full text-sm">
+          <select id="dfir-resp-action" name="response_action" value={responseAction} onChange={e => setResponseAction(e.target.value)} className="g-select w-full text-sm">
             {RESPONSE_ACTS.map(a => <option key={a} value={a}>{a.replace(/_/g, ' ')}</option>)}
           </select>
-          <input value={responseTarget} onChange={e => setResponseTarget(e.target.value)} className="g-input w-full text-sm"
+          <input id="dfir-resp-target" name="response_target" value={responseTarget} onChange={e => setResponseTarget(e.target.value)} className="g-input w-full text-sm"
             placeholder={responseAction === 'kill_process' ? 'PID' : responseAction === 'quarantine_file' ? 'File path' : responseAction === 'block_ip' ? 'IP address' : 'Target host'} />
           {(responseAction === 'kill_process' || responseAction === 'quarantine_file') && (
-            <input value={responseTargetHost} onChange={e => setResponseTargetHost(e.target.value)} className="g-input w-full text-sm" placeholder="Target host (which agent to dispatch to)" />
+            <input id="dfir-resp-host" name="response_host" value={responseTargetHost} onChange={e => setResponseTargetHost(e.target.value)} className="g-input w-full text-sm" placeholder="Target host (which agent to dispatch to)" />
           )}
         </div>
       </Modal>
@@ -461,13 +504,15 @@ export default function DFIRPage() {
         <div className="flex gap-2 items-center pb-1.5">
           <div className="relative">
             <Search className="absolute left-2.5 top-2 h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
-            <input value={searchQ} onChange={e => setSearchQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && runSearch()}
+            <input id="dfir-global-search" name="dfir_search" value={searchQ} onChange={e => setSearchQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && runSearch()}
               className="g-input pl-8 text-xs" style={{ width: 180, height: 32 }} placeholder="Search DFIR…" />
           </div>
-          <button onClick={() => { setInvForm({ ...EMPTY_INV }); setIsEditInv(false); setActiveInv(null); setTab('investigations'); }}
-            className="g-btn g-btn-primary text-xs flex items-center gap-1.5">
-            <Plus className="h-3 w-3" />New Investigation
-          </button>
+          {canWrite && (
+            <button onClick={() => { setInvForm({ ...EMPTY_INV }); setIsEditInv(false); setActiveInv(null); setTab('investigations'); }}
+              className="g-btn g-btn-primary text-xs flex items-center gap-1.5">
+              <Plus className="h-3 w-3" />New Investigation
+            </button>
+          )}
         </div>
       </div>
 
@@ -549,9 +594,9 @@ export default function DFIRPage() {
             <div className="flex gap-2">
               <div className="relative flex-1">
                 <Search className="absolute left-2.5 top-2.5 h-3 w-3" style={{ color: 'var(--text-3)' }} />
-                <input value={invSearch} onChange={e => setInvSearch(e.target.value)} className="g-input w-full pl-8 text-xs" placeholder="Search…" />
+                <input id="dfir-inv-search" name="inv_search" value={invSearch} onChange={e => setInvSearch(e.target.value)} className="g-input w-full pl-8 text-xs" placeholder="Search…" />
               </div>
-              <select value={invStatusFilter} onChange={e => setInvStatusFilter(e.target.value)} className="g-select text-xs">
+              <select id="dfir-inv-status" name="inv_status" value={invStatusFilter} onChange={e => setInvStatusFilter(e.target.value)} className="g-select text-xs">
                 <option value="">All</option><option value="open">Open</option><option value="in_progress">In Progress</option><option value="closed">Closed</option>
               </select>
             </div>
@@ -583,10 +628,12 @@ export default function DFIRPage() {
                 {isEditInv ? invForm.title || 'Untitled' : 'New Investigation'}
                 {isEditInv && <span className="ml-2 text-[10px]" style={{ color: 'var(--text-3)' }}>{invForm.investigation_id} · v{invForm.version}</span>}
               </p>
-              <button onClick={saveInvestigation} disabled={savingInv} className="g-btn g-btn-primary text-xs flex items-center gap-1.5">
-                <Save className="h-3 w-3" />{savingInv ? 'Saving…' : isEditInv ? 'Update' : 'Create'}
-              </button>
-              {isEditInv && <button onClick={() => { const h = invForm.target_hosts?.split(',')[0] || ''; setResponseTarget(h); setResponseTargetHost(h); setShowResponse(true); }} className="g-btn g-btn-ghost text-xs flex items-center gap-1.5"><Zap className="h-3 w-3" />Respond</button>}
+              {canWrite && (
+                <button onClick={saveInvestigation} disabled={savingInv} className="g-btn g-btn-primary text-xs flex items-center gap-1.5">
+                  <Save className="h-3 w-3" />{savingInv ? 'Saving…' : isEditInv ? 'Update' : 'Create'}
+                </button>
+              )}
+              {canWrite && isEditInv && <button onClick={() => { const h = invForm.target_hosts?.split(',')[0] || ''; setResponseTarget(h); setResponseTargetHost(h); setShowResponse(true); }} className="g-btn g-btn-ghost text-xs flex items-center gap-1.5"><Zap className="h-3 w-3" />Respond</button>}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -621,11 +668,11 @@ export default function DFIRPage() {
             </div>
 
             {/* AI assistant */}
-            {isEditInv && (
+            {isEditInv && canWrite && (
               <div className="g-card p-4 space-y-2">
                 <p className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>AI Investigation Assistant</p>
                 <div className="flex gap-2">
-                  <select value={aiAction} onChange={e => setAiAction(e.target.value)} className="g-select text-xs flex-1">
+                  <select id="dfir-ai-action" name="ai_action" value={aiAction} onChange={e => setAiAction(e.target.value)} className="g-select text-xs flex-1">
                     <option value="summarize">Summarize Investigation</option>
                     <option value="root_cause">Determine Root Cause</option>
                     <option value="recommend">Recommend Actions</option>
@@ -683,7 +730,7 @@ export default function DFIRPage() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="g-card p-4 space-y-3">
               <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>Remote Evidence Collection</p>
-              <input value={collectHost} onChange={e => setCollectHost(e.target.value)} className="g-input w-full text-sm" placeholder="Target hostname or IP *" />
+              <input id="dfir-collect-host" name="collect_host" value={collectHost} onChange={e => setCollectHost(e.target.value)} className="g-input w-full text-sm" placeholder="Target hostname or IP *" />
               <div className="flex gap-2">
                 {(['windows','linux','macos'] as const).map(p => (
                   <button key={p} onClick={() => { setCollectPlatform(p); setCollectArtifacts([]); }}
@@ -705,9 +752,13 @@ export default function DFIRPage() {
                   ))}
                 </div>
               </div>
-              <button onClick={triggerCollect} disabled={collecting || !collectHost || !activeInv} className="g-btn g-btn-primary text-xs w-full flex items-center justify-center gap-1.5">
-                <Download className="h-3.5 w-3.5" />{collecting ? 'Collecting…' : 'Collect Evidence'}
-              </button>
+              {canWrite ? (
+                <button onClick={triggerCollect} disabled={collecting || !collectHost || !activeInv} className="g-btn g-btn-primary text-xs w-full flex items-center justify-center gap-1.5">
+                  <Download className="h-3.5 w-3.5" />{collecting ? 'Collecting…' : 'Collect Evidence'}
+                </button>
+              ) : (
+                <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to collect remote evidence.</p>
+              )}
               {collectResult && (
                 <div className="rounded-lg p-3" style={{ background: 'rgba(34,197,94,0.08)', border: '1px solid rgba(34,197,94,0.3)' }}>
                   <p className="text-xs font-semibold" style={{ color: '#22c55e' }}>{collectResult.evidence_count} artifact sets collected from {collectResult.host}</p>
@@ -799,18 +850,18 @@ export default function DFIRPage() {
             <button onClick={() => setAddingEvent(true)} className="g-btn g-btn-ghost text-xs flex items-center gap-1.5"><Plus className="h-3 w-3" />Add Event</button>
             <span className="text-[10px] ml-auto" style={{ color: 'var(--text-3)' }}>{filteredTimeline.length} events</span>
           </div>
-          {addingEvent && (
+          {addingEvent && canWrite && (
             <div className="g-card p-3 space-y-2">
               <div className="flex gap-2">
-                <select value={manualEvent.event_type} onChange={e => setManualEvent(p => ({ ...p, event_type: e.target.value }))} className="g-select text-xs">
+                <select id="dfir-evt-type" name="event_type" value={manualEvent.event_type} onChange={e => setManualEvent(p => ({ ...p, event_type: e.target.value }))} className="g-select text-xs">
                   {['analyst','login','process','registry','network','file','usb'].map(t => <option key={t} value={t}>{t}</option>)}
                 </select>
-                <select value={manualEvent.severity} onChange={e => setManualEvent(p => ({ ...p, severity: e.target.value }))} className="g-select text-xs">
+                <select id="dfir-evt-sev" name="event_severity" value={manualEvent.severity} onChange={e => setManualEvent(p => ({ ...p, severity: e.target.value }))} className="g-select text-xs">
                   {['info','low','medium','high','critical'].map(v => <option key={v} value={v}>{v}</option>)}
                 </select>
               </div>
               <div className="flex gap-2">
-                <input value={manualEvent.description} onChange={e => setManualEvent(p => ({ ...p, description: e.target.value }))} className="g-input flex-1 text-xs" placeholder="Event description…" />
+                <input id="dfir-evt-desc" name="event_description" value={manualEvent.description} onChange={e => setManualEvent(p => ({ ...p, description: e.target.value }))} className="g-input flex-1 text-xs" placeholder="Event description…" />
                 <button onClick={addTimelineEvent} className="g-btn g-btn-primary text-xs">Add</button>
                 <button onClick={() => setAddingEvent(false)} className="g-btn g-btn-ghost text-xs">Cancel</button>
               </div>
@@ -861,9 +912,11 @@ export default function DFIRPage() {
         <div className="space-y-4">
           <div className="flex gap-2 items-center">
             <p className="text-sm font-semibold flex-1" style={{ color: 'var(--text-1)' }}>Process Tree {processTree ? `— ${processTree.total} processes` : ''}</p>
-            <button onClick={runMemoryAnalysis} disabled={memoryRunning} className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
-              <Brain className="h-3 w-3" />{memoryRunning ? 'Analyzing…' : 'Memory Analysis'}
-            </button>
+            {canWrite && (
+              <button onClick={runMemoryAnalysis} disabled={memoryRunning} className="g-btn g-btn-ghost text-xs flex items-center gap-1.5">
+                <Brain className="h-3 w-3" />{memoryRunning ? 'Analyzing…' : 'Memory Analysis'}
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="g-card p-4 overflow-auto max-h-[60vh]" style={{ fontFamily: 'monospace' }}>
@@ -915,8 +968,8 @@ export default function DFIRPage() {
             <div className="g-card p-4 space-y-3">
               <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>File Analysis</p>
               <div className="flex gap-2">
-                <input value={fileHash} onChange={e => setFileHash(e.target.value)} className="g-input flex-1 text-xs font-mono" placeholder="SHA256 hash or file path…" />
-                <button onClick={runFileAnalysis} disabled={fileAnalyzing} className="g-btn g-btn-primary text-xs">{fileAnalyzing ? 'Analyzing…' : 'Analyze'}</button>
+                <input id="dfir-file-hash" name="file_hash" value={fileHash} onChange={e => setFileHash(e.target.value)} className="g-input flex-1 text-xs font-mono" placeholder="SHA256 hash or file path…" />
+                {canWrite && <button onClick={runFileAnalysis} disabled={fileAnalyzing} className="g-btn g-btn-primary text-xs">{fileAnalyzing ? 'Analyzing…' : 'Analyze'}</button>}
               </div>
               {fileAnalysis && (
                 <div className="space-y-3">
@@ -947,11 +1000,13 @@ export default function DFIRPage() {
               <div className="g-card p-4 space-y-3">
                 <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>Malware Analysis</p>
                 <div className="flex gap-2">
-                  <input value={malwareHash} onChange={e => setMalwareHash(e.target.value)} className="g-input flex-1 text-xs font-mono" placeholder="SHA256 hash…" />
-                  <input value={malwareName} onChange={e => setMalwareName(e.target.value)} className="g-input flex-1 text-xs" placeholder="File name (optional)" />
-                  <button onClick={runMalwareAnalysis} disabled={malwareAnalyzing} className="g-btn g-btn-primary text-xs flex items-center gap-1.5">
-                    <Shield className="h-3 w-3" />{malwareAnalyzing ? 'Analyzing…' : 'Analyze'}
-                  </button>
+                  <input id="dfir-malware-hash" name="malware_hash" value={malwareHash} onChange={e => setMalwareHash(e.target.value)} className="g-input flex-1 text-xs font-mono" placeholder="SHA256 hash…" />
+                  <input id="dfir-malware-name" name="malware_name" value={malwareName} onChange={e => setMalwareName(e.target.value)} className="g-input flex-1 text-xs" placeholder="File name (optional)" />
+                  {canWrite && (
+                    <button onClick={runMalwareAnalysis} disabled={malwareAnalyzing} className="g-btn g-btn-primary text-xs flex items-center gap-1.5">
+                      <Shield className="h-3 w-3" />{malwareAnalyzing ? 'Analyzing…' : 'Analyze'}
+                    </button>
+                  )}
                 </div>
               </div>
               {malwareAnalysis && (
@@ -976,7 +1031,7 @@ export default function DFIRPage() {
             <div className="g-card p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <p className="text-xs font-semibold uppercase tracking-wider flex-1" style={{ color: 'var(--text-3)' }}>Network Forensics</p>
-                <select value={netProto} onChange={e => setNetProto(e.target.value)} className="g-select text-xs">
+                <select id="dfir-net-proto" name="net_proto" value={netProto} onChange={e => setNetProto(e.target.value)} className="g-select text-xs">
                   <option value="">All</option>{['TCP','UDP','HTTP','DNS','SMB','RDP','SSH'].map(p => <option key={p} value={p}>{p}</option>)}
                 </select>
               </div>
@@ -991,7 +1046,7 @@ export default function DFIRPage() {
                       <td className="g-tr text-[10px]" style={{ color: 'var(--text-3)' }}>{c.state}</td>
                       <td className="g-tr text-[10px]" style={{ color: 'var(--text-2)' }}>{c.process_name}</td>
                       <td className="g-tr text-[10px]" style={{ color: 'var(--text-3)' }}>{c.country}</td>
-                      <td className="g-tr"><button onClick={() => { setResponseTarget(c.remote_address?.split(':')[0]); setResponseAction('block_ip'); setShowResponse(true); }} className="g-btn g-btn-ghost text-[9px] px-1.5">Block</button></td>
+                      <td className="g-tr">{canWrite && <button onClick={() => { setResponseTarget(c.remote_address?.split(':')[0]); setResponseAction('block_ip'); setShowResponse(true); }} className="g-btn g-btn-ghost text-[9px] px-1.5">Block</button>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1009,7 +1064,7 @@ export default function DFIRPage() {
                     {p}
                   </button>
                 ))}
-                <select value={artifactType} onChange={e => setArtifactType(e.target.value)} className="g-select text-xs">
+                <select id="dfir-artifact-type" name="artifact_type" value={artifactType} onChange={e => setArtifactType(e.target.value)} className="g-select text-xs">
                   <option value="">Select artifact…</option>
                   {ARTIFACT_TYPES[artifactPlatform].map(a => <option key={a} value={a}>{a.replace(/_/g,' ')}</option>)}
                 </select>
@@ -1039,20 +1094,22 @@ export default function DFIRPage() {
       {tab === 'notebook' && (
         <div className="space-y-3">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {canWrite && (
             <div className="g-card p-4 space-y-3">
               <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>Add Entry</p>
-              <select value={noteForm.entry_type} onChange={e => setNoteForm(p => ({ ...p, entry_type: e.target.value }))} className="g-select w-full text-xs">
+              <select id="dfir-note-type" name="entry_type" value={noteForm.entry_type} onChange={e => setNoteForm(p => ({ ...p, entry_type: e.target.value }))} className="g-select w-full text-xs">
                 {['note','query','evidence','screenshot','bookmark','analyst_comment','markdown'].map(t => <option key={t} value={t}>{t}</option>)}
               </select>
-              <input value={noteForm.title} onChange={e => setNoteForm(p => ({ ...p, title: e.target.value }))} className="g-input w-full text-xs" placeholder="Title (optional)" />
-              <textarea value={noteForm.content} onChange={e => setNoteForm(p => ({ ...p, content: e.target.value }))} className="g-input w-full text-sm resize-none" rows={6} placeholder="Content (Markdown supported)…" />
-              <input value={noteForm.tags} onChange={e => setNoteForm(p => ({ ...p, tags: e.target.value }))} className="g-input w-full text-xs" placeholder="Tags" />
+              <input id="dfir-note-title" name="note_title" value={noteForm.title} onChange={e => setNoteForm(p => ({ ...p, title: e.target.value }))} className="g-input w-full text-xs" placeholder="Title (optional)" />
+              <textarea id="dfir-note-content" name="note_content" value={noteForm.content} onChange={e => setNoteForm(p => ({ ...p, content: e.target.value }))} className="g-input w-full text-sm resize-none" rows={6} placeholder="Content (Markdown supported)…" />
+              <input id="dfir-note-tags" name="note_tags" value={noteForm.tags} onChange={e => setNoteForm(p => ({ ...p, tags: e.target.value }))} className="g-input w-full text-xs" placeholder="Tags" />
               <button onClick={addNote} disabled={!noteForm.content} className="g-btn g-btn-primary text-xs w-full">Add to Notebook</button>
             </div>
+            )}
             <div className="g-card p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <p className="text-xs font-semibold uppercase tracking-wider flex-1" style={{ color: 'var(--text-3)' }}>Threat Intelligence</p>
-                <button onClick={loadThreatIntel} className="g-btn g-btn-ghost text-xs flex items-center gap-1"><Globe className="h-3 w-3" />Enrich</button>
+                {canWrite && <button onClick={loadThreatIntel} className="g-btn g-btn-ghost text-xs flex items-center gap-1"><Globe className="h-3 w-3" />Enrich</button>}
               </div>
               {!threatIntel && <p className="text-xs" style={{ color: 'var(--text-3)' }}>Click Enrich to correlate investigation IOCs with threat intelligence.</p>}
               {threatIntel && (
@@ -1091,7 +1148,7 @@ export default function DFIRPage() {
                   <div className="flex items-center gap-2 text-[10px] shrink-0" style={{ color: 'var(--text-3)' }}>
                     <span>{entry.author}</span>
                     <span>{timeAgo(entry.created_at)}</span>
-                    <button onClick={() => deleteNote(entry.id)} className="g-btn g-btn-ghost p-0.5"><Trash2 className="h-3 w-3" /></button>
+                    {canWrite && <button onClick={() => setConfirmDeleteNote(entry)} className="g-btn g-btn-ghost p-0.5"><Trash2 className="h-3 w-3" /></button>}
                   </div>
                 </div>
                 <pre className="text-xs whitespace-pre-wrap" style={{ color: 'var(--text-2)', fontFamily: entry.entry_type === 'query' ? 'monospace' : 'inherit' }}>{entry.content}</pre>
@@ -1110,12 +1167,16 @@ export default function DFIRPage() {
               <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>Generate Report</p>
               {!activeInv && <p className="text-[10px]" style={{ color: 'var(--text-3)' }}>Open an investigation first.</p>}
               {activeInv && <p className="text-xs" style={{ color: 'var(--text-2)' }}>Investigation: <strong>{activeInv.title}</strong></p>}
-              <select value={reportType} onChange={e => setReportType(e.target.value)} className="g-select w-full text-sm">
+              <select id="dfir-report-type" name="report_type" value={reportType} onChange={e => setReportType(e.target.value)} className="g-select w-full text-sm">
                 {REPORT_TYPES.map(t => <option key={t} value={t}>{t.replace(/_/g,' ')} report</option>)}
               </select>
-              <button onClick={generateReport} disabled={reportRunning || !activeInv} className="g-btn g-btn-primary text-xs w-full flex items-center justify-center gap-1.5">
-                <FileText className="h-3.5 w-3.5" />{reportRunning ? 'Generating…' : 'Generate Report'}
-              </button>
+              {canWrite ? (
+                <button onClick={generateReport} disabled={reportRunning || !activeInv} className="g-btn g-btn-primary text-xs w-full flex items-center justify-center gap-1.5">
+                  <FileText className="h-3.5 w-3.5" />{reportRunning ? 'Generating…' : 'Generate Report'}
+                </button>
+              ) : (
+                <p className="text-xs" style={{ color: 'var(--text-3)' }}>Analyst or Admin role required to generate reports.</p>
+              )}
               {reportResult && (
                 <div className="space-y-2 max-h-80 overflow-y-auto">
                   <div className="rounded-lg p-3" style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)' }}>
@@ -1138,6 +1199,7 @@ export default function DFIRPage() {
               )}
             </div>
             <div className="space-y-3">
+              {canWrite && (
               <div className="g-card p-4">
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3" style={{ color: 'var(--text-3)' }}>One-Click Response</p>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -1152,6 +1214,7 @@ export default function DFIRPage() {
                   </a>
                 </div>
               </div>
+              )}
               <div className="g-card p-4">
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3" style={{ color: 'var(--text-3)' }}>Analytics</p>
                 <div className="grid grid-cols-2 gap-3 mb-3">
@@ -1171,6 +1234,19 @@ export default function DFIRPage() {
             </div>
           </div>
         </div>
+      )}
+      {confirmDeleteNote && (
+        <Modal open onClose={() => setConfirmDeleteNote(null)} title="Delete Notebook Entry">
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              Delete {confirmDeleteNote.title ? `"${confirmDeleteNote.title}"` : `this ${confirmDeleteNote.entry_type} entry`}? This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmDeleteNote(null)} className="g-btn g-btn-ghost text-xs">Cancel</button>
+              <button onClick={() => deleteNote(confirmDeleteNote.id)} className="g-btn g-btn-danger text-xs">Delete</button>
+            </div>
+          </div>
+        </Modal>
       )}
     </RootLayout>
   );

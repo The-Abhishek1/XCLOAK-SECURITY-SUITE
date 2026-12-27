@@ -83,7 +83,46 @@ func CheckSaasAccessInMiddleware(c *gin.Context, tenantID int) bool {
 		})
 		return false
 	}
+	if feat := requiredFeatureForPath(c.Request.URL.Path); feat != "" {
+		if !services.IsFeatureEnabled(tenantID, feat) {
+			c.AbortWithStatusJSON(402, gin.H{
+				"error":   "feature_not_included",
+				"feature": feat,
+				"message": "This feature requires a higher XCloak plan or commercial license tier.",
+			})
+			return false
+		}
+	}
 	return true
+}
+
+// requiredFeatureForPath maps gated API route prefixes to their canonical
+// entitlement feature flag (matching services.FeaturesForTier and the README
+// Community / Starter / Growth / Pro pricing matrix).
+func requiredFeatureForPath(path string) string {
+	switch {
+	// Starter+ ($149/mo)
+	case strings.HasPrefix(path, "/api/yara/"):
+		return "yara"
+	case strings.HasPrefix(path, "/api/dpi/"):
+		return "dpi"
+	case strings.HasPrefix(path, "/api/scheduled-reports"), strings.HasPrefix(path, "/api/rpe/schedules"):
+		return "pdf_reports"
+	// Growth+ ($399/mo)
+	case strings.HasPrefix(path, "/api/pb/"), strings.HasPrefix(path, "/api/soar/"):
+		return "soar"
+	case strings.HasPrefix(path, "/api/mdm/"), strings.HasPrefix(path, "/api/mdme/"):
+		return "mdm"
+	case strings.HasPrefix(path, "/api/compliance/"), strings.HasPrefix(path, "/api/fce/"), strings.HasPrefix(path, "/api/rpe/"):
+		return "compliance"
+	// Pro+ ($999/mo)
+	case strings.HasPrefix(path, "/api/custom-roles"):
+		return "custom_roles"
+	case strings.HasPrefix(path, "/api/stte/backups"):
+		return "backup"
+	default:
+		return ""
+	}
 }
 
 // RequireFeature gates an endpoint behind an entitlement feature flag

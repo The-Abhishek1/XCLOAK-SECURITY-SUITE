@@ -150,7 +150,7 @@ function CasesTab({ selectedCase, onSelect, onUpdated, onRefresh, canWrite, refr
   }, [filter, sevFilter, page, query]);
 
   useEffect(() => { void load(); }, [load, refreshKey]);
-  useEffect(() => { casesAPI.getTemplates().then(r => setTemplates(r.data || [])); }, []);
+  useEffect(() => { casesAPI.getTemplates().then(r => setTemplates(r.data || [])).catch(() => setTemplates([])); }, []);
   useEffect(() => {
     const timer = window.setTimeout(() => { setQuery(search.trim()); setPage(1); }, 250);
     return () => window.clearTimeout(timer);
@@ -198,12 +198,12 @@ function CasesTab({ selectedCase, onSelect, onUpdated, onRefresh, canWrite, refr
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-        <input className="g-input text-xs" aria-label="Search cases" placeholder="Title, description or owner" maxLength={160}
+        <input id="cases-search" name="q" className="g-input text-xs" aria-label="Search cases" placeholder="Title, description or owner" maxLength={160}
           value={search} onChange={e => setSearch(e.target.value)} />
-        <select aria-label="Filter case status" className="g-select" value={filter} onChange={e => { setFilter(e.target.value); setPage(1); }} style={{ fontSize: '0.82rem', width: 170 }}>
+        <select id="cases-filter-status" name="status" aria-label="Filter case status" className="g-select" value={filter} onChange={e => { setFilter(e.target.value); setPage(1); }} style={{ fontSize: '0.82rem', width: 170 }}>
           {STATUSES.map(s => <option key={s} value={s}>{s ? STATUS_LABEL[s] : 'All Statuses'}</option>)}
         </select>
-        <select aria-label="Filter case severity" className="g-select" value={sevFilter} onChange={e => { setSevFilter(e.target.value); setPage(1); }} style={{ fontSize: '0.82rem', width: 150 }}>
+        <select id="cases-filter-severity" name="severity" aria-label="Filter case severity" className="g-select" value={sevFilter} onChange={e => { setSevFilter(e.target.value); setPage(1); }} style={{ fontSize: '0.82rem', width: 150 }}>
           {SEVS.map(s => <option key={s} value={s}>{s ? s.charAt(0).toUpperCase() + s.slice(1) : 'All Severities'}</option>)}
         </select>
         {canWrite && <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem' }}>
@@ -238,17 +238,17 @@ function CasesTab({ selectedCase, onSelect, onUpdated, onRefresh, canWrite, refr
           <div style={{ fontWeight: 600, marginBottom: '1rem', color: 'var(--accent)' }}>New Case</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '0.75rem', marginBottom: '0.75rem' }}>
             <div style={{ gridColumn: '1/-1' }}>
-              <input className="g-input" style={{ width: '100%' }} placeholder="Case title *" value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
+              <input id="case-create-title" name="title" className="g-input" style={{ width: '100%' }} placeholder="Case title *" value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
             </div>
             <div style={{ gridColumn: '1/-1' }}>
-              <textarea className="g-input" style={{ width: '100%', height: '60px', resize: 'vertical' }} placeholder="Description" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
+              <textarea id="case-create-desc" name="description" className="g-input" style={{ width: '100%', height: '60px', resize: 'vertical' }} placeholder="Description" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
             </div>
-            <select className="g-select" value={form.severity} onChange={e => setForm(f => ({ ...f, severity: e.target.value }))}>
+            <select id="case-create-severity" name="severity" className="g-select" value={form.severity} onChange={e => setForm(f => ({ ...f, severity: e.target.value }))}>
               {['critical','high','medium','low'].map(s => <option key={s} value={s}>{s.charAt(0).toUpperCase()+s.slice(1)}</option>)}
             </select>
-            <input className="g-input" placeholder="Owner" value={form.owner} onChange={e => setForm(f => ({ ...f, owner: e.target.value }))} />
+            <input id="case-create-owner" name="owner" className="g-input" placeholder="Owner" value={form.owner} onChange={e => setForm(f => ({ ...f, owner: e.target.value }))} />
             <div style={{ gridColumn: '1/-1' }}>
-              <input className="g-input" style={{ width: '100%' }} placeholder="Tags (comma-separated)" value={form.tags} onChange={e => setForm(f => ({ ...f, tags: e.target.value }))} />
+              <input id="case-create-tags" name="tags" className="g-input" style={{ width: '100%' }} placeholder="Tags (comma-separated)" value={form.tags} onChange={e => setForm(f => ({ ...f, tags: e.target.value }))} />
             </div>
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
@@ -265,7 +265,7 @@ function CasesTab({ selectedCase, onSelect, onUpdated, onRefresh, canWrite, refr
             <h2 className="text-sm font-semibold">{selectedCase.title}</h2>
             <span className="text-xs">{selectedCase.case_id}</span>
             {canWrite ? (
-              <select className="g-select" aria-label="Selected case status" value={selectedCase.status}
+              <select id="case-selected-status" name="selected_status" className="g-select" aria-label="Selected case status" value={selectedCase.status}
                 disabled={savingStatus} onChange={e => void updateStatus(e.target.value)}>
                 {STATUSES.filter(Boolean).map(status => <option key={status} value={status}>{STATUS_LABEL[status]}</option>)}
               </select>
@@ -326,17 +326,19 @@ function CasesTab({ selectedCase, onSelect, onUpdated, onRefresh, canWrite, refr
 function TasksTab({ caseId, caseTitle, canWrite }: { caseId: number | null; caseTitle: string; canWrite: boolean }) {
   const [tasks, setTasks] = useState<any[]>([]);
   const [showAdd, setShowAdd] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [newTask, setNewTask] = useState({ title: '', priority: 'medium', assignee: '' });
 
   const load = useCallback(() => {
     if (!caseId) return;
-    casesAPI.getTasks(caseId).then(r => setTasks(r.data || []));
+    casesAPI.getTasks(caseId).then(r => setTasks(r.data || [])).catch(() => setTasks([]));
   }, [caseId]);
 
   useEffect(() => { load(); }, [load]);
 
   const addTask = async () => {
-    if (!canWrite || !caseId || !newTask.title.trim()) return;
+    if (!canWrite || !caseId || !newTask.title.trim() || adding) return;
+    setAdding(true);
     try {
       await casesAPI.createTask(caseId, newTask);
       setNewTask({ title: '', priority: 'medium', assignee: '' });
@@ -344,6 +346,8 @@ function TasksTab({ caseId, caseTitle, canWrite }: { caseId: number | null; case
       load();
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to add task', 'error');
+    } finally {
+      setAdding(false);
     }
   };
 
@@ -387,12 +391,12 @@ function TasksTab({ caseId, caseTitle, canWrite }: { caseId: number | null; case
       {showAdd && (
         <div className="g-card" style={{ padding: '1rem', border: '1px solid rgba(99,102,241,0.3)' }}>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <input className="g-input" style={{ flex: 2, minWidth: '180px' }} placeholder="Task title *" value={newTask.title} onChange={e => setNewTask(f => ({ ...f, title: e.target.value }))} onKeyDown={e => e.key === 'Enter' && addTask()} />
-            <select className="g-select" value={newTask.priority} onChange={e => setNewTask(f => ({ ...f, priority: e.target.value }))} style={{ flex: 1, minWidth: 0 }}>
+            <input id="case-task-title" name="task_title" className="g-input" style={{ flex: 2, minWidth: '180px' }} placeholder="Task title *" value={newTask.title} onChange={e => setNewTask(f => ({ ...f, title: e.target.value }))} onKeyDown={e => e.key === 'Enter' && addTask()} />
+            <select id="case-task-priority" name="task_priority" className="g-select" value={newTask.priority} onChange={e => setNewTask(f => ({ ...f, priority: e.target.value }))} style={{ flex: 1, minWidth: 0 }}>
               {['critical','high','medium','low'].map(p => <option key={p} value={p}>{p}</option>)}
             </select>
-            <input className="g-input" placeholder="Assignee" value={newTask.assignee} onChange={e => setNewTask(f => ({ ...f, assignee: e.target.value }))} />
-            <ActionButton variant="primary" onClick={addTask} disabled={!newTask.title}>Add</ActionButton>
+            <input id="case-task-assignee" name="task_assignee" className="g-input" placeholder="Assignee" value={newTask.assignee} onChange={e => setNewTask(f => ({ ...f, assignee: e.target.value }))} />
+            <ActionButton variant="primary" onClick={addTask} disabled={adding || !newTask.title.trim()}>{adding ? 'Adding…' : 'Add'}</ActionButton>
             <ActionButton variant="ghost" onClick={() => setShowAdd(false)}>Cancel</ActionButton>
           </div>
         </div>
@@ -454,18 +458,20 @@ function TasksTab({ caseId, caseTitle, canWrite }: { caseId: number | null; case
 function EvidenceTab({ caseId, caseTitle, canWrite }: { caseId: number | null; caseTitle: string; canWrite: boolean }) {
   const [items, setItems] = useState<any[]>([]);
   const [showAdd, setShowAdd] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [form, setForm] = useState({ title: '', evidence_type: 'log', file_hash: '', collector: '', notes: '' });
   const [selected, setSelected] = useState<any>(null);
 
   const load = useCallback(() => {
     if (!caseId) return;
-    casesAPI.getEvidence(caseId).then(r => setItems(r.data || []));
+    casesAPI.getEvidence(caseId).then(r => setItems(r.data || [])).catch(() => setItems([]));
   }, [caseId]);
 
   useEffect(() => { load(); }, [load]);
 
   const add = async () => {
-    if (!canWrite || !caseId || !form.title.trim()) return;
+    if (!canWrite || !caseId || !form.title.trim() || adding) return;
+    setAdding(true);
     try {
       await casesAPI.addEvidence(caseId, form);
       setShowAdd(false);
@@ -473,6 +479,8 @@ function EvidenceTab({ caseId, caseTitle, canWrite }: { caseId: number | null; c
       load();
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to add evidence', 'error');
+    } finally {
+      setAdding(false);
     }
   };
 
@@ -498,21 +506,21 @@ function EvidenceTab({ caseId, caseTitle, canWrite }: { caseId: number | null; c
         <div className="g-card" style={{ padding: '1rem', border: '1px solid rgba(99,102,241,0.3)' }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '0.5rem' }}>
             <div style={{ gridColumn: '1/-1' }}>
-              <input className="g-input" style={{ width: '100%' }} placeholder="Title *" value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
+              <input id="case-evidence-title" name="evidence_title" className="g-input" style={{ width: '100%' }} placeholder="Title *" value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
             </div>
-            <select className="g-select" value={form.evidence_type} onChange={e => setForm(f => ({ ...f, evidence_type: e.target.value }))}>
+            <select id="case-evidence-type" name="evidence_type" className="g-select" value={form.evidence_type} onChange={e => setForm(f => ({ ...f, evidence_type: e.target.value }))}>
               {EV_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
             </select>
-            <input className="g-input" placeholder="Collector" value={form.collector} onChange={e => setForm(f => ({ ...f, collector: e.target.value }))} />
+            <input id="case-evidence-collector" name="evidence_collector" className="g-input" placeholder="Collector" value={form.collector} onChange={e => setForm(f => ({ ...f, collector: e.target.value }))} />
             <div style={{ gridColumn: '1/-1' }}>
-              <input className="g-input" style={{ width: '100%' }} placeholder="File hash (sha256:...)" value={form.file_hash} onChange={e => setForm(f => ({ ...f, file_hash: e.target.value }))} />
+              <input id="case-evidence-hash" name="evidence_hash" className="g-input" style={{ width: '100%' }} placeholder="File hash (sha256:...)" value={form.file_hash} onChange={e => setForm(f => ({ ...f, file_hash: e.target.value }))} />
             </div>
             <div style={{ gridColumn: '1/-1' }}>
-              <textarea className="g-input" style={{ width: '100%', height: '50px', resize: 'none' }} placeholder="Notes" value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
+              <textarea id="case-evidence-notes" name="evidence_notes" className="g-input" style={{ width: '100%', height: '50px', resize: 'none' }} placeholder="Notes" value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
             </div>
           </div>
           <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
-            <ActionButton variant="primary" onClick={add} disabled={!form.title}>Add Evidence</ActionButton>
+            <ActionButton variant="primary" onClick={add} disabled={adding || !form.title.trim()}>{adding ? 'Adding…' : 'Add Evidence'}</ActionButton>
             <ActionButton variant="ghost" onClick={() => setShowAdd(false)}>Cancel</ActionButton>
           </div>
         </div>
@@ -594,7 +602,7 @@ function NotebookTab({ caseId, caseTitle, canWrite }: { caseId: number | null; c
 
   const load = useCallback(() => {
     if (!caseId) return;
-    casesAPI.getNotes(caseId).then(r => setNotes(r.data || []));
+    casesAPI.getNotes(caseId).then(r => setNotes(r.data || [])).catch(() => setNotes([]));
   }, [caseId]);
 
   useEffect(() => { load(); }, [load]);
@@ -624,7 +632,7 @@ function NotebookTab({ caseId, caseTitle, canWrite }: { caseId: number | null; c
 
       {canWrite && <div className="g-card" style={{ padding: '1rem' }}>
         <div style={{ fontSize: '0.78rem', color: 'var(--text-3)', marginBottom: '0.5rem' }}>New Note</div>
-        <textarea aria-label="Case note"
+        <textarea id="case-note-draft" name="note" aria-label="Case note"
           className="g-input"
           style={{ width: '100%', height: '160px', resize: 'vertical', fontFamily: 'monospace', fontSize: '0.82rem' }}
           placeholder={`## Finding\n\nDescribe what you found…\n\n### IOCs\n- IP: \n- Hash: \n\n### Next Steps\n1. `}
@@ -682,7 +690,7 @@ function TimelineTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: 
 
   useEffect(() => {
     if (!caseId) return;
-    casesAPI.getTimeline(caseId).then(r => setEvents(r.data || []));
+    casesAPI.getTimeline(caseId).then(r => setEvents(r.data || [])).catch(() => setEvents([]));
   }, [caseId]);
 
   if (!caseId) return (
@@ -726,10 +734,13 @@ function TimelineTab({ caseId, caseTitle }: { caseId: number | null; caseTitle: 
 function AnalyticsTab() {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  useEffect(() => { casesAPI.getAnalytics().then(r => setData(r.data)).finally(() => setLoading(false)); }, []);
+  useEffect(() => { casesAPI.getAnalytics().then(r => setData(r.data)).catch(() => setData(null)).finally(() => setLoading(false)); }, []);
   if (!data) return <p role={loading ? 'status' : 'alert'}>{loading ? 'Loading case analytics…' : 'Case analytics could not be loaded.'}</p>;
 
   const maxTrend = Math.max(...(data.case_trend?.map((p: any) => p.count) || [1]), 1);
+  const maxSev = Math.max(...(data.by_severity?.map((s: any) => s.count) || [1]), 1);
+  const maxAnalyst = Math.max(...(data.by_analyst?.map((a: any) => a.count) || [1]), 1);
+  const maxResHours = Math.max(...(data.avg_resolution_hours?.map((r: any) => r.hours) || [1]), 1);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -750,7 +761,7 @@ function AnalyticsTab() {
             <div key={s.severity} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
               <span style={{ minWidth: '70px', fontSize: '0.82rem', color: SEV_COLOR[s.severity] }}>{s.severity}</span>
               <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
-                <div style={{ width: `${(s.count / 8) * 100}%`, height: '100%', borderRadius: '4px', background: SEV_COLOR[s.severity] }} />
+                <div style={{ width: `${Math.min(100, (s.count / maxSev) * 100)}%`, height: '100%', borderRadius: '4px', background: SEV_COLOR[s.severity] }} />
               </div>
               <span style={{ fontSize: '0.8rem', minWidth: '20px', textAlign: 'right' }}>{s.count}</span>
             </div>
@@ -761,7 +772,7 @@ function AnalyticsTab() {
             <div key={a.analyst} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
               <span style={{ minWidth: '80px', fontSize: '0.82rem', fontFamily: 'monospace' }}>{a.analyst}</span>
               <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
-                <div style={{ width: `${(a.count / 14) * 100}%`, height: '100%', borderRadius: '4px', background: '#6366f1' }} />
+                <div style={{ width: `${Math.min(100, (a.count / maxAnalyst) * 100)}%`, height: '100%', borderRadius: '4px', background: '#6366f1' }} />
               </div>
               <span style={{ fontSize: '0.8rem', minWidth: '20px', textAlign: 'right' }}>{a.count}</span>
             </div>
@@ -775,7 +786,7 @@ function AnalyticsTab() {
             <div key={r.severity} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
               <span style={{ minWidth: '70px', fontSize: '0.82rem', color: SEV_COLOR[r.severity] }}>{r.severity}</span>
               <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--bg-3)' }}>
-                <div style={{ width: `${(r.hours / 48) * 100}%`, height: '100%', borderRadius: '4px', background: SEV_COLOR[r.severity] }} />
+                <div style={{ width: `${Math.min(100, (r.hours / maxResHours) * 100)}%`, height: '100%', borderRadius: '4px', background: SEV_COLOR[r.severity] }} />
               </div>
               <span style={{ fontSize: '0.8rem', minWidth: '30px', textAlign: 'right', color: 'var(--text-3)' }}>{r.hours}h</span>
             </div>
@@ -801,6 +812,7 @@ function AnalyticsTab() {
 function ResponseTab({ selectedCase, canWrite }: { selectedCase: any; canWrite: boolean }) {
   const [comments, setComments] = useState<any[]>([]);
   const [comment, setComment] = useState('');
+  const [posting, setPosting] = useState(false);
   const [aiMode, setAiMode] = useState<'summarize' | 'next_steps' | 'root_cause' | 'ask'>('summarize');
   const [aiResult, setAiResult] = useState<any>(null);
   const [aiLoading, setAiLoading] = useState(false);
@@ -815,22 +827,25 @@ function ResponseTab({ selectedCase, canWrite }: { selectedCase: any; canWrite: 
 
   useEffect(() => {
     if (!caseId) return;
-    casesAPI.getComments(caseId).then(r => setComments(r.data || []));
+    casesAPI.getComments(caseId).then(r => setComments(r.data || [])).catch(() => setComments([]));
   }, [caseId]);
 
   const addComment = async () => {
-    if (!canWrite || !caseId || !comment.trim()) return;
+    if (!canWrite || !caseId || !comment.trim() || posting) return;
+    setPosting(true);
     try {
       await casesAPI.addComment(caseId, { content: comment });
       setComment('');
-      casesAPI.getComments(caseId).then(r => setComments(r.data || []));
+      casesAPI.getComments(caseId).then(r => setComments(r.data || [])).catch(() => setComments([]));
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to add comment', 'error');
+    } finally {
+      setPosting(false);
     }
   };
 
   const runAI = async () => {
-    if (!caseId) return;
+    if (!canWrite || !caseId || aiLoading) return;
     setAiLoading(true);
     setAiError('');
     setAiResult(null);
@@ -840,25 +855,35 @@ function ResponseTab({ selectedCase, canWrite }: { selectedCase: any; canWrite: 
       context: selectedCase ? `Case: ${selectedCase.title}\nSeverity: ${selectedCase.severity}\nStatus: ${selectedCase.status}\nTags: ${selectedCase.tags}` : '',
     };
     if (aiMode === 'ask') payload.content = askQuery;
-    const r = await casesAPI.analyzeAI(payload);
-    setAiResult(r.data);
-    if (!r.data) setAiError('AI analysis could not be loaded.');
-    setAiLoading(false);
+    try {
+      const r = await casesAPI.analyzeAI(payload);
+      setAiResult(r.data);
+      if (!r.data) setAiError('AI analysis could not be loaded.');
+    } catch (err: any) {
+      setAiError(err?.response?.data?.error || 'AI analysis could not be loaded.');
+    } finally {
+      setAiLoading(false);
+    }
   };
 
   const genReport = async () => {
-    if (!caseId) return;
+    if (!canWrite || !caseId || reportLoading) return;
     setReportLoading(true);
     setReportError('');
     setReport(null);
-    const r = await casesAPI.generateReport({
-      report_type: reportType,
-      case_id: selectedCase?.case_id || '',
-      context: selectedCase ? `${selectedCase.title}\nSeverity: ${selectedCase.severity}\nTags: ${selectedCase.tags}` : '',
-    });
-    setReport(r.data);
-    if (!r.data) setReportError('The report could not be generated.');
-    setReportLoading(false);
+    try {
+      const r = await casesAPI.generateReport({
+        report_type: reportType,
+        case_id: selectedCase?.case_id || '',
+        context: selectedCase ? `${selectedCase.title}\nSeverity: ${selectedCase.severity}\nTags: ${selectedCase.tags}` : '',
+      });
+      setReport(r.data);
+      if (!r.data) setReportError('The report could not be generated.');
+    } catch (err: any) {
+      setReportError(err?.response?.data?.error || 'The report could not be generated.');
+    } finally {
+      setReportLoading(false);
+    }
   };
 
   const AI_MODES = [
@@ -880,12 +905,12 @@ function ResponseTab({ selectedCase, canWrite }: { selectedCase: any; canWrite: 
           ))}
         </div>
         {aiMode === 'ask' && (
-          <input className="g-input" style={{ width: '100%', marginBottom: '0.5rem' }}
+          <input id="case-ai-question" name="ai_question" className="g-input" style={{ width: '100%', marginBottom: '0.5rem' }}
             placeholder="Ask anything about this case…"
             value={askQuery} onChange={e => setAskQuery(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') runAI(); }} />
         )}
-        <ActionButton variant="primary" icon={Sparkles} onClick={runAI} disabled={!caseId || aiLoading || (aiMode === 'ask' && !askQuery.trim())}>
+        <ActionButton variant="primary" icon={Sparkles} onClick={runAI} disabled={!canWrite || !caseId || aiLoading || (aiMode === 'ask' && !askQuery.trim())}>
           {aiLoading ? 'Analyzing…' : 'Analyze'}
         </ActionButton>
 
@@ -957,12 +982,12 @@ function ResponseTab({ selectedCase, canWrite }: { selectedCase: any; canWrite: 
         title="Report Generator"
         actions={
           <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <select className="g-select" value={reportType} onChange={e => setReportType(e.target.value)} style={{ fontSize: '0.82rem', width: 200 }}>
+            <select id="case-report-type" name="report_type" className="g-select" value={reportType} onChange={e => setReportType(e.target.value)} style={{ fontSize: '0.82rem', width: 200 }}>
               {['executive', 'technical', 'incident', 'dfir', 'compliance', 'lessons_learned'].map(t => (
                 <option key={t} value={t}>{t.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}</option>
               ))}
             </select>
-            <ActionButton variant="primary" onClick={genReport} disabled={reportLoading || !caseId}>
+            <ActionButton variant="primary" onClick={genReport} disabled={!canWrite || reportLoading || !caseId}>
               {reportLoading ? 'Generating…' : 'Generate'}
             </ActionButton>
           </div>
@@ -1032,10 +1057,10 @@ function ResponseTab({ selectedCase, canWrite }: { selectedCase: any; canWrite: 
                 ))}
               </div>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <textarea className="g-input" style={{ flex: 1, height: '60px', resize: 'none' }}
+                <textarea id="case-comment" name="comment" className="g-input" style={{ flex: 1, height: '60px', resize: 'none' }}
                   aria-label="Case comment" disabled={!canWrite} placeholder="Add an internal comment…"
                   value={comment} onChange={e => setComment(e.target.value)} />
-                <ActionButton variant="primary" onClick={addComment} disabled={!canWrite || !comment.trim()} style={{ alignSelf: 'flex-end' }}>Post</ActionButton>
+                <ActionButton variant="primary" onClick={addComment} disabled={!canWrite || posting || !comment.trim()} style={{ alignSelf: 'flex-end' }}>{posting ? 'Posting…' : 'Post'}</ActionButton>
               </div>
             </>
           )}
@@ -1056,7 +1081,7 @@ export default function CasesPage() {
 
   useEffect(() => {
     setLoadingDash(true);
-    casesAPI.getDashboard().then(r => setDash(r.data)).finally(() => setLoadingDash(false));
+    casesAPI.getDashboard().then(r => setDash(r.data)).catch(() => setDash(null)).finally(() => setLoadingDash(false));
   }, [refreshKey]);
   useEffect(() => {
     authAPI.getProfile().then(({ data }) => setCanWrite(typeof data.role === 'string' && data.role !== 'viewer')).catch(() => {});

@@ -2,6 +2,8 @@
 
 import { Fragment, useState, useEffect, useCallback, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
+import { Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { dpiAPI, agentsAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import {
@@ -355,20 +357,20 @@ function FindingsPanel({ agentMap }: { agentMap: Record<number, string> }) {
       <div className="p-3 flex flex-wrap items-center gap-2" style={{ borderBottom: '1px solid var(--border)' }}>
         <div className="relative flex-1 min-w-40">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5" style={{ color: 'var(--text-3)' }} />
-          <input value={search} onChange={e => setSearch(e.target.value)}
+          <input id="dpi-findings-search" name="findingsSearch" value={search} onChange={e => setSearch(e.target.value)}
             placeholder="Search indicator, description, agent…" className="g-input pl-8 py-1.5 text-xs w-full" />
         </div>
         <Filter className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-3)' }} />
-        <select value={typeFilter} onChange={e => setTypeFilter(e.target.value)} className="g-select text-xs py-1">
+        <select id="dpi-findings-type" name="typeFilter" value={typeFilter} onChange={e => setTypeFilter(e.target.value)} className="g-select text-xs py-1">
           <option value="">All types</option>
           {ALL_TYPES.map(t => <option key={t} value={t}>{typeMeta(t).label}</option>)}
         </select>
-        <select value={sevFilter} onChange={e => setSevFilter(e.target.value)} className="g-select text-xs py-1">
+        <select id="dpi-findings-severity" name="sevFilter" value={sevFilter} onChange={e => setSevFilter(e.target.value)} className="g-select text-xs py-1">
           <option value="">All severities</option>
           {ALL_SEV.map(s => <option key={s} value={s} className="capitalize">{s}</option>)}
         </select>
         <label className="flex items-center gap-1.5 text-xs cursor-pointer select-none" style={{ color: 'var(--text-2)' }}>
-          <input type="checkbox" checked={alertOnly} onChange={e => setAlertOnly(e.target.checked)} className="accent-red-500" />
+          <input id="dpi-findings-alert-only" name="alertOnly" type="checkbox" checked={alertOnly} onChange={e => setAlertOnly(e.target.checked)} className="accent-red-500" />
           Alerts only
         </label>
         <span className="text-xs ml-auto" style={{ color: 'var(--text-3)' }}>{filtered.length} findings</span>
@@ -510,7 +512,7 @@ function HTTPPanel({ data, loading, q, onSearch }: { data: HTTPData | null; load
       <div className="lg:col-span-2 g-card overflow-hidden">
         <div className="p-3 flex items-center gap-2" style={{ borderBottom: '1px solid var(--border)' }}>
           <Search className="h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
-          <input value={q} onChange={e => onSearch(e.target.value)} placeholder="Filter by host, path, user-agent…" className="g-input flex-1 text-xs" />
+          <input id="dpi-http-search" name="httpSearch" value={q} onChange={e => onSearch(e.target.value)} placeholder="Filter by host, path, user-agent…" className="g-input flex-1 text-xs" />
         </div>
         {loading ? <Spinner /> : !data || data.sessions.length === 0 ? <Empty icon={Code2} text="No HTTP traffic in this window." /> : (
           <div className="overflow-x-auto" style={{ maxHeight: 460, overflowY: 'auto' }}>
@@ -847,13 +849,17 @@ function SearchPanel() {
   const [q, setQ] = useState('');
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
   const run = async () => {
     if (!q.trim()) return;
     setLoading(true);
+    setError('');
     try {
       const r = await dpiAPI.search(q.trim());
       setResults((r.data as { results: SearchResult[] })?.results ?? []);
+    } catch {
+      setError('Search failed. Please try again.');
     } finally { setLoading(false); }
   };
 
@@ -861,12 +867,13 @@ function SearchPanel() {
     <div className="p-4 space-y-3">
       <div className="flex items-center gap-2">
         <Search className="h-3.5 w-3.5" style={{ color: 'var(--text-3)' }} />
-        <input value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && run()}
+        <input id="dpi-search" name="search" value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && run()}
           placeholder="Search indicators, hosts, paths, SNIs across the last 7 days…" className="g-input flex-1 text-xs" />
-        <button onClick={run} disabled={!q.trim() || loading} className="g-btn g-btn-primary text-xs px-3">
+        <button onClick={run} disabled={!q.trim() || loading} className="g-btn g-btn-primary text-xs px-3 disabled:opacity-40">
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Search'}
         </button>
       </div>
+      {error && <p role="alert" className="text-xs" style={{ color: 'var(--red)' }}>{error}</p>}
       {results === null ? (
         <Empty icon={Search} text="Search DPI findings and network events by indicator, host, path, or SNI." />
       ) : results.length === 0 ? (
@@ -891,13 +898,14 @@ function SearchPanel() {
 
 // ── AI Insights Panel ──────────────────────────────────────────────────────────
 
-function AIInsightsPanel() {
+function AIInsightsPanel({ canWrite }: { canWrite: boolean }) {
   const [ai, setAi] = useState<AIInsight | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [ctx, setCtx] = useState('');
 
   const run = async () => {
+    if (!canWrite || loading) return;
     setLoading(true); setError(''); setAi(null);
     try {
       const r = await dpiAPI.aiInspect({ context: ctx });
@@ -906,11 +914,15 @@ function AIInsightsPanel() {
     finally { setLoading(false); }
   };
 
+  if (!canWrite) {
+    return <p className="p-4 text-xs" style={{ color: 'var(--text-3)' }}>AI DPI analysis requires analyst or admin permissions.</p>;
+  }
+
   return (
     <div className="p-4 space-y-3">
       {!ai && !loading && (
         <div className="space-y-2">
-          <textarea value={ctx} onChange={e => setCtx(e.target.value)}
+          <textarea id="dpi-ai-context" name="aiContext" value={ctx} onChange={e => setCtx(e.target.value)}
             placeholder="Optional context: which hosts/sessions to focus on…" rows={2}
             className="g-input w-full text-xs resize-none" />
           <button onClick={run} className="g-btn g-btn-primary text-xs w-full justify-center">
@@ -971,12 +983,15 @@ const RESPONSE_ACTIONS = [
   { key: 'run_playbook',      label: 'Run SOAR Playbook',  icon: Play,       color: 'var(--accent)', needs: 'playbook_id', placeholder: 'Playbook ID' },
 ] as const;
 
-function ResponseActionsPanel({ onToast }: { onToast: (m: string) => void }) {
+function ResponseActionsPanel({ canWrite, canManageAgents, onToast }: { canWrite: boolean; canManageAgents: boolean; onToast: (m: string) => void }) {
   const [active, setActive] = useState<string | null>(null);
   const [param, setParam] = useState('');
   const [param2, setParam2] = useState('');
   const [reason, setReason] = useState('');
   const [running, setRunning] = useState<string | null>(null);
+  const [confirmAct, setConfirmAct] = useState<{ key: string; action: typeof RESPONSE_ACTIONS[number] } | null>(null);
+
+  const visibleActions = RESPONSE_ACTIONS.filter(a => (a.key === 'create_alert' || a.key === 'create_incident') ? canWrite : canManageAgents);
 
   const dispatch = async (key: string, a: typeof RESPONSE_ACTIONS[number]) => {
     setRunning(key);
@@ -1000,28 +1015,37 @@ function ResponseActionsPanel({ onToast }: { onToast: (m: string) => void }) {
     finally { setRunning(null); }
   };
 
+  if (visibleActions.length === 0) {
+    return <p className="p-4 text-xs" style={{ color: 'var(--text-3)' }}>DPI response actions require analyst or endpoint management permissions.</p>;
+  }
+
   return (
     <div className="p-3 space-y-3">
       {active && (() => {
         const a = RESPONSE_ACTIONS.find(x => x.key === active)!;
         const needs2 = 'needs2' in a ? a.needs2 : undefined;
         const placeholder2 = 'placeholder2' in a ? a.placeholder2 : undefined;
+        const trigger = () => {
+          if (!param || (!!needs2 && !param2) || running !== null) return;
+          if (a.key === 'create_alert' || a.key === 'create_incident') void dispatch(active, a);
+          else setConfirmAct({ key: active, action: a });
+        };
         return a.needs && (
           <div className="flex items-center gap-2 rounded-lg px-3 py-2.5"
             style={{ background: 'var(--glass-bg)', border: '1px solid var(--accent-border)' }}>
-            <input value={param} onChange={e => setParam(e.target.value)}
+            <input id="dpi-response-param" name="param" value={param} onChange={e => setParam(e.target.value)}
               placeholder={a.placeholder} className="g-input flex-1 text-xs"
-              onKeyDown={e => e.key === 'Enter' && param && (!needs2 || param2) && dispatch(active, a)} />
+              onKeyDown={e => e.key === 'Enter' && trigger()} />
             {needs2 && (
-              <input value={param2} onChange={e => setParam2(e.target.value)}
+              <input id="dpi-response-param2" name="param2" value={param2} onChange={e => setParam2(e.target.value)}
                 placeholder={placeholder2} className="g-input flex-1 text-xs"
-                onKeyDown={e => e.key === 'Enter' && param && param2 && dispatch(active, a)} />
+                onKeyDown={e => e.key === 'Enter' && trigger()} />
             )}
             {a.needs !== 'reason' && (
-              <input value={reason} onChange={e => setReason(e.target.value)}
+              <input id="dpi-response-reason" name="reason" value={reason} onChange={e => setReason(e.target.value)}
                 placeholder="Reason…" className="g-input flex-1 text-xs" />
             )}
-            <button onClick={() => dispatch(active, a)} disabled={!param || (!!needs2 && !param2) || running !== null} className="g-btn g-btn-primary text-xs px-3">
+            <button onClick={trigger} disabled={!param || (!!needs2 && !param2) || running !== null} className="g-btn g-btn-primary text-xs px-3 disabled:opacity-40">
               {running === active ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Execute'}
             </button>
             <button onClick={() => { setActive(null); setParam(''); setParam2(''); }} className="g-btn g-btn-ghost text-xs px-2">
@@ -1031,7 +1055,7 @@ function ResponseActionsPanel({ onToast }: { onToast: (m: string) => void }) {
         );
       })()}
       <div className="grid grid-cols-3 gap-1.5">
-        {RESPONSE_ACTIONS.map(a => (
+        {visibleActions.map(a => (
           <button key={a.key}
             onClick={() => { setActive(a.key); setParam(''); setParam2(''); setReason(''); }}
             disabled={running !== null}
@@ -1044,6 +1068,30 @@ function ResponseActionsPanel({ onToast }: { onToast: (m: string) => void }) {
           </button>
         ))}
       </div>
+      {confirmAct && (
+        <Modal open={Boolean(confirmAct)} title={`Confirm ${confirmAct.action.label}?`} onClose={() => setConfirmAct(null)}>
+          <div className="space-y-4">
+            <p className="text-xs" style={{ color: 'var(--text-2)' }}>
+              This will execute <strong>{confirmAct.action.label}</strong> with target <span className="font-mono">{param}</span>
+              {param2 ? <> / <span className="font-mono">{param2}</span></> : null}.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="g-btn g-btn-ghost text-xs" onClick={() => setConfirmAct(null)}>Cancel</button>
+              <button
+                type="button"
+                className="g-btn text-xs"
+                style={{ background: 'rgba(248,81,73,0.14)', color: 'var(--red)', border: '1px solid rgba(248,81,73,0.35)' }}
+                onClick={() => {
+                  const target = confirmAct;
+                  setConfirmAct(null);
+                  void dispatch(target.key, target.action);
+                }}>
+                Confirm {confirmAct.action.label}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -1054,6 +1102,9 @@ type ViewTab = 'overview' | 'findings' | 'sessions' | 'http' | 'dns' | 'tls' | '
                'dlp' | 'protocols' | 'analytics' | 'performance' | 'search' | 'ai' | 'response';
 
 export default function DPIPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
+  const canManageAgents = profile?.can_manage_agents === true;
   const [summary,     setSummary]     = useState<DPISummary | null>(null);
   const [overview,    setOverview]    = useState<Overview | null>(null);
   const [sessions,    setSessions]    = useState<{ sessions: Session[]; total: number } | null>(null);
@@ -1108,11 +1159,16 @@ export default function DPIPage() {
     if (spin) setRefreshing(true);
     setLoadingO(true);
     const requestedFor = hours;
-    const [sRes, oRes] = await Promise.all([dpiAPI.getSummary(), dpiAPI.getOverview(hours)]);
-    if (requestedFor === hoursRef.current) {
-      if (sRes.data) setSummary(sRes.data as DPISummary);
-      if (oRes.data) setOverview(oRes.data as Overview);
-      setLoadingO(false); setRefreshing(false);
+    try {
+      const [sRes, oRes] = await Promise.all([dpiAPI.getSummary(), dpiAPI.getOverview(hours)]);
+      if (requestedFor === hoursRef.current) {
+        if (sRes.data) setSummary(sRes.data as DPISummary);
+        if (oRes.data) setOverview(oRes.data as Overview);
+      }
+    } catch {
+      // Keep previous summary/overview or empty state cleanly
+    } finally {
+      if (requestedFor === hoursRef.current) { setLoadingO(false); setRefreshing(false); }
     }
   }, [hours]);
 
@@ -1156,7 +1212,7 @@ export default function DPIPage() {
     if (view !== 'http') return;
     const t = setTimeout(() => {
       setLoadingH(true);
-      dpiAPI.getHTTPInspection({ hours, q: httpQ || undefined }).then(r => { setHttp(r.data as HTTPData); setLoadingH(false); });
+      dpiAPI.getHTTPInspection({ hours, q: httpQ || undefined }).then(r => setHttp(r.data as HTTPData)).catch(() => {}).finally(() => setLoadingH(false));
     }, 300);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1237,7 +1293,7 @@ export default function DPIPage() {
             ))}
           </div>
           {view !== 'search' && view !== 'ai' && view !== 'response' && view !== 'findings' && (
-            <select value={hours} onChange={e => setHours(+e.target.value)} className="g-select text-xs shrink-0 mb-1.5">
+            <select id="dpi-window" name="hours" value={hours} onChange={e => setHours(+e.target.value)} className="g-select text-xs shrink-0 mb-1.5">
               {WINDOW_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           )}
@@ -1340,7 +1396,7 @@ export default function DPIPage() {
         {view === 'ai' && (
           <div className={CARD}>
             <SectionHeader icon={Bot} title="AI DPI Analysis" />
-            <AIInsightsPanel />
+            <AIInsightsPanel canWrite={canWrite} />
           </div>
         )}
 
@@ -1348,7 +1404,7 @@ export default function DPIPage() {
         {view === 'response' && (
           <div className={CARD}>
             <SectionHeader icon={Zap} title="Response Actions" />
-            <ResponseActionsPanel onToast={notify} />
+            <ResponseActionsPanel canWrite={canWrite} canManageAgents={canManageAgents} onToast={notify} />
           </div>
         )}
       </div>

@@ -250,14 +250,14 @@ function SourceSetup({ preset, origin, onClose, onCreated }: {
   return <Dialog title={preset === generic ? 'Add Log Source' : `Add ${preset.label}`} onClose={busy ? undefined : onClose}>
     <div className="space-y-4 p-4 text-sm">
       <form onSubmit={create} className="space-y-3">
-        <label className="block">Source name<input className="g-input mt-1 w-full" value={name} onChange={e => setName(e.target.value)} maxLength={100} required /></label>
+        <label className="block">Source name<input id="log-source-create-name" name="name" className="g-input mt-1 w-full" value={name} onChange={e => setName(e.target.value)} maxLength={100} required /></label>
         <label className="block">Transport
-          <select className="g-select mt-1 w-full" value={transport} onChange={e => setTransport(e.target.value as LogSource['source_type'])}>
+          <select id="log-source-create-transport" name="transport" className="g-select mt-1 w-full" value={transport} onChange={e => setTransport(e.target.value as LogSource['source_type'])}>
             <option value="syslog">Syslog</option><option value="http">HTTP push</option>
           </select>
         </label>
-        {transport === 'syslog' && <label className="block">Sender IP<input className="g-input mt-1 w-full" value={ip} onChange={e => setIP(e.target.value)} placeholder="192.0.2.10" maxLength={45} /></label>}
-        <label className="block">Expected format<input className="g-input mt-1 w-full" value={format} onChange={e => setFormat(e.target.value)} maxLength={30} required /></label>
+        {transport === 'syslog' && <label className="block">Sender IP<input id="log-source-create-ip" name="ipAddress" className="g-input mt-1 w-full" value={ip} onChange={e => setIP(e.target.value)} placeholder="192.0.2.10" maxLength={45} /></label>}
+        <label className="block">Expected format<input id="log-source-create-format" name="format" className="g-input mt-1 w-full" value={format} onChange={e => setFormat(e.target.value)} maxLength={30} required /></label>
         {error && <p role="alert" className="text-[var(--red)]">{error}</p>}
         <button className="g-btn g-btn-primary" type="submit" disabled={busy}>{busy ? 'Creating…' : 'Create source'}</button>
       </form>
@@ -333,10 +333,10 @@ function SourceConfig({ src, origin, canManage, onChanged }: {
   return <div className="space-y-4">
     <p>{src.source_type === 'http' ? `HTTP push · Key ${src.api_key_hint || 'unavailable'}` : `Syslog · ${src.ip_address || 'Any sender IP'}`}</p>
     {canManage ? <form className="space-y-3" onSubmit={save}>
-      <label className="block">Source name<input className="g-input mt-1 w-full" value={name} maxLength={100} required onChange={e => setName(e.target.value)} /></label>
-      <label className="block">Device type<input className="g-input mt-1 w-full" value={deviceType} maxLength={100} onChange={e => setDeviceType(e.target.value)} /></label>
-      <label className="block">Expected format<input className="g-input mt-1 w-full" value={format} maxLength={30} required onChange={e => setFormat(e.target.value)} /></label>
-      <label className="flex items-center gap-2"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />Receive logs</label>
+      <label className="block">Source name<input id="log-source-edit-name" name="name" className="g-input mt-1 w-full" value={name} maxLength={100} required onChange={e => setName(e.target.value)} /></label>
+      <label className="block">Device type<input id="log-source-edit-device-type" name="deviceType" className="g-input mt-1 w-full" value={deviceType} maxLength={100} onChange={e => setDeviceType(e.target.value)} /></label>
+      <label className="block">Expected format<input id="log-source-edit-format" name="format" className="g-input mt-1 w-full" value={format} maxLength={30} required onChange={e => setFormat(e.target.value)} /></label>
+      <label className="flex items-center gap-2"><input id="log-source-edit-enabled" name="enabled" type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />Receive logs</label>
       {error && <p role="alert" className="text-[var(--red)]">{error}</p>}
       <div className="flex items-center gap-3"><button className="g-btn g-btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save configuration'}</button>
         {saved && <span role="status">Configuration saved</span>}
@@ -462,8 +462,8 @@ function Marketplace({ canManage, onSelect }: { canManage: boolean; onSelect: (p
   return <section className="space-y-4" aria-label="Source templates">
     <p>Use a template to prefill a source. Configure the device or forwarding service to push logs over the selected transport.</p>
     <div className="xc-toolbar">
-      <input className="g-input w-full sm:w-64" aria-label="Search templates" placeholder="Search templates" value={query} onChange={e => setQuery(e.target.value)} />
-      <select className="g-select" aria-label="Template category" value={category} onChange={e => setCategory(e.target.value)}>
+      <input id="log-source-template-search" name="templateQuery" className="g-input w-full sm:w-64" aria-label="Search templates" placeholder="Search templates" value={query} onChange={e => setQuery(e.target.value)} />
+      <select id="log-source-template-category" name="templateCategory" className="g-select" aria-label="Template category" value={category} onChange={e => setCategory(e.target.value)}>
         <option value="">All categories</option>
         {categories.map(value => <option key={value}>{value}</option>)}
       </select>
@@ -479,7 +479,7 @@ function Marketplace({ canManage, onSelect }: { canManage: boolean; onSelect: (p
   </section>;
 }
 
-function MonitoringView({ monitoring, onOpen }: { monitoring: Monitoring; onOpen: (id: number) => void }) {
+function MonitoringView({ monitoring, canManage, onOpen }: { monitoring: Monitoring; canManage: boolean; onOpen: (id: number) => void }) {
   const [insights, setInsights] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -512,12 +512,12 @@ function MonitoringView({ monitoring, onOpen }: { monitoring: Monitoring; onOpen
         <span className="text-xs"><ReceiptTime value={src.last_event} /></span>
       </div>)}
     </div>
-    <div className="g-card space-y-3 p-4">
+    {canManage && <div className="g-card space-y-3 p-4">
       <button className="g-btn g-btn-ghost" onClick={analyze} disabled={loading}>{loading ? 'Generating…' : 'AI Source Insights'}</button>
       <p className="text-xs text-[var(--text-3)]">Send source IDs and receipt counts to the configured AI service.</p>
       {error && <p role="alert" className="text-[var(--red)]">{error}</p>}
       {insights.length > 0 && <ul className="list-disc space-y-2 pl-4 text-sm">{insights.map((insight, index) => <li key={index}>{insight}</li>)}</ul>}
-    </div>
+    </div>}
   </section>;
 }
 
@@ -711,17 +711,17 @@ export default function LogSourcesPage() {
       {tab === 'Marketplace' && <Marketplace canManage={canManage} onSelect={setPreset} />}
       {tab === 'Pipeline' && <Pipeline origin={origin} revision={revision} />}
       {tab === 'Monitoring' && (monitoring ?
-        <MonitoringView key={revision} monitoring={monitoring} onOpen={openSource} /> :
+        <MonitoringView key={revision} monitoring={monitoring} canManage={canManage} onOpen={openSource} /> :
         <p role={monitoringError ? 'alert' : 'status'}>{monitoringError || loadingText}</p>)}
 
       {tab === 'Sources' && <section className="space-y-4" aria-label="Configured sources">
         <div className="xc-toolbar">
-          <input className="g-input w-full sm:w-64" aria-label="Search sources" placeholder="Search name, device type or IP" value={query} onChange={e => setQuery(e.target.value)} />
-          <select className="g-select" aria-label="Source status" value={status} onChange={e => setStatus(e.target.value)}>
+          <input id="log-sources-search" name="query" className="g-input w-full sm:w-64" aria-label="Search sources" placeholder="Search name, device type or IP" value={query} onChange={e => setQuery(e.target.value)} />
+          <select id="log-sources-status" name="status" className="g-select" aria-label="Source status" value={status} onChange={e => setStatus(e.target.value)}>
             <option value="">All statuses</option>
             {Object.entries(statuses).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}
           </select>
-          <select className="g-select" aria-label="Source category" value={category} onChange={e => setCategory(e.target.value)}>
+          <select id="log-sources-category" name="category" className="g-select" aria-label="Source category" value={category} onChange={e => setCategory(e.target.value)}>
             <option value="">All categories</option>
             {categories.map(value => <option key={value}>{value}</option>)}
           </select>

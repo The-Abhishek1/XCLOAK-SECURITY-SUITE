@@ -5,7 +5,8 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { supAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton } from '@/components/design-system';
+import { MetricCard, DataTable, EmptyState, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import {
   LayoutDashboard, VolumeX, Wrench, BarChart3, ScrollText, FileText,
   AlertTriangle, Search, Check, Download, X, Plus, RefreshCw,
@@ -138,12 +139,13 @@ function DashboardTab({ dash }: { dash: any }) {
 }
 
 // ─── Rules Tab ─────────────────────────────────────────────────────────────
-function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void }) {
+function RulesTab({ rules, onRefresh, canWrite }: { rules: any[]; onRefresh: () => void; canWrite: boolean }) {
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [selected, setSelected] = useState<any>(null);
   const [showApprove, setShowApprove] = useState(false);
   const [approveNotes, setApproveNotes] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<any>(null);
 
   const filtered = useMemo(() => rules.filter(r => {
     if (filterStatus && r.status !== filterStatus) return false;
@@ -167,7 +169,9 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
     try {
       await supAPI.deleteRule(rule.id);
       if (selected?.id === rule.id) setSelected(null);
+      setConfirmDelete(null);
       onRefresh();
+      showToast('Suppression rule deleted', 'success');
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to delete rule', 'error');
     }
@@ -196,9 +200,9 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
       {/* Left list */}
       <div className="g-card" style={{ width: 340, flexShrink: 0, display: 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden' }}>
         <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <input className="g-input" placeholder="Search rules…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12 }} />
+          <input id="sup-rules-search" name="rules_search" className="g-input" placeholder="Search rules…" value={search} onChange={e => setSearch(e.target.value)} style={{ fontSize: 12 }} />
           <div style={{ display: 'flex', gap: 4 }}>
-            <select className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11, flex: 1, minWidth: 0 }}>
+            <select id="sup-rules-status" name="rules_status" className="g-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ fontSize: 11, flex: 1, minWidth: 0 }}>
               <option value="">All Status</option>
               {['active', 'draft', 'disabled', 'expired'].map(s => <option key={s} value={s}>{s}</option>)}
             </select>
@@ -254,30 +258,32 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
               )}
             </div>
             {selected.description && <div style={{ fontSize: 13, color: 'var(--text-2)', marginBottom: 8 }}>{selected.description}</div>}
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {selected.status === 'draft' && selected.approval_status !== 'pending' && (
-                <ActionButton variant="primary" onClick={() => setStatus(selected, 'active')} style={{ fontSize: 12 }}>Activate</ActionButton>
-              )}
-              {selected.status === 'active' && (
-                <ActionButton variant="ghost" onClick={() => setStatus(selected, 'disabled')} style={{ fontSize: 12 }}>Disable</ActionButton>
-              )}
-              {selected.status === 'disabled' && (
-                <ActionButton variant="primary" onClick={() => setStatus(selected, 'active')} style={{ fontSize: 12 }}>Re-enable</ActionButton>
-              )}
-              {selected.approval_status === 'pending' && (
-                <ActionButton variant="primary" onClick={() => setShowApprove(true)} style={{ fontSize: 12, background: '#22c55e' }}>Review &amp; Approve</ActionButton>
-              )}
-              <ActionButton variant="ghost" onClick={() => deleteRule(selected)} style={{ fontSize: 12, color: '#ef4444' }}>Delete</ActionButton>
-            </div>
+            {canWrite && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {selected.status === 'draft' && selected.approval_status !== 'pending' && (
+                  <ActionButton variant="primary" onClick={() => setStatus(selected, 'active')} style={{ fontSize: 12 }}>Activate</ActionButton>
+                )}
+                {selected.status === 'active' && (
+                  <ActionButton variant="ghost" onClick={() => setStatus(selected, 'disabled')} style={{ fontSize: 12 }}>Disable</ActionButton>
+                )}
+                {selected.status === 'disabled' && (
+                  <ActionButton variant="primary" onClick={() => setStatus(selected, 'active')} style={{ fontSize: 12 }}>Re-enable</ActionButton>
+                )}
+                {selected.approval_status === 'pending' && (
+                  <ActionButton variant="primary" onClick={() => setShowApprove(true)} style={{ fontSize: 12, background: '#22c55e' }}>Review &amp; Approve</ActionButton>
+                )}
+                <ActionButton variant="ghost" onClick={() => setConfirmDelete(selected)} style={{ fontSize: 12, color: '#ef4444' }}>Delete</ActionButton>
+              </div>
+            )}
           </div>
 
-          {showApprove && (
+          {showApprove && canWrite && (
             <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', background: '#f9731608' }}>
               <div style={{ fontWeight: 600, marginBottom: 8 }}>Approval Workflow</div>
               <div style={{ fontSize: 13, color: 'var(--text-2)', marginBottom: 10 }}>
                 This rule is <strong>critical priority</strong> and requires approval before activation. Suppressing critical detections carries significant risk — review conditions carefully.
               </div>
-              <textarea className="g-input" rows={2} value={approveNotes} onChange={e => setApproveNotes(e.target.value)} placeholder="Approval notes…" style={{ width: '100%', resize: 'none', marginBottom: 8, fontSize: 12 }} />
+              <textarea id="sup-approve-notes" name="approve_notes" className="g-input" rows={2} value={approveNotes} onChange={e => setApproveNotes(e.target.value)} placeholder="Approval notes…" style={{ width: '100%', resize: 'none', marginBottom: 8, fontSize: 12 }} />
               <div style={{ display: 'flex', gap: 8 }}>
                 <ActionButton variant="primary" onClick={() => approve('approve')} style={{ fontSize: 12, background: '#22c55e' }}>Approve &amp; Activate</ActionButton>
                 <ActionButton variant="ghost" onClick={() => approve('reject')} style={{ fontSize: 12, color: '#ef4444' }}>Reject</ActionButton>
@@ -355,6 +361,18 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
           </div>
         </div>
       )}
+
+      {confirmDelete && (
+        <Modal open onClose={() => setConfirmDelete(null)} title="Delete Suppression Rule">
+          <div className="space-y-4">
+            <p className="text-xs text-[var(--text-2)]">Delete suppression rule <span className="font-semibold text-[var(--text-1)]">{confirmDelete.rule_name}</span>? This cannot be undone.</p>
+            <div className="flex justify-end gap-2">
+              <ActionButton variant="ghost" onClick={() => setConfirmDelete(null)} className="text-xs">Cancel</ActionButton>
+              <ActionButton variant="danger" onClick={() => deleteRule(confirmDelete)} className="text-xs">Delete</ActionButton>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -362,7 +380,7 @@ function RulesTab({ rules, onRefresh }: { rules: any[]; onRefresh: () => void })
 // ─── Rule Builder Tab ─────────────────────────────────────────────────────
 type Condition = { id: number; field: string; op: string; value: string; logic: 'AND' | 'OR' };
 
-function BuilderTab({ onRefresh }: { onRefresh: () => void }) {
+function BuilderTab({ onRefresh, canWrite }: { onRefresh: () => void; canWrite: boolean }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState('medium');
@@ -398,17 +416,21 @@ function BuilderTab({ onRefresh }: { onRefresh: () => void }) {
 
   const runPreview = async () => {
     setPreviewLoading(true);
-    const r = await supAPI.preview({ conditions: JSON.stringify(conditions), scope, scope_value: scopeValue });
-    setPreviewResult(r.data);
-    setPreviewLoading(false);
+    try {
+      const r = await supAPI.preview({ conditions: JSON.stringify(conditions), scope, scope_value: scopeValue });
+      setPreviewResult(r.data);
+    } catch { showToast('Preview failed', 'error'); }
+    finally { setPreviewLoading(false); }
   };
 
   const runAI = async () => {
     if (!detectionName) return;
     setAiLoading(true);
-    const r = await supAPI.askAI({ detection_name: detectionName, alert_count: parseInt(alertCount) || 0, incident_count: parseInt(incidentCount) || 0, asset_type: scope, severity: priority });
-    setAiResult(r.data);
-    setAiLoading(false);
+    try {
+      const r = await supAPI.askAI({ detection_name: detectionName, alert_count: parseInt(alertCount) || 0, incident_count: parseInt(incidentCount) || 0, asset_type: scope, severity: priority });
+      setAiResult(r.data);
+    } catch { showToast('AI recommendation failed', 'error'); }
+    finally { setAiLoading(false); }
   };
 
   const save = async () => {
@@ -416,6 +438,7 @@ function BuilderTab({ onRefresh }: { onRefresh: () => void }) {
     try {
       await supAPI.createRule({ rule_name: name, description, priority, suppression_type: supType, scope, scope_value: scopeValue, time_type: timeType, expires_at: expiresAt, conditions: JSON.stringify(conditions), exceptions: JSON.stringify(exceptions) });
       setSaved(true);
+      showToast('Suppression rule created', 'success');
       onRefresh();
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to save rule', 'error');
@@ -429,12 +452,12 @@ function BuilderTab({ onRefresh }: { onRefresh: () => void }) {
         <SectionCard title="Rule Information">
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
             <div style={{ gridColumn: '1 / -1' }}>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Rule Name</label>
-              <input className="g-input" value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Backup Window Suppression" style={{ width: '100%' }} />
+              <label htmlFor="sup-b-name" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Rule Name</label>
+              <input id="sup-b-name" name="rule_name" className="g-input" value={name} onChange={e => { setName(e.target.value); setSaved(false); }} placeholder="e.g. Backup Window Suppression" style={{ width: '100%' }} />
             </div>
             <div style={{ gridColumn: '1 / -1' }}>
-              <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Description</label>
-              <textarea className="g-input" rows={2} value={description} onChange={e => setDescription(e.target.value)} placeholder="What does this rule suppress and why?" style={{ width: '100%', resize: 'none' }} />
+              <label htmlFor="sup-b-desc" style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Description</label>
+              <textarea id="sup-b-desc" name="description" className="g-input" rows={2} value={description} onChange={e => setDescription(e.target.value)} placeholder="What does this rule suppress and why?" style={{ width: '100%', resize: 'none' }} />
             </div>
             <div>
               <label style={{ fontSize: 11, color: 'var(--text-3)', display: 'block', marginBottom: 4 }}>Priority</label>
@@ -526,14 +549,18 @@ function BuilderTab({ onRefresh }: { onRefresh: () => void }) {
           </div>
         </SectionCard>
 
-        <div style={{ display: 'flex', gap: 10 }}>
-          <ActionButton variant="ghost" icon={Search} onClick={runPreview} disabled={previewLoading} style={{ fontSize: 13 }}>
-            {previewLoading ? 'Previewing…' : 'Preview Impact'}
-          </ActionButton>
-          <ActionButton variant="primary" icon={saved ? Check : undefined} onClick={save} disabled={!name || saved} style={{ fontSize: 13 }}>
-            {saved ? 'Saved' : 'Save Rule'}
-          </ActionButton>
-        </div>
+        {canWrite ? (
+          <div style={{ display: 'flex', gap: 10 }}>
+            <ActionButton variant="ghost" icon={Search} onClick={runPreview} disabled={previewLoading} style={{ fontSize: 13 }}>
+              {previewLoading ? 'Previewing…' : 'Preview Impact'}
+            </ActionButton>
+            <ActionButton variant="primary" icon={saved ? Check : undefined} onClick={save} disabled={!name || saved} style={{ fontSize: 13 }}>
+              {saved ? 'Saved' : 'Save Rule'}
+            </ActionButton>
+          </div>
+        ) : (
+          <div style={{ fontSize: 12, color: 'var(--text-3)' }}>Analyst or Admin role required to create suppression rules.</div>
+        )}
       </div>
 
       {/* Right: Preview + AI */}
@@ -541,14 +568,16 @@ function BuilderTab({ onRefresh }: { onRefresh: () => void }) {
         {/* AI Recommendation */}
         <SectionCard title="AI Recommendation">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10 }}>
-            <input className="g-input" value={detectionName} onChange={e => setDetectionName(e.target.value)} placeholder="Detection name…" style={{ fontSize: 12 }} />
+            <input id="sup-ai-det" name="detection_name" className="g-input" value={detectionName} onChange={e => setDetectionName(e.target.value)} placeholder="Detection name…" style={{ fontSize: 12 }} />
             <div style={{ display: 'flex', gap: 6 }}>
-              <input className="g-input" type="number" value={alertCount} onChange={e => setAlertCount(e.target.value)} placeholder="Alert count (30d)" style={{ fontSize: 12, flex: 1 }} />
-              <input className="g-input" type="number" value={incidentCount} onChange={e => setIncidentCount(e.target.value)} placeholder="Incidents" style={{ fontSize: 12, width: 80 }} />
+              <input id="sup-ai-alerts" name="alert_count" className="g-input" type="number" value={alertCount} onChange={e => setAlertCount(e.target.value)} placeholder="Alert count (30d)" style={{ fontSize: 12, flex: 1 }} />
+              <input id="sup-ai-incidents" name="incident_count" className="g-input" type="number" value={incidentCount} onChange={e => setIncidentCount(e.target.value)} placeholder="Incidents" style={{ fontSize: 12, width: 80 }} />
             </div>
-            <ActionButton variant="primary" onClick={runAI} disabled={aiLoading || !detectionName} style={{ fontSize: 12 }}>
-              {aiLoading ? 'Analyzing…' : 'Get AI Advice'}
-            </ActionButton>
+            {canWrite && (
+              <ActionButton variant="primary" onClick={runAI} disabled={aiLoading || !detectionName} style={{ fontSize: 12 }}>
+                {aiLoading ? 'Analyzing…' : 'Get AI Advice'}
+              </ActionButton>
+            )}
           </div>
           {aiResult && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -739,7 +768,7 @@ function AuditTab({ entries }: { entries: any[] }) {
 }
 
 // ─── Reports Tab ──────────────────────────────────────────────────────────
-function ReportsTab() {
+function ReportsTab({ canWrite }: { canWrite: boolean }) {
   const [reportType, setReportType] = useState('suppression');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
@@ -749,21 +778,27 @@ function ReportsTab() {
   ];
   const generate = async () => {
     setLoading(true);
-    const r = await supAPI.generateReport({ report_type: reportType });
-    setResult(r.data);
-    setLoading(false);
+    try {
+      const r = await supAPI.generateReport({ report_type: reportType });
+      setResult(r.data);
+    } catch { showToast('Failed to generate report', 'error'); }
+    finally { setLoading(false); }
   };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 800 }}>
       <SectionCard title="Generate Report">
         <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
           <div style={{ flex: 1 }}>
-            <label style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', display: 'block', marginBottom: 4 }}>Report Type</label>
-            <select className="g-select" value={reportType} onChange={e => setReportType(e.target.value)} style={{ width: '100%' }}>
+            <label htmlFor="sup-rep-type" style={{ fontSize: 11, color: 'var(--text-3)', textTransform: 'uppercase', display: 'block', marginBottom: 4 }}>Report Type</label>
+            <select id="sup-rep-type" name="report_type" className="g-select" value={reportType} onChange={e => setReportType(e.target.value)} style={{ width: '100%' }}>
               {REPORT_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           </div>
-          <ActionButton variant="primary" onClick={generate} disabled={loading}>{loading ? 'Generating…' : 'Generate'}</ActionButton>
+          {canWrite ? (
+            <ActionButton variant="primary" onClick={generate} disabled={loading}>{loading ? 'Generating…' : 'Generate'}</ActionButton>
+          ) : (
+            <span style={{ fontSize: 11, color: 'var(--text-3)' }}>Analyst/Admin required</span>
+          )}
         </div>
       </SectionCard>
       {result && (
@@ -812,6 +847,8 @@ function ReportsTab() {
 
 // ─── Main Page ────────────────────────────────────────────────────────────
 export default function SuppressionPage() {
+  const { profile } = useUser();
+  const canWrite = profile?.role !== 'viewer';
   const [tab, setTab] = useState<Tab>('dashboard');
   const loaded = useRef<Record<string, boolean>>({});
 
@@ -824,21 +861,21 @@ export default function SuppressionPage() {
     loaded.current['dashboard'] = true;
     loaded.current['rules'] = true;
     loaded.current['builder'] = true;
-    supAPI.getDashboard().then(r => setDash(r.data));
-    supAPI.getRules().then(r => setRules(r.data || []));
+    supAPI.getDashboard().then(r => setDash(r.data)).catch(() => showToast('Failed to load suppression dashboard', 'error'));
+    supAPI.getRules().then(r => setRules(r.data || [])).catch(() => showToast('Failed to load suppression rules', 'error'));
   }, []);
 
   const refreshRules = () => {
-    supAPI.getRules().then(r => setRules(r.data || []));
-    supAPI.getDashboard().then(r => setDash(r.data));
+    supAPI.getRules().then(r => setRules(r.data || [])).catch(() => {});
+    supAPI.getDashboard().then(r => setDash(r.data)).catch(() => {});
   };
 
   const switchTab = (t: Tab) => {
     setTab(t);
     if (!loaded.current[t]) {
       loaded.current[t] = true;
-      if (t === 'audit') supAPI.getAudit().then(r => setAudit(r.data || []));
-      if (t === 'analytics') supAPI.getAnalytics().then(r => setAnalytics(r.data));
+      if (t === 'audit') supAPI.getAudit().then(r => setAudit(r.data || [])).catch(() => showToast('Failed to load audit trail', 'error'));
+      if (t === 'analytics') supAPI.getAnalytics().then(r => setAnalytics(r.data)).catch(() => showToast('Failed to load analytics', 'error'));
     }
   };
 
@@ -864,10 +901,10 @@ export default function SuppressionPage() {
 
         <div style={{ display: tab === 'dashboard' ? 'block' : 'none' }}><DashboardTab dash={dash} /></div>
         <div style={{ display: tab === 'rules' ? 'block' : 'none' }}>
-          {loaded.current['rules'] && <RulesTab rules={rules} onRefresh={refreshRules} />}
+          {loaded.current['rules'] && <RulesTab rules={rules} onRefresh={refreshRules} canWrite={canWrite} />}
         </div>
         <div style={{ display: tab === 'builder' ? 'block' : 'none' }}>
-          {loaded.current['builder'] && <BuilderTab onRefresh={refreshRules} />}
+          {loaded.current['builder'] && <BuilderTab onRefresh={refreshRules} canWrite={canWrite} />}
         </div>
         <div style={{ display: tab === 'analytics' ? 'block' : 'none' }}>
           {loaded.current['analytics'] && <AnalyticsTab analytics={analytics} />}
@@ -876,7 +913,7 @@ export default function SuppressionPage() {
           {loaded.current['audit'] && <AuditTab entries={audit} />}
         </div>
         <div style={{ display: tab === 'reports' ? 'block' : 'none' }}>
-          {loaded.current['reports'] && <ReportsTab />}
+          {loaded.current['reports'] && <ReportsTab canWrite={canWrite} />}
         </div>
       </div>
     </RootLayout>

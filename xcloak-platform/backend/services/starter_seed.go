@@ -76,7 +76,7 @@ func GetOnboardingChecklistStatus(ctx context.Context, tenantID int) (Onboarding
 			_ = tx.QueryRowContext(ctx, q, args...).Scan(&n) // #nosec G104 -- error is intentionally ignored at this call site
 			return n
 		}
-		out.AgentsCount = count(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1 AND COALESCE(machine_id,'') NOT LIKE 'logsource-%'`, tenantID)
+		out.AgentsCount = count(`SELECT COUNT(*) FROM agents a WHERE a.tenant_id=$1 AND COALESCE(a.machine_id,'') NOT LIKE 'logsource-%' AND NOT EXISTS (SELECT 1 FROM log_sources s WHERE s.tenant_id = a.tenant_id AND s.agent_id = a.id)`, tenantID)
 		out.Counts.SigmaRules = count(`SELECT COUNT(*) FROM sigma_rules WHERE tenant_id=$1`, tenantID)
 		out.Counts.YARARules = count(`SELECT COUNT(*) FROM yara_rules WHERE tenant_id=$1`, tenantID)
 		out.Counts.CorrelationRules = count(`SELECT COUNT(*) FROM correlation_rules WHERE tenant_id=$1`, tenantID)
