@@ -14,10 +14,10 @@ func TestDashboardSnapshotSQLContracts(t *testing.T) {
 	src := string(raw)
 
 	// P1 (#22): Critical findings must exclude patched/closed/mitigated findings
-	// and include agentless tenant vulnerabilities via LEFT JOIN.
+	// and remain tenant-scoped via the agents join.
 	for _, want := range []string{
-		"FROM vulnerabilities v LEFT JOIN agents a ON a.id = v.agent_id",
-		"COALESCE(v.tenant_id, a.tenant_id) = $1",
+		"FROM vulnerabilities v JOIN agents a ON a.id = v.agent_id",
+		"WHERE a.tenant_id = $1",
 		"NOT IN ('patched', 'closed', 'mitigated', 'false_positive', 'accepted')",
 	} {
 		if !strings.Contains(src, want) {
