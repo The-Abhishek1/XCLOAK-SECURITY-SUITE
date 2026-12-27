@@ -134,8 +134,8 @@ func readDashboardQueue(ctx context.Context, tx *sql.Tx, tenantID int, result *D
 		    COUNT(*) FILTER (WHERE COALESCE(status, 'open') = 'open' AND suppressed_until > $2::timestamptz),
 		    (SELECT COUNT(*) FROM incidents WHERE tenant_id = $1 AND status IN ('open', 'investigating')),
 		    (SELECT COUNT(*) FROM cases WHERE tenant_id = $1 AND status NOT IN ('closed', 'resolved')),
-		    (SELECT COUNT(*) FROM vulnerabilities v LEFT JOIN agents a ON a.id = v.agent_id
-		     WHERE COALESCE(v.tenant_id, a.tenant_id) = $1
+		    (SELECT COUNT(*) FROM vulnerabilities v JOIN agents a ON a.id = v.agent_id
+		     WHERE a.tenant_id = $1
 		       AND LOWER(v.severity) = 'critical'
 		       AND COALESCE(NULLIF(LOWER(v.patch_status), ''), 'open') NOT IN ('patched', 'closed', 'mitigated', 'false_positive', 'accepted'))
 		FROM alerts WHERE tenant_id = $1
