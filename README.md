@@ -3,13 +3,13 @@
 [![Atomic Red Team Detection Suite](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/actions/workflows/atomic-detection-suite.yml/badge.svg)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/actions/workflows/atomic-detection-suite.yml)
 [![Backend CI](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/actions/workflows/backend-ci.yml)
 [![Security & SBOM Scan](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/actions/workflows/security-scan.yml/badge.svg)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/actions/workflows/security-scan.yml)
-[![Latest Release](https://img.shields.io/github/v/release/The-Abhishek1/XCLOAK-SECURITY-SUITE)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/tag/v1.2.1)
+[![Latest Release](https://img.shields.io/github/v/release/The-Abhishek1/XCLOAK-SECURITY-SUITE)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/tag/v1.2.2)
 
 **Unified, self-hosted SIEM, EDR, OSV/KEV Vulnerability Scanner, Host Firewall, SOAR, Compliance GRC, and Android MDM — in one Go + Next.js + Flutter platform.**
 
 Deploy on your own Linux server or Kubernetes cluster in 60 seconds. No mandatory Elasticsearch or Kafka cluster. Zero phone-home telemetry. Offline-verifiable commercial licensing.
 
-[Watch 2-Min Demo Video](https://xcloak.tech/security-suite/#demo) · [Website & Pricing](https://xcloak.tech/security-suite/) · [Documentation](https://docs.xcloak.tech/security-suite/) · [Releases (v1.2.1)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/tag/v1.2.1) · [Security Policy](SECURITY.md)
+[Watch 2-Min Demo Video](https://xcloak.tech/security-suite/#demo) · [Website & Pricing](https://xcloak.tech/security-suite/) · [Documentation](https://docs.xcloak.tech/security-suite/) · [Releases (v1.2.2)](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/tag/v1.2.2) · [Security Policy](SECURITY.md)
 
 [![Watch Xcloak Security Suite Demo Video](docs/dashboard.png)](https://xcloak.tech/security-suite/#demo)
 *Click the dashboard above to watch the [2m 19s live walkthrough video](https://xcloak.tech/security-suite/#demo) (1080p, narrated).*
@@ -38,7 +38,7 @@ curl -fsSL https://xcloak.tech/install.sh | sudo bash -s -- --local
 2. **Enroll your first endpoint** — Open **Deploy Agent** (`/agents/onwards`) in the console, mint a single-use 24-hour token, and enroll a **Linux** (`amd64`/`arm64`), **Windows** (`amd64`/`arm64`), **macOS** (`arm64`/`amd64`), or **Android** device (via in-app QR camera scan). *(iOS: Not supported yet.)*
 3. **Manage your server anytime** — Run `sudo xcloak-setup status`, `logs`, `backup`, `restore`, `upgrade`, or `auto-update`.
 
-> Prefer to inspect the release bundle manually? Download `xcloak-selfhost-v1.2.1.tar.gz` and its `.sha256` checksum from [GitHub Releases](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/tag/v1.2.1) and follow the [Self-Hosted Bundle Guide](docs/self-hosted.md).
+> Prefer to inspect the release bundle manually? Download `xcloak-selfhost-v1.2.2.tar.gz` and its `.sha256` checksum from [GitHub Releases](https://github.com/The-Abhishek1/XCLOAK-SECURITY-SUITE/releases/tag/v1.2.2) and follow the [Self-Hosted Bundle Guide](docs/self-hosted.md).
 
 ---
 
@@ -110,7 +110,7 @@ Keys verify locally inside your server with zero external phone-home.
 
 Security tools should prove their integrity and detections in CI — not just in marketing slides:
 
-- **Signed Checksums & Ed25519 Release Verification** — Every release artifact (`xcloak-agent-*`, installers, self-hosted bundle, Android APK, Helm chart, SBOMs, and unified `SHA256SUMS.txt`) is signed with Ed25519 ([release-signing.pub](release-signing.pub)) and attested with GitHub Sigstore SLSA build provenance. Verify offline with `./scripts/verify-release.sh --tag v1.2.1 --file xcloak-agent-linux-amd64` — full guide in [docs/supply-chain.md](docs/supply-chain.md).
+- **Signed Checksums & Ed25519 Release Verification** — Every release artifact (`xcloak-agent-*`, installers, self-hosted bundle, Android APK, Helm chart, SBOMs, and unified `SHA256SUMS.txt`) is signed with Ed25519 ([release-signing.pub](release-signing.pub)) and attested with GitHub Sigstore SLSA build provenance. Verify offline with `./scripts/verify-release.sh --tag v1.2.2 --file xcloak-agent-linux-amd64` — full guide in [docs/supply-chain.md](docs/supply-chain.md).
 - **Transparent First-Party Security Audit (December 2026)** — Full-stack manual source audit + SAST/dependency verification across the Go backend, Go desktop agent, Flutter Android app, Next.js frontend (`0` production `npm audit` vulns, `0` reachable `govulncheck` vulns), Helm/Docker/installers, and license fulfillment worker (**66/66 findings remediated with automated regression tests**). Read the full disclosure report in [docs/security-audit-2026-12.md](docs/security-audit-2026-12.md) or at [xcloak.tech/security](https://xcloak.tech/security/).
 - **CycloneDX 1.5 & SPDX 2.3 SBOMs** — Generated continuously in `.github/workflows/security-scan.yml` (scanned with Grype), attached to GitHub Releases with Sigstore SBOM attestations, and embedded in GHCR multi-arch container images. Reproduce locally with `./scripts/generate-sbom.sh`.
 - **Atomic Red Team (MITRE ATT&CK) Detection Suite** — Runs in CI on every push against all **102 production Sigma rules**, EDR kill-chain/LOLBin heuristics, and the pure-Go endpoint YARA engine (**43/43 attack scenarios detected across all 13 MITRE ATT&CK tactics, 0% false positives across 10 benign controls**). Inspect [tests/atomic-red-team/](tests/atomic-red-team/) and the auto-generated [ATT&CK Coverage Matrix](docs/atomic-red-team-results.md), or reproduce locally in 2 seconds:

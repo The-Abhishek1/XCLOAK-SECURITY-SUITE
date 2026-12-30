@@ -23,7 +23,7 @@ import (
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
-const currentAppVersion = "1.0.1"
+const currentAppVersion = "1.2.2"
 
 type releaseCheckCache struct {
 	mu            sync.Mutex
