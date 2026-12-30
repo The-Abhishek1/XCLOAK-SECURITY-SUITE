@@ -772,15 +772,15 @@ function SecurityTab({ node, vulns }: { node: NetworkMapNode; vulns: any[] }) {
 }
 
 function HardwareTab({ processes }: { processes: any[] }) {
-  const cpuTop = processes.reduce((sum, p) => sum + (p.cpu_percent || 0), 0);
-  const memTop = processes.reduce((sum, p) => sum + (p.memory_mb || p.mem_rss || 0), 0);
+  const cpuTop = processes.reduce((sum, p) => sum + (Number(p.cpu_percent) || 0), 0);
+  const memPct = processes.reduce((sum, p) => sum + (Number(p.mem_percent) || 0), 0);
 
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-2">
         {[
           { label: 'CPU Usage',     val: `${Math.min(100, cpuTop).toFixed(1)}%`, icon: Gauge },
-          { label: 'Memory (RSS)',  val: memTop > 0 ? `${(memTop / 1024).toFixed(1)} GB` : '—', icon: MemoryStick },
+          { label: 'Memory Usage',  val: memPct > 0 ? `${Math.min(100, memPct).toFixed(1)}%` : '—', icon: MemoryStick },
           { label: 'Tracked Procs', val: String(processes.length), icon: Monitor },
         ].map(({ label, val, icon: Icon }) => (
           <div key={label} className="rounded-xl p-3" style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
@@ -796,7 +796,7 @@ function HardwareTab({ processes }: { processes: any[] }) {
         <div>
           <p className="text-[10px] font-bold uppercase tracking-wider mb-1.5" style={{ color: 'var(--text-3)' }}>Top CPU Processes</p>
           <div className="space-y-1">
-            {[...processes].sort((a, b) => (b.cpu_percent || 0) - (a.cpu_percent || 0)).slice(0, 5).map((p, i) => (
+            {[...processes].sort((a, b) => (Number(b.cpu_percent) || 0) - (Number(a.cpu_percent) || 0)).slice(0, 5).map((p, i) => (
               <div key={i} className="flex items-center justify-between px-3 py-1.5 rounded-lg"
                 style={{ background: 'var(--bg-0)', border: '1px solid var(--border)' }}>
                 <span className="text-xs truncate" style={{ color: 'var(--text-1)' }}>{p.name || p.process_name}</span>

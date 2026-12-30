@@ -144,7 +144,7 @@ export default function PlatformPage() {
   const [saasStats, setSaasStats]         = useState<any>(null);
   const [saasSubs, setSaasSubs]           = useState<any[]>([]);
   const [agentReleases, setAgentReleases] = useState<any[]>([]);
-  const [newRelease, setNewRelease]       = useState({ platform: 'linux-amd64', version: '', sha256: '', download_url: '' });
+  const [newRelease, setNewRelease]       = useState({ platform: 'linux_amd64', version: '', sha256: '', signature: '', download_url: '' });
 
   const [selectedTenant, setSelectedTenant] = useState<any>(null);
   const [tenantDetail, setTenantDetail]     = useState<any>(null);
@@ -288,7 +288,7 @@ export default function PlatformPage() {
     setSaving(true);
     try {
       await platformAPI.publishRelease(newRelease);
-      setNewRelease({ platform: 'linux-amd64', version: '', sha256: '', download_url: '' });
+      setNewRelease({ platform: 'linux_amd64', version: '', sha256: '', signature: '', download_url: '' });
       setRealMsg('Agent release published.');
       loadAgentReleases();
     } catch (err: any) { realFail(err, 'Failed to publish agent release.'); }
@@ -1098,14 +1098,18 @@ export default function PlatformPage() {
           <SectionCard title="Publish Agent Release">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
               <select className="g-input" value={newRelease.platform} onChange={e => setNewRelease({ ...newRelease, platform: e.target.value })}>
-                <option value="linux-amd64">linux-amd64</option>
-                <option value="linux-arm64">linux-arm64</option>
-                <option value="windows-amd64">windows-amd64</option>
+                <option value="linux_amd64">linux_amd64</option>
+                <option value="linux_arm64">linux_arm64</option>
+                <option value="windows_amd64">windows_amd64</option>
+                <option value="windows_arm64">windows_arm64</option>
+                <option value="darwin_arm64">darwin_arm64</option>
+                <option value="darwin_amd64">darwin_amd64</option>
                 <option value="android">android</option>
               </select>
-              <input className="g-input" placeholder="Version (e.g. 0.5.0)" value={newRelease.version} onChange={e => setNewRelease({ ...newRelease, version: e.target.value })} />
+              <input className="g-input" placeholder="Version (e.g. 1.2.2)" value={newRelease.version} onChange={e => setNewRelease({ ...newRelease, version: e.target.value })} />
               <input className="g-input" placeholder="Download URL (GitHub Release asset URL)" value={newRelease.download_url} onChange={e => setNewRelease({ ...newRelease, download_url: e.target.value })} />
               <input className="g-input" placeholder="SHA-256 checksum (64 hex chars)" value={newRelease.sha256} onChange={e => setNewRelease({ ...newRelease, sha256: e.target.value })} />
+              <input className="g-input md:col-span-2" placeholder="Ed25519 Signature (optional unless AGENT_RELEASE_REQUIRE_SIGNATURE=true)" value={newRelease.signature} onChange={e => setNewRelease({ ...newRelease, signature: e.target.value })} />
             </div>
             <ActionButton variant="primary" disabled={saving || !newRelease.version || !newRelease.download_url} onClick={handlePublishRelease}>
               Publish Release

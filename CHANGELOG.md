@@ -14,6 +14,38 @@ Nothing pending — see [roadmap.md](roadmap.md) for planned work.
 
 ---
 
+## [1.2.3] — 2026-12-30
+
+### Added
+- Database migration `000135_ueba_watchlist_and_insider_policies` creating tenant-scoped, RLS-protected `ueba_watchlist` and `insider_threat_policies` tables.
+- `InfraDevices` (`infra_devices`) count in Network Map summary (`network_map_service.go`).
+- Optional Ed25519 `signature` field in the Platform Agent Releases publish form.
+
+### Fixed
+- **Firewall IP/CIDR Blocking:** `PostFWEBlock` now creates `deny` firewall rules (matching validator actions) and surfaces HTTP 500 on enforcement failure instead of silently returning `201 ok: true`.
+- **Hunt Workbench (`IOC`, `TTP`, `Actor` hunts):** Fixed SQL column names (`endpoint_logs.log_source`, `iocs.type`) and parameterized actor search so hunts no longer abort transactions with empty hits.
+- **Threat Actors:** Wrapped string slice parameters in `pq.Array(...)` in `UpdateThreatActor` so edits persist cleanly.
+- **Suppression Preview Impact:** `PostSupPreview` now computes real `historicalMatches` via `SELECT COUNT(*)`.
+- **SOC Metrics:** Tenant-scoped `sigma_rules` and `yara_rules` counts in `GetSMEDetection`.
+- **Demo Mode Startup:** Registered `POST /api/demo/start` on the backend and proxied `/api/demo/start` to `BACKEND_INTERNAL_URL` when `NEXT_PUBLIC_DEMO_ONLY !== 'true'`.
+- **Agent Releases:** Normalized `-` to `_` in `PublishAgentRelease` and updated platform selector options (`linux_amd64`, `linux_arm64`, `windows_amd64`, etc.) to match agent self-update queries.
+- **Active Directory & Defense Evasion:** Populated real threat category counts and `auth_health` in `GetADDashboard`, implemented `isolate_endpoint` dispatch via `agent_tasks`, replaced static AD protocol/lateral cards with real API data, and removed unsupported 501 response action buttons.
+- **Insider Threat:** Removed 6 hardcoded fallback policies from `GetInsiderPolicies` so real DB errors are returned.
+- **Supply Chain, Risk Posture, Network Map & DFIR:** Fixed `downloads_weekly.toLocaleString()` crash on Supply Chain Third-Party Risk, wired `riskPostureAPI.history(30)` for Risk Posture trends and sparklines, fixed `NaN%` CPU calculation in Network Map `HardwareTab`, and loaded full investigation details via `dfirAPI.getInvestigation(id)` in DFIR.
+
+### Security
+- Added `useUser()` RBAC gating (`canWrite`, `canManageAgents`, `canManageIntegrations`, `isAdmin`) and `Modal` confirmation dialogs for destructive actions across Cloud Security, Container Security, Email Security, OT/ICS Security, and Supply Chain Security pages.
+
+---
+
+## [1.2.2] — 2026-12-30
+
+### Changed
+- Switched Community Edition to **GNU AGPL-3.0** (free and unlimited endpoints/users for self-hosted deployments) with CLA + Commercial dual-license.
+- Defaulted `XCLOAK_ENFORCE_LICENSE=false` in self-hosted Compose and setup scripts, returning unlimited community defaults when license enforcement is disabled.
+
+---
+
 ## [1.2.1] — 2026-12-24
 
 ### Security

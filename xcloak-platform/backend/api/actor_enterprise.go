@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 
 	"xcloak-platform/database"
 	"xcloak-platform/models"
@@ -1551,6 +1552,16 @@ func UpdateThreatActor(c *gin.Context) {
 		return
 	}
 
+	if body.Aliases == nil {
+		body.Aliases = []string{}
+	}
+	if body.TargetedSectors == nil {
+		body.TargetedSectors = []string{}
+	}
+	if body.MitreTechniques == nil {
+		body.MitreTechniques = []string{}
+	}
+
 	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`
 			UPDATE threat_actors SET
@@ -1558,9 +1569,9 @@ func UpdateThreatActor(c *gin.Context) {
 			  sophistication=$5, description=$6, targeted_sectors=$7,
 			  mitre_techniques=$8, updated_at=NOW()
 			WHERE id=$9 AND tenant_id=$10`,
-			body.Name, body.Aliases, body.OriginCountry, body.Motivation,
-			body.Sophistication, body.Description, body.TargetedSectors,
-			body.MitreTechniques, actorID, tid)
+			body.Name, pq.Array(body.Aliases), body.OriginCountry, body.Motivation,
+			body.Sophistication, body.Description, pq.Array(body.TargetedSectors),
+			pq.Array(body.MitreTechniques), actorID, tid)
 		return err
 	})
 	if err != nil {

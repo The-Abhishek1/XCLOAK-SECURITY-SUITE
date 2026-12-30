@@ -48,6 +48,7 @@ type NetworkMapSummary struct {
 	TotalAgents   int `json:"total_agents"`
 	OnlineAgents  int `json:"online_agents"`
 	ExternalIPs   int `json:"external_ips"`
+	InfraDevices  int `json:"infra_devices"`
 	TotalEdges    int `json:"total_edges"`
 	IOCHits       int `json:"ioc_hits"`
 	AlertingNodes int `json:"alerting_nodes"`
@@ -458,6 +459,8 @@ func BuildNetworkMap(tenantID int, since time.Time, limit int) (*NetworkMapGraph
 			if n.IsIOC {
 				summary.IOCHits++
 			}
+		case "firewall", "router", "switch", "vpn", "wireless", "cloud", "infra", "network_device":
+			summary.InfraDevices++
 		}
 	}
 

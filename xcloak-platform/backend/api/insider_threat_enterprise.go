@@ -271,16 +271,8 @@ func GetInsiderPolicies(c *gin.Context) {
 		}
 		return nil
 	}); err != nil {
-		// Table doesn't exist — return sensible defaults
-		now := time.Now()
-		policies = []Policy{
-			{ID: 1, Name: "USB Transfer > 500MB", EventType: "usb_copy", Threshold: 500, Severity: "high", Enabled: true, CreatedAt: now},
-			{ID: 2, Name: "Unauthorized Cloud Upload", EventType: "cloud_upload", Threshold: 1, Severity: "high", Enabled: true, CreatedAt: now},
-			{ID: 3, Name: "Mass File Deletion", EventType: "mass_file_deletion", Threshold: 100, Severity: "critical", Enabled: true, CreatedAt: now},
-			{ID: 4, Name: "Sensitive File Access Off-Hours", EventType: "sensitive_file", Threshold: 1, Severity: "medium", Enabled: true, CreatedAt: now},
-			{ID: 5, Name: "Source Code Repository Access", EventType: "source_code", Threshold: 1, Severity: "high", Enabled: true, CreatedAt: now},
-			{ID: 6, Name: "Privilege Escalation Attempt", EventType: "priv_escalation", Threshold: 1, Severity: "critical", Enabled: true, CreatedAt: now},
-		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load insider threat policies"})
+		return
 	}
 	if policies == nil {
 		policies = []Policy{}

@@ -3,7 +3,8 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { containerSecurityAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, SectionCard, DataTable, TabBar, ActionButton } from '@/components/design-system';
+import { MetricCard, SectionCard, DataTable, TabBar, ActionButton, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import {
   LayoutDashboard, Boxes, Package, Activity, Lock, Radar, ClipboardCheck, BarChart3, Siren, Check, X,
 } from 'lucide-react';
@@ -442,6 +443,8 @@ function RBACTab() {
 }
 
 function IntelligenceTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
   const [intel, setIntel] = useState<any>(null);
   const [timeline, setTimeline] = useState<any[]>([]);
   const [aiMode, setAiMode] = useState<'alert' | 'image' | 'ask'>('alert');
@@ -525,9 +528,13 @@ function IntelligenceTab() {
               value={aiInput}
               onChange={e => setAiInput(e.target.value)}
             />
-            <ActionButton variant="primary" style={{ marginTop: 10, width: '100%', justifyContent: 'center' }} onClick={doAI} loading={aiLoading} disabled={!aiInput.trim()}>
-              {aiLoading ? 'Analyzing...' : 'Analyze with AI'}
-            </ActionButton>
+            {canWrite ? (
+              <ActionButton variant="primary" style={{ marginTop: 10, width: '100%', justifyContent: 'center' }} onClick={doAI} loading={aiLoading} disabled={!aiInput.trim()}>
+                {aiLoading ? 'Analyzing...' : 'Analyze with AI'}
+              </ActionButton>
+            ) : (
+              <div style={{ marginTop: 10, fontSize: 12, color: 'var(--text-3)' }}>Read-only role: AI analysis requires analyst or admin permissions.</div>
+            )}
             {aiRes && (
               <div style={{ marginTop: 16, padding: 14, background: 'rgba(0,0,0,0.2)', borderRadius: 8, border: '1px solid var(--border)' }}>
                 {aiRes.verdict && <div style={{ marginBottom: 10 }}><SevBadge v={aiRes.verdict === 'confirmed_threat' ? 'critical' : aiRes.verdict === 'false_positive' ? 'clean' : 'medium'} /></div>}
@@ -693,6 +700,9 @@ function AnalyticsTab() {
 }
 
 function ResponseTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [attackPaths, setAttackPaths] = useState<any>(null);
   const [vulns, setVulns] = useState<any[]>([]);
   const [action, setAction] = useState('kill_container');
@@ -700,6 +710,8 @@ function ResponseTab() {
   const [ns, setNs] = useState('');
   const [msg, setMsg] = useState('');
   const [msgErr, setMsgErr] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [executing, setExecuting] = useState(false);
   const [reportType, setReportType] = useState('executive');
   const [reportResult, setReportResult] = useState<any>(null);
   const [reportLoading, setReportLoading] = useState(false);
@@ -718,6 +730,7 @@ function ResponseTab() {
   ] as const;
   const activeAction = ACTIONS.find(a => a.id === action)!;
   const doAction = async () => {
+    setExecuting(true);
     try {
       const body: any = { action };
       if (activeAction.target === 'pod') { body.pod_name = target; body.namespace = ns; }
@@ -729,6 +742,8 @@ function ResponseTab() {
     } catch (err: any) {
       setMsg(err?.response?.data?.error || 'Action failed');
       setMsgErr(true);
+    } finally {
+      setExecuting(false);
     }
     setTimeout(() => setMsg(''), 5000);
   };
@@ -813,9 +828,47 @@ function ResponseTab() {
             {activeAction.target === 'image' && (
               <input className="g-input" placeholder="Image (e.g. docker.io/xmrig/xmrig)" value={target} onChange={e => setTarget(e.target.value)} style={{ marginBottom: 12, width: '100%' }} />
             )}
-            <ActionButton variant="primary" style={{ width: '100%', justifyContent: 'center' }} onClick={doAction}>
-              Execute: {activeAction.label}
-            </ActionButton>
+            {canManageAgents ? (
+              <ActionButton
+                variant="primary"
+                style={{ width: '100%', justifyContent: 'center' }}
+                disabled={!target.trim() || executing}
+                loading={executing}
+                onClick={() => setConfirmOpen(true)}
+              >
+                Execute: {activeAction.label}
+              </ActionButton>
+            ) : (
+              <div style={{ fontSize: 12, color: 'var(--text-3)', padding: '6px 0' }}>
+                Requires agent management permission to execute container response actions.
+              </div>
+            )}
+            <Modal
+              open={confirmOpen}
+              onClose={() => setConfirmOpen(false)}
+              title={`Confirm ${activeAction.label}`}
+              subtitle={activeAction.desc}
+              footer={
+                <>
+                  <ActionButton variant="ghost" onClick={() => setConfirmOpen(false)}>Cancel</ActionButton>
+                  <ActionButton
+                    variant="danger"
+                    loading={executing}
+                    onClick={async () => {
+                      setConfirmOpen(false);
+                      await doAction();
+                    }}
+                  >
+                    Confirm Execute
+                  </ActionButton>
+                </>
+              }
+            >
+              <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6 }}>
+                Are you sure you want to run <strong style={{ color: 'var(--text-1)' }}>{activeAction.label}</strong> on{' '}
+                <code style={{ fontFamily: 'monospace', color: 'var(--text-1)' }}>{ns ? `${ns}/${target}` : target}</code>? This action can disrupt running workloads.
+              </p>
+            </Modal>
             <a href="/playbooks" className="g-btn g-btn-ghost" style={{ marginTop: 8, width: '100%', justifyContent: 'center', display: 'flex', alignItems: 'center', gap: 6 }}>
               Run SOAR Playbook
             </a>
@@ -832,9 +885,13 @@ function ResponseTab() {
               <option value="compliance">Compliance Report</option>
               <option value="incident">Incident Response Report</option>
             </select>
-            <ActionButton variant="primary" style={{ width: '100%', justifyContent: 'center' }} onClick={doReport} loading={reportLoading}>
-              {reportLoading ? 'Generating...' : 'Generate with AI'}
-            </ActionButton>
+            {canWrite ? (
+              <ActionButton variant="primary" style={{ width: '100%', justifyContent: 'center' }} onClick={doReport} loading={reportLoading}>
+                {reportLoading ? 'Generating...' : 'Generate with AI'}
+              </ActionButton>
+            ) : (
+              <div style={{ fontSize: 12, color: 'var(--text-3)' }}>Read-only role: report generation requires analyst or admin permissions.</div>
+            )}
             {reportResult && (
               <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--accent)' }}>{reportResult.title}</div>

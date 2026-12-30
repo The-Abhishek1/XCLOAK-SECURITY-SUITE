@@ -706,7 +706,7 @@ func PostFWEBlock(c *gin.Context) {
 		rule := models.FirewallRule{
 			Name:          "Quick Block: " + b.Value,
 			Direction:     "in",
-			Action:        "block",
+			Action:        "deny",
 			Protocol:      "any",
 			SourceIP:      b.Value,
 			DestinationIP: "any",
@@ -714,10 +714,12 @@ func PostFWEBlock(c *gin.Context) {
 			Enabled:       true,
 			ExpiresAt:     expiresAt,
 		}
-		if err := services.CreateFirewallRule(rule, tid); err == nil {
-			enforced = true
-			go services.SyncFirewallToAgents(nil, "replace", os.Getenv("SERVER_IP"), actor, tid, "")
+		if err := services.CreateFirewallRule(rule, tid); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to enforce firewall block rule: " + err.Error()})
+			return
 		}
+		enforced = true
+		go services.SyncFirewallToAgents(nil, "replace", os.Getenv("SERVER_IP"), actor, tid, "")
 	case "domain", "url":
 		if err := repositories.CreateIOC(models.IOC{
 			Indicator: b.Value, Type: bt, Severity: "high", Enabled: true,

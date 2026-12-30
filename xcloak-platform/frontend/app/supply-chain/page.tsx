@@ -4,7 +4,8 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { supplyChainAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, SectionCard, DataTable, TabBar, ActionButton } from '@/components/design-system';
+import { MetricCard, SectionCard, DataTable, TabBar, ActionButton, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import {
   LayoutDashboard, GitBranch, Workflow, Package, KeyRound, Radar,
   ClipboardCheck, BarChart3, Siren, Check, X, AlertTriangle,
@@ -449,6 +450,8 @@ function SecretsTab() {
 
 // ─── Intelligence Tab ────────────────────────────────────────────────────────
 function IntelligenceTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
   const [intel, setIntel] = useState<any>(null);
   const [thirdParty, setThirdParty] = useState<any>(null);
   const [timeline, setTimeline] = useState<any[]>([]);
@@ -540,9 +543,9 @@ function IntelligenceTab() {
                     <div style={{ width: 60 }}><ScoreBar score={p.trust_score} color={p.trust_score >= 70 ? '#22c55e' : p.trust_score >= 40 ? '#f97316' : '#ef4444'} /></div>
                   </div>
                 ) },
-                { key: 'maintenance', header: 'Maintenance', render: (p: any) => <Badge label={p.maintenance} color={p.maintenance === 'active' ? '#22c55e' : p.maintenance === 'abandoned' ? '#ef4444' : p.maintenance === 'compromised' || p.maintenance === 'malicious' ? '#dc2626' : '#f97316'} /> },
+                { key: 'license', header: 'License', render: (p: any) => <Badge label={p.license || 'Unknown'} color={p.license ? '#6366f1' : '#94a3b8'} /> },
                 { key: 'advisories', header: 'Advisories', render: (p: any) => p.advisories > 0 ? <span style={{ color: '#ef4444', fontWeight: 700 }}>{p.advisories}</span> : <span style={{ color: '#22c55e' }}>0</span> },
-                { key: 'downloads', header: 'Weekly Downloads', render: (p: any) => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{p.downloads_weekly.toLocaleString()}</span> },
+                { key: 'status', header: 'Status', render: (p: any) => <Badge label={p.is_outdated ? 'Outdated' : 'Up to date'} color={p.is_outdated ? '#f97316' : '#22c55e'} /> },
               ]}
             />
           </SectionCard>
@@ -596,9 +599,13 @@ function IntelligenceTab() {
               value={aiInput}
               onChange={e => setAIInput(e.target.value)}
             />
-            <ActionButton variant="primary" onClick={runAI} loading={aiLoading} style={{ alignSelf: 'flex-start' }}>
-              {aiLoading ? 'Analyzing…' : 'Analyze'}
-            </ActionButton>
+            {canWrite ? (
+              <ActionButton variant="primary" onClick={runAI} loading={aiLoading} style={{ alignSelf: 'flex-start' }}>
+                {aiLoading ? 'Analyzing…' : 'Analyze'}
+              </ActionButton>
+            ) : (
+              <div style={{ fontSize: 12, color: 'var(--text-3)', alignSelf: 'center' }}>Read-only role</div>
+            )}
           </div>
           {aiResult && (
             <div className="g-card" style={{ padding: 20 }}>
@@ -638,11 +645,15 @@ function IntelligenceTab() {
 
 // ─── Compliance & Policies Tab ───────────────────────────────────────────────
 function ComplianceTab() {
+  const { profile } = useUser();
+  const isAdmin = profile?.role === 'admin';
   const [compliance, setCompliance] = useState<any>(null);
   const [policies, setPolicies] = useState<any[]>([]);
   const [sub, setSub] = useState<'compliance' | 'policies'>('compliance');
   const [policyForm, setPolicyForm] = useState({ name: '', rule_type: '', action: 'block', description: '' });
   const [saving, setSaving] = useState(false);
+  const [policyErr, setPolicyErr] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<any>(null);
 
   const load = () => {
     supplyChainAPI.getCompliance().then(r => setCompliance(r.data));
@@ -651,20 +662,36 @@ function ComplianceTab() {
   useEffect(load, []);
 
   const savePolicy = async () => {
-    if (!policyForm.name.trim()) return;
+    if (!policyForm.name.trim()) { setPolicyErr('Policy name is required.'); return; }
     setSaving(true);
-    try { await supplyChainAPI.createPolicy(policyForm); load(); setPolicyForm({ name: '', rule_type: '', action: 'block', description: '' }); }
-    finally { setSaving(false); }
+    setPolicyErr(null);
+    try {
+      await supplyChainAPI.createPolicy(policyForm);
+      load();
+      setPolicyForm({ name: '', rule_type: '', action: 'block', description: '' });
+    } catch (e: any) {
+      setPolicyErr(e?.response?.data?.error || 'Failed to create policy');
+    } finally { setSaving(false); }
   };
 
   const togglePolicy = async (id: number, enabled: boolean) => {
-    await supplyChainAPI.updatePolicy(id, { is_enabled: !enabled });
-    load();
+    setPolicyErr(null);
+    try {
+      await supplyChainAPI.updatePolicy(id, { is_enabled: !enabled });
+      load();
+    } catch (e: any) {
+      setPolicyErr(e?.response?.data?.error || 'Failed to update policy');
+    }
   };
 
   const deletePolicy = async (id: number) => {
-    await supplyChainAPI.deletePolicy(id);
-    load();
+    setPolicyErr(null);
+    try {
+      await supplyChainAPI.deletePolicy(id);
+      load();
+    } catch (e: any) {
+      setPolicyErr(e?.response?.data?.error || 'Failed to delete policy');
+    }
   };
 
   return (
@@ -709,24 +736,27 @@ function ComplianceTab() {
 
       {sub === 'policies' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <SectionCard title="New Policy">
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12, marginBottom: 12 }}>
-              <input className="g-input" placeholder="Policy name*" value={policyForm.name} onChange={e => setPolicyForm({ ...policyForm, name: e.target.value })} />
-              <select className="g-select" value={policyForm.rule_type} onChange={e => setPolicyForm({ ...policyForm, rule_type: e.target.value })}>
-                <option value="">Rule Type</option>
-                {['vulnerability', 'sbom', 'pipeline', 'secret', 'signing', 'license', 'dependency'].map(t => <option key={t} value={t}>{t}</option>)}
-              </select>
-              <select className="g-select" value={policyForm.action} onChange={e => setPolicyForm({ ...policyForm, action: e.target.value })}>
-                <option value="block">Block</option>
-                <option value="warn">Warn</option>
-                <option value="audit">Audit Only</option>
-              </select>
-            </div>
-            <div style={{ display: 'flex', gap: 12 }}>
-              <input className="g-input" style={{ flex: 1 }} placeholder="Description" value={policyForm.description} onChange={e => setPolicyForm({ ...policyForm, description: e.target.value })} />
-              <ActionButton variant="primary" onClick={savePolicy} loading={saving}>{saving ? 'Saving…' : 'Create Policy'}</ActionButton>
-            </div>
-          </SectionCard>
+          {policyErr && <div style={{ fontSize: 12, color: '#ef4444' }}>{policyErr}</div>}
+          {isAdmin && (
+            <SectionCard title="New Policy">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12, marginBottom: 12 }}>
+                <input className="g-input" placeholder="Policy name*" value={policyForm.name} onChange={e => setPolicyForm({ ...policyForm, name: e.target.value })} />
+                <select className="g-select" value={policyForm.rule_type} onChange={e => setPolicyForm({ ...policyForm, rule_type: e.target.value })}>
+                  <option value="">Rule Type</option>
+                  {['vulnerability', 'sbom', 'pipeline', 'secret', 'signing', 'license', 'dependency'].map(t => <option key={t} value={t}>{t}</option>)}
+                </select>
+                <select className="g-select" value={policyForm.action} onChange={e => setPolicyForm({ ...policyForm, action: e.target.value })}>
+                  <option value="block">Block</option>
+                  <option value="warn">Warn</option>
+                  <option value="audit">Audit Only</option>
+                </select>
+              </div>
+              <div style={{ display: 'flex', gap: 12 }}>
+                <input className="g-input" style={{ flex: 1 }} placeholder="Description" value={policyForm.description} onChange={e => setPolicyForm({ ...policyForm, description: e.target.value })} />
+                <ActionButton variant="primary" onClick={savePolicy} loading={saving}>{saving ? 'Saving…' : 'Create Policy'}</ActionButton>
+              </div>
+            </SectionCard>
+          )}
           <DataTable<any>
             rows={policies}
             rowKey={(p: any) => p.id}
@@ -734,17 +764,46 @@ function ComplianceTab() {
               { key: 'name', header: 'Name', render: (p: any) => <span style={{ fontWeight: 600 }}>{p.name}</span> },
               { key: 'rule_type', header: 'Rule Type', render: (p: any) => <Badge label={p.rule_type || '—'} color="#6366f1" /> },
               { key: 'action', header: 'Action', render: (p: any) => <Badge label={p.action} color={p.action === 'block' ? '#ef4444' : p.action === 'warn' ? '#f97316' : '#64748b'} /> },
-              { key: 'status', header: 'Status', render: (p: any) => (
+              { key: 'status', header: 'Status', render: (p: any) => isAdmin ? (
                 <button className="g-btn g-btn-ghost" onClick={() => togglePolicy(p.id, p.is_enabled)} style={{ fontSize: 11, padding: '2px 8px', color: p.is_enabled ? '#22c55e' : '#ef4444', display: 'inline-flex', alignItems: 'center' }}>
                   <Dot on={p.is_enabled} />{p.is_enabled ? 'Enabled' : 'Disabled'}
                 </button>
+              ) : (
+                <span style={{ fontSize: 11, color: p.is_enabled ? '#22c55e' : '#ef4444', display: 'inline-flex', alignItems: 'center' }}>
+                  <Dot on={p.is_enabled} />{p.is_enabled ? 'Enabled' : 'Disabled'}
+                </span>
               ) },
               { key: 'description', header: 'Description', render: (p: any) => <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{p.description}</span> },
-              { key: 'actions', header: '', render: (p: any) => (
-                <button className="g-btn g-btn-ghost" onClick={() => deletePolicy(p.id)} style={{ fontSize: 11, color: '#ef4444' }}>Delete</button>
-              ) },
+              { key: 'actions', header: '', render: (p: any) => isAdmin ? (
+                <button className="g-btn g-btn-ghost" onClick={() => setDeleteTarget(p)} style={{ fontSize: 11, color: '#ef4444' }}>Delete</button>
+              ) : null },
             ]}
           />
+          <Modal
+            open={Boolean(deleteTarget)}
+            onClose={() => setDeleteTarget(null)}
+            title="Delete Supply Chain Policy"
+            subtitle={deleteTarget?.name}
+            footer={
+              <>
+                <ActionButton variant="ghost" onClick={() => setDeleteTarget(null)}>Cancel</ActionButton>
+                <ActionButton
+                  variant="danger"
+                  onClick={async () => {
+                    const targetId = deleteTarget?.id;
+                    setDeleteTarget(null);
+                    if (targetId != null) await deletePolicy(targetId);
+                  }}
+                >
+                  Delete Policy
+                </ActionButton>
+              </>
+            }
+          >
+            <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6 }}>
+              Permanently delete supply chain policy <strong style={{ color: 'var(--text-1)' }}>{deleteTarget?.name}</strong>?
+            </p>
+          </Modal>
         </div>
       )}
     </div>
@@ -828,14 +887,19 @@ function AnalyticsTab() {
 
 // ─── Response & Reports Tab ───────────────────────────────────────────────────
 function ResponseTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [action, setAction] = useState('block_build');
   const [target, setTarget] = useState('');
   const [reason, setReason] = useState('');
   const [result, setResult] = useState<any>(null);
   const [executing, setExecuting] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [reportType, setReportType] = useState('executive');
   const [report, setReport] = useState<any>(null);
   const [generating, setGenerating] = useState(false);
+  const DESTRUCTIVE_SC = new Set(['block_build', 'quarantine_artifact', 'disable_pipeline']);
 
   const ACTIONS = [
     { value: 'block_build', label: 'Block Build', desc: 'Prevent pipeline from proceeding with current vulnerability or secret' },
@@ -876,12 +940,47 @@ function ResponseTab() {
           <input className="g-input" placeholder="Target (pipeline name, artifact, repo…)" value={target} onChange={e => setTarget(e.target.value)} />
           <div style={{ display: 'flex', gap: 10 }}>
             <input className="g-input" style={{ flex: 1 }} placeholder="Reason / justification" value={reason} onChange={e => setReason(e.target.value)} />
-            <ActionButton variant="primary" onClick={execute} loading={executing} style={{ background: '#ef4444' }}>
-              {executing ? 'Executing…' : 'Execute'}
-            </ActionButton>
+            {canManageAgents ? (
+              <ActionButton
+                variant="primary"
+                onClick={() => DESTRUCTIVE_SC.has(action) ? setConfirmOpen(true) : execute()}
+                loading={executing}
+                style={{ background: '#ef4444' }}
+              >
+                {executing ? 'Executing…' : 'Execute'}
+              </ActionButton>
+            ) : (
+              <span style={{ fontSize: 12, color: 'var(--text-3)', alignSelf: 'center' }}>Requires agent management permission</span>
+            )}
           </div>
           <a href="/playbooks" className="g-btn g-btn-ghost" style={{ textAlign: 'center' as const }}>Run SOAR Playbook</a>
         </div>
+        <Modal
+          open={confirmOpen}
+          onClose={() => setConfirmOpen(false)}
+          title="Confirm Supply Chain Response Action"
+          subtitle={ACTIONS.find(a => a.value === action)?.label}
+          footer={
+            <>
+              <ActionButton variant="ghost" onClick={() => setConfirmOpen(false)}>Cancel</ActionButton>
+              <ActionButton
+                variant="danger"
+                loading={executing}
+                onClick={async () => {
+                  setConfirmOpen(false);
+                  await execute();
+                }}
+              >
+                Confirm Execute
+              </ActionButton>
+            </>
+          }
+        >
+          <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6 }}>
+            Execute <strong style={{ color: 'var(--text-1)' }}>{ACTIONS.find(a => a.value === action)?.label}</strong>
+            {target ? <> on <code style={{ fontFamily: 'monospace', color: 'var(--text-1)' }}>{target}</code></> : null}? This action may block builds or remove artifacts from distribution.
+          </p>
+        </Modal>
         {result && (
           <div style={{ marginTop: 16, padding: 12, background: result.error ? '#ef444422' : '#22c55e22', borderRadius: 6, borderLeft: `3px solid ${result.error ? '#ef4444' : '#22c55e'}` }}>
             {result.error ? result.error : result.message}
@@ -891,7 +990,7 @@ function ResponseTab() {
 
       <SectionCard
         title="Generate Report"
-        actions={<ActionButton variant="primary" onClick={generateReport} loading={generating}>{generating ? 'Generating…' : 'Generate with AI'}</ActionButton>}
+        actions={canWrite ? <ActionButton variant="primary" onClick={generateReport} loading={generating}>{generating ? 'Generating…' : 'Generate with AI'}</ActionButton> : undefined}
       >
         <div style={{ display: 'flex', gap: 12, marginBottom: 16 }}>
           {['executive', 'technical', 'compliance', 'audit'].map(t => (

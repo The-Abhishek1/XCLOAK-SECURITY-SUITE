@@ -29,6 +29,7 @@ func SetupRoutes(router *gin.Engine) {
 	// DEMO_MODE=true or DEMO_ONLY=true is explicitly configured.
 	if api.DemoModeEnabled() && !api.SetupCodeRequired() {
 		router.GET("/api/demo/start", middleware.RateLimitAuth(), api.DemoStart)
+		router.POST("/api/demo/start", middleware.RateLimitAuth(), api.DemoStart)
 	}
 	router.POST("/api/auth/refresh/logout", api.Logout)
 	router.POST("/api/ws/ticket", middleware.RequireAuth(), api.IssueWSTicket)

@@ -4,7 +4,8 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { emailSecurityAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, SectionCard, DataTable, TabBar, ActionButton } from '@/components/design-system';
+import { MetricCard, SectionCard, DataTable, TabBar, ActionButton, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { Activity, AlertCircle, AlertTriangle, BarChart2, Brain, CheckCircle, ChevronRight, DollarSign, ExternalLink, Eye, FileText, GitBranch, Link2, Mail, Paperclip, Plus, RefreshCw, Search, Shield, Trash2, User, XCircle, Zap } from 'lucide-react';
 
 const TABS = [
@@ -115,6 +116,8 @@ function DashboardTab() {
 // ── Inbox Tab ─────────────────────────────────────────────────────────────────
 
 function InboxTab() {
+  const { profile } = useUser();
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [messages, setMessages] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState({ sender: '', recipient: '', subject: '', status: '', threat_type: '' });
@@ -133,11 +136,21 @@ function InboxTab() {
   useEffect(() => { reload(); }, []);
 
   const [acting, setActing] = useState(false);
+  const [actionMsg, setActionMsg] = useState<{ text: string; err?: boolean } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<string | null>(null);
+  const DESTRUCTIVE_INBOX = new Set(['quarantine_email', 'delete_email', 'block_sender', 'block_domain']);
   const doRespond = async (action: string) => {
     if (!selected) return;
     setActing(true);
-    await emailSecurityAPI.respond({ action, message_id: selected.message_id, sender: selected.sender });
-    setActing(false);
+    setActionMsg(null);
+    try {
+      const r = await emailSecurityAPI.respond({ action, message_id: selected.message_id, sender: selected.sender });
+      setActionMsg({ text: r.data?.message || `${action.replace(/_/g, ' ')} completed` });
+    } catch (e: any) {
+      setActionMsg({ text: e?.response?.data?.error || 'Action failed', err: true });
+    } finally {
+      setActing(false);
+    }
   };
 
   return (
@@ -219,15 +232,58 @@ function InboxTab() {
               </dl>
               <div className="space-y-1.5 pt-2 border-t border-[var(--border)]">
                 <div className="text-xs text-[var(--text-3)] font-medium">Response Actions</div>
-                {(['quarantine_email', 'delete_email', 'block_sender', 'block_domain', 'create_incident'] as string[]).map(action => (
-                  <ActionButton key={action} variant="ghost" icon={Zap} className="text-xs w-full justify-start" onClick={() => doRespond(action)} disabled={acting}>
-                    {action.replace(/_/g, ' ')}
-                  </ActionButton>
-                ))}
+                {canManageAgents ? (
+                  (['quarantine_email', 'delete_email', 'block_sender', 'block_domain', 'create_incident'] as string[]).map(action => (
+                    <ActionButton
+                      key={action}
+                      variant="ghost"
+                      icon={Zap}
+                      className="text-xs w-full justify-start"
+                      onClick={() => DESTRUCTIVE_INBOX.has(action) ? setConfirmAction(action) : doRespond(action)}
+                      disabled={acting}
+                    >
+                      {action.replace(/_/g, ' ')}
+                    </ActionButton>
+                  ))
+                ) : (
+                  <div className="text-[11px] text-[var(--text-3)]">Requires agent management permission to execute email response actions.</div>
+                )}
+                {actionMsg && (
+                  <div className="text-[11px] pt-1" style={{ color: actionMsg.err ? 'var(--red)' : 'var(--green)' }}>{actionMsg.text}</div>
+                )}
                 <ActionButton variant="ghost" icon={Search} className="text-xs w-full justify-start" style={{ color: 'var(--blue)' }} onClick={() => window.location.assign(`/log-search?q=${encodeURIComponent(selected.sender_email || selected.subject || '')}`)}>
                   Pivot to SIEM
                 </ActionButton>
               </div>
+              <Modal
+                open={Boolean(confirmAction)}
+                onClose={() => setConfirmAction(null)}
+                title="Confirm Email Response Action"
+                subtitle={confirmAction ? confirmAction.replace(/_/g, ' ') : undefined}
+                footer={
+                  <>
+                    <ActionButton variant="ghost" className="text-xs" onClick={() => setConfirmAction(null)}>Cancel</ActionButton>
+                    <ActionButton
+                      variant="danger"
+                      className="text-xs"
+                      loading={acting}
+                      onClick={async () => {
+                        if (!confirmAction) return;
+                        const act = confirmAction;
+                        setConfirmAction(null);
+                        await doRespond(act);
+                      }}
+                    >
+                      Confirm Execute
+                    </ActionButton>
+                  </>
+                }
+              >
+                <p className="text-xs text-[var(--text-2)] leading-relaxed">
+                  Execute <strong className="text-[var(--text-1)]">{confirmAction?.replace(/_/g, ' ')}</strong> on message from{' '}
+                  <code className="font-mono text-[var(--text-1)]">{selected?.sender}</code>?
+                </p>
+              </Modal>
             </div>
           ) : (
             <div className="g-card p-4 text-xs text-[var(--text-3)] text-center">Select a message for details and actions</div>
@@ -431,9 +487,27 @@ function AuthTab() {
 // ── Campaigns Tab ─────────────────────────────────────────────────────────────
 
 function CampaignsTab() {
+  const { profile } = useUser();
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [campaigns, setCampaigns] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<any>(null);
+  const [confirmBlock, setConfirmBlock] = useState(false);
+  const [campActing, setCampActing] = useState(false);
+  const [campMsg, setCampMsg] = useState<{ text: string; err?: boolean } | null>(null);
+
+  const runCampaignAction = async (payload: any) => {
+    setCampActing(true);
+    setCampMsg(null);
+    try {
+      const r = await emailSecurityAPI.respond(payload);
+      setCampMsg({ text: r.data?.message || 'Action completed' });
+    } catch (e: any) {
+      setCampMsg({ text: e?.response?.data?.error || 'Action failed', err: true });
+    } finally {
+      setCampActing(false);
+    }
+  };
 
   useEffect(() => {
     emailSecurityAPI.getCampaigns().then(r => { setCampaigns(r.data ?? []); setLoading(false); });
@@ -492,10 +566,39 @@ function CampaignsTab() {
                   </div>
                 ))}
               </dl>
-              <div className="flex gap-2 pt-2 border-t border-[var(--border)]">
-                <ActionButton variant="primary" className="text-xs flex-1 justify-center" onClick={() => emailSecurityAPI.respond({ action: 'block_domain', domain: selected.common_domain })}>Block Domain</ActionButton>
-                <ActionButton variant="ghost" className="text-xs flex-1 justify-center" onClick={() => emailSecurityAPI.respond({ action: 'create_incident' })}>Create Incident</ActionButton>
-              </div>
+              {canManageAgents && (
+                <div className="flex gap-2 pt-2 border-t border-[var(--border)]">
+                  <ActionButton variant="primary" className="text-xs flex-1 justify-center" disabled={campActing} onClick={() => setConfirmBlock(true)}>Block Domain</ActionButton>
+                  <ActionButton variant="ghost" className="text-xs flex-1 justify-center" disabled={campActing} onClick={() => runCampaignAction({ action: 'create_incident' })}>Create Incident</ActionButton>
+                </div>
+              )}
+              {campMsg && <div className="text-[11px]" style={{ color: campMsg.err ? 'var(--red)' : 'var(--green)' }}>{campMsg.text}</div>}
+              <Modal
+                open={confirmBlock}
+                onClose={() => setConfirmBlock(false)}
+                title="Confirm Block Domain"
+                subtitle={selected?.common_domain}
+                footer={
+                  <>
+                    <ActionButton variant="ghost" className="text-xs" onClick={() => setConfirmBlock(false)}>Cancel</ActionButton>
+                    <ActionButton
+                      variant="danger"
+                      className="text-xs"
+                      loading={campActing}
+                      onClick={async () => {
+                        setConfirmBlock(false);
+                        await runCampaignAction({ action: 'block_domain', domain: selected?.common_domain });
+                      }}
+                    >
+                      Block Domain
+                    </ActionButton>
+                  </>
+                }
+              >
+                <p className="text-xs text-[var(--text-2)] leading-relaxed">
+                  Block all mail from domain <code className="font-mono text-[var(--text-1)]">{selected?.common_domain}</code> associated with campaign <strong className="text-[var(--text-1)]">{selected?.name}</strong>?
+                </p>
+              </Modal>
             </div>
           ) : (
             <div className="g-card p-4 text-xs text-[var(--text-3)] text-center">Select a campaign for details</div>
@@ -518,6 +621,8 @@ function CampaignsTab() {
 // ── Intelligence Tab ──────────────────────────────────────────────────────────
 
 function IntelligenceTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
   const [intel, setIntel] = useState<any>(null);
   const [senderDomain, setSenderDomain] = useState('');
   const [senderData, setSenderData] = useState<any>(null);
@@ -651,9 +756,13 @@ function IntelligenceTab() {
               </button>
             ))}
           </div>
-          <ActionButton variant="primary" icon={Brain} onClick={runAI} loading={aiLoading} className="text-xs">
-            Analyze
-          </ActionButton>
+          {canWrite ? (
+            <ActionButton variant="primary" icon={Brain} onClick={runAI} loading={aiLoading} className="text-xs">
+              Analyze
+            </ActionButton>
+          ) : (
+            <div className="text-xs text-[var(--text-3)]">Read-only role: AI analysis requires analyst or admin permissions.</div>
+          )}
 
           {aiResult && (
             <div className="space-y-3 border-t border-[var(--border)] pt-3">
@@ -697,6 +806,8 @@ function IntelligenceTab() {
 // ── User Risk Tab ─────────────────────────────────────────────────────────────
 
 function UserRiskTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
   const [users, setUsers] = useState<any[]>([]);
   const [reported, setReported] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -785,7 +896,7 @@ function UserRiskTab() {
                 </div>
               </div>
               {r.analyst_notes && <div className="text-xs text-[var(--text-2)] italic">{r.analyst_notes}</div>}
-              {triaging === r.id ? (
+              {canWrite && (triaging === r.id ? (
                 <div className="space-y-2">
                   <textarea className="g-input text-xs w-full resize-none" rows={2} placeholder="Analyst notes..." value={notes} onChange={e => setNotes(e.target.value)} />
                   <div className="flex gap-1.5 flex-wrap">
@@ -799,7 +910,7 @@ function UserRiskTab() {
                 <ActionButton variant="ghost" onClick={() => { setTriaging(r.id); setNotes(r.analyst_notes); }} className="text-xs">
                   {r.triage_status === 'pending' ? 'Triage' : 'Edit Triage'}
                 </ActionButton>
-              )}
+              ))}
             </div>
           ))}
           {reported.length === 0 && <div className="g-card p-8 text-center text-[var(--text-3)] text-sm">No user-reported phishing</div>}
@@ -876,16 +987,24 @@ function AnalyticsTab() {
 // ── Response Tab ──────────────────────────────────────────────────────────────
 
 function ResponseTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
+  const isAdmin = profile?.role === 'admin';
   const [policies, setPolicies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [showNewPolicy, setShowNewPolicy] = useState(false);
   const [policyForm, setPolicyForm] = useState({ name: '', policy_type: 'attachment', action: 'quarantine', criteria: '', priority: 100 });
+  const [policyErr, setPolicyErr] = useState<string | null>(null);
+  const [deletePolicyTarget, setDeletePolicyTarget] = useState<any>(null);
   const [reportResult, setReportResult] = useState<any>(null);
   const [reportType, setReportType] = useState('executive');
   const [generating, setGenerating] = useState(false);
   const [actionTarget, setActionTarget] = useState({ action: '', value: '' });
   const [actioning, setActioning] = useState(false);
   const [actionResult, setActionResult] = useState('');
+  const [actionErr, setActionErr] = useState(false);
+  const [confirmRespOpen, setConfirmRespOpen] = useState(false);
 
   const reloadPolicies = () => {
     setLoading(true);
@@ -894,25 +1013,50 @@ function ResponseTab() {
   useEffect(() => { reloadPolicies(); }, []);
 
   const doCreatePolicy = async () => {
-    await emailSecurityAPI.createPolicy(policyForm);
-    setShowNewPolicy(false);
-    reloadPolicies();
+    if (!policyForm.name.trim()) { setPolicyErr('Policy name is required.'); return; }
+    setPolicyErr(null);
+    try {
+      await emailSecurityAPI.createPolicy(policyForm);
+      setShowNewPolicy(false);
+      setPolicyForm({ name: '', policy_type: 'attachment', action: 'quarantine', criteria: '', priority: 100 });
+      reloadPolicies();
+    } catch (e: any) {
+      setPolicyErr(e?.response?.data?.error || 'Failed to create policy');
+    }
   };
   const doDeletePolicy = async (id: number) => {
-    await emailSecurityAPI.deletePolicy(id);
-    reloadPolicies();
+    setPolicyErr(null);
+    try {
+      await emailSecurityAPI.deletePolicy(id);
+      reloadPolicies();
+    } catch (e: any) {
+      setPolicyErr(e?.response?.data?.error || 'Failed to delete policy');
+    }
   };
   const doTogglePolicy = async (p: any) => {
-    await emailSecurityAPI.patchPolicy(p.id, { enabled: !p.enabled });
-    reloadPolicies();
+    setPolicyErr(null);
+    try {
+      await emailSecurityAPI.patchPolicy(p.id, { enabled: !p.enabled });
+      reloadPolicies();
+    } catch (e: any) {
+      setPolicyErr(e?.response?.data?.error || 'Failed to update policy');
+    }
   };
 
+  const DESTRUCTIVE_RESP = new Set(['quarantine_email', 'delete_email', 'block_sender', 'block_domain', 'block_url', 'block_hash', 'reset_password']);
   const doAction = async () => {
     if (!actionTarget.action) return;
     setActioning(true);
-    const r = await emailSecurityAPI.respond({ action: actionTarget.action, message_id: actionTarget.value, sender: actionTarget.value, domain: actionTarget.value, url: actionTarget.value, hash: actionTarget.value, email: actionTarget.value });
-    setActionResult(r.data?.message ?? 'Done');
-    setActioning(false);
+    setActionErr(false);
+    try {
+      const r = await emailSecurityAPI.respond({ action: actionTarget.action, message_id: actionTarget.value, sender: actionTarget.value, domain: actionTarget.value, url: actionTarget.value, hash: actionTarget.value, email: actionTarget.value });
+      setActionResult(r.data?.message ?? 'Done');
+    } catch (e: any) {
+      setActionErr(true);
+      setActionResult(e?.response?.data?.error || 'Action failed');
+    } finally {
+      setActioning(false);
+    }
   };
 
   const doGenerateReport = async () => {
@@ -956,7 +1100,18 @@ function ResponseTab() {
                     <input className="g-input text-xs flex-1" placeholder={target} value={actionTarget.value} onChange={e => setActionTarget(t => ({ ...t, value: e.target.value }))} />
                   )}
                   {actionTarget.action === action && (
-                    <ActionButton variant="primary" className="text-xs whitespace-nowrap" onClick={doAction} loading={actioning}>Execute</ActionButton>
+                    canManageAgents ? (
+                      <ActionButton
+                        variant="primary"
+                        className="text-xs whitespace-nowrap"
+                        onClick={() => DESTRUCTIVE_RESP.has(action) ? setConfirmRespOpen(true) : doAction()}
+                        loading={actioning}
+                      >
+                        Execute
+                      </ActionButton>
+                    ) : (
+                      <span className="text-[11px] text-[var(--text-3)] self-center">Permission required</span>
+                    )
                   )}
                 </div>
               ))}
@@ -964,17 +1119,45 @@ function ResponseTab() {
                 <ExternalLink className="h-3 w-3" />Run SOAR Playbook
               </a>
             </div>
-            {actionResult && <div className="g-card p-2 text-xs" style={{ color: 'var(--green)' }}>{actionResult}</div>}
+            {actionResult && <div className="g-card p-2 text-xs" style={{ color: actionErr ? 'var(--red)' : 'var(--green)' }}>{actionResult}</div>}
           </div>
+          <Modal
+            open={confirmRespOpen}
+            onClose={() => setConfirmRespOpen(false)}
+            title="Confirm Email Response Action"
+            subtitle={actionTarget.action.replace(/_/g, ' ')}
+            footer={
+              <>
+                <ActionButton variant="ghost" className="text-xs" onClick={() => setConfirmRespOpen(false)}>Cancel</ActionButton>
+                <ActionButton
+                  variant="danger"
+                  className="text-xs"
+                  loading={actioning}
+                  onClick={async () => {
+                    setConfirmRespOpen(false);
+                    await doAction();
+                  }}
+                >
+                  Confirm Execute
+                </ActionButton>
+              </>
+            }
+          >
+            <p className="text-xs text-[var(--text-2)] leading-relaxed">
+              Execute <strong className="text-[var(--text-1)]">{actionTarget.action.replace(/_/g, ' ')}</strong>
+              {actionTarget.value ? <> targeting <code className="font-mono text-[var(--text-1)]">{actionTarget.value}</code></> : null}?
+            </p>
+          </Modal>
         </SectionCard>
 
         <div className="space-y-4">
           <SectionCard
             title="Email Policies"
-            actions={<ActionButton variant="ghost" icon={Plus} onClick={() => setShowNewPolicy(s => !s)} className="text-xs">Add</ActionButton>}
+            actions={isAdmin ? <ActionButton variant="ghost" icon={Plus} onClick={() => setShowNewPolicy(s => !s)} className="text-xs">Add</ActionButton> : undefined}
           >
             <div className="space-y-3">
-              {showNewPolicy && (
+              {policyErr && <div className="text-xs" style={{ color: 'var(--red)' }}>{policyErr}</div>}
+              {isAdmin && showNewPolicy && (
                 <div className="space-y-2 p-3 rounded-lg border border-[var(--accent-border)] bg-[var(--accent)]/5">
                   <input className="g-input text-xs w-full" placeholder="Policy name" value={policyForm.name} onChange={e => setPolicyForm(f => ({ ...f, name: e.target.value }))} />
                   <div className="grid grid-cols-2 gap-2">
@@ -1002,8 +1185,14 @@ function ResponseTab() {
                         {p.criteria && <div className="text-[10px] font-mono text-[var(--text-3)] truncate max-w-[220px]">{p.criteria}</div>}
                       </div>
                       <div className="flex gap-1 shrink-0 items-center">
-                        <button className="text-[10px] px-1.5 py-0.5 rounded border transition-colors" style={p.enabled ? { borderColor: 'var(--green-border)', color: 'var(--green)' } : { borderColor: 'var(--border)', color: 'var(--text-3)' }} onClick={() => doTogglePolicy(p)}>{p.enabled ? 'ON' : 'OFF'}</button>
-                        <button className="text-[var(--text-3)] transition-colors p-0.5" onMouseEnter={e => (e.currentTarget.style.color = 'var(--red)')} onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-3)')} onClick={() => doDeletePolicy(p.id)}><Trash2 className="h-3 w-3" /></button>
+                        {isAdmin ? (
+                          <>
+                            <button className="text-[10px] px-1.5 py-0.5 rounded border transition-colors" style={p.enabled ? { borderColor: 'var(--green-border)', color: 'var(--green)' } : { borderColor: 'var(--border)', color: 'var(--text-3)' }} onClick={() => doTogglePolicy(p)}>{p.enabled ? 'ON' : 'OFF'}</button>
+                            <button className="text-[var(--text-3)] transition-colors p-0.5" onMouseEnter={e => (e.currentTarget.style.color = 'var(--red)')} onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-3)')} onClick={() => setDeletePolicyTarget(p)}><Trash2 className="h-3 w-3" /></button>
+                          </>
+                        ) : (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded border" style={p.enabled ? { borderColor: 'var(--green-border)', color: 'var(--green)' } : { borderColor: 'var(--border)', color: 'var(--text-3)' }}>{p.enabled ? 'ON' : 'OFF'}</span>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -1011,6 +1200,32 @@ function ResponseTab() {
                 </div>
               )}
             </div>
+            <Modal
+              open={Boolean(deletePolicyTarget)}
+              onClose={() => setDeletePolicyTarget(null)}
+              title="Delete Email Policy"
+              subtitle={deletePolicyTarget?.name}
+              footer={
+                <>
+                  <ActionButton variant="ghost" className="text-xs" onClick={() => setDeletePolicyTarget(null)}>Cancel</ActionButton>
+                  <ActionButton
+                    variant="danger"
+                    className="text-xs"
+                    onClick={async () => {
+                      const targetId = deletePolicyTarget?.id;
+                      setDeletePolicyTarget(null);
+                      if (targetId != null) await doDeletePolicy(targetId);
+                    }}
+                  >
+                    Delete Policy
+                  </ActionButton>
+                </>
+              }
+            >
+              <p className="text-xs text-[var(--text-2)] leading-relaxed">
+                Permanently delete policy <strong className="text-[var(--text-1)]">{deletePolicyTarget?.name}</strong>?
+              </p>
+            </Modal>
           </SectionCard>
         </div>
       </div>
@@ -1026,7 +1241,9 @@ function ResponseTab() {
               <option value="malware">Malware Report</option>
               <option value="user_risk">User Risk Report</option>
             </select>
-            <ActionButton variant="primary" icon={FileText} onClick={doGenerateReport} loading={generating} className="text-xs">Generate</ActionButton>
+            {canWrite && (
+              <ActionButton variant="primary" icon={FileText} onClick={doGenerateReport} loading={generating} className="text-xs">Generate</ActionButton>
+            )}
           </div>
         }
       >

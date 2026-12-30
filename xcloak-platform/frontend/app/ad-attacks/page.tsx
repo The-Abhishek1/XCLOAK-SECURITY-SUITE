@@ -3,7 +3,7 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { adSecurityAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, SectionCard, DataTable, TabBar, ActionButton } from '@/components/design-system';
+import { MetricCard, SectionCard, DataTable, TabBar, ActionButton, EmptyState } from '@/components/design-system';
 import {
   LayoutDashboard, Building2, UserCog, KeyRound, ShieldAlert, Network, Radar, BarChart3, Siren,
   TreePine, FolderTree, MapPin, Link2, Server, User, Settings, Users, Laptop, ClipboardList, Zap,
@@ -261,7 +261,6 @@ function IdentityTab() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
               <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign(`/timeline?q=${encodeURIComponent(selected.sam_account || selected.display_name || '')}`)}>View Timeline</ActionButton>
               <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign('/incidents')}>Open Incident</ActionButton>
-              <ActionButton variant="danger" style={{ fontSize: 11 }} onClick={async () => { await adSecurityAPI.respond({ action: 'disable_account', target: selected.sam_account || selected.display_name, user_id: selected.id }); }}>Disable Account</ActionButton>
             </div>
           </div>
         )}
@@ -290,20 +289,28 @@ function AuthTab() {
         <MetricCard label="Brute Force" value={d.brute_force ?? '—'} color={d.brute_force > 0 ? '#ef4444' : undefined} />
         <MetricCard label="Suspicious Logons" value={d.suspicious_logons ?? '—'} color={d.suspicious_logons > 0 ? '#f97316' : undefined} />
       </div>
-      <SectionCard title="Auth Protocol Status">
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          {[
-            { label: 'NTLM', status: 'warn', note: 'v1 enabled' }, { label: 'Kerberos', status: 'active', note: 'RC4 downgrade' },
-            { label: 'LDAP', status: 'warn', note: 'No signing' }, { label: 'LDAPS', status: 'ok', note: 'Encrypted' },
-            { label: 'RDP', status: 'ok', note: 'NLA required' }, { label: 'SMB', status: 'fail', note: 'No signing' },
-            { label: 'WinRM', status: 'ok', note: 'HTTPS' }, { label: 'VPN', status: 'ok', note: 'MFA enabled' },
-          ].map(a => (
-            <div key={a.label} style={{ padding: '8px 14px', borderRadius: 8, background: 'var(--bg-3)', border: `1px solid ${a.status === 'fail' ? 'rgba(220,38,38,0.3)' : a.status === 'warn' ? 'rgba(234,88,12,0.3)' : 'var(--border)'}` }}>
-              <div style={{ fontSize: 12, fontWeight: 600 }}>{a.label}</div>
-              <div style={{ fontSize: 10, color: a.status === 'fail' ? '#f87171' : a.status === 'warn' ? '#fb923c' : '#4ade80', marginTop: 2 }}>{a.note}</div>
+      <SectionCard title="Observed Auth Protocols (24h)">
+        {(() => {
+          const protoCounts: Record<string, number> = {};
+          for (const ev of (d.events || [])) {
+            const k = (ev.auth_type || 'unknown').toUpperCase();
+            protoCounts[k] = (protoCounts[k] || 0) + 1;
+          }
+          const entries = Object.entries(protoCounts);
+          if (entries.length === 0) {
+            return <EmptyState title="No authentication protocol telemetry yet" message="Protocol breakdowns appear automatically once AD authentication events are ingested." />;
+          }
+          return (
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              {entries.map(([proto, cnt]) => (
+                <div key={proto} style={{ padding: '8px 14px', borderRadius: 8, background: 'var(--bg-3)', border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 12, fontWeight: 600 }}>{proto}</div>
+                  <div style={{ fontSize: 10, color: 'var(--text-3)', marginTop: 2 }}>{cnt} event{cnt === 1 ? '' : 's'}</div>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          );
+        })()}
       </SectionCard>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         {AUTH_FILTERS.map(f => (
@@ -420,7 +427,6 @@ function AttacksTab() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
               <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign(`/timeline?q=${encodeURIComponent(selected.source_user || selected.target_host || '')}`)}>View Timeline</ActionButton>
               <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign('/hunt-workbench')}>Open Hunt</ActionButton>
-              <ActionButton variant="danger" style={{ fontSize: 11 }} onClick={async () => { await adSecurityAPI.respond({ action: 'disable_account', target: selected.source_user || selected.target_host }); }}>Disable User</ActionButton>
             </div>
           </div>
         )}
@@ -433,27 +439,35 @@ function AttacksTab() {
 function LateralTab() {
   const [gpoChanges, setGpoChanges] = useState<any[]>([]);
   const [adChanges, setAdChanges] = useState<any[]>([]);
+  const [attacks, setAttacks] = useState<any[]>([]);
   const [tiering, setTiering] = useState<any>(null);
   const [exposure, setExposure] = useState<any>(null);
   const [sub, setSub] = useState<'lateral' | 'gpo' | 'changes' | 'tiering' | 'exposure'>('lateral');
   useEffect(() => {
     adSecurityAPI.getGPOChanges().then(r => setGpoChanges(r.data || []));
     adSecurityAPI.getChanges().then(r => setAdChanges(r.data || []));
+    adSecurityAPI.getAttacks().then(r => setAttacks(r.data || []));
     adSecurityAPI.getTiering().then(r => setTiering(r.data));
     adSecurityAPI.getExposure().then(r => setExposure(r.data));
   }, []);
   const exp = exposure || {};
   const tier = tiering || {};
   const LATERAL_TECHNIQUES = [
-    { tech: 'PsExec', mitre: 'T1021.002', detected: true, count: 1 },
-    { tech: 'SMB', mitre: 'T1021.002', detected: true, count: 2 },
-    { tech: 'RDP', mitre: 'T1021.001', detected: false, count: 0 },
-    { tech: 'WinRM', mitre: 'T1021.006', detected: false, count: 0 },
-    { tech: 'WMI', mitre: 'T1047', detected: false, count: 0 },
-    { tech: 'DCOM', mitre: 'T1021.003', detected: false, count: 0 },
-    { tech: 'Remote PowerShell', mitre: 'T1059.001', detected: false, count: 0 },
-    { tech: 'Remote Scheduled Tasks', mitre: 'T1053.005', detected: false, count: 0 },
-  ];
+    { tech: 'PsExec', mitre: 'T1021.002', match: ['psexec'] },
+    { tech: 'SMB', mitre: 'T1021.002', match: ['smb'] },
+    { tech: 'RDP', mitre: 'T1021.001', match: ['rdp', 't1021.001'] },
+    { tech: 'WinRM', mitre: 'T1021.006', match: ['winrm', 't1021.006'] },
+    { tech: 'WMI', mitre: 'T1047', match: ['wmi', 't1047'] },
+    { tech: 'DCOM', mitre: 'T1021.003', match: ['dcom', 't1021.003'] },
+    { tech: 'Remote PowerShell', mitre: 'T1059.001', match: ['powershell', 't1059.001'] },
+    { tech: 'Remote Scheduled Tasks', mitre: 'T1053.005', match: ['schtask', 'scheduled_task', 't1053.005'] },
+  ].map(def => {
+    const count = attacks.filter((a: any) => {
+      const hay = `${a.attack_type || ''} ${a.technique || ''} ${a.mitre_technique || ''}`.toLowerCase();
+      return def.match.some(m => hay.includes(m));
+    }).length;
+    return { tech: def.tech, mitre: def.mitre, detected: count > 0, count };
+  });
   return (
     <div>
       <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>
@@ -819,7 +833,7 @@ function AnalyticsTab() {
 // ── RESPONSE TAB ──────────────────────────────────────────────────────────────
 function ResponseTab() {
   const [attackPaths, setAttackPaths] = useState<any>(null);
-  const [action, setAction] = useState('disable_user');
+  const [action, setAction] = useState('isolate_endpoint');
   const [target, setTarget] = useState('');
   const [reason, setReason] = useState('');
   const [msg, setMsg] = useState('');
@@ -830,12 +844,7 @@ function ResponseTab() {
   useEffect(() => { adSecurityAPI.getAttackPaths().then(r => setAttackPaths(r.data)); }, []);
   const ap = attackPaths || {};
   const ACTIONS = [
-    { id: 'disable_user', label: 'Disable User', desc: 'Disable AD account immediately', color: '#ef4444' },
-    { id: 'reset_password', label: 'Reset Password', desc: 'Force password change on next login', color: '#f97316' },
-    { id: 'force_ticket_renewal', label: 'Force Ticket Renewal', desc: 'Invalidate all Kerberos TGTs', color: '#a855f7' },
-    { id: 'remove_group_membership', label: 'Remove Group Membership', desc: 'Remove from privileged group', color: '#f97316' },
-    { id: 'disable_service_account', label: 'Disable Service Account', desc: 'Disable service account', color: '#ef4444' },
-    { id: 'isolate_endpoint', label: 'Isolate Endpoint', desc: 'Send isolation to EDR', color: '#3b82f6' },
+    { id: 'isolate_endpoint', label: 'Isolate Endpoint', desc: 'Queue EDR host isolation task on enrolled agent', color: '#3b82f6' },
   ];
   const doAction = async () => {
     try {

@@ -539,13 +539,9 @@ function ResponseTab() {
   };
 
   const ACTIONS = [
-    { id: 'restart_security_services', label: 'Restart Security Services', desc: 'Restart Defender, EDR, Sysmon, Audit logging', color: '#22c55e' },
-    { id: 'reenable_defender',         label: 'Re-enable Defender',         desc: 'Force enable and update definitions',          color: '#3b82f6' },
-    { id: 'restore_firewall',          label: 'Restore Firewall Policy',    desc: 'Restore from last known good configuration',   color: '#6366f1' },
-    { id: 'isolate_endpoint',          label: 'Isolate Endpoint',           desc: 'Revoke all network access',                   color: '#a855f7' },
-    { id: 'kill_process',              label: 'Kill Process',               desc: 'Terminate evasion process',                   color: '#ef4444' },
-    { id: 'collect_memory',            label: 'Collect Memory',             desc: 'Full memory dump for forensics',              color: '#f97316' },
-    { id: 'create_incident',           label: 'Create Incident',            desc: 'Assign to SOC Tier 2',                        color: '#eab308' },
+    { id: 'isolate_endpoint',          label: 'Isolate Endpoint',           desc: 'Revoke all network access via EDR agent',     color: '#a855f7' },
+    { id: 'kill_process',              label: 'Kill Process',               desc: 'Terminate evasion process by PID',            color: '#ef4444' },
+    { id: 'create_incident',           label: 'Create Incident',            desc: 'Escalate to SOC incident queue',              color: '#eab308' },
   ];
 
   return (

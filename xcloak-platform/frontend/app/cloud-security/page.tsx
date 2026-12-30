@@ -4,7 +4,8 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { cloudSecurityAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, SectionCard, DataTable, TabBar, ActionButton } from '@/components/design-system';
+import { MetricCard, SectionCard, DataTable, TabBar, ActionButton, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { Activity, AlertCircle, AlertTriangle, BarChart2, Brain, CheckCircle, ChevronRight, Cloud, Database, Eye, FileText, GitBranch, Globe, Key, Plus, RefreshCw, Server, Shield, XCircle, Zap, Lock } from 'lucide-react';
 
 const TABS = [
@@ -128,6 +129,8 @@ function OverviewTab() {
 // ── Inventory Tab ─────────────────────────────────────────────────────────────
 
 function InventoryTab() {
+  const { profile } = useUser();
+  const canManageIntegrations = Boolean(profile && (profile.can_manage_integrations || profile.role === 'admin'));
   const [assets, setAssets] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -135,6 +138,8 @@ function InventoryTab() {
   const [filterType, setFilterType] = useState('');
   const [showAddAccount, setShowAddAccount] = useState(false);
   const [form, setForm] = useState({ name: '', provider: 'aws', account_id: '', region: 'us-east-1' });
+  const [formErr, setFormErr] = useState<string | null>(null);
+  const [savingAccount, setSavingAccount] = useState(false);
 
   const reload = () => {
     setLoading(true);
@@ -147,9 +152,22 @@ function InventoryTab() {
   useEffect(() => { reload(); }, [filterProvider, filterType]);
 
   const createAccount = async () => {
-    await cloudSecurityAPI.createAccount(form);
-    setShowAddAccount(false);
-    reload();
+    if (!form.name.trim() || !form.account_id.trim()) {
+      setFormErr('Name and Account/Subscription ID are required.');
+      return;
+    }
+    setFormErr(null);
+    setSavingAccount(true);
+    try {
+      await cloudSecurityAPI.createAccount(form);
+      setShowAddAccount(false);
+      setForm({ name: '', provider: 'aws', account_id: '', region: 'us-east-1' });
+      reload();
+    } catch (e: any) {
+      setFormErr(e?.response?.data?.error || 'Failed to connect cloud account');
+    } finally {
+      setSavingAccount(false);
+    }
   };
 
   const RESOURCE_ICONS: Record<string, React.ReactNode> = {
@@ -177,13 +195,15 @@ function InventoryTab() {
             <div className="text-[10px] font-bold" style={{ color: a.risk_score > 70 ? 'var(--red)' : a.risk_score > 50 ? 'var(--orange)' : 'var(--green)' }}>Risk: {a.risk_score}%</div>
           </div>
         ))}
-        <button className="g-card p-3 flex flex-col items-center justify-center gap-1 text-[var(--text-3)] hover:text-[var(--accent)] hover:border-[var(--accent-border)] transition-colors cursor-pointer" onClick={() => setShowAddAccount(true)}>
-          <Plus className="h-5 w-5" />
-          <span className="text-[10px]">Add Account</span>
-        </button>
+        {canManageIntegrations && (
+          <button className="g-card p-3 flex flex-col items-center justify-center gap-1 text-[var(--text-3)] hover:text-[var(--accent)] hover:border-[var(--accent-border)] transition-colors cursor-pointer" onClick={() => setShowAddAccount(true)}>
+            <Plus className="h-5 w-5" />
+            <span className="text-[10px]">Add Account</span>
+          </button>
+        )}
       </div>
 
-      {showAddAccount && (
+      {canManageIntegrations && showAddAccount && (
         <SectionCard title="Connect Cloud Account" className="border border-[var(--accent-border)]">
           <div className="space-y-3">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -205,9 +225,10 @@ function InventoryTab() {
                 </div>
               ))}
             </div>
+            {formErr && <div className="text-xs" style={{ color: 'var(--red)' }}>{formErr}</div>}
             <div className="flex gap-2">
-              <ActionButton variant="primary" className="text-xs" onClick={createAccount}>Connect</ActionButton>
-              <ActionButton variant="ghost" className="text-xs" onClick={() => setShowAddAccount(false)}>Cancel</ActionButton>
+              <ActionButton variant="primary" className="text-xs" onClick={createAccount} loading={savingAccount}>Connect</ActionButton>
+              <ActionButton variant="ghost" className="text-xs" onClick={() => { setShowAddAccount(false); setFormErr(null); }}>Cancel</ActionButton>
             </div>
           </div>
         </SectionCard>
@@ -264,6 +285,8 @@ function InventoryTab() {
 // ── Posture (CSPM) Tab ────────────────────────────────────────────────────────
 
 function PostureTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
   const [findings, setFindings] = useState<any[]>([]);
   const [summary, setSummary] = useState<any[]>([]);
   const [exposure, setExposure] = useState<any>(null);
@@ -273,6 +296,7 @@ function PostureTab() {
   const [filterCat, setFilterCat] = useState('');
   const [selected, setSelected] = useState<any>(null);
   const [responding, setResponding] = useState(false);
+  const [postureErr, setPostureErr] = useState<string | null>(null);
 
   const reload = () => {
     setLoading(true);
@@ -286,14 +310,25 @@ function PostureTab() {
 
   const doResolve = async (id: number) => {
     setResponding(true);
-    await cloudSecurityAPI.patchFinding(id, { status: 'resolved' });
-    setResponding(false);
-    reload();
+    setPostureErr(null);
+    try {
+      await cloudSecurityAPI.patchFinding(id, { status: 'resolved' });
+      reload();
+    } catch (e: any) {
+      setPostureErr(e?.response?.data?.error || 'Failed to resolve finding');
+    } finally {
+      setResponding(false);
+    }
   };
 
   const doAckDrift = async (id: number) => {
-    await cloudSecurityAPI.patchDrift(id);
-    reload();
+    setPostureErr(null);
+    try {
+      await cloudSecurityAPI.patchDrift(id);
+      reload();
+    } catch (e: any) {
+      setPostureErr(e?.response?.data?.error || 'Failed to acknowledge drift');
+    }
   };
 
   return (
@@ -366,9 +401,12 @@ function PostureTab() {
                         {f.framework && <span className="px-1.5 py-0.5 rounded bg-[var(--glass-bg)] border border-[var(--border)]">{f.framework} {f.control_id}</span>}
                       </div>
                       <div className="flex gap-2">
-                        <ActionButton variant="primary" className="text-xs" onClick={() => doResolve(f.id)} loading={responding}>Mark Resolved</ActionButton>
+                        {canWrite && (
+                          <ActionButton variant="primary" className="text-xs" onClick={e => { e.stopPropagation(); doResolve(f.id); }} loading={responding}>Mark Resolved</ActionButton>
+                        )}
                         <ActionButton variant="ghost" className="text-xs" onClick={e => { e.stopPropagation(); setSelected(null); }}>Close</ActionButton>
                       </div>
+                      {postureErr && <div className="text-xs" style={{ color: 'var(--red)' }}>{postureErr}</div>}
                     </div>
                   )}
                 </div>
@@ -393,7 +431,7 @@ function PostureTab() {
             { key: 'provider', header: 'Provider', render: (d: any) => <ProviderBadge provider={d.provider} /> },
             { key: 'severity', header: 'Severity', render: (d: any) => <span className="text-[10px] px-1.5 py-0.5 rounded" style={SEV_STYLE[d.severity] ?? SEV_STYLE.medium}>{d.severity}</span> },
             { key: 'time', header: 'Time', render: (d: any) => <span className="text-xs text-[var(--text-3)]">{timeAgo(d.created_at)}</span> },
-            { key: 'ack', header: '', render: (d: any) => !d.acknowledged && <button className="text-xs text-[var(--text-3)] hover:text-[var(--green)]" onClick={() => doAckDrift(d.id)}>Ack</button> },
+            { key: 'ack', header: '', render: (d: any) => canWrite && !d.acknowledged && <button className="text-xs text-[var(--text-3)] hover:text-[var(--green)]" onClick={() => doAckDrift(d.id)}>Ack</button> },
           ]}
         />
       </SectionCard>
@@ -474,6 +512,8 @@ function IdentityTab() {
 // ── Detection Tab ─────────────────────────────────────────────────────────────
 
 function DetectionTab() {
+  const { profile } = useUser();
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [threats, setThreats] = useState<any[]>([]);
   const [vulns, setVulns] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -482,6 +522,7 @@ function DetectionTab() {
   const [selected, setSelected] = useState<any>(null);
   const [subTab, setSubTab] = useState<'threats' | 'vulns'>('threats');
   const [responding, setResponding] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<{ action: string; threat: any } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const notify = (msg: string) => { setToast(msg); setTimeout(() => setToast(null), 4000); };
 
@@ -584,11 +625,15 @@ function DetectionTab() {
                   </dl>
                   <div className="space-y-1.5">
                     <div className="text-xs text-[var(--text-3)] font-medium">Response Actions</div>
-                    {(['block_ip', 'disable_iam_user', 'isolate_workload', 'rotate_access_key', 'stop_instance'] as string[]).map(action => (
-                      <ActionButton key={action} variant="ghost" icon={Zap} className="text-xs w-full justify-start" onClick={() => doRespond(action, selected)} disabled={responding}>
-                        {action.replace(/_/g, ' ')}
-                      </ActionButton>
-                    ))}
+                    {canManageAgents ? (
+                      (['block_ip', 'disable_iam_user', 'isolate_workload', 'rotate_access_key', 'stop_instance'] as string[]).map(action => (
+                        <ActionButton key={action} variant="ghost" icon={Zap} className="text-xs w-full justify-start" onClick={() => setConfirmAction({ action, threat: selected })} disabled={responding}>
+                          {action.replace(/_/g, ' ')}
+                        </ActionButton>
+                      ))
+                    ) : (
+                      <div className="text-[11px] text-[var(--text-3)]">Requires agent management permission to execute response actions.</div>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -596,6 +641,35 @@ function DetectionTab() {
               )}
             </div>
           </div>
+          <Modal
+            open={Boolean(confirmAction)}
+            onClose={() => setConfirmAction(null)}
+            title="Confirm Cloud Response Action"
+            subtitle={confirmAction ? `${confirmAction.action.replace(/_/g, ' ')} on ${confirmAction.threat.resource_id}` : undefined}
+            footer={
+              <>
+                <ActionButton variant="ghost" className="text-xs" onClick={() => setConfirmAction(null)}>Cancel</ActionButton>
+                <ActionButton
+                  variant="danger"
+                  className="text-xs"
+                  loading={responding}
+                  onClick={async () => {
+                    if (!confirmAction) return;
+                    const { action, threat } = confirmAction;
+                    setConfirmAction(null);
+                    await doRespond(action, threat);
+                  }}
+                >
+                  Confirm Execute
+                </ActionButton>
+              </>
+            }
+          >
+            <p className="text-xs text-[var(--text-2)] leading-relaxed">
+              This will execute <strong className="text-[var(--text-1)]">{confirmAction?.action.replace(/_/g, ' ')}</strong> against{' '}
+              <code className="font-mono text-[var(--text-1)]">{confirmAction?.threat?.resource_id}</code> ({confirmAction?.threat?.provider?.toUpperCase()}). Proceed only if you intend to disrupt or quarantine this cloud resource.
+            </p>
+          </Modal>
         </>
       )}
 
@@ -778,6 +852,8 @@ function AttackPathsTab() {
 // ── Intelligence Tab ──────────────────────────────────────────────────────────
 
 function IntelligenceTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
   const [intel, setIntel] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [aiResult, setAiResult] = useState<any>(null);
@@ -868,9 +944,13 @@ function IntelligenceTab() {
                 </button>
               ))}
             </div>
-            <ActionButton variant="primary" icon={Brain} onClick={runAI} loading={aiLoading} className="text-xs">
-              Analyze
-            </ActionButton>
+            {canWrite ? (
+              <ActionButton variant="primary" icon={Brain} onClick={runAI} loading={aiLoading} className="text-xs">
+                Analyze
+              </ActionButton>
+            ) : (
+              <div className="text-xs text-[var(--text-3)]">Read-only role: AI analysis requires analyst or admin permissions.</div>
+            )}
           </div>
 
           {aiResult && (
@@ -921,6 +1001,8 @@ function IntelligenceTab() {
 // ── Analytics Tab ─────────────────────────────────────────────────────────────
 
 function AnalyticsTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
   const [analytics, setAnalytics] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [reportResult, setReportResult] = useState<any>(null);
@@ -1008,7 +1090,9 @@ function AnalyticsTab() {
               <option value="compliance">Compliance Report</option>
               <option value="exposure">Exposure Report</option>
             </select>
-            <ActionButton variant="primary" icon={FileText} onClick={generateReport} loading={generating} className="text-xs">Generate</ActionButton>
+            {canWrite && (
+              <ActionButton variant="primary" icon={FileText} onClick={generateReport} loading={generating} className="text-xs">Generate</ActionButton>
+            )}
           </div>
         }
       >

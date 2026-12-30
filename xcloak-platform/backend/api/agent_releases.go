@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -34,6 +35,7 @@ func PublishAgentRelease(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "platform, version, sha256, and download_url are required"})
 		return
 	}
+	body.Platform = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(body.Platform), "-", "_"))
 
 	require := os.Getenv("AGENT_RELEASE_REQUIRE_SIGNATURE") == "true"
 	if require && body.Signature == "" {

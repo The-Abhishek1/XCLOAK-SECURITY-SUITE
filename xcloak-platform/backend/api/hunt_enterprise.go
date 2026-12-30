@@ -400,16 +400,15 @@ func PostHuntIOC(c *gin.Context) {
 
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		// Search endpoint_logs
-		// #nosec G104 -- error is intentionally ignored at this call site
-		lRows, _ := tx.Query(fmt.Sprintf(`
-			SELECT el.source, COALESCE(ag.hostname,'unknown'), el.log_message, el.collected_at, el.agent_id
+		lRows, err := tx.Query(fmt.Sprintf(`
+			SELECT COALESCE(el.log_source,''), COALESCE(ag.hostname,'unknown'), el.log_message, el.collected_at, el.agent_id
 			FROM endpoint_logs el
 			JOIN agents ag ON ag.id = el.agent_id
 			WHERE ag.tenant_id = $1 AND el.log_message ILIKE $2
 			  AND el.collected_at > NOW() - INTERVAL '%s'
 			ORDER BY el.collected_at DESC LIMIT 50`, interval),
 			tid, "%"+body.Value+"%")
-		if lRows != nil {
+		if err == nil && lRows != nil {
 			defer lRows.Close()
 			for lRows.Next() {
 				var h logHit
@@ -582,15 +581,15 @@ func PostHuntTTP(c *gin.Context) {
 	alertHits := []alertHit{}
 
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 G201 -- error is intentionally ignored at this call site
-		// #nosec G104 G201 -- error is intentionally ignored at this call site
-		lRows, _ := tx.Query(fmt.Sprintf(`
-			SELECT COALESCE(ag.hostname,'unknown'), el.source, el.log_message, el.collected_at, el.agent_id
+		// #nosec G201 -- whereOR and interval come from static allowlists
+		lRows, err := tx.Query(fmt.Sprintf(`
+			SELECT COALESCE(ag.hostname,'unknown'), COALESCE(el.log_source,''), el.log_message, el.collected_at, el.agent_id
 			FROM endpoint_logs el
 			JOIN agents ag ON ag.id = el.agent_id
 			WHERE ag.tenant_id = $1 AND (%s)
 			  AND el.collected_at > NOW() - INTERVAL '%s'
 			ORDER BY el.collected_at DESC LIMIT 100`, whereOR, interval), tid)
-		if lRows != nil {
+		if err == nil && lRows != nil {
 			defer lRows.Close()
 			for lRows.Next() {
 				var h logHit
@@ -649,7 +648,7 @@ func PostHuntActor(c *gin.Context) {
 		interval = "30 days"
 	}
 
-	actorSearch := strings.ReplaceAll(body.Actor, "'", "''")
+	actorPattern := "%" + strings.TrimSpace(body.Actor) + "%"
 
 	// Search IOC table for actor-attributed indicators
 	type iocHit struct {
@@ -668,14 +667,13 @@ func PostHuntActor(c *gin.Context) {
 	}
 	alertHits := []alertHit{}
 
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 G201 -- error is intentionally ignored at this call site
-		// #nosec G104 G201 -- error is intentionally ignored at this call site
-		iRows, _ := tx.Query(fmt.Sprintf(`
-			SELECT COALESCE(indicator,''), COALESCE(indicator_type,''), COALESCE(source,'')
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		iRows, err := tx.Query(`
+			SELECT COALESCE(indicator,''), COALESCE(type,''), COALESCE(source,'')
 			FROM iocs
-			WHERE tenant_id = $1 AND (source ILIKE '%%%s%%' OR description ILIKE '%%%s%%')
-			ORDER BY created_at DESC LIMIT 50`, actorSearch, actorSearch), tid)
-		if iRows != nil {
+			WHERE tenant_id = $1 AND (source ILIKE $2 OR description ILIKE $2)
+			ORDER BY created_at DESC LIMIT 50`, tid, actorPattern)
+		if err == nil && iRows != nil {
 			defer iRows.Close()
 			for iRows.Next() {
 				var h iocHit
@@ -685,15 +683,15 @@ func PostHuntActor(c *gin.Context) {
 			}
 		}
 
-		// #nosec G104 G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
-		aRows, _ := tx.Query(fmt.Sprintf(`
+		// #nosec G201 -- interval is selected from static allowlist; actorPattern is parameterized
+		aRows, err := tx.Query(fmt.Sprintf(`
 			SELECT a.rule_name, COALESCE(ag.hostname,'unknown'), a.severity, a.created_at
 			FROM alerts a
 			JOIN agents ag ON ag.id = a.agent_id
-			WHERE ag.tenant_id = $1 AND (a.rule_name ILIKE '%%%s%%' OR a.log_message ILIKE '%%%s%%')
+			WHERE ag.tenant_id = $1 AND (a.rule_name ILIKE $2 OR a.log_message ILIKE $2)
 			  AND a.created_at > NOW() - INTERVAL '%s'
-			ORDER BY a.created_at DESC LIMIT 50`, actorSearch, actorSearch, interval), tid)
-		if aRows != nil {
+			ORDER BY a.created_at DESC LIMIT 50`, interval), tid, actorPattern)
+		if err == nil && aRows != nil {
 			defer aRows.Close()
 			for aRows.Next() {
 				var h alertHit

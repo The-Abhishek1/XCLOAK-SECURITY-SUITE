@@ -211,7 +211,8 @@ export default function DFIRPage() {
   const loadInvestigationData = useCallback(async (inv: Investigation) => {
     setActiveInv(inv);
     try {
-      const [evR, tlR, ptR, netR, nbR, taskR] = await Promise.all([
+      const [detailR, evR, tlR, ptR, netR, nbR, taskR] = await Promise.all([
+        dfirAPI.getInvestigation(inv.id),
         dfirAPI.evidence({ investigation_id: inv.id }),
         dfirAPI.timeline(inv.id),
         dfirAPI.processTree(inv.id),
@@ -219,6 +220,9 @@ export default function DFIRPage() {
         dfirAPI.notebook(inv.id),
         dfirAPI.tasks(inv.id),
       ]);
+      if (detailR?.data) {
+        setInvForm(prev => ({ ...prev, ...detailR.data }));
+      }
       setEvidence(evR.data || []);
       setTimeline(tlR.data || []);
       setProcessTree(ptR.data || null);

@@ -42,7 +42,31 @@ export async function GET() {
 // deployments and same-origin POST requests.
 export async function POST(request: NextRequest) {
   if (!IS_DEMO_ONLY) {
-    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    const backend = (process.env.BACKEND_INTERNAL_URL || 'http://localhost:8080').replace(/\/+$/, '');
+    try {
+      const upstream = await fetch(`${backend}/api/demo/start`, {
+        method: 'POST',
+        headers: {
+          cookie: request.headers.get('cookie') || '',
+          'x-forwarded-for': request.headers.get('x-forwarded-for') || '',
+        },
+        redirect: 'manual',
+      });
+      const body = await upstream.text();
+      const res = new NextResponse(body, {
+        status: upstream.status,
+        headers: { 'content-type': upstream.headers.get('content-type') || 'application/json' },
+      });
+      const setCookies = typeof upstream.headers.getSetCookie === 'function'
+        ? upstream.headers.getSetCookie()
+        : (upstream.headers.get('set-cookie') ? [upstream.headers.get('set-cookie') as string] : []);
+      for (const c of setCookies) {
+        res.headers.append('set-cookie', c);
+      }
+      return res;
+    } catch {
+      return NextResponse.json({ error: 'Demo mode is not available' }, { status: 404 });
+    }
   }
 
   if (!isSameOrigin(request)) {

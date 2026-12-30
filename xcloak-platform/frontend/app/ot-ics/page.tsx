@@ -4,7 +4,8 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { otICSAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, SectionCard, DataTable, TabBar, ActionButton } from '@/components/design-system';
+import { MetricCard, SectionCard, DataTable, TabBar, ActionButton, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import {
   LayoutDashboard, Boxes, Network, Workflow, Activity, ShieldAlert, AlertTriangle, Radar,
   ClipboardCheck, BarChart3, Siren, Cpu, Monitor, Antenna, Server, Database, Laptop, Plug,
@@ -717,6 +718,8 @@ function RiskTab() {
 
 // ─── Intelligence Tab ─────────────────────────────────────────────────────────
 function IntelligenceTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
   const [intel, setIntel] = useState<any>(null);
   const [timeline, setTimeline] = useState<any[]>([]);
   const [sub, setSub] = useState<'actors' | 'malware' | 'ioc' | 'advisories' | 'timeline' | 'ai'>('actors');
@@ -841,9 +844,13 @@ function IntelligenceTab() {
                 ? 'Paste alert details, e.g.: "A PLC received write commands from an engineering workstation outside the approved maintenance window."'
                 : 'Ask about OT/ICS security, e.g.: "What are the risks of allowing IT/OT flat network access?"'}
               value={aiInput} onChange={e => setAIInput(e.target.value)} />
-            <ActionButton variant="primary" onClick={runAI} loading={aiLoading} style={{ alignSelf: 'flex-start' }}>
-              {aiLoading ? 'Analyzing…' : 'Analyze'}
-            </ActionButton>
+            {canWrite ? (
+              <ActionButton variant="primary" onClick={runAI} loading={aiLoading} style={{ alignSelf: 'flex-start' }}>
+                {aiLoading ? 'Analyzing…' : 'Analyze'}
+              </ActionButton>
+            ) : (
+              <div style={{ fontSize: 12, color: 'var(--text-3)', alignSelf: 'center' }}>Read-only role</div>
+            )}
           </div>
           {aiResult && (
             <div className="g-card" style={{ padding: 20 }}>
@@ -990,12 +997,16 @@ function AnalyticsTab() {
 
 // ─── Response Tab ──────────────────────────────────────────────────────────────
 function ResponseTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [action, setAction] = useState('notify_operators');
   const [target, setTarget] = useState('');
   const [reason, setReason] = useState('');
   const [responseMode, setResponseMode] = useState('alert_only');
   const [result, setResult] = useState<any>(null);
   const [executing, setExecuting] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [reportType, setReportType] = useState('executive');
   const [report, setReport] = useState<any>(null);
   const [generating, setGenerating] = useState(false);
@@ -1068,12 +1079,55 @@ function ResponseTab() {
           <input className="g-input" placeholder="Target (asset name, IP, zone…)" value={target} onChange={e => setTarget(e.target.value)} />
           <div style={{ display: 'flex', gap: 10 }}>
             <input className="g-input" style={{ flex: 1 }} placeholder="Reason / justification" value={reason} onChange={e => setReason(e.target.value)} />
-            <ActionButton variant="primary" onClick={execute} loading={executing} style={{ background: '#f97316' }}>
-              {executing ? 'Executing…' : 'Execute'}
-            </ActionButton>
+            {canManageAgents ? (
+              <ActionButton
+                variant="primary"
+                onClick={() => {
+                  const selectedAct = ACTIONS.find(a => a.value === action);
+                  if (!selectedAct?.safe || action === 'escalate_emergency') {
+                    setConfirmOpen(true);
+                  } else {
+                    execute();
+                  }
+                }}
+                loading={executing}
+                style={{ background: '#f97316' }}
+              >
+                {executing ? 'Executing…' : 'Execute'}
+              </ActionButton>
+            ) : (
+              <span style={{ fontSize: 12, color: 'var(--text-3)', alignSelf: 'center' }}>Requires agent management permission</span>
+            )}
           </div>
           <a href="/playbooks" className="g-btn g-btn-ghost" style={{ textAlign: 'center' as const }}>Run SOAR Playbook</a>
         </div>
+        <Modal
+          open={confirmOpen}
+          onClose={() => setConfirmOpen(false)}
+          title="Confirm OT/ICS Response Action"
+          subtitle={ACTIONS.find(a => a.value === action)?.label}
+          footer={
+            <>
+              <ActionButton variant="ghost" onClick={() => setConfirmOpen(false)}>Cancel</ActionButton>
+              <ActionButton
+                variant="danger"
+                loading={executing}
+                onClick={async () => {
+                  setConfirmOpen(false);
+                  await execute();
+                }}
+              >
+                Confirm Execute
+              </ActionButton>
+            </>
+          }
+        >
+          <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6 }}>
+            You are about to execute <strong style={{ color: 'var(--text-1)' }}>{ACTIONS.find(a => a.value === action)?.label}</strong>
+            {target ? <> on <code style={{ fontFamily: 'monospace', color: 'var(--text-1)' }}>{target}</code></> : null} in{' '}
+            <strong style={{ color: 'var(--text-1)' }}>{responseMode.replace(/_/g, ' ')}</strong> mode. Verify safety impact with OT operations before proceeding.
+          </p>
+        </Modal>
         {result && (
           <div style={{ marginTop: 16 }}>
             <div style={{ padding: 12, background: result.error ? '#ef444422' : '#22c55e22', borderRadius: 6, borderLeft: `3px solid ${result.error ? '#ef4444' : '#22c55e'}`, marginBottom: result.safety_note ? 8 : 0 }}>
@@ -1091,7 +1145,7 @@ function ResponseTab() {
 
       <SectionCard
         title="Generate Report"
-        actions={<ActionButton variant="primary" onClick={generateReport} loading={generating}>{generating ? 'Generating…' : 'Generate with AI'}</ActionButton>}
+        actions={canWrite ? <ActionButton variant="primary" onClick={generateReport} loading={generating}>{generating ? 'Generating…' : 'Generate with AI'}</ActionButton> : undefined}
       >
         <div style={{ display: 'flex', gap: 12, marginBottom: 16 }}>
           {['executive', 'technical', 'compliance', 'incident'].map(t => (

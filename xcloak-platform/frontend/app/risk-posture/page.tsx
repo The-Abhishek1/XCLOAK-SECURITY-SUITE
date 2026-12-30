@@ -318,15 +318,34 @@ export default function RiskPosturePage() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshErr, setRefreshErr] = useState('');
   const [fwScores,   setFwScores]   = useState<Array<{ framework: string; score: number; passed: number; failed: number }>>([]);
+  const [historyTrend, setHistoryTrend] = useState<Array<{ date: string; score: number; vuln_score: number; ueba_score: number; alert_score: number; ioc_score: number }>>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(false);
     try {
-      const [r, fc] = await Promise.allSettled([riskPostureAPI.get(), complianceAPI.getLatestScores()]);
+      const [r, fc, hist] = await Promise.allSettled([
+        riskPostureAPI.get(),
+        complianceAPI.getLatestScores(),
+        riskPostureAPI.history(30),
+      ]);
       if (r.status === 'fulfilled') setSnap(r.value.data);
       else setLoadError(true);
       if (fc.status === 'fulfilled') setFwScores(fc.value.data || []);
+      if (hist.status === 'fulfilled' && Array.isArray(hist.value.data)) {
+        const pts = [...hist.value.data]
+          .map((h: any) => ({
+            date: String(h.calculated_at || h.date || h.created_at || '').slice(0, 10),
+            score: Number(h.score ?? h.overall_score ?? 0),
+            vuln_score: Number(h.vuln_score ?? 0),
+            ueba_score: Number(h.ueba_score ?? 0),
+            alert_score: Number(h.alert_score ?? 0),
+            ioc_score: Number(h.ioc_score ?? 0),
+          }))
+          .filter(p => p.date)
+          .sort((a, b) => a.date.localeCompare(b.date));
+        setHistoryTrend(pts);
+      }
     } finally { setLoading(false); }
   }, []);
 
@@ -348,7 +367,7 @@ export default function RiskPosturePage() {
   };
 
   // ── Derived metrics ─────────────────────────────────────────────────────────
-  const trend      = snap?.trend ?? [];
+  const trend      = (snap?.trend && snap.trend.length > 0) ? snap.trend : historyTrend;
   const prevScore  = trend.length >= 2 ? trend[trend.length - 2].score : null;
   const delta      = snap && prevScore !== null ? snap.score - prevScore : null;
   const secScore   = snap ? Math.max(0, 100 - snap.score) : 0;

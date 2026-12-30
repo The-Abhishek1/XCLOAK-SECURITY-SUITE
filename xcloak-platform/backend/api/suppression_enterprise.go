@@ -447,6 +447,7 @@ func PostSupPreview(c *gin.Context) {
 	// Confirmed incidents correlated with matching alerts (by fingerprint).
 	var incidentCount int
 	_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 G201 -- error is intentionally ignored at this call site
+		_ = tx.QueryRow(fmt.Sprintf(`SELECT COUNT(*) FROM alerts a JOIN agents ag ON ag.id=a.agent_id WHERE %s`, whereSQL), args...).Scan(&historicalMatches) // #nosec G201 G104 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 		// #nosec G104 G201 -- error is intentionally ignored at this call site
 		iaRows, err := tx.Query(fmt.Sprintf(`SELECT ag.hostname, COUNT(*), MAX(a.created_at) FROM alerts a JOIN agents ag ON ag.id=a.agent_id WHERE %s GROUP BY ag.hostname ORDER BY COUNT(*) DESC LIMIT 10`, whereSQL), args...) // #nosec G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 		if err == nil {

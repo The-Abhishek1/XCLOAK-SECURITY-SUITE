@@ -94,8 +94,10 @@ func GetADDashboard(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
 	var forests, domains, dcs, trusts, highRiskUsers, privAccounts, activeAttacks int
+	var kerberosAttacks, credentialAttacks, lateralMovement, privEscAttacks int
 	var adRiskScore float64
 	var failedLogins int
+	authHealth := map[string]int{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_forests WHERE tenant_id=$1`, tid).Scan(&forests)                                                                                // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&domains)                                                                                // #nosec G104 -- error is intentionally ignored at this call site
@@ -104,21 +106,40 @@ func GetADDashboard(c *gin.Context) {
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND risk_score>70`, tid).Scan(&highRiskUsers)                                                          // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&privAccounts)                                                           // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeAttacks)                                                        // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%kerber%' OR LOWER(attack_type) LIKE '%ticket%' OR LOWER(attack_type) LIKE '%asrep%')`, tid).Scan(&kerberosAttacks) // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%cred%' OR LOWER(attack_type) LIKE '%dcsync%' OR LOWER(attack_type) LIKE '%ntlm%' OR LOWER(attack_type) LIKE '%spray%' OR LOWER(attack_type) LIKE '%pass_%')`, tid).Scan(&credentialAttacks) // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%lateral%' OR LOWER(attack_type) LIKE '%psexec%' OR LOWER(attack_type) LIKE '%smb%' OR LOWER(attack_type) LIKE '%rdp%' OR LOWER(attack_type) LIKE '%winrm%' OR LOWER(attack_type) LIKE '%wmi%')`, tid).Scan(&lateralMovement) // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%priv%' OR LOWER(attack_type) LIKE '%escal%' OR LOWER(attack_type) LIKE '%gpo%' OR LOWER(attack_type) LIKE '%acl%')`, tid).Scan(&privEscAttacks) // #nosec G104
 		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&adRiskScore)                                                        // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND event_type='failed_login' AND created_at > NOW() - INTERVAL '24 hours'`, tid).Scan(&failedLogins) // #nosec G104 -- error is intentionally ignored at this call site
+		if rows, err := tx.Query(`SELECT COALESCE(NULLIF(LOWER(auth_type),''),'unknown'), COUNT(*) FROM ad_events WHERE tenant_id=$1 AND created_at > NOW() - INTERVAL '24 hours' GROUP BY 1`, tid); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var k string
+				var cnt int
+				if rows.Scan(&k, &cnt) == nil {
+					authHealth[k] = cnt
+				}
+			}
+		}
 		return nil
 	})
 	c.JSON(http.StatusOK, gin.H{
-		"forests":             forests,
-		"domains":             domains,
-		"domain_controllers":  dcs,
-		"domain_trusts":       trusts,
-		"high_risk_users":     highRiskUsers,
-		"privileged_accounts": privAccounts,
-		"active_attacks":      activeAttacks,
-		"ad_risk_score":       int(adRiskScore),
-		"identity_exposure":   highRiskUsers * 100 / max(privAccounts, 1),
-		"failed_logins_24h":   failedLogins,
+		"forests":              forests,
+		"domains":              domains,
+		"domain_controllers":   dcs,
+		"domain_trusts":        trusts,
+		"high_risk_users":      highRiskUsers,
+		"privileged_accounts":  privAccounts,
+		"active_attacks":       activeAttacks,
+		"kerberos_attacks":     kerberosAttacks,
+		"credential_attacks":   credentialAttacks,
+		"lateral_movement":     lateralMovement,
+		"privilege_escalation": privEscAttacks,
+		"auth_health":          authHealth,
+		"ad_risk_score":        int(adRiskScore),
+		"identity_exposure":    highRiskUsers * 100 / max(privAccounts, 1),
+		"failed_logins_24h":    failedLogins,
 	})
 }
 
@@ -924,8 +945,29 @@ func PostADResponse(c *gin.Context) {
 		return
 	}
 
+	tid := tenantIDFromContext(c)
 	switch body.Action {
-	case "disable_user", "reset_password", "remove_group_membership", "disable_service_account", "force_ticket_renewal", "isolate_endpoint":
+	case "isolate_endpoint":
+		targetHost := strings.TrimSpace(body.Target)
+		if targetHost == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "target hostname required for isolate_endpoint"})
+			return
+		}
+		var agentID int
+		err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			if err := tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND LOWER(hostname)=LOWER($2) LIMIT 1`, tid, targetHost).Scan(&agentID); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`INSERT INTO agent_tasks (agent_id, tenant_id, action, parameters, status, created_at)
+				VALUES ($1,$2,'isolate_host',$3,'pending',NOW())`, agentID, tid, fmt.Sprintf(`{"reason":%q}`, body.Reason))
+			return err
+		})
+		if err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "no enrolled agent matching hostname: " + targetHost})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "queued", "message": fmt.Sprintf("Host isolation task queued for %s (agent #%d)", targetHost, agentID)})
+	case "disable_user", "reset_password", "remove_group_membership", "disable_service_account", "force_ticket_renewal":
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "no real Active Directory write / Kerberos KDC integration configured for " + body.Action})
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown action"})

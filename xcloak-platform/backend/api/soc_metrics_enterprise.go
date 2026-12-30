@@ -640,8 +640,8 @@ func GetSMEDetection(c *gin.Context) {
 		COALESCE(SUM(true_positives),0), COALESCE(SUM(false_positives),0)
 		FROM sme_detection_rules WHERE tenant_id=$1`, tid).Scan(&totalRules, &activeRules, &avgAccuracy, &avgExecMs, &sumTP, &sumFP)
 	var sigmaRules, yaraRules int
-	db.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE enabled=TRUE`).Scan(&sigmaRules) // #nosec G104 -- error is intentionally ignored at this call site
-	db.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE enabled=TRUE`).Scan(&yaraRules)   // #nosec G104 -- error is intentionally ignored at this call site
+	db.QueryRow(`SELECT COUNT(*) FROM sigma_rules WHERE (tenant_id=$1 OR tenant_id IS NULL) AND enabled=TRUE`, tid).Scan(&sigmaRules) // #nosec G104 -- error is intentionally ignored at this call site
+	db.QueryRow(`SELECT COUNT(*) FROM yara_rules WHERE tenant_id=$1 AND enabled=TRUE`, tid).Scan(&yaraRules)                           // #nosec G104 -- error is intentionally ignored at this call site
 	detectionCoverage := 0
 	if len(tacticSizes) > 0 {
 		pctSum := 0
