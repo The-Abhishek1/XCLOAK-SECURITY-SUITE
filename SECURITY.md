@@ -116,6 +116,8 @@ We credit reporters in the release notes unless you prefer to remain anonymous.
 | Internal — Backend hardening | 2026-07-07 | Kafka consumer panics, webhook retry, Prometheus metrics, slog migration | All issues resolved |
 | Internal — Mobile agent | 2026-07-07 | Android posture collection, MDM commands, retry backoff, credential storage | All issues resolved |
 | **Internal — Full-Stack v1.2.0 Audit** | **2026-12-22** | Backend API/RBAC/SSRF/OIDC/RLS, Go Desktop Agent, Flutter Android Agent, Next.js Frontend (`16.5.3`), Docker/Helm/Installers, License Worker | **66/66 findings remediated & regression-tested** ([Full Report](docs/security-audit-2026-12.md)) |
+| **Internal — 45-Page v1.2.1 E2E Audit** | **2026-12-27** | 45 console pages, AI Guardrails, Ollama/MCP, Script Runner, Firewall Approvals, CMDB, RBAC & CSP | **100% remediated & verified** ([PDF on xcloak.tech](https://xcloak.tech/reports/xcloak-v1.2.1-audit-2026-12.pdf)) |
+| **Internal — Full 66-Page v1.2.3 Audit** | **2026-12-30** | All 66 console pages (1,359 UI elements & flows), Go handlers, PostgreSQL schemas, RBAC & destructive confirmations | **26/26 P0 critical findings remediated & verified** ([Full Report](docs/console-audit-v1.2.3-2026-12.md)) |
 | **Third-party pentest** | Planned | Full platform | Not yet scheduled — see `docs/security-audit-prep.md` for scope |
 
 ---
