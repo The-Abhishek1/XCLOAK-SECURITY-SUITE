@@ -2,7 +2,11 @@
 
 **[xcloak.tech](https://xcloak.tech)** · [docs.xcloak.tech](https://docs.xcloak.tech) · [blog.xcloak.tech](https://blog.xcloak.tech)
 
-First off — thank you. Every contribution matters, whether it's a bug report, a new Sigma rule, or a full feature. Community editions released after this change are under the Xcloak Community License, which is not an open source license. Community use is free forever, limited to 10 endpoints and 3 users.
+First off — thank you. Every contribution matters, whether it's a bug report, a new Sigma rule, or a full feature. Xcloak Security Suite is **free, unlimited, and open source under GNU AGPL-3.0** (see [`LICENSE`](LICENSE)), with optional commercial licensing under [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md).
+
+### Contributor License Agreement (CLA)
+
+Because Xcloak Security Suite is dual-licensed (GNU AGPL-3.0 and Xcloak Commercial License), by submitting a Pull Request, patch, or other contribution to this repository you represent that you have the right to submit the work and grant **Xcloak** a perpetual, worldwide, non-exclusive, royalty-free, irrevocable license to use, modify, distribute, and sublicense your contribution under both **GNU AGPL-3.0** and the **Xcloak Commercial License** (including future editions). You retain full copyright ownership of your own code.
 
 ---
 

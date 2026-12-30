@@ -207,7 +207,7 @@ XCLOAK_DB_PASSWORD=$db_password
 XCLOAK_JWT_SECRET=$jwt_secret
 XCLOAK_METRICS_TOKEN=$metrics_token
 XCLOAK_SETUP_CODE_SHA256=$code_hash
-XCLOAK_ENFORCE_LICENSE=true
+XCLOAK_ENFORCE_LICENSE=false
 XCLOAK_LICENSE_KEY=$license_key
 SETTINGS
   select_release "$bundle"

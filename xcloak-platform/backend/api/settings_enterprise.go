@@ -1310,10 +1310,18 @@ func GetSTTELicense(c *gin.Context) {
 
 	if err := row.Scan(&key, &tier, &seatsTotal, &seatsUsed, &agentsTotal, &agentsUsed,
 		&features, &validFrom, &validUntil, &issuedTo, &support, &isTrial, &activatedAt); err != nil {
+		defaultSeats := 3
+		defaultAgents := 10
+		defaultFeatures := services.FeaturesForTier(snap.Tier)
+		if !snap.Enforcement {
+			defaultSeats = -1
+			defaultAgents = -1
+			defaultFeatures = services.FeaturesForTier("enterprise")
+		}
 		c.JSON(http.StatusOK, gin.H{
-			"tier": snap.Tier, "seats_total": 3, "seats_used": liveSeatsUsed,
-			"agents_total": 10, "agents_used": liveAgentsUsed, "is_trial": false,
-			"support_tier": snap.Tier, "features": services.FeaturesForTier(snap.Tier),
+			"tier": snap.Tier, "seats_total": defaultSeats, "seats_used": liveSeatsUsed,
+			"agents_total": defaultAgents, "agents_used": liveAgentsUsed, "is_trial": false,
+			"support_tier": snap.Tier, "features": defaultFeatures,
 			"enforcement": snap.Enforcement, "valid": snap.Valid,
 			"in_grace_period": snap.InGracePeriod, "grace_days_left": snap.GraceDaysLeft,
 		})

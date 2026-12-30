@@ -62,27 +62,28 @@ curl -fsSL https://xcloak.tech/install.sh | sudo bash -s -- --local
 
 ---
 
-## Community vs. Commercial Editions
+## Open Source & Commercial Editions
 
-Xcloak Security Suite uses a **source-available dual license** — the same compiled binaries and multi-arch (`amd64`/`arm64`) Docker images power both Community and Commercial editions. Community is free forever under the Xcloak Community License, limited to 10 endpoints and 3 users. That license is not an open source license, and the limit does not expire.
+Xcloak Security Suite uses a **true open-core dual license** — the full self-hosted platform is **100% free, unlimited, and open source under [GNU AGPL-3.0](LICENSE)** with zero endpoint limits, zero user caps, and zero phone-home telemetry. Organizations that need a non-AGPL commercial license, private/OEM distribution rights, dedicated SLA support, or Managed Cloud hosting can license the **Enterprise / Commercial Edition** ([`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)).
 
-| Feature | Community (Free) | Starter (`$149/mo`) | Growth (`$399/mo`) | Pro (`$999/mo`) |
-| --- | :---: | :---: | :---: | :---: |
-| **License** | Xcloak Community License (free forever, up to 10 endpoints and 3 users) | Xcloak Commercial License | Xcloak Commercial License | Xcloak Commercial License |
-| **Endpoints** | Up to 10 | Up to 25 | Up to 100 | Up to 500 |
-| **Console Users** | Up to 3 | Up to 5 | Up to 15 | Up to 50 |
-| **Log Retention** | 30 days | 90 days | 180 days | 365 days |
-| **Core SIEM, EDR, OSV/KEV & 102 Sigma Rules** | Included | Included | Included | Included |
-| **Pure-Go YARA, DPI & Scheduled PDF Reports** | — | Included | Included | Included |
-| **SOAR Playbooks, Four-Eyes Approvals, MDM & GRC** | — | — | Included | Included |
-| **OIDC SSO, Custom RBAC, Offsite Backups & Kafka** | — | — | — | Included |
-| **Air-Gap / Offline Ed25519 Verification** | Included | Included | Included | Included |
+| Feature | Community Edition (Free Forever) | Commercial / Enterprise |
+| --- | :---: | :---: |
+| **License** | **GNU AGPL-3.0** (Open Source) | **Xcloak Commercial License** (Non-AGPL) |
+| **Endpoints & Console Users** | **Unlimited** | **Unlimited** |
+| **Core SIEM, EDR, OSV/KEV & 102 Sigma Rules** | Included | Included |
+| **Pure-Go YARA, DPI & Scheduled PDF Reports** | Included | Included |
+| **SOAR Playbooks, Four-Eyes Approvals, MDM & GRC** | Included | Included |
+| **OIDC SSO, Custom RBAC, Offsite Backups & Kafka** | Included | Included |
+| **Air-Gap / Offline Ed25519 Verification** | Included | Included |
+| **Non-AGPL Commercial Rights & Private Forking** | — | Included |
+| **Priority Engineering Support, SLA & Onboarding** | Community (GitHub) | Included |
+| **Managed Cloud SaaS (Upcoming)** | — | Available |
 
-*Save 2 months with annual billing (`$1,490/yr`, `$3,990/yr`, `$9,990/yr`). Unlimited Enterprise deployments available via [sales@xcloak.tech](mailto:sales@xcloak.tech).*
+*Need a non-AGPL Commercial License, SLA support, or Enterprise deployment assistance? Contact [sales@xcloak.tech](mailto:sales@xcloak.tech).*
 
-### Activating an Xcloak Commercial License (100% offline)
+### Activating an optional Commercial License (100% offline)
 
-No reinstall required. After purchasing a license at [xcloak.tech/security-suite/#pricing](https://xcloak.tech/security-suite/#pricing), you receive a cryptographically signed Ed25519 key (`xlk_v1.*`):
+No license key is required to run Xcloak Security Suite self-hosted under GNU AGPL-3.0. If your organization purchases an Xcloak Commercial License, you receive a cryptographically signed Ed25519 key (`xlk_v1.*`):
 
 1. Open your running Xcloak console → **Settings → System → Licensing** (or sidebar **Billing & License**).
 2. Paste your `xlk_v1.*` key and click **Activate** (or pass `--license "xlk_v1...."` to the installer).

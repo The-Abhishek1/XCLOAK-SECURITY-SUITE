@@ -295,7 +295,10 @@ func MaxAgentsLimit(tenantID int) int {
 		}
 		return sub.MaxAgents
 	}
-	_, valid, claim := LicenseStatus()
+	enf, valid, claim := LicenseStatus()
+	if !enf {
+		return -1
+	}
 	if valid && claim != nil {
 		if claim.AgentLimit <= 0 {
 			return -1
