@@ -44,21 +44,32 @@ func GetMySubscriptionHandler(c *gin.Context) {
 
 	sub, err := services.GetSubscription(tenantID)
 	if err != nil {
+		defaultSub := gin.H{
+			"plan_name":         "trial",
+			"plan_display_name": "Free Trial",
+			"status":            "trial",
+			"max_agents":        10,
+			"max_users":         3,
+			"features":          gin.H{},
+		}
+		if mode == "self_hosted" && !licenseSnap.Enforcement {
+			defaultSub = gin.H{
+				"plan_name":         "community",
+				"plan_display_name": "Community (GNU AGPL-3.0)",
+				"status":            "active",
+				"max_agents":        -1,
+				"max_users":         -1,
+				"features":          gin.H{},
+			}
+		}
 		c.JSON(200, gin.H{
 			"mode":             mode,
 			"billing_provider": provider,
 			"checkout_enabled": provider != "manual",
-			"portal_enabled":   provider == "stripe" || os.Getenv("PADDLE_PORTAL_URL") != "",
+			"portal_enabled":   provider != "manual" && (provider == "stripe" || os.Getenv("PADDLE_PORTAL_URL") != ""),
 			"license":          licenseSnap,
-			"subscription": gin.H{
-				"plan_name":         "trial",
-				"plan_display_name": "Free Trial",
-				"status":            "trial",
-				"max_agents":        10,
-				"max_users":         3,
-				"features":          gin.H{},
-			},
-			"usage": usage,
+			"subscription":     defaultSub,
+			"usage":            usage,
 		})
 		return
 	}
