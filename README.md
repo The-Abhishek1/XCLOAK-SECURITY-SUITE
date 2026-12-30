@@ -160,4 +160,4 @@ Open `http://localhost:3000/setup` to create your first admin account. Manage th
 
 ## License
 
-Dual-licensed under the [Xcloak Community License](LICENSE-COMMUNITY.md) (Community Edition, free forever, up to 10 endpoints and 3 users) and the [Xcloak Commercial License](LICENSE-COMMERCIAL.md) (Starter, Growth, Pro, and Enterprise editions). The Xcloak Community License is not an open source license. Use above 10 endpoints or 3 users requires an Xcloak Commercial License.
+Dual-licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) (Community Edition — 100% free, unlimited endpoints & users, open source) and the [Xcloak Commercial License](LICENSE-COMMERCIAL.md) (optional non-AGPL commercial rights, OEM/MSSP distribution, and Enterprise SLA support).
