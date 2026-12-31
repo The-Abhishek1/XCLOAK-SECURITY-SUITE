@@ -45,16 +45,24 @@ func RecordDefenseEvasionEvent(tenantID, agentID int, severity, category, techni
 		if host == "" {
 			host = fmt.Sprintf("agent-%d", agentID)
 		}
+		procName := ExtractDEProcessName(cmdline, detail)
 		_, _ = tx.Exec(`INSERT INTO de_events (tenant_id, hostname, category, technique, mitre_id, severity, status, description, process_name, cmdline, user_name)
-			VALUES ($1,$2,$3,$4,$5,$6,'open',$7,'',$8,$9)`,
-			tenantID, host, category, technique, mitre, severity, detail, cmdline, userName)
+			VALUES ($1,$2,$3,$4,$5,$6,'open',$7,$8,$9,$10)`,
+			tenantID, host, category, technique, mitre, severity, detail, procName, cmdline, userName)
 		if category == "control_tampering" || category == "log_evasion" {
 			_, _ = tx.Exec(`INSERT INTO de_tamper (tenant_id, hostname, target, action, actor_pid, actor_name, severity, mitre_id, status)
 				VALUES ($1,$2,$3,'tampered',0,$4,$5,$6,'open')`,
-				tenantID, host, technique, userName, severity, mitre)
+				tenantID, host, technique, defaultStrBridge(procName, userName), severity, mitre)
 		}
 		return nil
 	})
+}
+
+func defaultStrBridge(v, fallback string) string {
+	if strings.TrimSpace(v) == "" {
+		return fallback
+	}
+	return v
 }
 
 // SyncDefenseControlsFromPosture reads real enrolled desktop agent posture
@@ -76,7 +84,7 @@ func SyncDefenseControlsFromPosture(tenantID int) {
 		var recs []rowRec
 		for rows.Next() {
 			var r rowRec
-			if rows.Scan(&r.id, &r.hostname, &r.raw, &r.ts) == nil {
+			if rows.Scan(&r.id, &r.hostname, &r.raw, &r.ts) == nil && r.hostname != "" {
 				recs = append(recs, r)
 			}
 		}
@@ -85,46 +93,8 @@ func SyncDefenseControlsFromPosture(tenantID int) {
 			if json.Unmarshal(r.raw, &p) != nil {
 				continue
 			}
-			upsertControl := func(ctrlName, ctrlType, status string, tampered bool) {
-				res, err := tx.Exec(`UPDATE de_controls SET status=$4, tampered=$5, last_check=$6
-					WHERE tenant_id=$1 AND hostname=$2 AND control_name=$3`,
-					tenantID, r.hostname, ctrlName, status, tampered, r.ts)
-				if err == nil {
-					if n, _ := res.RowsAffected(); n > 0 {
-						return
-					}
-				}
-				_, _ = tx.Exec(`INSERT INTO de_controls (tenant_id, hostname, control_name, control_type, status, last_check, version, tampered)
-					VALUES ($1,$2,$3,$4,$5,$6,'', $7)`,
-					tenantID, r.hostname, ctrlName, ctrlType, status, r.ts, tampered)
-			}
-			if v, ok := p["firewall_enabled"].(bool); ok {
-				st := "active"
-				if !v {
-					st = "disabled"
-				}
-				upsertControl("Host Firewall", "firewall", st, !v)
-			}
-			if v, ok := p["antivirus_running"].(bool); ok {
-				st := "active"
-				if !v {
-					st = "disabled"
-				}
-				upsertControl("Endpoint Antivirus / EDR", "edr", st, !v)
-			}
-			if v, ok := p["disk_encrypted"].(bool); ok {
-				st := "active"
-				if !v {
-					st = "disabled"
-				}
-				upsertControl("Disk Encryption", "encryption", st, false)
-			}
-			if v, ok := p["secure_boot"].(bool); ok {
-				st := "active"
-				if !v {
-					st = "disabled"
-				}
-				upsertControl("Secure Boot", "boot_integrity", st, false)
+			for _, ctrl := range MapDesktopPostureControls(p) {
+				_ = UpsertDEControl(tx, tenantID, r.hostname, ctrl.Name, ctrl.Type, ctrl.Status, "", r.ts, ctrl.Tampered)
 			}
 		}
 		return nil
@@ -137,10 +107,11 @@ func RecordProcessInjectionEvent(tenantID, agentID int, severity, rule, detail, 
 		if host == "" {
 			host = fmt.Sprintf("agent-%d", agentID)
 		}
+		srcName, dstName, apiCall := ExtractInjectorDetails(rule, detail)
 		var injID int
 		err := tx.QueryRow(`INSERT INTO pi_injections (tenant_id, src_pid, src_name, dst_pid, dst_name, technique, api_call, hostname, sha256, severity, status, mitre_technique)
-			VALUES ($1,0,'detector',0,'', $2, '', $3, '', $4, 'open', $5) RETURNING id`,
-			tenantID, rule, host, severity, mitre).Scan(&injID)
+			VALUES ($1,0,$2,0,$3,$4,$5,$6,'',$7,'open',$8) RETURNING id`,
+			tenantID, srcName, dstName, rule, apiCall, host, severity, mitre).Scan(&injID)
 		if err == nil {
 			_, _ = tx.Exec(`INSERT INTO pi_alerts (tenant_id, injection_id, title, description, technique, severity, mitre_technique, hostname, status)
 				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'open')`,

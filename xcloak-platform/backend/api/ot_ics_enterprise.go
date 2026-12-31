@@ -3,14 +3,13 @@ package api
 import (
 	"database/sql"
 	"fmt"
-	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"xcloak-platform/database"
-	"xcloak-platform/models"
 	"xcloak-platform/services"
 )
 
@@ -78,6 +77,19 @@ func createOTICSTables() {
 			changed_by TEXT DEFAULT '', is_authorized BOOLEAN DEFAULT false,
 			created_at TIMESTAMPTZ DEFAULT NOW()
 		)`,
+		`CREATE TABLE IF NOT EXISTS ot_sensors (
+			id SERIAL PRIMARY KEY, tenant_id INTEGER NOT NULL,
+			name TEXT NOT NULL DEFAULT '', site TEXT NOT NULL DEFAULT '',
+			zone TEXT NOT NULL DEFAULT '', sensor_type TEXT NOT NULL DEFAULT 'passive_span',
+			connection_mode TEXT NOT NULL DEFAULT 'push', target_host TEXT NOT NULL DEFAULT '',
+			target_port INTEGER NOT NULL DEFAULT 502, ot_cidr TEXT NOT NULL DEFAULT '',
+			purdue_level INTEGER NOT NULL DEFAULT 1, credentials_enc TEXT NOT NULL DEFAULT '',
+			ingest_token_hash TEXT NOT NULL DEFAULT '', ingest_token_prefix TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending_ingest', last_sync TIMESTAMPTZ,
+			last_error TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ DEFAULT NOW()
+		)`,
+		`ALTER TABLE ot_assets ADD COLUMN IF NOT EXISTS internet_exposed BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE ot_assets ADD COLUMN IF NOT EXISTS sensor_id INTEGER NOT NULL DEFAULT 0`,
 	}
 	for _, s := range stmts {
 		database.DB.Exec(s) // #nosec G104 -- error is intentionally ignored at this call site
@@ -90,26 +102,30 @@ func GetOTDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var sites, plcs, hmis, rtus, ewss, scadaServers, totalAssets, onlineAssets, criticalAlerts, activeIncidents int
 	var riskScore float64
-	var industrial_zones int
+	var industrial_zones, sensors, connectedSensors, trafficCount int
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(DISTINCT site) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&sites)                                        // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='plc'`, tid).Scan(&plcs)                                // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='hmi'`, tid).Scan(&hmis)                                // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='rtu'`, tid).Scan(&rtus)                                // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='engineering_workstation'`, tid).Scan(&ewss)            // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='scada_server'`, tid).Scan(&scadaServers)               // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)                                              // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND is_online=true`, tid).Scan(&onlineAssets)                          // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&criticalAlerts) // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_incidents WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeIncidents)                     // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&riskScore)                             // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_zones WHERE tenant_id=$1`, tid).Scan(&industrial_zones)                                          // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(DISTINCT site) FROM ot_assets WHERE tenant_id=$1 AND site<>''`, tid).Scan(&sites)                         // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='plc'`, tid).Scan(&plcs)                                // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='hmi'`, tid).Scan(&hmis)                                // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='rtu'`, tid).Scan(&rtus)                                // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='engineering_workstation'`, tid).Scan(&ewss)            // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='scada_server'`, tid).Scan(&scadaServers)               // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)                                              // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND is_online=true`, tid).Scan(&onlineAssets)                          // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&criticalAlerts) // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_incidents WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeIncidents)                     // #nosec G104
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&riskScore)                             // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_zones WHERE tenant_id=$1`, tid).Scan(&industrial_zones)                                          // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_sensors WHERE tenant_id=$1`, tid).Scan(&sensors)                                                 // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_sensors WHERE tenant_id=$1 AND status='connected'`, tid).Scan(&connectedSensors)                 // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_traffic WHERE tenant_id=$1`, tid).Scan(&trafficCount)                                            // #nosec G104
 		return nil
 	})
 	networkHealth := 0
 	if totalAssets > 0 {
 		networkHealth = onlineAssets * 100 / totalAssets
 	}
+	hasData := totalAssets > 0 || industrial_zones > 0 || trafficCount > 0 || criticalAlerts > 0 || activeIncidents > 0 || sensors > 0
 	c.JSON(http.StatusOK, gin.H{
 		"sites":                    sites,
 		"industrial_zones":         industrial_zones,
@@ -119,11 +135,326 @@ func GetOTDashboard(c *gin.Context) {
 		"engineering_workstations": ewss,
 		"scada_servers":            scadaServers,
 		"total_assets":             totalAssets,
+		"sensors":                  sensors,
+		"connected_sensors":        connectedSensors,
 		"ot_risk_score":            int(riskScore),
 		"critical_alerts":          criticalAlerts,
 		"active_incidents":         activeIncidents,
 		"network_health":           networkHealth,
+		"has_data":                 hasData,
+		"evaluated_health":         totalAssets > 0,
 	})
+}
+
+// ── OT/ICS Sensor & Collector Connectors ─────────────────────────────────────
+
+// GetOTSensors — GET /api/ot/sensors
+func GetOTSensors(c *gin.Context) {
+	createOTICSTables()
+	tid := tenantIDFromContext(c)
+	type Sensor struct {
+		ID                int    `json:"id"`
+		Name              string `json:"name"`
+		Site              string `json:"site"`
+		Zone              string `json:"zone"`
+		SensorType        string `json:"sensor_type"`
+		ConnectionMode    string `json:"connection_mode"`
+		TargetHost        string `json:"target_host"`
+		TargetPort        int    `json:"target_port"`
+		OTCIDR            string `json:"ot_cidr"`
+		PurdueLevel       int    `json:"purdue_level"`
+		IngestTokenPrefix string `json:"ingest_token_prefix"`
+		Status            string `json:"status"`
+		LastSync          string `json:"last_sync"`
+		LastError         string `json:"last_error"`
+		CreatedAt         string `json:"created_at"`
+	}
+	sensors := []Sensor{}
+	if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, name, site, zone, sensor_type, connection_mode,
+			target_host, target_port, ot_cidr, purdue_level, ingest_token_prefix,
+			status, COALESCE(TO_CHAR(last_sync AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),''),
+			last_error, created_at
+			FROM ot_sensors WHERE tenant_id=$1 ORDER BY id DESC LIMIT 100`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s Sensor
+			if rows.Scan(&s.ID, &s.Name, &s.Site, &s.Zone, &s.SensorType, &s.ConnectionMode,
+				&s.TargetHost, &s.TargetPort, &s.OTCIDR, &s.PurdueLevel, &s.IngestTokenPrefix,
+				&s.Status, &s.LastSync, &s.LastError, &s.CreatedAt) == nil {
+				sensors = append(sensors, s)
+			}
+		}
+		return nil
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, sensors)
+}
+
+// PostOTSensor — POST /api/ot/sensors
+// Connects a safe read-only OT/ICS protocol probe (Mode A) or creates a zero-credential
+// passive OT sensor push-ingest collector (Mode B) with a per-sensor X-OT-Token.
+func PostOTSensor(c *gin.Context) {
+	createOTICSTables()
+	tid := tenantIDFromContext(c)
+	var body struct {
+		Name           string `json:"name"`
+		Site           string `json:"site"`
+		Zone           string `json:"zone"`
+		SensorType     string `json:"sensor_type"`     // passive_span, zeek_ics, nozomi, claroty, dragos, modbus_tcp, opc_ua, dnp3, s7, bacnet
+		ConnectionMode string `json:"connection_mode"` // "probe" or "push"
+		TargetHost     string `json:"target_host"`
+		TargetPort     int    `json:"target_port"`
+		UnitID         byte   `json:"unit_id"`
+		OTCIDR         string `json:"ot_cidr"`
+		PurdueLevel    int    `json:"purdue_level"`
+		TestFirst      bool   `json:"test_first"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid payload: " + err.Error()})
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	if body.Name == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "sensor name is required"})
+		return
+	}
+	sensorType := strings.ToLower(strings.TrimSpace(body.SensorType))
+	if sensorType == "" {
+		sensorType = "passive_span"
+	}
+	mode := strings.ToLower(strings.TrimSpace(body.ConnectionMode))
+	if mode != "probe" && mode != "push" {
+		if strings.TrimSpace(body.TargetHost) != "" {
+			mode = "probe"
+		} else {
+			mode = "push"
+		}
+	}
+	if body.PurdueLevel < 0 || body.PurdueLevel > 4 {
+		body.PurdueLevel = 1
+	}
+	port := body.TargetPort
+	if port <= 0 || port > 65535 {
+		port = services.DefaultOTPort(sensorType)
+	}
+	unitID := body.UnitID
+	if unitID == 0 {
+		unitID = 1
+	}
+
+	status := "pending_ingest"
+	var probeRes *services.OTProbeResult
+	encCfg := ""
+	if mode == "probe" {
+		if strings.TrimSpace(body.TargetHost) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "target_host is required for read-only OT protocol probe"})
+			return
+		}
+		cfg := services.OTSensorConfig{
+			TargetHost: strings.TrimSpace(body.TargetHost),
+			TargetPort: port,
+			UnitID:     unitID,
+			TimeoutSec: 5,
+		}
+		if body.TestFirst {
+			res, err := services.ProbeOTSensor(c.Request.Context(), sensorType, cfg)
+			if err != nil {
+				c.JSON(http.StatusBadGateway, gin.H{"error": err.Error(), "probe": res})
+				return
+			}
+			probeRes = res
+			status = "connected"
+		}
+		var err error
+		encCfg, err = services.EncryptOTConfig(cfg)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encrypt sensor configuration"})
+			return
+		}
+	}
+
+	rawToken, tokenHash, tokenPrefix, err := services.GenerateOTIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate X-OT-Token"})
+		return
+	}
+
+	var id int
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO ot_sensors
+			(tenant_id, name, site, zone, sensor_type, connection_mode, target_host, target_port, ot_cidr, purdue_level,
+			 credentials_enc, ingest_token_hash, ingest_token_prefix, status)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+			tid, body.Name, strings.TrimSpace(body.Site), strings.TrimSpace(body.Zone), sensorType, mode,
+			strings.TrimSpace(body.TargetHost), port, strings.TrimSpace(body.OTCIDR), body.PurdueLevel,
+			encCfg, tokenHash, tokenPrefix, status).Scan(&id)
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save OT sensor: " + err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{
+		"id":                  id,
+		"name":                body.Name,
+		"sensor_type":         sensorType,
+		"connection_mode":     mode,
+		"status":              status,
+		"ingest_token":        rawToken,
+		"ingest_token_prefix": tokenPrefix,
+		"probe":               probeRes,
+	})
+}
+
+// TestOTSensorEndpoint — POST /api/ot/sensors/:id/test
+func TestOTSensorEndpoint(c *gin.Context) {
+	createOTICSTables()
+	tid := tenantIDFromContext(c)
+	sid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || sid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid sensor id"})
+		return
+	}
+	var sensorType, mode, targetHost, encCfg string
+	var targetPort int
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT sensor_type, connection_mode, target_host, target_port, credentials_enc
+			FROM ot_sensors WHERE tenant_id=$1 AND id=$2`, tid, sid).
+			Scan(&sensorType, &mode, &targetHost, &targetPort, &encCfg)
+	})
+	if err == sql.ErrNoRows {
+		c.JSON(http.StatusNotFound, gin.H{"error": "sensor not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if mode != "probe" {
+		c.JSON(http.StatusOK, gin.H{
+			"connected": true,
+			"protocol":  sensorType,
+			"message":   "Passive push-ingest sensor ready. Send telemetry with X-OT-Token to POST /api/ot/ingest/push.",
+		})
+		return
+	}
+	cfg, err := services.DecryptOTConfig(encCfg)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to decrypt sensor configuration"})
+		return
+	}
+	if cfg.TargetHost == "" {
+		cfg.TargetHost = targetHost
+	}
+	if cfg.TargetPort <= 0 {
+		cfg.TargetPort = targetPort
+	}
+	res, err := services.ProbeOTSensor(c.Request.Context(), sensorType, cfg)
+	if err != nil {
+		_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			_, uerr := tx.Exec(`UPDATE ot_sensors SET status='error', last_error=$1 WHERE tenant_id=$2 AND id=$3`, err.Error(), tid, sid)
+			return uerr
+		})
+		c.JSON(http.StatusBadGateway, gin.H{"connected": false, "error": err.Error(), "probe": res})
+		return
+	}
+	_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		_, uerr := tx.Exec(`UPDATE ot_sensors SET status='connected', last_error='' WHERE tenant_id=$1 AND id=$2`, tid, sid)
+		return uerr
+	})
+	c.JSON(http.StatusOK, res)
+}
+
+// SyncOTSensorEndpoint — POST /api/ot/sensors/:id/sync
+func SyncOTSensorEndpoint(c *gin.Context) {
+	createOTICSTables()
+	tid := tenantIDFromContext(c)
+	sid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || sid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid sensor id"})
+		return
+	}
+	summary, err := services.SyncOTSensor(c.Request.Context(), tid, sid)
+	if err != nil {
+		status := http.StatusBadGateway
+		if strings.Contains(err.Error(), "not found") {
+			status = http.StatusNotFound
+		} else if strings.Contains(err.Error(), "push-ingest mode") {
+			status = http.StatusBadRequest
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, summary)
+}
+
+// RotateOTSensorTokenEndpoint — POST /api/ot/sensors/:id/rotate-token
+func RotateOTSensorTokenEndpoint(c *gin.Context) {
+	createOTICSTables()
+	tid := tenantIDFromContext(c)
+	sid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || sid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid sensor id"})
+		return
+	}
+	rawToken, tokenHash, tokenPrefix, err := services.GenerateOTIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
+		return
+	}
+	var affected int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, uerr := tx.Exec(`UPDATE ot_sensors SET ingest_token_hash=$1, ingest_token_prefix=$2 WHERE tenant_id=$3 AND id=$4`,
+			tokenHash, tokenPrefix, tid, sid)
+		if uerr != nil {
+			return uerr
+		}
+		affected, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if affected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "sensor not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "ingest_token": rawToken, "ingest_token_prefix": tokenPrefix})
+}
+
+// DeleteOTSensor — DELETE /api/ot/sensors/:id
+func DeleteOTSensor(c *gin.Context) {
+	createOTICSTables()
+	tid := tenantIDFromContext(c)
+	sid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || sid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid sensor id"})
+		return
+	}
+	var deleted int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, derr := tx.Exec(`DELETE FROM ot_sensors WHERE tenant_id=$1 AND id=$2`, tid, sid)
+		if derr != nil {
+			return derr
+		}
+		deleted, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if deleted == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "sensor not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 // GetOTAssets — GET /api/ot/assets
@@ -132,7 +463,7 @@ func GetOTAssets(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 100)
 	q := `SELECT id, name, asset_type, vendor, model, firmware, ip, mac,
-		zone, site, purdue_level, criticality, risk_score, is_online, uptime_hours, last_seen, created_at
+		zone, site, purdue_level, criticality, risk_score, is_online, COALESCE(internet_exposed,false), uptime_hours, last_seen, created_at
 		FROM ot_assets WHERE tenant_id=$1`
 	args := []interface{}{tid}
 	i := 2
@@ -151,26 +482,33 @@ func GetOTAssets(c *gin.Context) {
 		args = append(args, v)
 		i++
 	}
-	q += fmt.Sprintf(" ORDER BY risk_score DESC LIMIT $%d", i)
+	if s := strings.TrimSpace(c.Query("search")); s != "" {
+		like := "%" + strings.ToLower(s) + "%"
+		q += fmt.Sprintf(" AND (LOWER(name) LIKE $%d OR LOWER(ip) LIKE $%d OR LOWER(vendor) LIKE $%d OR LOWER(model) LIKE $%d OR LOWER(firmware) LIKE $%d OR LOWER(zone) LIKE $%d)", i, i, i, i, i, i)
+		args = append(args, like)
+		i++
+	}
+	q += fmt.Sprintf(" ORDER BY risk_score DESC, id DESC LIMIT $%d", i)
 	args = append(args, limit)
 	type Asset struct {
-		ID          int    `json:"id"`
-		Name        string `json:"name"`
-		AssetType   string `json:"asset_type"`
-		Vendor      string `json:"vendor"`
-		Model       string `json:"model"`
-		Firmware    string `json:"firmware"`
-		IP          string `json:"ip"`
-		MAC         string `json:"mac"`
-		Zone        string `json:"zone"`
-		Site        string `json:"site"`
-		PurdueLevel int    `json:"purdue_level"`
-		Criticality string `json:"criticality"`
-		RiskScore   int    `json:"risk_score"`
-		IsOnline    bool   `json:"is_online"`
-		UptimeHours int    `json:"uptime_hours"`
-		LastSeen    string `json:"last_seen"`
-		CreatedAt   string `json:"created_at"`
+		ID              int    `json:"id"`
+		Name            string `json:"name"`
+		AssetType       string `json:"asset_type"`
+		Vendor          string `json:"vendor"`
+		Model           string `json:"model"`
+		Firmware        string `json:"firmware"`
+		IP              string `json:"ip"`
+		MAC             string `json:"mac"`
+		Zone            string `json:"zone"`
+		Site            string `json:"site"`
+		PurdueLevel     int    `json:"purdue_level"`
+		Criticality     string `json:"criticality"`
+		RiskScore       int    `json:"risk_score"`
+		IsOnline        bool   `json:"is_online"`
+		InternetExposed bool   `json:"internet_exposed"`
+		UptimeHours     int    `json:"uptime_hours"`
+		LastSeen        string `json:"last_seen"`
+		CreatedAt       string `json:"created_at"`
 	}
 	assets := []Asset{}
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
@@ -182,7 +520,7 @@ func GetOTAssets(c *gin.Context) {
 		for rows.Next() {
 			var a Asset
 			if rows.Scan(&a.ID, &a.Name, &a.AssetType, &a.Vendor, &a.Model, &a.Firmware, &a.IP, &a.MAC,
-				&a.Zone, &a.Site, &a.PurdueLevel, &a.Criticality, &a.RiskScore, &a.IsOnline, &a.UptimeHours, &a.LastSeen, &a.CreatedAt) == nil {
+				&a.Zone, &a.Site, &a.PurdueLevel, &a.Criticality, &a.RiskScore, &a.IsOnline, &a.InternetExposed, &a.UptimeHours, &a.LastSeen, &a.CreatedAt) == nil {
 				assets = append(assets, a)
 			}
 		}
@@ -215,6 +553,7 @@ func GetOTTopology(c *gin.Context) {
 		Dst      string `json:"dst"`
 		Protocol string `json:"protocol"`
 		Active   bool   `json:"active"`
+		Anomaly  string `json:"anomaly,omitempty"`
 	}
 	links := []Link{}
 
@@ -234,14 +573,20 @@ func GetOTTopology(c *gin.Context) {
 
 		// #nosec G104 -- error is intentionally ignored at this call site
 		linkRows, _ := tx.Query(`
-			SELECT src_ip, dst_ip, protocol, bool_or(created_at > NOW() - INTERVAL '1 hour') AS active
+			SELECT src_ip, dst_ip, protocol,
+				bool_or(created_at > NOW() - INTERVAL '1 hour') AS active,
+				bool_or(is_authorized=false) AS unauthorized
 			FROM ot_traffic WHERE tenant_id=$1
 			GROUP BY src_ip, dst_ip, protocol LIMIT 50`, tid)
 		if linkRows != nil {
 			defer linkRows.Close()
 			for linkRows.Next() {
 				var l Link
-				if linkRows.Scan(&l.Src, &l.Dst, &l.Protocol, &l.Active) == nil {
+				var unauth bool
+				if linkRows.Scan(&l.Src, &l.Dst, &l.Protocol, &l.Active, &unauth) == nil {
+					if unauth {
+						l.Anomaly = "unauthorized_traffic"
+					}
 					links = append(links, l)
 				}
 			}
@@ -333,7 +678,7 @@ func GetOTTraffic(c *gin.Context) {
 	args := []interface{}{tid}
 	i := 2
 	if v := c.Query("protocol"); v != "" {
-		q += fmt.Sprintf(" AND protocol=$%d", i)
+		q += fmt.Sprintf(" AND LOWER(REPLACE(REPLACE(protocol,'/',' '),'-',' '))=LOWER(REPLACE(REPLACE($%d,'/',' '),'-',' '))", i)
 		args = append(args, v)
 		i++
 	}
@@ -391,6 +736,11 @@ func GetOTAlerts(c *gin.Context) {
 		args = append(args, v)
 		i++
 	}
+	if v := c.Query("status"); v != "" {
+		q += fmt.Sprintf(" AND status=$%d", i)
+		args = append(args, v)
+		i++
+	}
 	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", i)
 	args = append(args, limit)
 	type Alert struct {
@@ -429,6 +779,49 @@ func GetOTAlerts(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"alerts": alerts, "total": total, "open": open, "critical": critical})
 }
 
+// PatchOTAlert — PATCH /api/ot/alerts/:id
+// Allows OT analysts to triage alerts (open, investigating, resolved, false_positive).
+func PatchOTAlert(c *gin.Context) {
+	createOTICSTables()
+	tid := tenantIDFromContext(c)
+	aid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || aid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid alert id"})
+		return
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid payload"})
+		return
+	}
+	st := strings.ToLower(strings.TrimSpace(body.Status))
+	valid := map[string]bool{"open": true, "investigating": true, "resolved": true, "false_positive": true}
+	if !valid[st] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be one of: open, investigating, resolved, false_positive"})
+		return
+	}
+	var affected int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, uerr := tx.Exec(`UPDATE ot_alerts SET status=$1 WHERE id=$2 AND tenant_id=$3`, st, aid, tid)
+		if uerr != nil {
+			return uerr
+		}
+		affected, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if affected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "OT alert not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "id": aid, "status": st})
+}
+
 // GetOTDeviceStatus — GET /api/ot/devices
 func GetOTDeviceStatus(c *gin.Context) {
 	createOTICSTables()
@@ -448,6 +841,7 @@ func GetOTDeviceStatus(c *gin.Context) {
 	type FWChange struct {
 		ID              int    `json:"id"`
 		AssetID         int    `json:"asset_id"`
+		AssetName       string `json:"asset_name"`
 		FirmwareVersion string `json:"firmware_version"`
 		PreviousVersion string `json:"previous_version"`
 		ChangedAt       string `json:"changed_at"`
@@ -470,13 +864,15 @@ func GetOTDeviceStatus(c *gin.Context) {
 		}
 
 		// #nosec G104 -- error is intentionally ignored at this call site
-		fwRows, _ := tx.Query(`SELECT id, asset_id, firmware_version, previous_version, changed_at, changed_by, is_authorized
-			FROM ot_firmware WHERE tenant_id=$1 ORDER BY changed_at DESC LIMIT 20`, tid)
+		fwRows, _ := tx.Query(`SELECT f.id, f.asset_id, COALESCE(a.name,''), f.firmware_version, f.previous_version, f.changed_at, f.changed_by, f.is_authorized
+			FROM ot_firmware f
+			LEFT JOIN ot_assets a ON a.id=f.asset_id AND a.tenant_id=f.tenant_id
+			WHERE f.tenant_id=$1 ORDER BY f.changed_at DESC LIMIT 20`, tid)
 		if fwRows != nil {
 			defer fwRows.Close()
 			for fwRows.Next() {
 				var f FWChange
-				if fwRows.Scan(&f.ID, &f.AssetID, &f.FirmwareVersion, &f.PreviousVersion, &f.ChangedAt, &f.ChangedBy, &f.IsAuthorized) == nil {
+				if fwRows.Scan(&f.ID, &f.AssetID, &f.AssetName, &f.FirmwareVersion, &f.PreviousVersion, &f.ChangedAt, &f.ChangedBy, &f.IsAuthorized) == nil {
 					fwChanges = append(fwChanges, f)
 				}
 			}
@@ -560,7 +956,9 @@ func GetOTDPI(c *gin.Context) {
 		// #nosec G104 -- error is intentionally ignored at this call site
 		rows, _ := tx.Query(`SELECT id, src_ip, dst_ip, protocol, function_code, operation,
 			register_addr, value, is_authorized, severity, created_at
-			FROM ot_traffic WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+			FROM ot_traffic
+			WHERE tenant_id=$1 AND (function_code<>'' OR register_addr<>'' OR operation<>'')
+			ORDER BY created_at DESC LIMIT $2`, tid, limit)
 		if rows != nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -586,29 +984,38 @@ func GetOTRiskAssessment(c *gin.Context) {
 	var total, internetExposed, unsupportedFirmware, missingSegmentation int
 	criticalAssets := []map[string]interface{}{}
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&total)                                                                  // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND purdue_level=0`, tid).Scan(&internetExposed)                                     // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND firmware LIKE '%-eol'`, tid).Scan(&unsupportedFirmware)                          // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ot_zones WHERE tenant_id=$1 AND (firewall_policy='' OR firewall_policy IS NULL)`, tid).Scan(&missingSegmentation) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&total)                                                                  // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND firmware LIKE '%-eol'`, tid).Scan(&unsupportedFirmware)                          // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_zones WHERE tenant_id=$1 AND (firewall_policy='' OR firewall_policy IS NULL)`, tid).Scan(&missingSegmentation) // #nosec G104
 
-		rows, err := tx.Query(`
-			SELECT name, asset_type, ip, purdue_level, firmware, criticality, risk_score
-			FROM ot_assets WHERE tenant_id=$1 AND risk_score>=60 ORDER BY risk_score DESC LIMIT 10`, tid)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
+		// Evaluate real internet exposure from explicit internet_exposed flag OR public routable IP
+		// (Purdue Level 0 is deep physical field process, NOT internet-exposed!).
+		allRows, aErr := tx.Query(`
+			SELECT name, asset_type, ip, purdue_level, firmware, criticality, risk_score, COALESCE(internet_exposed,false)
+			FROM ot_assets WHERE tenant_id=$1 ORDER BY risk_score DESC`, tid)
+		if aErr == nil {
+			defer allRows.Close()
+			for allRows.Next() {
 				var name, atype, ip, firmware, criticality string
 				var purdue, risk int
-				if rows.Scan(&name, &atype, &ip, &purdue, &firmware, &criticality, &risk) == nil {
+				var flagExposed bool
+				if allRows.Scan(&name, &atype, &ip, &purdue, &firmware, &criticality, &risk, &flagExposed) != nil {
+					continue
+				}
+				exposed := flagExposed || services.IsPublicIP(ip)
+				if exposed {
+					internetExposed++
+				}
+				if (risk >= 60 || exposed) && len(criticalAssets) < 10 {
 					reasons := []string{}
-					if purdue == 0 {
-						reasons = append(reasons, "internet-reachable (Purdue level 0)")
+					if exposed {
+						reasons = append(reasons, "internet-exposed OT endpoint (public IP or direct WAN route)")
 					}
 					if strings.HasSuffix(firmware, "-eol") {
 						reasons = append(reasons, "running end-of-life firmware ("+firmware+")")
 					}
 					if criticality == "critical" || criticality == "high" {
-						reasons = append(reasons, criticality+" criticality asset")
+						reasons = append(reasons, criticality+" criticality asset (Purdue L"+strconv.Itoa(purdue)+")")
 					}
 					reason := strings.Join(reasons, "; ")
 					if reason == "" {
@@ -627,7 +1034,7 @@ func GetOTRiskAssessment(c *gin.Context) {
 	if internetExposed > 0 {
 		findings = append(findings, map[string]interface{}{
 			"category": "Internet Exposure", "count": internetExposed, "severity": "critical",
-			"detail": fmt.Sprintf("%d OT assets are at Purdue level 0 (internet-reachable)", internetExposed),
+			"detail": fmt.Sprintf("%d OT assets are internet-exposed via a public IP or direct external route", internetExposed),
 		})
 	}
 	if unsupportedFirmware > 0 {
@@ -748,6 +1155,70 @@ func GetOTZones(c *gin.Context) {
 			{"from_level": 4, "to_level": 0, "allowed": false, "protocols": "", "requires_firewall": true},
 		},
 	})
+}
+
+// PostOTZone — POST /api/ot/zones
+func PostOTZone(c *gin.Context) {
+	createOTICSTables()
+	tid := tenantIDFromContext(c)
+	var body struct {
+		Name             string `json:"name"`
+		PurdueLevel      int    `json:"purdue_level"`
+		AllowedProtocols string `json:"allowed_protocols"`
+		FirewallPolicy   string `json:"firewall_policy"`
+		RiskScore        int    `json:"risk_score"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Name) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "zone name is required"})
+		return
+	}
+	if body.PurdueLevel < 0 || body.PurdueLevel > 4 {
+		body.PurdueLevel = 1
+	}
+	var id int
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		if qerr := tx.QueryRow(`INSERT INTO ot_zones (tenant_id, name, purdue_level, asset_count, allowed_protocols, firewall_policy, risk_score)
+			VALUES ($1,$2,$3,0,$4,$5,$6) RETURNING id`,
+			tid, strings.TrimSpace(body.Name), body.PurdueLevel, strings.TrimSpace(body.AllowedProtocols), strings.TrimSpace(body.FirewallPolicy), body.RiskScore).Scan(&id); qerr != nil {
+			return qerr
+		}
+		_, _ = services.LearnOTBaselines(tx, tid)
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"ok": true, "id": id})
+}
+
+// DeleteOTZone — DELETE /api/ot/zones/:id
+func DeleteOTZone(c *gin.Context) {
+	createOTICSTables()
+	tid := tenantIDFromContext(c)
+	zid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || zid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid zone id"})
+		return
+	}
+	var affected int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, derr := tx.Exec(`DELETE FROM ot_zones WHERE id=$1 AND tenant_id=$2`, zid, tid)
+		if derr != nil {
+			return derr
+		}
+		affected, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if affected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "zone not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 // GetOTBaseline — GET /api/ot/baseline
@@ -940,15 +1411,32 @@ func GetOTTimeline(c *gin.Context) {
 	events := []TLEvent{}
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		// #nosec G104 -- error is intentionally ignored at this call site
-		rows, _ := tx.Query(`SELECT id, alert_type, title, severity, src_ip, status, created_at
-			FROM ot_alerts WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		rows, _ := tx.Query(`
+			SELECT id, event_type, title, severity, source, status, created_at FROM (
+				SELECT id, alert_type AS event_type, title, severity, src_ip AS source, status, created_at
+				FROM ot_alerts WHERE tenant_id=$1
+				UNION ALL
+				SELECT f.id, 'unauthorized_firmware' AS event_type,
+					'Unauthorized firmware change (' || f.previous_version || ' -> ' || f.firmware_version || ') on ' || COALESCE(NULLIF(a.name,''), 'Asset #' || f.asset_id) AS title,
+					'critical' AS severity, f.changed_by AS source, 'open' AS status, f.changed_at AS created_at
+				FROM ot_firmware f
+				LEFT JOIN ot_assets a ON a.id=f.asset_id AND a.tenant_id=f.tenant_id
+				WHERE f.tenant_id=$1 AND f.is_authorized=FALSE
+				UNION ALL
+				SELECT id, 'unauthorized_command' AS event_type,
+					protocol || ' ' || COALESCE(NULLIF(function_code,''), operation) || ' -> ' || dst_ip AS title,
+					severity, src_ip AS source, 'open' AS status, created_at
+				FROM ot_traffic WHERE tenant_id=$1 AND is_authorized=FALSE
+				UNION ALL
+				SELECT id, 'ot_incident' AS event_type, title, severity, affected_assets AS source, status, created_at
+				FROM ot_incidents WHERE tenant_id=$1
+			) tl ORDER BY created_at DESC LIMIT $2`, tid, limit)
 		if rows != nil {
 			defer rows.Close()
 			for rows.Next() {
-				var id int
-				var alertType, title, severity, srcIP, status, createdAt string
-				if rows.Scan(&id, &alertType, &title, &severity, &srcIP, &status, &createdAt) == nil {
-					events = append(events, TLEvent{ID: id, EventType: alertType, Title: title, Severity: severity, Source: srcIP, Status: status, CreatedAt: createdAt})
+				var ev TLEvent
+				if rows.Scan(&ev.ID, &ev.EventType, &ev.Title, &ev.Severity, &ev.Source, &ev.Status, &ev.CreatedAt) == nil {
+					events = append(events, ev)
 				}
 			}
 		}
@@ -973,53 +1461,152 @@ func GetOTCompliance(c *gin.Context) {
 		Total  int    `json:"total"`
 		Status string `json:"status"`
 	}
-	frameworks := []fwRow{}
-
-	var overallScore float64
-
 	type ctrlRow struct {
 		Control   string `json:"control"`
 		Title     string `json:"title"`
 		Severity  string `json:"severity"`
 		Framework string `json:"framework"`
 	}
+	frameworks := []fwRow{}
 	failedControls := []ctrlRow{}
 
-	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		// #nosec G104 -- error is intentionally ignored at this call site
-		frows, _ := tx.Query(`SELECT name, overall_score, passed_controls, failed_controls, total_controls, compliance_status
-			FROM fce_frameworks WHERE tenant_id=$1::text AND is_active=TRUE ORDER BY overall_score ASC`, tid)
-		if frows != nil {
-			defer frows.Close()
-			for frows.Next() {
-				var r fwRow
-				if frows.Scan(&r.Name, &r.Score, &r.Passed, &r.Failed, &r.Total, &r.Status) == nil {
-					frameworks = append(frameworks, r)
-				}
-			}
-		}
+	var totalAssets, zones, unsegmentedZones, eolAssets, unauthTraffic, unauthFirmware, critVulns, baselines, openCritAlerts int
+	var internetExposed int
 
-		tx.QueryRow(`SELECT COALESCE(AVG(overall_score),0) FROM fce_frameworks WHERE tenant_id=$1::text AND is_active=TRUE`, tid).Scan(&overallScore) // #nosec G104 -- error is intentionally ignored at this call site
-
-		// #nosec G104 -- error is intentionally ignored at this call site
-		crows, _ := tx.Query(`SELECT c.control_id, c.name, c.risk_level, f.name
-			FROM fce_controls c JOIN fce_frameworks f ON f.framework_id=c.framework_id AND f.tenant_id=c.tenant_id
-			WHERE c.tenant_id=$1::text AND c.assessment_status='failed'
-			ORDER BY CASE c.risk_level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END LIMIT 20`, tid)
-		if crows != nil {
-			defer crows.Close()
-			for crows.Next() {
-				var r ctrlRow
-				if crows.Scan(&r.Control, &r.Title, &r.Severity, &r.Framework) == nil {
-					failedControls = append(failedControls, r)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)                                                           // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_zones WHERE tenant_id=$1`, tid).Scan(&zones)                                                                  // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_zones WHERE tenant_id=$1 AND (firewall_policy='' OR firewall_policy IS NULL)`, tid).Scan(&unsegmentedZones)   // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND firmware LIKE '%-eol'`, tid).Scan(&eolAssets)                                   // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_traffic WHERE tenant_id=$1 AND is_authorized=FALSE`, tid).Scan(&unauthTraffic)                                // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_firmware WHERE tenant_id=$1 AND is_authorized=FALSE`, tid).Scan(&unauthFirmware)                              // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_vulnerabilities WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&critVulns)                            // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_baselines WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&baselines)                                       // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&openCritAlerts)              // #nosec G104
+		rows, err := tx.Query(`SELECT ip, COALESCE(internet_exposed,false) FROM ot_assets WHERE tenant_id=$1`, tid)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var ip string
+				var flag bool
+				if rows.Scan(&ip, &flag) == nil && (flag || services.IsPublicIP(ip)) {
+					internetExposed++
 				}
 			}
 		}
 		return nil
 	})
 
+	evaluated := totalAssets > 0 || zones > 0 || unauthTraffic > 0 || openCritAlerts > 0
+	if !evaluated {
+		c.JSON(http.StatusOK, gin.H{
+			"evaluated":       false,
+			"overall_score":   0,
+			"frameworks":      frameworks,
+			"failed_controls": failedControls,
+		})
+		return
+	}
+
+	fwStatus := func(score int) string {
+		if score >= 80 {
+			return "compliant"
+		}
+		if score >= 50 {
+			return "partial"
+		}
+		return "non_compliant"
+	}
+
+	// 1. IEC 62443 (Zones & Conduits, Network Segmentation, Control Access)
+	iecPassed, iecTotal := 0, 3
+	if zones > 0 && unsegmentedZones == 0 {
+		iecPassed++
+	} else {
+		failedControls = append(failedControls, ctrlRow{
+			Control: "IEC-62443-3-3-SR5.1", Title: "Enforce firewall policies across all OT Purdue zones and conduits",
+			Severity: "high", Framework: "IEC 62443",
+		})
+	}
+	if unauthTraffic == 0 {
+		iecPassed++
+	} else {
+		failedControls = append(failedControls, ctrlRow{
+			Control: "IEC-62443-3-3-SR2.1", Title: fmt.Sprintf("Block %d unauthorized industrial protocol commands", unauthTraffic),
+			Severity: "critical", Framework: "IEC 62443",
+		})
+	}
+	if internetExposed == 0 {
+		iecPassed++
+	} else {
+		failedControls = append(failedControls, ctrlRow{
+			Control: "IEC-62443-3-3-SR5.2", Title: fmt.Sprintf("Isolate %d internet-exposed OT assets behind an ICS DMZ", internetExposed),
+			Severity: "critical", Framework: "IEC 62443",
+		})
+	}
+	iecScore := iecPassed * 100 / iecTotal
+	frameworks = append(frameworks, fwRow{
+		Name: "IEC 62443", Score: iecScore, Passed: iecPassed, Failed: iecTotal - iecPassed, Total: iecTotal, Status: fwStatus(iecScore),
+	})
+
+	// 2. NERC CIP (Asset Inventory, Firmware/Patch, Incident Response)
+	cipPassed, cipTotal := 0, 3
+	if totalAssets > 0 && eolAssets == 0 {
+		cipPassed++
+	} else {
+		failedControls = append(failedControls, ctrlRow{
+			Control: "NERC-CIP-007-R2", Title: fmt.Sprintf("Replace or mitigate %d end-of-life OT firmware assets", eolAssets),
+			Severity: "high", Framework: "NERC CIP",
+		})
+	}
+	if unauthFirmware == 0 {
+		cipPassed++
+	} else {
+		failedControls = append(failedControls, ctrlRow{
+			Control: "NERC-CIP-010-R1", Title: fmt.Sprintf("Investigate %d unauthorized OT firmware configuration changes", unauthFirmware),
+			Severity: "critical", Framework: "NERC CIP",
+		})
+	}
+	if critVulns == 0 {
+		cipPassed++
+	} else {
+		failedControls = append(failedControls, ctrlRow{
+			Control: "NERC-CIP-007-R2.2", Title: fmt.Sprintf("Schedule maintenance window patching for %d critical OT CVEs", critVulns),
+			Severity: "critical", Framework: "NERC CIP",
+		})
+	}
+	cipScore := cipPassed * 100 / cipTotal
+	frameworks = append(frameworks, fwRow{
+		Name: "NERC CIP", Score: cipScore, Passed: cipPassed, Failed: cipTotal - cipPassed, Total: cipTotal, Status: fwStatus(cipScore),
+	})
+
+	// 3. NIST SP 800-82 (ICS Baselines, Continuous Monitoring)
+	nistPassed, nistTotal := 0, 2
+	if baselines > 0 {
+		nistPassed++
+	} else {
+		failedControls = append(failedControls, ctrlRow{
+			Control: "NIST-800-82-CM", Title: "Establish active OT communication and asset baselines",
+			Severity: "medium", Framework: "NIST SP 800-82",
+		})
+	}
+	if openCritAlerts == 0 {
+		nistPassed++
+	} else {
+		failedControls = append(failedControls, ctrlRow{
+			Control: "NIST-800-82-IR", Title: fmt.Sprintf("Triage and contain %d open critical OT security alerts", openCritAlerts),
+			Severity: "critical", Framework: "NIST SP 800-82",
+		})
+	}
+	nistScore := nistPassed * 100 / nistTotal
+	frameworks = append(frameworks, fwRow{
+		Name: "NIST SP 800-82", Score: nistScore, Passed: nistPassed, Failed: nistTotal - nistPassed, Total: nistTotal, Status: fwStatus(nistScore),
+	})
+
+	overall := (iecScore + cipScore + nistScore) / 3
 	c.JSON(http.StatusOK, gin.H{
-		"overall_score":   int(overallScore),
+		"evaluated":       true,
+		"overall_score":   overall,
 		"frameworks":      frameworks,
 		"failed_controls": failedControls,
 	})
@@ -1115,8 +1702,8 @@ func GetOTAnalytics(c *gin.Context) {
 		plcRows, _ := tx.Query(`
 			SELECT a.name,
 				COUNT(*) AS commands,
-				COUNT(*) FILTER (WHERE t.operation='write') AS writes,
-				COUNT(*) FILTER (WHERE t.operation='read') AS reads,
+				COUNT(*) FILTER (WHERE LOWER(t.operation) LIKE '%write%' OR LOWER(t.operation) LIKE '%force%' OR LOWER(t.operation) LIKE '%program%') AS writes,
+				COUNT(*) FILTER (WHERE LOWER(t.operation) LIKE '%read%' OR LOWER(t.operation) LIKE '%poll%' OR LOWER(t.operation) LIKE '%status%') AS reads,
 				COUNT(*) FILTER (WHERE t.is_authorized=false) AS anomalies
 			FROM ot_traffic t JOIN ot_assets a ON a.ip=t.dst_ip AND a.tenant_id=t.tenant_id
 			WHERE t.tenant_id=$1 AND a.asset_type IN ('plc','rtu')
@@ -1217,23 +1804,32 @@ func PostOTResponse(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "action required"})
 		return
 	}
-	safetyNote := "All actions that may affect physical operations require explicit operator approval before execution."
+	target := strings.TrimSpace(body.Target)
+	safetyNote := "Safety-Aware Mode active: network blocks and emergency actions are queued for explicit operator approval and never applied automatically to live OT paths."
 
 	switch body.Action {
 	case "create_incident":
+		if target == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
+			return
+		}
 		var incidentID int
 		if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
 			return tx.QueryRow(`
 				INSERT INTO ot_incidents (tenant_id, title, description, severity, status, affected_assets, response_mode)
 				VALUES ($1,$2,$3,'high','open',$4,$5) RETURNING id`,
-				tid, "OT Security Escalation: "+body.Target, body.Reason, body.Target, body.ResponseMode,
+				tid, "OT Security Escalation: "+target, body.Reason, target, body.ResponseMode,
 			).Scan(&incidentID)
 		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": fmt.Sprintf("OT incident #%d created", incidentID), "safety_note": safetyNote})
+		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": target, "message": fmt.Sprintf("OT incident #%d created", incidentID), "safety_note": safetyNote})
 	case "block_network_path", "escalate_emergency":
+		if target == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "target required"})
+			return
+		}
 		requester := usernameFromContext(c)
 		isEmergency := body.Action == "escalate_emergency"
 		severity := "high"
@@ -1244,46 +1840,34 @@ func PostOTResponse(c *gin.Context) {
 		}
 		approvalID := fmt.Sprintf("AQ-%d-%06d", time.Now().Year(), time.Now().UnixNano()%1000000)
 		var reqID int
-		database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-			// #nosec G104 -- error is intentionally ignored at this call site
-			tx.QueryRow(`
+		if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			if qerr := tx.QueryRow(`
 				INSERT INTO aq_requests (tenant_id, approval_id, request_type, action_category, severity, description, requested_action, target_asset, requester, is_emergency, policy, risk_level, due_at)
 				VALUES ($1,$2,'ot_response','ot_network',$3,$4,$5,$6,$7,$8,$9,$3,NOW()+INTERVAL '30 minutes') RETURNING id`,
-				tid, approvalID, severity, body.Reason, body.Action, body.Target, requester, isEmergency, policy,
-			).Scan(&reqID)
-			tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'created','Submitted from OT/ICS response panel')`, tid, reqID, approvalID, requester) // #nosec G104 -- error is intentionally ignored at this call site
+				tid, approvalID, severity, body.Reason, body.Action, target, requester, isEmergency, policy,
+			).Scan(&reqID); qerr != nil {
+				return qerr
+			}
+			_, _ = tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'created','Submitted from OT/ICS safety-aware response panel (awaiting operator approval)')`, tid, reqID, approvalID, requester)
 			if isEmergency {
-				tx.Exec(`
+				_, _ = tx.Exec(`
 					INSERT INTO ot_incidents (tenant_id, title, description, severity, status, affected_assets, response_mode)
 					VALUES ($1,$2,$3,'critical','open',$4,'emergency')`,
-					tid, "OT Emergency Escalation: "+body.Target, body.Reason, body.Target) // #nosec G104 -- error is intentionally ignored at this call site
+					tid, "OT Emergency Escalation: "+target, body.Reason, target)
 			}
 			return nil
-		})
-		fwNote := ""
-		if body.Action == "block_network_path" {
-			targetTrim := strings.TrimSpace(body.Target)
-			_, _, cidrErr := net.ParseCIDR(targetTrim)
-			if net.ParseIP(targetTrim) != nil || cidrErr == nil {
-				if err := services.CreateFirewallRule(models.FirewallRule{
-					Name:        "OT Block " + targetTrim,
-					Action:      "deny",
-					Direction:   "both",
-					Protocol:    "any",
-					SourceIP:    targetTrim,
-					Description: "Created via OT/ICS block_network_path (" + approvalID + ")",
-					Enabled:     true,
-				}, tid); err == nil {
-					fwNote = " and host firewall deny rule created"
-				}
-			}
+		}); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
 		}
-		msg := "Network path block request submitted for operator approval" + fwNote
+		// Safety-Aware Mode: NEVER execute live host firewall deny rules before explicit
+		// operator approval in the SOAR Approval Queue (/soar-approvals).
+		msg := fmt.Sprintf("Network path block for %s queued for operator approval (%s) — no firewall rule applied yet", target, approvalID)
 		if isEmergency {
-			msg = "Emergency escalation submitted to the approval queue and critical OT incident created"
+			msg = fmt.Sprintf("Emergency escalation (%s) queued for approval and critical OT incident created", approvalID)
 		}
 		c.JSON(http.StatusOK, gin.H{
-			"ok": true, "action": body.Action, "target": body.Target, "message": msg,
+			"ok": true, "action": body.Action, "target": target, "message": msg,
 			"requires_approval": true, "approval_id": approvalID, "safety_note": safetyNote,
 		})
 	case "notify_operators", "capture_traffic":

@@ -8,7 +8,7 @@ import { useUser } from '@/context/UserContext';
 import {
   LayoutDashboard, Building2, UserCog, KeyRound, ShieldAlert, Network, Radar, BarChart3, Siren,
   TreePine, FolderTree, MapPin, Link2, Server, User, Settings, Users, Laptop, ClipboardList, Zap,
-  Lightbulb, Check, X,
+  Lightbulb, Check, X, Plug, Play, Key, Copy, RefreshCw, Trash2, Terminal, Search, CheckCircle, Lock,
 } from 'lucide-react';
 
 const SEV_BG: Record<string, string> = {
@@ -32,13 +32,14 @@ function SevBadge({ v }: { v: string }) {
   return <span style={{ ...Object.fromEntries(style.split(';').filter(Boolean).map(s => { const [k, val] = s.split(':'); return [k.trim().replace(/-([a-z])/g, (_: string, c: string) => c.toUpperCase()), val?.trim()]; })), padding: '2px 8px', borderRadius: 4, fontSize: 11, fontWeight: 600, textTransform: 'uppercase' as const, whiteSpace: 'nowrap' as const }}>{v}</span>;
 }
 function RiskBar({ score }: { score: number }) {
-  const color = score >= 80 ? '#ef4444' : score >= 60 ? '#f97316' : score >= 40 ? '#eab308' : '#22c55e';
+  const clamped = Math.min(100, Math.max(0, Number(score) || 0));
+  const color = clamped >= 80 ? '#ef4444' : clamped >= 60 ? '#f97316' : clamped >= 40 ? '#eab308' : '#22c55e';
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
       <div style={{ flex: 1, height: 5, background: 'var(--bg-3)', borderRadius: 3 }}>
-        <div style={{ width: `${score}%`, height: '100%', background: color, borderRadius: 3 }} />
+        <div style={{ width: `${clamped}%`, height: '100%', background: color, borderRadius: 3 }} />
       </div>
-      <span style={{ fontSize: 11, color, fontWeight: 600, minWidth: 24 }}>{score}</span>
+      <span style={{ fontSize: 11, color, fontWeight: 600, minWidth: 24 }}>{clamped}</span>
     </div>
   );
 }
@@ -61,9 +62,146 @@ const ATTACK_COLOR: Record<string, string> = {
 
 // ── OVERVIEW TAB ─────────────────────────────────────────────────────────────
 function OverviewTab() {
+  const { profile } = useUser();
+  const isAdmin = Boolean(profile && (profile.role === 'admin' || (profile as any).can_manage_integrations));
   const [dash, setDash] = useState<any>(null);
-  useEffect(() => { adSecurityAPI.getDashboard().then(r => setDash(r.data)); }, []);
+  const [domains, setDomains] = useState<any[]>([]);
+  const [showAdd, setShowAdd] = useState(false);
+  const [connMode, setConnMode] = useState<'ldap' | 'push'>('ldap');
+  const [form, setForm] = useState({
+    name: '',
+    netbios: '',
+    ldap_url: '',
+    base_dn: '',
+    bind_dn: '',
+    bind_password: '',
+    insecure_skip_verify: false,
+    verify: true,
+  });
+  const [saving, setSaving] = useState(false);
+  const [connErr, setConnErr] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; err?: boolean } | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<any>(null);
+  const [ingestModal, setIngestModal] = useState<{ domain: any; token?: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const reloadAll = () => {
+    Promise.all([adSecurityAPI.getDashboard(), adSecurityAPI.getDomains()]).then(([dr, domr]) => {
+      setDash(dr.data);
+      setDomains(domr.data || []);
+    });
+  };
+  useEffect(() => { reloadAll(); }, []);
+
+  const handleCreate = async () => {
+    if (!form.name.trim()) { setConnErr('Domain name is required (e.g. corp.local).'); return; }
+    setSaving(true);
+    setConnErr(null);
+    setNotice(null);
+    try {
+      const payload: any = {
+        name: form.name.trim(),
+        netbios: form.netbios.trim(),
+        connection_mode: connMode,
+        verify: connMode === 'ldap' ? form.verify : false,
+      };
+      if (connMode === 'ldap') {
+        payload.credentials = {
+          ldap_url: form.ldap_url.trim(),
+          base_dn: form.base_dn.trim(),
+          bind_dn: form.bind_dn.trim(),
+          bind_password: form.bind_password,
+          insecure_skip_verify: form.insecure_skip_verify,
+        };
+      }
+      const r = await adSecurityAPI.createDomain(payload);
+      const created = {
+        id: r.data?.id,
+        name: form.name.trim(),
+        connection_mode: connMode,
+        ingest_token_prefix: r.data?.ingest_token_prefix,
+      };
+      setShowAdd(false);
+      setForm({ name: '', netbios: '', ldap_url: '', base_dn: '', bind_dn: '', bind_password: '', insecure_skip_verify: false, verify: true });
+      setNotice({ text: r.data?.test_result?.message || `AD domain "${created.name}" registered (${connMode === 'ldap' ? 'Read-Only LDAP(S)' : 'Push Collector'}).` });
+      if (connMode === 'push' || r.data?.ingest_token) {
+        setIngestModal({ domain: created, token: r.data?.ingest_token });
+      }
+      reloadAll();
+    } catch (e: any) {
+      setConnErr(e?.response?.data?.error || 'Failed to add AD domain');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTest = async (dom: any) => {
+    setBusyId(dom.id);
+    setNotice(null);
+    try {
+      const r = await adSecurityAPI.testDomain(dom.id);
+      setNotice({ text: r.data?.test_result?.message || `Verified LDAP(S) bind for ${dom.name}` });
+      reloadAll();
+    } catch (e: any) {
+      setNotice({ text: e?.response?.data?.error || `LDAP test failed for ${dom.name}`, err: true });
+      reloadAll();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSync = async (dom: any) => {
+    setBusyId(dom.id);
+    setNotice(null);
+    try {
+      const r = await adSecurityAPI.syncDomain(dom.id);
+      const s = r.data?.summary;
+      setNotice({
+        text: s
+          ? `Synced ${dom.name}: ${s.domain_controllers} DCs, ${s.users} users, ${s.computers} computers, ${s.gpos} GPOs.`
+          : `Synced ${dom.name}`,
+      });
+      reloadAll();
+    } catch (e: any) {
+      setNotice({ text: e?.response?.data?.error || `Directory sync failed for ${dom.name}`, err: true });
+      reloadAll();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRotate = async (dom: any) => {
+    setBusyId(dom.id);
+    try {
+      const r = await adSecurityAPI.rotateDomainToken(dom.id);
+      setIngestModal({ domain: { ...dom, ingest_token_prefix: r.data?.ingest_token_prefix }, token: r.data?.ingest_token });
+      reloadAll();
+    } catch (e: any) {
+      setNotice({ text: e?.response?.data?.error || 'Failed to rotate AD ingest token', err: true });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (id: number) => {
+    try {
+      await adSecurityAPI.deleteDomain(id);
+      setNotice({ text: 'AD domain connector removed.' });
+      reloadAll();
+    } catch (e: any) {
+      setNotice({ text: e?.response?.data?.error || 'Failed to delete domain', err: true });
+    }
+  };
+
   const d = dash || {};
+  const hasRisk = d.ad_risk_score !== null && d.ad_risk_score !== undefined;
+  const hasExposure = d.identity_exposure !== null && d.identity_exposure !== undefined;
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-xcloak-host';
+  const curlSnippet = ingestModal
+    ? `curl -X POST ${origin}/api/ad/ingest/push \\\n  -H "Content-Type: application/json" \\\n  -H "X-AD-Token: ${ingestModal.token || '<YOUR_X_AD_TOKEN>'}" \\\n  -d '{"domain_controllers":[{"name":"DC01.${ingestModal.domain?.name || 'corp.local'}","ip":"10.0.1.10","os":"Windows Server 2022","is_global_catalog":true}],"users":[{"sam_account":"svc_sql","display_name":"SQL Service","is_admin":true,"is_service_account":true,"password_never_expires":true,"risk_score":88}],"events":[{"event_type":"failed_login","severity":"medium","source_user":"jdoe","source_computer":"WKS-01","source_ip":"10.0.2.15","target":"DC01","auth_type":"Kerberos","event_id":4771}]}'`
+    : '';
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
@@ -76,22 +214,201 @@ function OverviewTab() {
         <MetricCard label="Active AD Attacks" value={d.active_attacks ?? '—'} color={d.active_attacks > 0 ? '#ef4444' : undefined} />
         <MetricCard label="Failed Logins 24h" value={d.failed_logins_24h ?? '—'} color={d.failed_logins_24h > 100 ? '#ef4444' : '#f97316'} />
       </div>
+
+      <SectionCard
+        title={`Connected Active Directory Domains & Collectors (${domains.length})`}
+        actions={
+          isAdmin ? (
+            <ActionButton variant="primary" icon={Plug} onClick={() => { setShowAdd(s => !s); setConnErr(null); }} style={{ fontSize: 12 }}>
+              {showAdd ? 'Close' : 'Connect AD Domain / Collector'}
+            </ActionButton>
+          ) : undefined
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {notice && (
+            <div style={{ padding: '10px 12px', borderRadius: 6, fontSize: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: notice.err ? 'rgba(239,68,68,0.1)' : 'rgba(34,197,94,0.1)', border: `1px solid ${notice.err ? 'rgba(239,68,68,0.3)' : 'rgba(34,197,94,0.3)'}`, color: notice.err ? '#f87171' : '#4ade80' }}>
+              <span>{notice.text}</span>
+              <button style={{ background: 'none', border: 'none', color: 'inherit', fontSize: 11, cursor: 'pointer' }} onClick={() => setNotice(null)}>Dismiss</button>
+            </div>
+          )}
+
+          {isAdmin && showAdd && (
+            <div className="g-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12, border: '1px solid var(--accent-border)' }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <ActionButton variant={connMode === 'ldap' ? 'primary' : 'ghost'} icon={Lock} onClick={() => { setConnMode('ldap'); setConnErr(null); }} style={{ fontSize: 12 }}>
+                  Read-Only LDAP / LDAPS Bind
+                </ActionButton>
+                <ActionButton variant={connMode === 'push' ? 'primary' : 'ghost'} icon={Terminal} onClick={() => { setConnMode('push'); setConnErr(null); }} style={{ fontSize: 12 }}>
+                  Push-Ingest Collector (PowerShell / DC Script — Zero Creds Stored)
+                </ActionButton>
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                {connMode === 'ldap'
+                  ? 'Binds read-only to your Domain Controller via LDAPS/LDAP to inventory DCs, users, privileged groups, service accounts, unconstrained delegation computers, and GPOs. Credentials are encrypted with AES-256-GCM at rest.'
+                  : 'Generates a per-domain X-AD-Token so PowerShell DC collectors, Winlogbeat, or SharpHound pipelines can push directory & auth telemetry to POST /api/ad/ingest/push.'}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
+                <input className="g-input" style={{ fontSize: 12 }} placeholder="Domain FQDN (e.g. corp.local)" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+                <input className="g-input" style={{ fontSize: 12 }} placeholder="NetBIOS (e.g. CORP)" value={form.netbios} onChange={e => setForm(f => ({ ...f, netbios: e.target.value }))} />
+              </div>
+
+              {connMode === 'ldap' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 8 }}>
+                    <input className="g-input" style={{ fontSize: 12 }} placeholder="LDAP(S) URL (ldaps://dc01.corp.local:636)" value={form.ldap_url} onChange={e => setForm(f => ({ ...f, ldap_url: e.target.value }))} />
+                    <input className="g-input" style={{ fontSize: 12 }} placeholder="Base DN (DC=corp,DC=local — auto if blank)" value={form.base_dn} onChange={e => setForm(f => ({ ...f, base_dn: e.target.value }))} />
+                    <input className="g-input" style={{ fontSize: 12 }} placeholder="Read-Only Bind DN or UPN (svc_xcloak@corp.local)" value={form.bind_dn} onChange={e => setForm(f => ({ ...f, bind_dn: e.target.value }))} />
+                    <input type="password" className="g-input" style={{ fontSize: 12 }} placeholder="Bind Password" value={form.bind_password} onChange={e => setForm(f => ({ ...f, bind_password: e.target.value }))} />
+                  </div>
+                  <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12, color: 'var(--text-2)' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={form.verify} onChange={e => setForm(f => ({ ...f, verify: e.target.checked }))} />
+                      Verify live LDAP bind & RootDSE before saving
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={form.insecure_skip_verify} onChange={e => setForm(f => ({ ...f, insecure_skip_verify: e.target.checked }))} />
+                      Allow internal/self-signed LDAPS cert
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {connErr && <div style={{ fontSize: 12, color: '#f87171' }}>{connErr}</div>}
+
+              <div style={{ display: 'flex', gap: 8 }}>
+                <ActionButton variant="primary" loading={saving} onClick={handleCreate} style={{ fontSize: 12 }}>
+                  {connMode === 'ldap' ? 'Save & Encrypt Domain' : 'Create Push-Ingest Domain'}
+                </ActionButton>
+                <ActionButton variant="ghost" onClick={() => setShowAdd(false)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+              </div>
+            </div>
+          )}
+
+          {domains.length === 0 ? (
+            <div style={{ padding: 18, textAlign: 'center', color: 'var(--text-3)', fontSize: 12 }}>
+              No Active Directory domains connected yet. Connect a Domain Controller via Read-Only LDAP(S) or generate a Push-Ingest token (plus enroll Windows agents on DCs for real-time 4769/4662 attack detection).
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 12 }}>
+              {domains.map((dom: any) => (
+                <div key={dom.id} className="g-card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: 13, fontFamily: 'monospace' }}>{dom.name}</div>
+                      <div style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                        {dom.netbios || 'AD'}{dom.functional_level ? ` · ${dom.functional_level}` : ''}
+                      </div>
+                    </div>
+                    <SevBadge v={dom.status === 'connected' ? 'clean' : dom.status === 'error' ? 'critical' : 'medium'} />
+                  </div>
+                  <div style={{ display: 'flex', gap: 10, fontSize: 11, color: 'var(--text-2)', flexWrap: 'wrap' }}>
+                    <span>Mode: <strong>{dom.connection_mode === 'ldap' ? 'Read-Only LDAP' : 'Push Ingest'}</strong></span>
+                    <span>DCs: <strong>{dom.dc_count}</strong></span>
+                    <span>Users: <strong>{dom.user_count}</strong></span>
+                    <span>Computers: <strong>{dom.computer_count}</strong></span>
+                  </div>
+                  {dom.last_error && (
+                    <div style={{ fontSize: 10, color: '#f87171', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={dom.last_error}>
+                      Error: {dom.last_error}
+                    </div>
+                  )}
+                  {isAdmin && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px solid var(--border)' }}>
+                      {dom.connection_mode === 'ldap' && (
+                        <>
+                          <ActionButton variant="ghost" icon={CheckCircle} loading={busyId === dom.id} onClick={() => handleTest(dom)} style={{ fontSize: 11, padding: '4px 8px' }}>Test</ActionButton>
+                          <ActionButton variant="primary" icon={Play} loading={busyId === dom.id} onClick={() => handleSync(dom)} style={{ fontSize: 11, padding: '4px 8px' }}>Sync Now</ActionButton>
+                        </>
+                      )}
+                      <ActionButton variant="ghost" icon={Key} onClick={() => setIngestModal({ domain: dom })} style={{ fontSize: 11, padding: '4px 8px' }}>Ingest</ActionButton>
+                      <ActionButton variant="ghost" icon={Trash2} onClick={() => setDeleteTarget(dom)} style={{ fontSize: 11, padding: '4px 8px', marginLeft: 'auto' }} title="Delete domain" />
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </SectionCard>
+
+      <Modal
+        open={Boolean(ingestModal)}
+        onClose={() => { setIngestModal(null); setCopied(false); }}
+        title="Active Directory Push-Ingest Setup"
+        subtitle={ingestModal?.domain?.name}
+        footer={
+          <>
+            {isAdmin && ingestModal?.domain?.id && (
+              <ActionButton variant="ghost" icon={RefreshCw} loading={busyId === ingestModal.domain.id} onClick={() => handleRotate(ingestModal.domain)} style={{ fontSize: 12 }}>
+                Rotate Token
+              </ActionButton>
+            )}
+            <ActionButton variant="primary" onClick={() => { setIngestModal(null); setCopied(false); }} style={{ fontSize: 12 }}>Done</ActionButton>
+          </>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12 }}>
+          {ingestModal?.token ? (
+            <div style={{ padding: 10, borderRadius: 6, background: 'rgba(202,138,4,0.12)', border: '1px solid rgba(202,138,4,0.35)' }}>
+              <div style={{ fontWeight: 600, color: '#facc15', marginBottom: 4 }}>Save this X-AD-Token now (shown once)</div>
+              <code style={{ fontSize: 11, wordBreak: 'break-all', color: 'var(--text-1)' }}>{ingestModal.token}</code>
+            </div>
+          ) : (
+            <div style={{ color: 'var(--text-3)' }}>
+              Active token prefix: <code style={{ color: 'var(--text-1)' }}>{ingestModal?.domain?.ingest_token_prefix || 'none'}…</code> — click <strong>Rotate Token</strong> to generate a new secret.
+            </div>
+          )}
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+              <span style={{ color: 'var(--text-3)', fontWeight: 600 }}>Push AD Directory & Auth Telemetry</span>
+              <button
+                style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                onClick={() => { navigator.clipboard?.writeText(curlSnippet); setCopied(true); setTimeout(() => setCopied(false), 1800); }}
+              >
+                {copied ? <><Check style={{ width: 12, height: 12 }} />Copied</> : <><Copy style={{ width: 12, height: 12 }} />Copy curl</>}
+              </button>
+            </div>
+            <pre className="g-card" style={{ padding: 10, fontSize: 10, fontFamily: 'monospace', whiteSpace: 'pre-wrap', overflowX: 'auto', color: 'var(--text-2)' }}>{curlSnippet}</pre>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="Delete AD Domain Connector"
+        subtitle={deleteTarget?.name}
+        footer={
+          <>
+            <ActionButton variant="ghost" onClick={() => setDeleteTarget(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="danger" onClick={async () => { const id = deleteTarget?.id; setDeleteTarget(null); if (id) await handleDelete(id); }} style={{ fontSize: 12 }}>
+              Delete Domain
+            </ActionButton>
+          </>
+        }
+      >
+        <p style={{ fontSize: 12, color: 'var(--text-2)' }}>
+          Remove Active Directory domain <strong style={{ color: 'var(--text-1)' }}>{deleteTarget?.name}</strong> and revoke its push-ingest token?
+        </p>
+      </Modal>
+
       <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
         <SectionCard title="AD Risk Posture" className="flex-1" padded>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 260 }}>
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                 <span style={{ fontSize: 12, color: 'var(--text-2)' }}>AD Risk Score</span>
-                <span style={{ fontSize: 12, fontWeight: 600 }}>{d.ad_risk_score ?? 0}/100</span>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>{hasRisk ? `${d.ad_risk_score}/100` : '—'}</span>
               </div>
-              <RiskBar score={d.ad_risk_score ?? 0} />
+              {hasRisk ? <RiskBar score={d.ad_risk_score} /> : <div style={{ fontSize: 11, color: 'var(--text-3)' }}>No domains evaluated yet</div>}
             </div>
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                 <span style={{ fontSize: 12, color: 'var(--text-2)' }}>Identity Exposure</span>
-                <span style={{ fontSize: 12, fontWeight: 600 }}>{d.identity_exposure ?? 0}%</span>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>{hasExposure ? `${d.identity_exposure}%` : '—'}</span>
               </div>
-              <RiskBar score={d.identity_exposure ?? 0} />
+              {hasExposure ? <RiskBar score={d.identity_exposure} /> : <div style={{ fontSize: 11, color: 'var(--text-3)' }}>No users evaluated yet</div>}
             </div>
           </div>
         </SectionCard>
@@ -125,7 +442,7 @@ function OverviewTab() {
               </div>
             )) : (
               <p style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                No Active Directory authentication telemetry ingested yet. Forward Windows Security Event Logs (4768/4769/4771/4624) to populate live status.
+                No Active Directory authentication telemetry ingested yet. Forward Windows Security Event Logs (4768/4769/4771/4624) or push via X-AD-Token to populate live status.
               </p>
             )}
           </div>
@@ -188,12 +505,21 @@ function InventoryTab() {
 
 // ── IDENTITY RISK TAB ────────────────────────────────────────────────────────
 function IdentityTab() {
+  const { profile } = useUser();
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [data, setData] = useState<any>(null);
   const [filter, setFilter] = useState('all');
+  const [searchQ, setSearchQ] = useState('');
   const [selected, setSelected] = useState<any>(null);
-  useEffect(() => {
-    adSecurityAPI.getIdentityRisk({ filter: filter === 'all' ? undefined : filter }).then(r => setData(r.data));
-  }, [filter]);
+  const [incMsg, setIncMsg] = useState<{ text: string; err?: boolean } | null>(null);
+
+  const reload = (f = filter, q = searchQ) => {
+    const params: any = {};
+    if (f !== 'all') params.filter = f;
+    if (q.trim()) params.q = q.trim();
+    adSecurityAPI.getIdentityRisk(params).then(r => setData(r.data));
+  };
+  useEffect(() => { reload(filter, searchQ); }, [filter]);
   const d = data || {};
   const FILTERS = ['all', 'high_risk', 'admin', 'service_accounts', 'dormant', 'password_never_expires'];
   return (
@@ -205,12 +531,16 @@ function IdentityTab() {
         <MetricCard label="Admin Accounts" value={d.admin_accounts ?? '—'} color="#a855f7" />
         <MetricCard label="Service Accounts" value={d.service_accounts ?? '—'} color="#3b82f6" />
       </div>
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         {FILTERS.map(f => (
           <ActionButton key={f} variant={filter === f ? 'primary' : 'ghost'} onClick={() => setFilter(f)} style={{ fontSize: 11, textTransform: 'capitalize' }}>
             {f.replace(/_/g, ' ')}
           </ActionButton>
         ))}
+        <div style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>
+          <input className="g-input" style={{ fontSize: 12, width: 200 }} placeholder="Search user / dept..." value={searchQ} onChange={e => setSearchQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && reload(filter, searchQ)} />
+          <ActionButton variant="ghost" icon={Search} onClick={() => reload(filter, searchQ)} style={{ fontSize: 11 }}>Search</ActionButton>
+        </div>
       </div>
       <div style={{ display: 'flex', gap: 16 }}>
         <div style={{ flex: 2 }}>
@@ -261,7 +591,18 @@ function IdentityTab() {
             ))}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
               <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign(`/timeline?q=${encodeURIComponent(selected.sam_account || selected.display_name || '')}`)}>View Timeline</ActionButton>
-              <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign('/incidents')}>Open Incident</ActionButton>
+              {canManageAgents && (
+                <ActionButton variant="primary" style={{ fontSize: 11 }} onClick={async () => {
+                  setIncMsg(null);
+                  try {
+                    const r = await adSecurityAPI.respond({ action: 'create_incident', target: selected.sam_account, reason: `High-risk AD identity (score ${selected.risk_score})` });
+                    setIncMsg({ text: r.data?.message || 'Incident created' });
+                  } catch (e: any) {
+                    setIncMsg({ text: e?.response?.data?.error || 'Failed to create incident', err: true });
+                  }
+                }}>Create Incident</ActionButton>
+              )}
+              {incMsg && <div style={{ fontSize: 11, color: incMsg.err ? '#f87171' : '#4ade80' }}>{incMsg.text}</div>}
             </div>
           </div>
         )}
@@ -345,12 +686,35 @@ function AuthTab() {
 
 // ── ATTACKS TAB ──────────────────────────────────────────────────────────────
 function AttacksTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [data, setData] = useState<any>(null);
   const [category, setCategory] = useState('all');
   const [selected, setSelected] = useState<any>(null);
-  useEffect(() => {
-    adSecurityAPI.getAttacks({ category: category === 'all' ? undefined : category }).then(r => setData(r.data));
-  }, [category]);
+  const [triageActing, setTriageActing] = useState(false);
+  const [atkMsg, setAtkMsg] = useState<{ text: string; err?: boolean } | null>(null);
+
+  const reload = (cat = category) => {
+    adSecurityAPI.getAttacks({ category: cat === 'all' ? undefined : cat }).then(r => setData(r.data));
+  };
+  useEffect(() => { setSelected(null); reload(category); }, [category]);
+
+  const doTriage = async (id: number, status: string) => {
+    setTriageActing(true);
+    setAtkMsg(null);
+    try {
+      await adSecurityAPI.patchAttack(id, { status });
+      setSelected((prev: any) => prev && prev.id === id ? { ...prev, status } : prev);
+      setAtkMsg({ text: `Attack marked ${status.replace('_', ' ')}` });
+      reload();
+    } catch (e: any) {
+      setAtkMsg({ text: e?.response?.data?.error || 'Failed to update attack status', err: true });
+    } finally {
+      setTriageActing(false);
+    }
+  };
+
   const d = data || {};
   const CATEGORIES = [
     { id: 'all', label: 'All Attacks' },
@@ -425,9 +789,33 @@ function AttacksTab() {
               </div>
             ))}
             <div style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.5, borderTop: '1px solid var(--border)', paddingTop: 10, marginTop: 6 }}>{selected.description}</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
-              <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign(`/timeline?q=${encodeURIComponent(selected.source_user || selected.target_host || '')}`)}>View Timeline</ActionButton>
+            {canWrite && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 8, marginTop: 8, borderTop: '1px solid var(--border)' }}>
+                {(['investigating', 'resolved', 'false_positive', 'open'] as const).filter(st => st !== selected.status).map(st => (
+                  <ActionButton key={st} variant="ghost" disabled={triageActing} onClick={() => doTriage(selected.id, st)} style={{ fontSize: 11, padding: '4px 8px', textTransform: 'capitalize' }}>
+                    {st === 'open' ? 'Reopen' : st.replace('_', ' ')}
+                  </ActionButton>
+                ))}
+              </div>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
+              {canManageAgents && (
+                <ActionButton variant="primary" style={{ fontSize: 11 }} disabled={triageActing} onClick={async () => {
+                  setTriageActing(true);
+                  setAtkMsg(null);
+                  try {
+                    const r = await adSecurityAPI.respond({ action: 'create_incident', target: selected.source_user || selected.target || selected.attack_type, reason: `${selected.attack_type} (${selected.mitre_technique})` });
+                    setAtkMsg({ text: r.data?.message || 'Incident created' });
+                  } catch (e: any) {
+                    setAtkMsg({ text: e?.response?.data?.error || 'Failed to create incident', err: true });
+                  } finally {
+                    setTriageActing(false);
+                  }
+                }}>Create Incident</ActionButton>
+              )}
+              <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign(`/timeline?q=${encodeURIComponent(selected.source_user || selected.target || '')}`)}>View Timeline</ActionButton>
               <ActionButton variant="ghost" style={{ fontSize: 11 }} onClick={() => window.location.assign('/hunt-workbench')}>Open Hunt</ActionButton>
+              {atkMsg && <div style={{ fontSize: 11, color: atkMsg.err ? '#f87171' : '#4ade80' }}>{atkMsg.text}</div>}
             </div>
           </div>
         )}
@@ -546,6 +934,9 @@ function LateralTab() {
       )}
       {sub === 'exposure' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {(exp.findings || []).length === 0 && (
+            <EmptyState title="No AD exposure findings" message="Unconstrained delegation and high-risk exposure findings will appear once AD computers are synced." />
+          )}
           {(exp.findings || []).map((f: any) => (
             <div key={f.type} className="g-card" style={{ padding: 18, borderLeft: `3px solid ${f.severity === 'critical' ? '#ef4444' : f.severity === 'high' ? '#f97316' : '#eab308'}` }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
@@ -582,6 +973,7 @@ function IntelligenceTab() {
   const [aiInput, setAiInput] = useState('');
   const [aiRes, setAiRes] = useState<any>(null);
   const [aiLoading, setAiLoading] = useState(false);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [sub, setSub] = useState<'intel' | 'timeline' | 'ai' | 'graph'>('intel');
   useEffect(() => {
     adSecurityAPI.getThreatIntel().then(r => setIntel(r.data));
@@ -593,6 +985,7 @@ function IntelligenceTab() {
   const NODE_ICON: Record<string, any> = { domain_controller: Server, user: User, service_account: Settings, group: Users, computer: Laptop, gpo: ClipboardList };
   const doAI = async () => {
     setAiLoading(true);
+    setAiRes(null);
     try {
       const payload: any = { mode: aiMode };
       if (aiMode === 'event') payload.event = aiInput;
@@ -600,8 +993,11 @@ function IntelligenceTab() {
       else payload.content = aiInput;
       const r = await adSecurityAPI.analyzeAI(payload);
       setAiRes(r.data);
-    } catch { setAiRes({ error: 'Analysis failed' }); }
-    setAiLoading(false);
+    } catch (e: any) {
+      setAiRes({ error: e?.response?.data?.error || 'AI analysis failed — verify LLM provider in Settings.' });
+    } finally {
+      setAiLoading(false);
+    }
   };
   return (
     <div>
@@ -632,6 +1028,7 @@ function IntelligenceTab() {
       )}
       {sub === 'timeline' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {timeline.length === 0 && <EmptyState title="No AD timeline events yet" message="Detected AD attacks and authentication events appear here chronologically." />}
           {timeline.map((ev: any) => (
             <div key={ev.id} style={{ display: 'flex', gap: 14, alignItems: 'flex-start', padding: '12px 16px', background: 'var(--thead-bg)', borderRadius: 8, borderLeft: `3px solid ${ev.severity === 'critical' ? '#ef4444' : ev.severity === 'high' ? '#f97316' : '#eab308'}` }}>
               <div style={{ flex: 1 }}>
@@ -676,9 +1073,18 @@ function IntelligenceTab() {
                 <div style={{ marginTop: 16, padding: 14, background: aiRes.error ? 'rgba(239,68,68,0.1)' : 'rgba(0,0,0,0.2)', borderRadius: 8, border: `1px solid ${aiRes.error ? 'rgba(239,68,68,0.3)' : 'var(--border)'}` }}>
                   {aiRes.error && <div style={{ fontSize: 12, color: '#f87171', fontWeight: 600 }}>{aiRes.error}</div>}
                   {aiRes.verdict && <div style={{ marginBottom: 10 }}><SevBadge v={aiRes.verdict === 'confirmed_attack' ? 'critical' : aiRes.verdict === 'suspicious' ? 'high' : 'clean'} /></div>}
+                  {aiRes.risk_verdict && <div style={{ marginBottom: 10 }}><SevBadge v={aiRes.risk_verdict === 'compromised' ? 'critical' : aiRes.risk_verdict === 'suspicious' ? 'high' : 'clean'} /></div>}
                   {aiRes.answer && <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6, marginBottom: 12 }}>{aiRes.answer}</p>}
                   {aiRes.attack_technique && <div style={{ fontSize: 12, fontWeight: 600, color: '#ef4444', marginBottom: 8 }}>{aiRes.attack_technique}</div>}
                   {aiRes.explanation && <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6, marginBottom: 12 }}>{aiRes.explanation}</p>}
+                  {Array.isArray(aiRes.indicators) && aiRes.indicators.length > 0 && (
+                    <div style={{ marginBottom: 10 }}>
+                      <div style={{ fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase' as const, marginBottom: 4 }}>Indicators</div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {aiRes.indicators.map((ind: string, idx: number) => <code key={idx} style={{ fontSize: 10, background: 'var(--bg-3)', padding: '2px 6px', borderRadius: 3 }}>{ind}</code>)}
+                      </div>
+                    </div>
+                  )}
                   {aiRes.mitre_technique && <code style={{ fontSize: 11, background: 'var(--bg-3)', padding: '2px 8px', borderRadius: 3, display: 'inline-block', marginBottom: 12 }}>{aiRes.mitre_technique}</code>}
                   {aiRes.recommended_actions && (
                     <div>
@@ -699,27 +1105,39 @@ function IntelligenceTab() {
       )}
       {sub === 'graph' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <SectionCard title="AD Relationship Graph" subtitle="Nodes show risk level. Click a node to see relationships.">
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-              {(g.nodes || []).map((node: any) => {
-                const NodeIcon = NODE_ICON[node.type] || Zap;
-                return (
-                  <div key={node.id} style={{ textAlign: 'center' as const }}>
-                    <div style={{ padding: '10px 14px', borderRadius: 10, background: `${NODE_COLOR[node.type] || 'var(--accent)'}22`, border: `2px solid ${NODE_COLOR[node.type] || 'var(--accent)'}44`, cursor: 'pointer', transition: 'all 0.2s' }}>
-                      <NodeIcon style={{ width: 20, height: 20, color: NODE_COLOR[node.type] || 'var(--accent)', margin: '0 auto' }} />
-                      <div style={{ fontSize: 11, fontWeight: 700, color: NODE_COLOR[node.type] || 'var(--accent)', marginTop: 4 }}>{node.label}</div>
-                      <div style={{ fontSize: 9, color: 'var(--text-3)', marginTop: 2 }}>{node.type?.replace(/_/g, ' ')}</div>
-                      <div style={{ fontSize: 10, fontWeight: 700, color: node.risk >= 80 ? '#ef4444' : node.risk >= 60 ? '#f97316' : '#22c55e', marginTop: 4 }}>Risk: {node.risk}</div>
-                      {node.members && <div style={{ fontSize: 9, color: 'var(--text-3)' }}>{node.members} members</div>}
+          <SectionCard
+            title="AD Relationship Graph"
+            subtitle="Nodes show risk level. Click a node to filter its relationships."
+            actions={selectedNodeId ? <ActionButton variant="ghost" onClick={() => setSelectedNodeId(null)} style={{ fontSize: 11 }}>Clear Selection</ActionButton> : undefined}
+          >
+            {(g.nodes || []).length === 0 ? (
+              <EmptyState title="No AD relationship nodes yet" message="Sync an Active Directory domain via LDAP(S) or push inventory to visualize privileged paths." />
+            ) : (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
+                {(g.nodes || []).map((node: any) => {
+                  const NodeIcon = NODE_ICON[node.type] || Zap;
+                  const isSel = selectedNodeId === node.id;
+                  return (
+                    <div key={node.id} style={{ textAlign: 'center' as const }}>
+                      <div
+                        onClick={() => setSelectedNodeId(isSel ? null : node.id)}
+                        style={{ padding: '10px 14px', borderRadius: 10, background: `${NODE_COLOR[node.type] || 'var(--accent)'}${isSel ? '44' : '22'}`, border: `2px solid ${isSel ? 'var(--accent)' : `${NODE_COLOR[node.type] || 'var(--accent)'}44`}`, cursor: 'pointer', transition: 'all 0.2s' }}
+                      >
+                        <NodeIcon style={{ width: 20, height: 20, color: NODE_COLOR[node.type] || 'var(--accent)', margin: '0 auto' }} />
+                        <div style={{ fontSize: 11, fontWeight: 700, color: NODE_COLOR[node.type] || 'var(--accent)', marginTop: 4 }}>{node.label}</div>
+                        <div style={{ fontSize: 9, color: 'var(--text-3)', marginTop: 2 }}>{node.type?.replace(/_/g, ' ')}</div>
+                        <div style={{ fontSize: 10, fontWeight: 700, color: node.risk >= 80 ? '#ef4444' : node.risk >= 60 ? '#f97316' : '#22c55e', marginTop: 4 }}>Risk: {node.risk}</div>
+                        {node.members && <div style={{ fontSize: 9, color: 'var(--text-3)' }}>{node.members} members</div>}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </SectionCard>
-          <SectionCard title="Attack Edges (Critical Paths)">
+          <SectionCard title={selectedNodeId ? 'Filtered Attack Edges' : 'Attack Edges (Critical Paths)'}>
             <DataTable<any>
-              rows={g.edges || []}
+              rows={(g.edges || []).filter((e: any) => !selectedNodeId || e.source === selectedNodeId || e.target === selectedNodeId)}
               rowKey={(e: any, i: number) => i}
               columns={[
                 { key: 'source', header: 'Source', render: (e: any) => (
@@ -775,7 +1193,7 @@ function AnalyticsTab() {
             <SectionCard title="Authentication Events — 14 Day Trend" className="flex-1">
               <div style={{ display: 'flex', alignItems: 'flex-end', gap: 3, height: 80, paddingBottom: 24, minWidth: 300 }}>
                 {(a.auth_trend || []).map((p: any) => (
-                  <div key={p.date} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, height: '100%', justifyContent: 'flex-end' }}>
+                  <div key={p.date} title={`${p.date}: ${p.count} auth event${p.count === 1 ? '' : 's'}`} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, height: '100%', justifyContent: 'flex-end' }}>
                     <div style={{ width: '80%', background: 'var(--accent)', borderRadius: 2, height: `${(p.count / maxAuth) * 56 + 4}px`, minHeight: 4 }} />
                     <span style={{ fontSize: 9, color: 'var(--text-3)' }}>{p.date?.slice(5)}</span>
                   </div>
@@ -814,17 +1232,21 @@ function AnalyticsTab() {
       {sub === 'assessment' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-            <MetricCard label="AD Hygiene Score" value={`${ass.overall_score ?? '—'}%`} color={ass.overall_score >= 80 ? '#22c55e' : ass.overall_score >= 60 ? '#f97316' : '#ef4444'} />
+            <MetricCard
+              label="AD Hygiene Score"
+              value={ass.evaluated && ass.overall_score !== null && ass.overall_score !== undefined ? `${ass.overall_score}%` : '—'}
+              color={!ass.evaluated ? undefined : ass.overall_score >= 80 ? '#22c55e' : ass.overall_score >= 60 ? '#f97316' : '#ef4444'}
+            />
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {(ass.checks || []).map((check: any) => (
-              <div key={check.id} className="g-card" style={{ padding: 18, borderLeft: `3px solid ${check.status === 'fail' ? '#ef4444' : check.status === 'warn' ? '#eab308' : '#22c55e'}` }}>
+              <div key={check.id} className="g-card" style={{ padding: 18, borderLeft: `3px solid ${check.status === 'fail' ? '#ef4444' : check.status === 'warn' ? '#eab308' : check.status === 'not_evaluated' ? 'var(--border)' : '#22c55e'}` }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
-                  <div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                     <span style={{ fontWeight: 700, fontSize: 13 }}>{check.title}</span>
                     <SevBadge v={check.severity} />
                   </div>
-                  <SevBadge v={check.status} />
+                  <SevBadge v={check.status === 'not_evaluated' ? 'warn' : check.status} />
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--text-2)', marginBottom: 8 }}>{check.detail}</div>
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11, padding: '8px 12px', background: 'rgba(34,197,94,0.05)', border: '1px solid rgba(34,197,94,0.15)', borderRadius: 6, color: '#4ade80' }}>
@@ -896,7 +1318,7 @@ function ResponseTab() {
             <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-3)', textTransform: 'uppercase' as const, marginBottom: 8 }}>Highest-Risk Privileged Identities</div>
             {riskIdentities.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No admin/service accounts found.</div>}
             {riskIdentities.map((u: any) => (
-              <div key={u.sam_account} style={{ marginBottom: 8, padding: '8px 10px', background: 'var(--bg-3)', borderRadius: 6, border: '1px solid var(--border)' }}>
+              <div key={u.sam_account} onClick={() => setTarget(u.sam_account)} title="Click to select as response target" style={{ marginBottom: 8, padding: '8px 10px', background: 'var(--bg-3)', borderRadius: 6, border: '1px solid var(--border)', cursor: 'pointer' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <code style={{ fontSize: 11, fontWeight: 600 }}>{u.sam_account}</code>
                   <span style={{ fontSize: 11, fontWeight: 700, color: u.risk_score >= 80 ? '#ef4444' : u.risk_score >= 60 ? '#f97316' : '#22c55e' }}>{u.risk_score}</span>
@@ -909,7 +1331,7 @@ function ResponseTab() {
             <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-3)', textTransform: 'uppercase' as const, marginBottom: 8 }}>Computers with Unconstrained Delegation</div>
             {riskComputers.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>None found.</div>}
             {riskComputers.map((cmp: any) => (
-              <div key={cmp.name} style={{ marginBottom: 8, padding: '8px 10px', background: 'var(--bg-3)', borderRadius: 6, border: '1px solid var(--border)' }}>
+              <div key={cmp.name} onClick={() => setTarget(cmp.name)} title="Click to select as response target" style={{ marginBottom: 8, padding: '8px 10px', background: 'var(--bg-3)', borderRadius: 6, border: '1px solid var(--border)', cursor: 'pointer' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <code style={{ fontSize: 11, fontWeight: 600 }}>{cmp.name}</code>
                   <span style={{ fontSize: 11, fontWeight: 700, color: cmp.risk_score >= 80 ? '#ef4444' : cmp.risk_score >= 60 ? '#f97316' : '#22c55e' }}>{cmp.risk_score}</span>
@@ -941,6 +1363,7 @@ function ResponseTab() {
               <ActionButton
                 variant="primary"
                 style={{ width: '100%', justifyContent: 'center' }}
+                disabled={!target.trim() || executing}
                 loading={executing}
                 onClick={() => {
                   const sel = ACTIONS.find(a => a.id === action);

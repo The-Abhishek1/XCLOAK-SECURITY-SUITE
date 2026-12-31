@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,13 +91,28 @@ func createADSecurityTables() {
 	for _, s := range stmts {
 		database.DB.Exec(s) // #nosec G104 -- error is intentionally ignored at this call site
 	}
+	for _, alter := range []string{
+		`ALTER TABLE ad_domains ADD COLUMN IF NOT EXISTS ou_count INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE ad_domains ADD COLUMN IF NOT EXISTS site_count INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE ad_domains ADD COLUMN IF NOT EXISTS connection_mode TEXT NOT NULL DEFAULT 'push'`,
+		`ALTER TABLE ad_domains ADD COLUMN IF NOT EXISTS ldap_url TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE ad_domains ADD COLUMN IF NOT EXISTS base_dn TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE ad_domains ADD COLUMN IF NOT EXISTS credentials_enc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE ad_domains ADD COLUMN IF NOT EXISTS ingest_token_hash TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE ad_domains ADD COLUMN IF NOT EXISTS ingest_token_prefix TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE ad_domains ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending_ingest'`,
+		`ALTER TABLE ad_domains ADD COLUMN IF NOT EXISTS last_sync TIMESTAMPTZ`,
+		`ALTER TABLE ad_domains ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT ''`,
+	} {
+		database.DB.Exec(alter) // #nosec G104 -- error is intentionally ignored at this call site
+	}
 }
 
 // GetADDashboard — GET /api/ad/dashboard
 func GetADDashboard(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
-	var forests, domains, dcs, trusts, highRiskUsers, privAccounts, activeAttacks int
+	var forests, domains, dcs, sumDCs, trusts, totalUsers, highRiskUsers, privAccounts, activeAttacks int
 	var kerberosAttacks, credentialAttacks, lateralMovement, privEscAttacks int
 	var adRiskScore float64
 	var failedLogins int
@@ -105,14 +121,15 @@ func GetADDashboard(c *gin.Context) {
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_forests WHERE tenant_id=$1`, tid).Scan(&forests)                                                                                // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&domains)                                                                                // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_domain_controllers WHERE tenant_id=$1`, tid).Scan(&dcs)                                                                         // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(SUM(trust_count),0) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&trusts)                                                             // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(SUM(dc_count),0), COALESCE(SUM(trust_count),0) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&sumDCs, &trusts)                         // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1`, tid).Scan(&totalUsers)                                                                               // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND risk_score>70`, tid).Scan(&highRiskUsers)                                                          // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&privAccounts)                                                           // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeAttacks)                                                        // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%kerber%' OR LOWER(attack_type) LIKE '%ticket%' OR LOWER(attack_type) LIKE '%asrep%')`, tid).Scan(&kerberosAttacks) // #nosec G104
-		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%cred%' OR LOWER(attack_type) LIKE '%dcsync%' OR LOWER(attack_type) LIKE '%ntlm%' OR LOWER(attack_type) LIKE '%spray%' OR LOWER(attack_type) LIKE '%pass_%')`, tid).Scan(&credentialAttacks) // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%kerber%' OR LOWER(attack_type) LIKE '%ticket%' OR LOWER(attack_type) LIKE '%asrep%' OR LOWER(attack_type) LIKE '%as_rep%')`, tid).Scan(&kerberosAttacks) // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%cred%' OR LOWER(attack_type) LIKE '%dcsync%' OR LOWER(attack_type) LIKE '%dcshadow%' OR LOWER(attack_type) LIKE '%ntlm%' OR LOWER(attack_type) LIKE '%spray%' OR LOWER(attack_type) LIKE '%pass_%' OR LOWER(attack_type) LIKE '%lsass%' OR LOWER(attack_type) LIKE '%skeleton%')`, tid).Scan(&credentialAttacks) // #nosec G104
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%lateral%' OR LOWER(attack_type) LIKE '%psexec%' OR LOWER(attack_type) LIKE '%smb%' OR LOWER(attack_type) LIKE '%rdp%' OR LOWER(attack_type) LIKE '%winrm%' OR LOWER(attack_type) LIKE '%wmi%')`, tid).Scan(&lateralMovement) // #nosec G104
-		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%priv%' OR LOWER(attack_type) LIKE '%escal%' OR LOWER(attack_type) LIKE '%gpo%' OR LOWER(attack_type) LIKE '%acl%')`, tid).Scan(&privEscAttacks) // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%priv%' OR LOWER(attack_type) LIKE '%escal%' OR LOWER(attack_type) LIKE '%admin%' OR LOWER(attack_type) LIKE '%sid_history%' OR LOWER(attack_type) LIKE '%gpo%' OR LOWER(attack_type) LIKE '%acl%')`, tid).Scan(&privEscAttacks) // #nosec G104
 		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&adRiskScore)                                                        // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND event_type='failed_login' AND created_at > NOW() - INTERVAL '24 hours'`, tid).Scan(&failedLogins) // #nosec G104 -- error is intentionally ignored at this call site
 		if rows, err := tx.Query(`SELECT COALESCE(NULLIF(LOWER(auth_type),''),'unknown'), COUNT(*) FROM ad_events WHERE tenant_id=$1 AND created_at > NOW() - INTERVAL '24 hours' GROUP BY 1 ORDER BY 2 DESC`, tid); err == nil {
@@ -127,6 +144,9 @@ func GetADDashboard(c *gin.Context) {
 		}
 		return nil
 	})
+	if sumDCs > dcs {
+		dcs = sumDCs
+	}
 	authHealthList := make([]map[string]interface{}, 0, len(authHealth))
 	for proto, cnt := range authHealth {
 		status := "ok"
@@ -138,6 +158,17 @@ func GetADDashboard(c *gin.Context) {
 			"status": status,
 			"note":   fmt.Sprintf("%d events (24h)", cnt),
 		})
+	}
+	var riskOut, exposureOut interface{}
+	if domains > 0 {
+		riskOut = int(adRiskScore)
+	}
+	if totalUsers > 0 {
+		exp := highRiskUsers * 100 / totalUsers
+		if exp > 100 {
+			exp = 100
+		}
+		exposureOut = exp
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"forests":              forests,
@@ -152,10 +183,292 @@ func GetADDashboard(c *gin.Context) {
 		"lateral_movement":     lateralMovement,
 		"privilege_escalation": privEscAttacks,
 		"auth_health":          authHealthList,
-		"ad_risk_score":        int(adRiskScore),
-		"identity_exposure":    highRiskUsers * 100 / max(privAccounts, 1),
+		"ad_risk_score":        riskOut,
+		"identity_exposure":    exposureOut,
+		"posture_evaluated":    domains > 0 || totalUsers > 0,
 		"failed_logins_24h":    failedLogins,
 	})
+}
+
+// ── AD Domain Connectors (Read-Only LDAP/LDAPS + Push-Ingest X-AD-Token) ──────
+
+// GetADDomains — GET /api/ad/domains
+func GetADDomains(c *gin.Context) {
+	createADSecurityTables()
+	tid := tenantIDFromContext(c)
+	type DomainConn struct {
+		ID                int     `json:"id"`
+		Name              string  `json:"name"`
+		NetBIOS           string  `json:"netbios"`
+		FunctionalLevel   string  `json:"functional_level"`
+		ConnectionMode    string  `json:"connection_mode"`
+		LDAPURL           string  `json:"ldap_url"`
+		BaseDN            string  `json:"base_dn"`
+		HasCredentials    bool    `json:"has_credentials"`
+		IngestTokenPrefix string  `json:"ingest_token_prefix"`
+		Status            string  `json:"status"`
+		DCCount           int     `json:"dc_count"`
+		UserCount         int     `json:"user_count"`
+		ComputerCount     int     `json:"computer_count"`
+		GPOCount          int     `json:"gpo_count"`
+		RiskScore         int     `json:"risk_score"`
+		LastSync          *string `json:"last_sync"`
+		LastError         string  `json:"last_error"`
+		CreatedAt         string  `json:"created_at"`
+	}
+	out := []DomainConn{}
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
+			SELECT id, name, COALESCE(netbios,''), COALESCE(functional_level,''),
+			       COALESCE(connection_mode,'push'), COALESCE(ldap_url,''), COALESCE(base_dn,''),
+			       COALESCE(credentials_enc,'') <> '', COALESCE(ingest_token_prefix,''),
+			       COALESCE(status,'pending_ingest'), dc_count, user_count, computer_count,
+			       gpo_count, risk_score, last_sync, COALESCE(last_error,''), created_at
+			FROM ad_domains WHERE tenant_id=$1 ORDER BY created_at DESC`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var d DomainConn
+			if rows.Scan(&d.ID, &d.Name, &d.NetBIOS, &d.FunctionalLevel, &d.ConnectionMode,
+				&d.LDAPURL, &d.BaseDN, &d.HasCredentials, &d.IngestTokenPrefix,
+				&d.Status, &d.DCCount, &d.UserCount, &d.ComputerCount, &d.GPOCount,
+				&d.RiskScore, &d.LastSync, &d.LastError, &d.CreatedAt) == nil {
+				out = append(out, d)
+			}
+		}
+		return rows.Err()
+	})
+	c.JSON(http.StatusOK, out)
+}
+
+// PostADDomain — POST /api/ad/domains
+func PostADDomain(c *gin.Context) {
+	createADSecurityTables()
+	tid := tenantIDFromContext(c)
+	var body struct {
+		Name           string                 `json:"name"`
+		NetBIOS        string                 `json:"netbios"`
+		ConnectionMode string                 `json:"connection_mode"` // "ldap" | "push"
+		Verify         bool                   `json:"verify"`
+		Credentials    services.ADCredentials `json:"credentials"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body: " + err.Error()})
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	body.NetBIOS = strings.ToUpper(strings.TrimSpace(body.NetBIOS))
+	if body.Name == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "domain name is required (e.g. corp.local)"})
+		return
+	}
+	if body.NetBIOS == "" {
+		body.NetBIOS = strings.ToUpper(strings.Split(body.Name, ".")[0])
+	}
+	mode := strings.ToLower(strings.TrimSpace(body.ConnectionMode))
+	if mode == "" {
+		mode = "push"
+	}
+	if mode != "ldap" && mode != "push" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "connection_mode must be 'ldap' or 'push'"})
+		return
+	}
+
+	status := "pending_ingest"
+	credEnc := ""
+	funcLevel := ""
+	ldapURL := strings.TrimSpace(body.Credentials.LDAPURL)
+	baseDN := strings.TrimSpace(body.Credentials.BaseDN)
+	var verifiedInfo *services.ADTestResult
+
+	if mode == "ldap" {
+		if body.Verify {
+			res, err := services.TestADDomainConnection(body.Credentials)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "LDAP verification failed: " + err.Error(), "test_result": res})
+				return
+			}
+			verifiedInfo = &res
+			if res.BaseDN != "" {
+				baseDN = res.BaseDN
+				body.Credentials.BaseDN = res.BaseDN
+			}
+			funcLevel = res.FunctionalLevel
+			status = "connected"
+		} else {
+			status = "configured"
+		}
+		var encErr error
+		credEnc, encErr = services.EncryptADCredentials(body.Credentials)
+		if encErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encrypt LDAP credentials: " + encErr.Error()})
+			return
+		}
+	}
+
+	tokenPlain, tokenHash, tokenPrefix, err := services.GenerateADIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate AD ingest token"})
+		return
+	}
+
+	var id int
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`
+			INSERT INTO ad_domains (tenant_id, name, netbios, functional_level, connection_mode, ldap_url, base_dn, credentials_enc, ingest_token_hash, ingest_token_prefix, status)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+			tid, body.Name, body.NetBIOS, funcLevel, mode, ldapURL, baseDN, credEnc, tokenHash, tokenPrefix, status).Scan(&id); err != nil {
+			return err
+		}
+		var fCnt int
+		_ = tx.QueryRow(`SELECT COUNT(*) FROM ad_forests WHERE tenant_id=$1`, tid).Scan(&fCnt)
+		if fCnt == 0 {
+			_, _ = tx.Exec(`INSERT INTO ad_forests (tenant_id, name, functional_level, domain_count) VALUES ($1,$2,$3,1)`, tid, body.Name, funcLevel)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save AD domain: " + err.Error()})
+		return
+	}
+
+	resp := gin.H{
+		"id":                  id,
+		"ok":                  true,
+		"status":              status,
+		"connection_mode":     mode,
+		"ingest_token":        tokenPlain,
+		"ingest_token_prefix": tokenPrefix,
+	}
+	if verifiedInfo != nil {
+		resp["test_result"] = verifiedInfo
+	}
+	c.JSON(http.StatusCreated, resp)
+}
+
+// PostADDomainTest — POST /api/ad/domains/:id/test
+func PostADDomainTest(c *gin.Context) {
+	createADSecurityTables()
+	tid := tenantIDFromContext(c)
+	did, err := strconv.Atoi(c.Param("id"))
+	if err != nil || did <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid domain id"})
+		return
+	}
+	var mode, credEnc string
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT COALESCE(connection_mode,'push'), COALESCE(credentials_enc,'') FROM ad_domains WHERE tenant_id=$1 AND id=$2`, tid, did).Scan(&mode, &credEnc)
+	})
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "AD domain not found"})
+		return
+	}
+	if mode != "ldap" || credEnc == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "this domain is in push-ingest mode (no LDAP credentials stored); send telemetry to POST /api/ad/ingest/push with X-AD-Token"})
+		return
+	}
+	creds, err := services.DecryptADCredentials(credEnc)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	res, testErr := services.TestADDomainConnection(creds)
+	_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		if testErr != nil {
+			_, err := tx.Exec(`UPDATE ad_domains SET status='error', last_error=$1 WHERE tenant_id=$2 AND id=$3`, testErr.Error(), tid, did)
+			return err
+		}
+		_, err := tx.Exec(`UPDATE ad_domains SET status='connected', functional_level=CASE WHEN $1<>'' THEN $1 ELSE functional_level END, base_dn=CASE WHEN $2<>'' THEN $2 ELSE base_dn END, last_error='' WHERE tenant_id=$3 AND id=$4`, res.FunctionalLevel, res.BaseDN, tid, did)
+		return err
+	})
+	if testErr != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"ok": false, "error": testErr.Error(), "test_result": res})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "test_result": res})
+}
+
+// PostADDomainSync — POST /api/ad/domains/:id/sync
+func PostADDomainSync(c *gin.Context) {
+	createADSecurityTables()
+	tid := tenantIDFromContext(c)
+	did, err := strconv.Atoi(c.Param("id"))
+	if err != nil || did <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid domain id"})
+		return
+	}
+	summary, err := services.SyncADDomain(c.Request.Context(), tid, did)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"ok": false, "error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "summary": summary})
+}
+
+// PostADDomainRotateToken — POST /api/ad/domains/:id/rotate-token
+func PostADDomainRotateToken(c *gin.Context) {
+	createADSecurityTables()
+	tid := tenantIDFromContext(c)
+	did, err := strconv.Atoi(c.Param("id"))
+	if err != nil || did <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid domain id"})
+		return
+	}
+	tokenPlain, tokenHash, tokenPrefix, err := services.GenerateADIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
+		return
+	}
+	var updated int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE ad_domains SET ingest_token_hash=$1, ingest_token_prefix=$2 WHERE tenant_id=$3 AND id=$4`,
+			tokenHash, tokenPrefix, tid, did)
+		if err != nil {
+			return err
+		}
+		updated, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if updated == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "AD domain not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "ingest_token": tokenPlain, "ingest_token_prefix": tokenPrefix})
+}
+
+// DeleteADDomain — DELETE /api/ad/domains/:id
+func DeleteADDomain(c *gin.Context) {
+	createADSecurityTables()
+	tid := tenantIDFromContext(c)
+	did, err := strconv.Atoi(c.Param("id"))
+	if err != nil || did <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid domain id"})
+		return
+	}
+	var deleted int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM ad_domains WHERE tenant_id=$1 AND id=$2`, tid, did)
+		if err != nil {
+			return err
+		}
+		deleted, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if deleted == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "AD domain not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 func max(a, b int) int {
@@ -169,7 +482,7 @@ func max(a, b int) int {
 func GetADInventory(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
-	var forests, domains, dcs, users, groups, ous, sites, trusts, computers, gpos, serviceAccounts, admins int
+	var forests, domains, dcs, sumDCs, users, groups, ous, sites, trusts, computers, gpos, serviceAccounts, admins int
 	type Domain struct {
 		ID              int    `json:"id"`
 		Name            string `json:"name"`
@@ -188,8 +501,11 @@ func GetADInventory(c *gin.Context) {
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_forests WHERE tenant_id=$1`, tid).Scan(&forests)                                   // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&domains)                                   // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(SUM(group_count),0), COALESCE(SUM(ou_count),0), COALESCE(SUM(site_count),0), COALESCE(SUM(trust_count),0) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&groups, &ous, &sites, &trusts) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(SUM(dc_count),0), COALESCE(SUM(group_count),0), COALESCE(SUM(ou_count),0), COALESCE(SUM(site_count),0), COALESCE(SUM(trust_count),0) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&sumDCs, &groups, &ous, &sites, &trusts) // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_domain_controllers WHERE tenant_id=$1`, tid).Scan(&dcs)                            // #nosec G104 -- error is intentionally ignored at this call site
+		if sumDCs > dcs {
+			dcs = sumDCs
+		}
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1`, tid).Scan(&users)                                       // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_service_account=true`, tid).Scan(&serviceAccounts) // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_admin=true`, tid).Scan(&admins)                    // #nosec G104 -- error is intentionally ignored at this call site
@@ -239,6 +555,11 @@ func GetADIdentityRisk(c *gin.Context) {
 		FROM ad_users WHERE tenant_id=$1`
 	args := []interface{}{tid}
 	i := 2
+	if qStr := strings.TrimSpace(c.Query("q")); qStr != "" {
+		q += fmt.Sprintf(" AND (sam_account ILIKE $%d OR display_name ILIKE $%d OR email ILIKE $%d OR department ILIKE $%d)", i, i, i, i)
+		args = append(args, "%"+qStr+"%")
+		i++
+	}
 	if v := c.Query("filter"); v != "" {
 		switch v {
 		case "high_risk":
@@ -388,7 +709,7 @@ func GetADAttacks(c *gin.Context) {
 			args = append(args, tid)
 			i++
 		case "lateral":
-			q += fmt.Sprintf(" AND attack_type IN ('psexec','lateral_smb','lateral_rdp','lateral_winrm','lateral_wmi','lateral_dcom') AND tenant_id=$%d", i)
+			q += fmt.Sprintf(" AND (attack_type LIKE 'lateral%%' OR attack_type IN ('psexec','smb','rdp','winrm','wmi','dcom')) AND tenant_id=$%d", i)
 			args = append(args, tid)
 			i++
 		}
@@ -434,7 +755,7 @@ func GetADAttacks(c *gin.Context) {
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='pass_the_hash' AND status='open'`, tid).Scan(&passTH)                                                                               // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='dcsync' AND status='open'`, tid).Scan(&dcSync)                                                                                      // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type='dcshadow' AND status='open'`, tid).Scan(&dcShadow)                                                                                  // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type LIKE 'lateral%' AND status='open'`, tid).Scan(&lateralMove)                                                                          // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND (attack_type LIKE 'lateral%' OR attack_type='psexec') AND status='open'`, tid).Scan(&lateralMove)                                                                          // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND attack_type IN ('admin_group_change','domain_admin_creation','privilege_escalation','sid_history_abuse') AND status='open'`, tid).Scan(&privEsc) // #nosec G104 -- error is intentionally ignored at this call site
 		return nil
 	})
@@ -456,6 +777,54 @@ func GetADAttacks(c *gin.Context) {
 		"lateral_movement": lateralMove,
 		"priv_escalation":  privEsc,
 	})
+}
+
+var validADAttackStatuses = map[string]bool{
+	"open":           true,
+	"investigating":  true,
+	"resolved":       true,
+	"false_positive": true,
+}
+
+// PatchADAttack — PATCH /api/ad/attacks/:id
+func PatchADAttack(c *gin.Context) {
+	createADSecurityTables()
+	tid := tenantIDFromContext(c)
+	aid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || aid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid attack id"})
+		return
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	st := strings.ToLower(strings.TrimSpace(body.Status))
+	if !validADAttackStatuses[st] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid status (allowed: open, investigating, resolved, false_positive)"})
+		return
+	}
+	var updated int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE ad_attacks SET status=$1 WHERE tenant_id=$2 AND id=$3`, st, tid, aid)
+		if err != nil {
+			return err
+		}
+		updated, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if updated == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "AD attack not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "id": aid, "status": st})
 }
 
 // GetADGPOChanges — GET /api/ad/gpo-changes
@@ -694,8 +1063,12 @@ func GetADTimeline(c *gin.Context) {
 	}
 	events := []TLEvent{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		rows, err := tx.Query(`SELECT id, event_type, severity, source_user, source_computer, target, description, created_at
-			FROM ad_events WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		rows, err := tx.Query(`
+			SELECT id, event_type, severity, source_user, source_computer, target, description, created_at FROM (
+				SELECT id, event_type, severity, source_user, source_computer, target, description, created_at FROM ad_events WHERE tenant_id=$1
+				UNION ALL
+				SELECT (id + 1000000) AS id, attack_type AS event_type, severity, source_user, source_computer, target, description, created_at FROM ad_attacks WHERE tenant_id=$1
+			) combined ORDER BY created_at DESC LIMIT $2`, tid, limit)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -904,8 +1277,12 @@ func GetADAnalytics(c *gin.Context) {
 func GetADAssessment(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
+	var totalDomains, totalUsers, totalComputers int
 	var unconstrainedDelegation, passwordNeverExpires, staleComputers, inactivePrivileged int
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&totalDomains)                                                                   // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1`, tid).Scan(&totalUsers)                                                                       // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1`, tid).Scan(&totalComputers)                                                               // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1 AND has_unconstrained_delegation=true`, tid).Scan(&unconstrainedDelegation)                // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND password_never_expires=true`, tid).Scan(&passwordNeverExpires)                             // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_computers WHERE tenant_id=$1 AND is_stale=true`, tid).Scan(&staleComputers)                                             // #nosec G104 -- error is intentionally ignored at this call site
@@ -913,11 +1290,14 @@ func GetADAssessment(c *gin.Context) {
 		return nil
 	})
 
+	evaluated := totalDomains > 0 || totalUsers > 0 || totalComputers > 0
 	checks := []map[string]interface{}{}
 	failCount := 0
 	addCheck := func(id, title, severity, detail, remediation string, count int) {
 		status := "pass"
-		if count > 0 {
+		if !evaluated {
+			status = "not_evaluated"
+		} else if count > 0 {
 			status = "fail"
 			failCount++
 		}
@@ -939,13 +1319,18 @@ func GetADAssessment(c *gin.Context) {
 		fmt.Sprintf("%d accounts have Password Never Expires set", passwordNeverExpires),
 		"Remove 'Password Never Expires' from all accounts except designated break-glass accounts", passwordNeverExpires)
 
-	score := 100 - failCount*20
-	if score < 0 {
-		score = 0
+	var scoreOut interface{}
+	if evaluated {
+		s := 100 - failCount*20
+		if s < 0 {
+			s = 0
+		}
+		scoreOut = s
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"overall_score": score,
+		"overall_score": scoreOut,
+		"evaluated":     evaluated,
 		"checks":        checks,
 	})
 }
@@ -994,7 +1379,8 @@ func PostADResponse(c *gin.Context) {
 	case "create_incident":
 		target := strings.TrimSpace(body.Target)
 		if target == "" {
-			target = "Active Directory"
+			c.JSON(http.StatusBadRequest, gin.H{"error": "target user or computer is required to create an AD incident"})
+			return
 		}
 		var incidentID int
 		if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {

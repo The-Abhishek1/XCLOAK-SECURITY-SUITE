@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,6 +96,17 @@ func createContainerSecurityTables() {
 	for _, s := range stmts {
 		database.DB.Exec(s) // #nosec G104 -- error is intentionally ignored at this call site
 	}
+	for _, alter := range []string{
+		`ALTER TABLE k8s_clusters ADD COLUMN IF NOT EXISTS connection_mode TEXT NOT NULL DEFAULT 'push'`,
+		`ALTER TABLE k8s_clusters ADD COLUMN IF NOT EXISTS api_server_url TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE k8s_clusters ADD COLUMN IF NOT EXISTS credentials_enc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE k8s_clusters ADD COLUMN IF NOT EXISTS ingest_token_hash TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE k8s_clusters ADD COLUMN IF NOT EXISTS ingest_token_prefix TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE k8s_clusters ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE k8s_images ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN DEFAULT FALSE`,
+	} {
+		database.DB.Exec(alter) // #nosec G104 -- error is intentionally ignored at this call site
+	}
 }
 
 // GetContainerDashboard — GET /api/containers/dashboard
@@ -125,6 +137,11 @@ func GetContainerDashboard(c *gin.Context) {
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_admission_violations WHERE tenant_id=$1`, tid).Scan(&admissionCount)                                       // #nosec G104 -- error is intentionally ignored at this call site
 		return nil
 	})
+	var riskScoreOut, compScoreOut interface{}
+	if clusters > 0 {
+		riskScoreOut = int(avgRisk)
+		compScoreOut = int(avgCompliance)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"clusters":             clusters,
 		"nodes":                nodes,
@@ -134,14 +151,15 @@ func GetContainerDashboard(c *gin.Context) {
 		"critical_findings":    criticalFindings,
 		"vulnerable_images":    vulnerableImages,
 		"runtime_alerts":       runtimeAlerts,
-		"container_risk_score": int(avgRisk),
-		"compliance_score":     int(avgCompliance),
+		"container_risk_score": riskScoreOut,
+		"compliance_score":     compScoreOut,
+		"posture_evaluated":    clusters > 0,
 		"privileged_pods":      privilegedPods,
 		"pods_no_limits":       noLimits,
 		"coverage": gin.H{
 			"runtime_protection":   clusters > 0 || runtimeAlerts > 0,
 			"image_scanning":       totalImages > 0,
-			"rbac_analysis":        rbacCount > 0 || clusters > 0,
+			"rbac_analysis":        rbacCount > 0,
 			"network_policies":     netpolCount > 0,
 			"admission_control":    admissionCount > 0,
 			"supply_chain_signing": signedImages > 0,
@@ -154,24 +172,31 @@ func GetK8sClusters(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
 	type Cluster struct {
-		ID              int    `json:"id"`
-		Name            string `json:"name"`
-		Provider        string `json:"provider"`
-		K8sVersion      string `json:"k8s_version"`
-		NodeCount       int    `json:"node_count"`
-		Status          string `json:"status"`
-		Region          string `json:"region"`
-		RiskScore       int    `json:"risk_score"`
-		ComplianceScore int    `json:"compliance_score"`
-		LastScan        string `json:"last_scan"`
-		CreatedAt       string `json:"created_at"`
+		ID                int    `json:"id"`
+		Name              string `json:"name"`
+		Provider          string `json:"provider"`
+		K8sVersion        string `json:"k8s_version"`
+		NodeCount         int    `json:"node_count"`
+		Status            string `json:"status"`
+		Region            string `json:"region"`
+		ConnectionMode    string `json:"connection_mode"`
+		APIServerURL      string `json:"api_server_url"`
+		HasCredentials    bool   `json:"has_credentials"`
+		IngestTokenPrefix string `json:"ingest_token_prefix"`
+		LastError         string `json:"last_error"`
+		RiskScore         int    `json:"risk_score"`
+		ComplianceScore   int    `json:"compliance_score"`
+		LastScan          string `json:"last_scan"`
+		CreatedAt         string `json:"created_at"`
 	}
 	clusters := []Cluster{}
 	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
 		rows, err := tx.Query(`
 			SELECT id, name, provider, k8s_version, node_count, status, region,
-				risk_score, compliance_score, last_scan, created_at
-			FROM k8s_clusters WHERE tenant_id=$1 ORDER BY risk_score DESC`, tid)
+				COALESCE(connection_mode,'push'), COALESCE(api_server_url,''),
+				COALESCE(credentials_enc,'') <> '', COALESCE(ingest_token_prefix,''),
+				COALESCE(last_error,''), risk_score, compliance_score, last_scan, created_at
+			FROM k8s_clusters WHERE tenant_id=$1 ORDER BY risk_score DESC, created_at DESC`, tid)
 		if err != nil {
 			return err
 		}
@@ -179,8 +204,9 @@ func GetK8sClusters(c *gin.Context) {
 		for rows.Next() {
 			var cl Cluster
 			if rows.Scan(&cl.ID, &cl.Name, &cl.Provider, &cl.K8sVersion, &cl.NodeCount,
-				&cl.Status, &cl.Region, &cl.RiskScore, &cl.ComplianceScore,
-				&cl.LastScan, &cl.CreatedAt) == nil {
+				&cl.Status, &cl.Region, &cl.ConnectionMode, &cl.APIServerURL,
+				&cl.HasCredentials, &cl.IngestTokenPrefix, &cl.LastError,
+				&cl.RiskScore, &cl.ComplianceScore, &cl.LastScan, &cl.CreatedAt) == nil {
 				clusters = append(clusters, cl)
 			}
 		}
@@ -194,6 +220,232 @@ func GetK8sClusters(c *gin.Context) {
 		clusters = []Cluster{}
 	}
 	c.JSON(http.StatusOK, clusters)
+}
+
+var validK8sProviders = map[string]bool{
+	"kubernetes": true, "aws": true, "gcp": true, "azure": true, "k3s": true, "docker": true, "openshift": true,
+}
+
+// PostK8sCluster — POST /api/containers/clusters
+func PostK8sCluster(c *gin.Context) {
+	createContainerSecurityTables()
+	tid := tenantIDFromContext(c)
+	var body struct {
+		Name           string                  `json:"name"`
+		Provider       string                  `json:"provider"`
+		Region         string                  `json:"region"`
+		K8sVersion     string                  `json:"k8s_version"`
+		ConnectionMode string                  `json:"connection_mode"` // "api" | "push"
+		Verify         bool                    `json:"verify"`
+		Credentials    services.K8sCredentials `json:"credentials"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body: " + err.Error()})
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	body.Provider = strings.ToLower(strings.TrimSpace(body.Provider))
+	if body.Provider == "" {
+		body.Provider = "kubernetes"
+	}
+	if body.Name == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "cluster name is required"})
+		return
+	}
+	if !validK8sProviders[body.Provider] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported provider (allowed: kubernetes, aws, gcp, azure, k3s, docker, openshift)"})
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(body.ConnectionMode))
+	if mode == "" {
+		mode = "push"
+	}
+	if mode != "api" && mode != "push" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "connection_mode must be 'api' or 'push'"})
+		return
+	}
+
+	status := "pending_ingest"
+	credEnc := ""
+	apiURL := strings.TrimSpace(body.Credentials.APIServerURL)
+	var verifiedInfo *services.K8sTestResult
+
+	if mode == "api" {
+		if body.Verify {
+			res, err := services.TestK8sClusterConnection(c.Request.Context(), body.Credentials)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "Kubernetes API verification failed: " + err.Error(), "test_result": res})
+				return
+			}
+			verifiedInfo = &res
+			if res.K8sVersion != "" {
+				body.K8sVersion = res.K8sVersion
+			}
+			status = "healthy"
+		} else {
+			status = "configured"
+		}
+		var encErr error
+		credEnc, encErr = services.EncryptK8sCredentials(body.Credentials)
+		if encErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encrypt Kubernetes credentials: " + encErr.Error()})
+			return
+		}
+	}
+
+	tokenPlain, tokenHash, tokenPrefix, err := services.GenerateContainerIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate container ingest token"})
+		return
+	}
+
+	var id int
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO k8s_clusters (tenant_id, name, provider, k8s_version, region, status, connection_mode, api_server_url, credentials_enc, ingest_token_hash, ingest_token_prefix, last_scan)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW()) RETURNING id`,
+			tid, body.Name, body.Provider, body.K8sVersion, strings.TrimSpace(body.Region), status, mode, apiURL, credEnc, tokenHash, tokenPrefix).Scan(&id)
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save cluster: " + err.Error()})
+		return
+	}
+
+	resp := gin.H{
+		"id":                  id,
+		"ok":                  true,
+		"status":              status,
+		"connection_mode":     mode,
+		"ingest_token":        tokenPlain,
+		"ingest_token_prefix": tokenPrefix,
+	}
+	if verifiedInfo != nil {
+		resp["test_result"] = verifiedInfo
+	}
+	c.JSON(http.StatusCreated, resp)
+}
+
+// PostK8sClusterTest — POST /api/containers/clusters/:id/test
+func PostK8sClusterTest(c *gin.Context) {
+	createContainerSecurityTables()
+	tid := tenantIDFromContext(c)
+	cid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || cid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid cluster id"})
+		return
+	}
+	var mode, credEnc string
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT COALESCE(connection_mode,'push'), COALESCE(credentials_enc,'') FROM k8s_clusters WHERE tenant_id=$1 AND id=$2`, tid, cid).Scan(&mode, &credEnc)
+	})
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+		return
+	}
+	if mode != "api" || credEnc == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "this cluster is in push-ingest mode (no API token stored); send telemetry to POST /api/containers/ingest/push with X-Container-Token"})
+		return
+	}
+	creds, err := services.DecryptK8sCredentials(credEnc)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	res, testErr := services.TestK8sClusterConnection(c.Request.Context(), creds)
+	_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		if testErr != nil {
+			_, err := tx.Exec(`UPDATE k8s_clusters SET status='error', last_error=$1 WHERE tenant_id=$2 AND id=$3`, testErr.Error(), tid, cid)
+			return err
+		}
+		_, err := tx.Exec(`UPDATE k8s_clusters SET status='healthy', k8s_version=CASE WHEN $1<>'' THEN $1 ELSE k8s_version END, last_error='' WHERE tenant_id=$2 AND id=$3`, res.K8sVersion, tid, cid)
+		return err
+	})
+	if testErr != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"ok": false, "error": testErr.Error(), "test_result": res})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "test_result": res})
+}
+
+// PostK8sClusterSync — POST /api/containers/clusters/:id/sync
+func PostK8sClusterSync(c *gin.Context) {
+	createContainerSecurityTables()
+	tid := tenantIDFromContext(c)
+	cid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || cid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid cluster id"})
+		return
+	}
+	summary, err := services.SyncK8sCluster(c.Request.Context(), tid, cid)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"ok": false, "error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "summary": summary})
+}
+
+// PostK8sClusterRotateToken — POST /api/containers/clusters/:id/rotate-token
+func PostK8sClusterRotateToken(c *gin.Context) {
+	createContainerSecurityTables()
+	tid := tenantIDFromContext(c)
+	cid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || cid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid cluster id"})
+		return
+	}
+	tokenPlain, tokenHash, tokenPrefix, err := services.GenerateContainerIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
+		return
+	}
+	var updated int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE k8s_clusters SET ingest_token_hash=$1, ingest_token_prefix=$2 WHERE tenant_id=$3 AND id=$4`,
+			tokenHash, tokenPrefix, tid, cid)
+		if err != nil {
+			return err
+		}
+		updated, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if updated == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "ingest_token": tokenPlain, "ingest_token_prefix": tokenPrefix})
+}
+
+// DeleteK8sCluster — DELETE /api/containers/clusters/:id
+func DeleteK8sCluster(c *gin.Context) {
+	createContainerSecurityTables()
+	tid := tenantIDFromContext(c)
+	cid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || cid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid cluster id"})
+		return
+	}
+	var deleted int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM k8s_clusters WHERE tenant_id=$1 AND id=$2`, tid, cid)
+		if err != nil {
+			return err
+		}
+		deleted, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if deleted == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 // GetK8sNodes — GET /api/containers/nodes
@@ -378,7 +630,7 @@ func GetK8sImages(c *gin.Context) {
 	q := `SELECT id, image, registry, tag, base_image, os, size_mb,
 		cve_critical, cve_high, cve_medium, cve_low,
 		has_secrets, malware_found, signature_valid, sbom_available,
-		age_days, risk_score, last_scanned, created_at
+		COALESCE(is_blocked, false), age_days, risk_score, last_scanned, created_at
 		FROM k8s_images WHERE tenant_id=$1`
 	args := []interface{}{tid}
 	if v := c.Query("registry"); v != "" {
@@ -404,6 +656,7 @@ func GetK8sImages(c *gin.Context) {
 		MalwareFound   bool   `json:"malware_found"`
 		SignatureValid bool   `json:"signature_valid"`
 		SBOMAvailable  bool   `json:"sbom_available"`
+		IsBlocked      bool   `json:"is_blocked"`
 		AgeDays        int    `json:"age_days"`
 		RiskScore      int    `json:"risk_score"`
 		LastScanned    string `json:"last_scanned"`
@@ -421,7 +674,7 @@ func GetK8sImages(c *gin.Context) {
 			if rows.Scan(&im.ID, &im.Image, &im.Registry, &im.Tag, &im.BaseImage, &im.OS,
 				&im.SizeMB, &im.CVECritical, &im.CVEHigh, &im.CVEMedium, &im.CVELow,
 				&im.HasSecrets, &im.MalwareFound, &im.SignatureValid, &im.SBOMAvailable,
-				&im.AgeDays, &im.RiskScore, &im.LastScanned, &im.CreatedAt) == nil {
+				&im.IsBlocked, &im.AgeDays, &im.RiskScore, &im.LastScanned, &im.CreatedAt) == nil {
 				imgs = append(imgs, im)
 			}
 		}
@@ -551,6 +804,54 @@ func GetRuntimeAlerts(c *gin.Context) {
 	c.JSON(http.StatusOK, alerts)
 }
 
+var validRuntimeAlertStatuses = map[string]bool{
+	"open":           true,
+	"investigating":  true,
+	"resolved":       true,
+	"false_positive": true,
+}
+
+// PatchRuntimeAlert — PATCH /api/containers/runtime-alerts/:id
+func PatchRuntimeAlert(c *gin.Context) {
+	createContainerSecurityTables()
+	tid := tenantIDFromContext(c)
+	aid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || aid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid alert id"})
+		return
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	st := strings.ToLower(strings.TrimSpace(body.Status))
+	if !validRuntimeAlertStatuses[st] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid status (allowed: open, investigating, resolved, false_positive)"})
+		return
+	}
+	var updated int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE k8s_runtime_alerts SET status=$1 WHERE tenant_id=$2 AND id=$3`, st, tid, aid)
+		if err != nil {
+			return err
+		}
+		updated, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if updated == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "runtime alert not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "id": aid, "status": st})
+}
+
 // GetK8sRBAC — GET /api/containers/rbac
 func GetK8sRBAC(c *gin.Context) {
 	createContainerSecurityTables()
@@ -574,7 +875,8 @@ func GetK8sRBAC(c *gin.Context) {
 		rows, err := tx.Query(`
 			SELECT id, cluster_id, kind, name, namespace, subject, permissions,
 				finding_type, severity, description, created_at
-			FROM k8s_rbac_findings WHERE tenant_id=$1 ORDER BY severity DESC, created_at DESC LIMIT 50
+			FROM k8s_rbac_findings WHERE tenant_id=$1
+			ORDER BY CASE LOWER(severity) WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC, created_at DESC LIMIT 50
 		`, tid)
 		if err != nil {
 			return err
@@ -619,10 +921,14 @@ func GetK8sSecrets(c *gin.Context) {
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		return tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND volumes LIKE '%secret%'`, tid).Scan(&totalSecrets)
 	})
+	k8sSecretStatus := "not_detected"
+	if totalSecrets > 0 {
+		k8sSecretStatus = "active"
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"total_secrets": totalSecrets,
 		"providers": []map[string]interface{}{
-			{"name": "Kubernetes Secrets", "count": totalSecrets, "status": "active"},
+			{"name": "Kubernetes Secrets", "count": totalSecrets, "status": k8sSecretStatus},
 			{"name": "Vault", "count": 0, "status": "not_configured"},
 			{"name": "AWS Secrets Manager", "count": 0, "status": "not_configured"},
 			{"name": "Azure Key Vault", "count": 0, "status": "not_configured"},
@@ -729,11 +1035,11 @@ func GetContainerCompliance(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
 	var avgCompliance float64
-	var total, denied, allowed int
+	var clusterCount, total, denied, allowed int
 	var critical, high, medium, low int
 	violations := []map[string]interface{}{}
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(AVG(compliance_score),0) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgCompliance) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*), COALESCE(AVG(compliance_score),0) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&clusterCount, &avgCompliance) // #nosec G104 -- error is intentionally ignored at this call site
 
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_admission_violations WHERE tenant_id=$1`, tid).Scan(&total)                        // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_admission_violations WHERE tenant_id=$1 AND action='denied'`, tid).Scan(&denied)   // #nosec G104 -- error is intentionally ignored at this call site
@@ -759,8 +1065,13 @@ func GetContainerCompliance(c *gin.Context) {
 		return nil
 	})
 
+	var overallScore interface{}
+	if clusterCount > 0 {
+		overallScore = int(avgCompliance)
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"overall_score":    int(avgCompliance),
+		"overall_score":    overallScore,
+		"evaluated":        clusterCount > 0,
 		"total_violations": total,
 		"denied":           denied,
 		"allowed":          allowed,
@@ -869,11 +1180,22 @@ func GetContainerVulns(c *gin.Context) {
 	createContainerSecurityTables()
 	tid := tenantIDFromContext(c)
 	limit := parseLimit(c, 50)
-	severity := c.Query("severity")
+	severity := strings.ToLower(strings.TrimSpace(c.Query("severity")))
 	q := `SELECT id, image, cve_critical, cve_high, cve_medium, cve_low, risk_score, last_scanned
-		FROM k8s_images WHERE tenant_id=$1 AND (cve_critical>0 OR cve_high>0)`
+		FROM k8s_images WHERE tenant_id=$1`
+	switch severity {
+	case "critical":
+		q += ` AND cve_critical>0`
+	case "high":
+		q += ` AND cve_high>0`
+	case "medium":
+		q += ` AND cve_medium>0`
+	case "low":
+		q += ` AND cve_low>0`
+	default:
+		q += ` AND (cve_critical>0 OR cve_high>0)`
+	}
 	args := []interface{}{tid}
-	_ = severity
 	q += " ORDER BY cve_critical DESC, cve_high DESC LIMIT $2"
 	args = append(args, limit)
 	type VulnImage struct {
@@ -942,7 +1264,7 @@ func GetContainerAttackPaths(c *gin.Context) {
 		rbacRows, err := tx.Query(`
 			SELECT kind, name, subject, finding_type, severity, description
 			FROM k8s_rbac_findings WHERE tenant_id=$1 AND finding_type IN ('excessive_permissions','wildcard_permissions')
-			ORDER BY severity DESC LIMIT 5`, tid)
+			ORDER BY CASE LOWER(severity) WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC LIMIT 5`, tid)
 		if err == nil {
 			defer rbacRows.Close()
 			for rbacRows.Next() {
@@ -988,7 +1310,7 @@ func GetContainerAnalytics(c *gin.Context) {
 		}
 		imgRows, err := tx.Query(`
 			SELECT image, cve_critical, cve_high, risk_score FROM k8s_images
-			WHERE tenant_id=$1 ORDER BY cve_critical DESC, cve_high DESC LIMIT 5`, tid)
+			WHERE tenant_id=$1 AND (cve_critical>0 OR cve_high>0) ORDER BY cve_critical DESC, cve_high DESC LIMIT 5`, tid)
 		if err == nil {
 			defer imgRows.Close()
 			for imgRows.Next() {
@@ -1108,12 +1430,16 @@ func PostContainerResponse(c *gin.Context) {
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "task_id": taskID, "message": fmt.Sprintf("Queued isolate_host approval task #%d for node agent %s", taskID, body.NodeName)})
 	case "create_incident":
-		target := body.PodName
+		target := strings.TrimSpace(body.PodName)
 		if target == "" {
-			target = body.NodeName
+			target = strings.TrimSpace(body.NodeName)
 		}
 		if target == "" {
-			target = body.Image
+			target = strings.TrimSpace(body.Image)
+		}
+		if target == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "pod_name, node_name, or image required to create incident"})
+			return
 		}
 		var incidentID int
 		if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {

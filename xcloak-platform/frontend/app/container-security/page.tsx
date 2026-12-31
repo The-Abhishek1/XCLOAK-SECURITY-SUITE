@@ -7,6 +7,7 @@ import { MetricCard, SectionCard, DataTable, TabBar, ActionButton, Modal } from 
 import { useUser } from '@/context/UserContext';
 import {
   LayoutDashboard, Boxes, Package, Activity, Lock, Radar, ClipboardCheck, BarChart3, Siren, Check, X,
+  Plug, Play, Key, Copy, RefreshCw, Trash2, Terminal, Search, CheckCircle, Zap,
 } from 'lucide-react';
 
 const SEV_BG: Record<string, string> = {
@@ -33,9 +34,21 @@ function RiskBar({ score }: { score: number }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
       <div style={{ flex: 1, height: 6, background: 'var(--bg-3)', borderRadius: 3 }}>
-        <div style={{ width: `${score}%`, height: '100%', background: color, borderRadius: 3, transition: 'width 0.4s' }} />
+        <div style={{ width: `${Math.min(100, Math.max(0, score))}%`, height: '100%', background: color, borderRadius: 3, transition: 'width 0.4s' }} />
       </div>
       <span style={{ fontSize: 12, color, fontWeight: 600, minWidth: 28 }}>{score}</span>
+    </div>
+  );
+}
+
+function ScoreBar({ score }: { score: number }) {
+  const color = score >= 80 ? '#22c55e' : score >= 60 ? '#eab308' : score >= 40 ? '#f97316' : '#ef4444';
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div style={{ flex: 1, height: 6, background: 'var(--bg-3)', borderRadius: 3 }}>
+        <div style={{ width: `${Math.min(100, Math.max(0, score))}%`, height: '100%', background: color, borderRadius: 3, transition: 'width 0.4s' }} />
+      </div>
+      <span style={{ fontSize: 12, color, fontWeight: 600, minWidth: 28 }}>{score}%</span>
     </div>
   );
 }
@@ -46,10 +59,157 @@ function OkBad({ ok }: { ok: boolean }) {
     : <X style={{ width: 13, height: 13, color: '#ef4444' }} />;
 }
 
+const K8S_PROVIDER_LABELS: Record<string, string> = {
+  kubernetes: 'Self-Hosted Kubernetes',
+  aws: 'Amazon EKS',
+  gcp: 'Google GKE',
+  azure: 'Azure AKS',
+  k3s: 'k3s / Lightweight K8s',
+  openshift: 'OpenShift',
+  docker: 'Docker / Containerd Host',
+};
+
 function OverviewTab() {
+  const { profile } = useUser();
+  const isAdmin = Boolean(profile && (profile.role === 'admin' || (profile as any).can_manage_integrations));
   const [dash, setDash] = useState<any>(null);
-  useEffect(() => { containerSecurityAPI.getDashboard().then(r => setDash(r.data)); }, []);
+  const [clusters, setClusters] = useState<any[]>([]);
+  const [showAdd, setShowAdd] = useState(false);
+  const [connMode, setConnMode] = useState<'api' | 'push'>('api');
+  const [form, setForm] = useState({
+    name: '',
+    provider: 'kubernetes',
+    region: '',
+    api_server_url: '',
+    bearer_token: '',
+    ca_cert_pem: '',
+    insecure_skip_verify: false,
+    verify: true,
+  });
+  const [saving, setSaving] = useState(false);
+  const [connErr, setConnErr] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; err?: boolean } | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<any>(null);
+  const [ingestModal, setIngestModal] = useState<{ cluster: any; token?: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const reloadAll = () => {
+    Promise.all([containerSecurityAPI.getDashboard(), containerSecurityAPI.getClusters()]).then(([dr, cr]) => {
+      setDash(dr.data);
+      setClusters(cr.data || []);
+    });
+  };
+  useEffect(() => { reloadAll(); }, []);
+
+  const handleCreate = async () => {
+    if (!form.name.trim()) { setConnErr('Cluster name is required.'); return; }
+    setSaving(true);
+    setConnErr(null);
+    setNotice(null);
+    try {
+      const payload: any = {
+        name: form.name.trim(),
+        provider: form.provider,
+        region: form.region.trim(),
+        connection_mode: connMode,
+        verify: connMode === 'api' ? form.verify : false,
+      };
+      if (connMode === 'api') {
+        payload.credentials = {
+          api_server_url: form.api_server_url.trim(),
+          bearer_token: form.bearer_token.trim(),
+          ca_cert_pem: form.ca_cert_pem.trim(),
+          insecure_skip_verify: form.insecure_skip_verify,
+        };
+      }
+      const r = await containerSecurityAPI.createCluster(payload);
+      const created = {
+        id: r.data?.id,
+        name: form.name.trim(),
+        provider: form.provider,
+        connection_mode: connMode,
+        ingest_token_prefix: r.data?.ingest_token_prefix,
+      };
+      setShowAdd(false);
+      setForm({ name: '', provider: 'kubernetes', region: '', api_server_url: '', bearer_token: '', ca_cert_pem: '', insecure_skip_verify: false, verify: true });
+      setNotice({ text: r.data?.test_result?.message || `Cluster "${created.name}" registered (${connMode === 'api' ? 'Read-Only K8s API' : 'Push Collector'}).` });
+      if (connMode === 'push' || r.data?.ingest_token) {
+        setIngestModal({ cluster: created, token: r.data?.ingest_token });
+      }
+      reloadAll();
+    } catch (e: any) {
+      setConnErr(e?.response?.data?.error || 'Failed to add Kubernetes cluster');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTest = async (cl: any) => {
+    setBusyId(cl.id);
+    setNotice(null);
+    try {
+      const r = await containerSecurityAPI.testCluster(cl.id);
+      setNotice({ text: r.data?.test_result?.message || `Verified Kubernetes API for ${cl.name}` });
+      reloadAll();
+    } catch (e: any) {
+      setNotice({ text: e?.response?.data?.error || `Connection test failed for ${cl.name}`, err: true });
+      reloadAll();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSync = async (cl: any) => {
+    setBusyId(cl.id);
+    setNotice(null);
+    try {
+      const r = await containerSecurityAPI.syncCluster(cl.id);
+      const s = r.data?.summary;
+      setNotice({
+        text: s
+          ? `Synced ${cl.name}: ${s.nodes} nodes, ${s.pods} pods, ${s.images} images, ${s.rbac_findings} RBAC findings, ${s.network_policies} network policies.`
+          : `Synced ${cl.name}`,
+      });
+      reloadAll();
+    } catch (e: any) {
+      setNotice({ text: e?.response?.data?.error || `Sync failed for ${cl.name}`, err: true });
+      reloadAll();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRotate = async (cl: any) => {
+    setBusyId(cl.id);
+    try {
+      const r = await containerSecurityAPI.rotateClusterToken(cl.id);
+      setIngestModal({ cluster: { ...cl, ingest_token_prefix: r.data?.ingest_token_prefix }, token: r.data?.ingest_token });
+      reloadAll();
+    } catch (e: any) {
+      setNotice({ text: e?.response?.data?.error || 'Failed to rotate ingest token', err: true });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (id: number) => {
+    try {
+      await containerSecurityAPI.deleteCluster(id);
+      setNotice({ text: 'Cluster connector removed.' });
+      reloadAll();
+    } catch (e: any) {
+      setNotice({ text: e?.response?.data?.error || 'Failed to delete cluster', err: true });
+    }
+  };
+
   const d = dash || {};
+  const evaluated = Boolean(d.posture_evaluated);
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-xcloak-host';
+  const curlSnippet = ingestModal
+    ? `curl -X POST ${origin}/api/containers/ingest/push \\\n  -H "Content-Type: application/json" \\\n  -H "X-Container-Token: ${ingestModal.token || '<YOUR_X_CONTAINER_TOKEN>'}" \\\n  -d '{"nodes":[{"name":"node-1","os":"Ubuntu 24.04","cpu_cores":4,"memory_gb":16,"runtime":"containerd","status":"ready"}],"pods":[{"namespace":"default","name":"web-1","image":"ghcr.io/org/web:1.0","status":"Running","has_resource_limits":true}],"images":[{"image":"ghcr.io/org/web","registry":"ghcr.io","tag":"1.0","cve_critical":0,"cve_high":1,"signature_valid":true,"sbom_available":true}]}'`
+    : '';
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
@@ -57,26 +217,208 @@ function OverviewTab() {
         <MetricCard label="Nodes" value={d.nodes ?? '—'} color="var(--accent)" />
         <MetricCard label="Pods" value={d.pods ?? '—'} color="var(--accent)" />
         <MetricCard label="Namespaces" value={d.namespaces ?? '—'} color="var(--accent)" />
-        <MetricCard label="Running Containers" value={d.running_containers ?? '—'} color="var(--accent)" />
+        <MetricCard label="Running Pods" value={d.running_containers ?? '—'} color="var(--accent)" />
         <MetricCard label="Runtime Alerts" value={d.runtime_alerts ?? '—'} color={d.runtime_alerts > 0 ? '#ef4444' : undefined} />
         <MetricCard label="Vulnerable Images" value={d.vulnerable_images ?? '—'} color={d.vulnerable_images > 0 ? '#f97316' : undefined} />
         <MetricCard label="Critical Findings" value={d.critical_findings ?? '—'} color={d.critical_findings > 0 ? '#ef4444' : undefined} />
       </div>
+
+      <SectionCard
+        title={`Connected Kubernetes Clusters & Collectors (${clusters.length})`}
+        actions={
+          isAdmin ? (
+            <ActionButton variant="primary" icon={Plug} onClick={() => { setShowAdd(s => !s); setConnErr(null); }} style={{ fontSize: 12 }}>
+              {showAdd ? 'Close' : 'Connect Cluster / Collector'}
+            </ActionButton>
+          ) : undefined
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {notice && (
+            <div style={{ padding: '10px 12px', borderRadius: 6, fontSize: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: notice.err ? 'rgba(239,68,68,0.1)' : 'rgba(34,197,94,0.1)', border: `1px solid ${notice.err ? 'rgba(239,68,68,0.3)' : 'rgba(34,197,94,0.3)'}`, color: notice.err ? '#f87171' : '#4ade80' }}>
+              <span>{notice.text}</span>
+              <button style={{ background: 'none', border: 'none', color: 'inherit', fontSize: 11, cursor: 'pointer' }} onClick={() => setNotice(null)}>Dismiss</button>
+            </div>
+          )}
+
+          {isAdmin && showAdd && (
+            <div className="g-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12, border: '1px solid var(--accent-border)' }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <ActionButton variant={connMode === 'api' ? 'primary' : 'ghost'} icon={Lock} onClick={() => { setConnMode('api'); setConnErr(null); }} style={{ fontSize: 12 }}>
+                  Read-Only Kubernetes API (ServiceAccount Token)
+                </ActionButton>
+                <ActionButton variant={connMode === 'push' ? 'primary' : 'ghost'} icon={Terminal} onClick={() => { setConnMode('push'); setConnErr(null); }} style={{ fontSize: 12 }}>
+                  Push-Ingest Collector (Falco / Trivy / CI-CD — Zero Creds Stored)
+                </ActionButton>
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                {connMode === 'api'
+                  ? 'Directly queries /api/v1/nodes, /api/v1/pods, ClusterRoles/Bindings, and NetworkPolicies using a read-only ServiceAccount Bearer Token (encrypted with AES-256-GCM at rest).'
+                  : 'Generates a per-cluster X-Container-Token so Falco, Trivy, Kyverno, or a lightweight CronJob can push telemetry to POST /api/containers/ingest/push without exposing your K8s API.'}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
+                <input className="g-input" style={{ fontSize: 12 }} placeholder="Cluster name (e.g. prod-eks-us-east)" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+                <select className="g-select" style={{ fontSize: 12 }} value={form.provider} onChange={e => setForm(f => ({ ...f, provider: e.target.value }))}>
+                  {Object.entries(K8S_PROVIDER_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select>
+                <input className="g-input" style={{ fontSize: 12 }} placeholder="Region / Datacenter (e.g. us-east-1)" value={form.region} onChange={e => setForm(f => ({ ...f, region: e.target.value }))} />
+              </div>
+
+              {connMode === 'api' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8 }}>
+                    <input className="g-input" style={{ fontSize: 12 }} placeholder="Kubernetes API Server URL (https://...:6443)" value={form.api_server_url} onChange={e => setForm(f => ({ ...f, api_server_url: e.target.value }))} />
+                    <input type="password" className="g-input" style={{ fontSize: 12 }} placeholder="Read-Only ServiceAccount Bearer Token" value={form.bearer_token} onChange={e => setForm(f => ({ ...f, bearer_token: e.target.value }))} />
+                  </div>
+                  <textarea className="g-input" rows={3} style={{ fontSize: 11, fontFamily: 'monospace', width: '100%' }} placeholder="Optional Cluster CA Certificate PEM (-----BEGIN CERTIFICATE----- ...)" value={form.ca_cert_pem} onChange={e => setForm(f => ({ ...f, ca_cert_pem: e.target.value }))} />
+                  <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12, color: 'var(--text-2)' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={form.verify} onChange={e => setForm(f => ({ ...f, verify: e.target.checked }))} />
+                      Verify live Kubernetes API connection before saving
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={form.insecure_skip_verify} onChange={e => setForm(f => ({ ...f, insecure_skip_verify: e.target.checked }))} />
+                      Allow self-signed cluster TLS cert (dev/k3s only)
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {connErr && <div style={{ fontSize: 12, color: '#f87171' }}>{connErr}</div>}
+
+              <div style={{ display: 'flex', gap: 8 }}>
+                <ActionButton variant="primary" loading={saving} onClick={handleCreate} style={{ fontSize: 12 }}>
+                  {connMode === 'api' ? 'Save & Encrypt Cluster' : 'Create Push-Ingest Cluster'}
+                </ActionButton>
+                <ActionButton variant="ghost" onClick={() => setShowAdd(false)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+              </div>
+            </div>
+          )}
+
+          {clusters.length === 0 ? (
+            <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-3)', fontSize: 12 }}>
+              No Kubernetes clusters or container collectors connected yet. Connect a cluster via Read-Only Kubernetes API or generate a Push-Ingest Collector token for Falco, Trivy, or CI/CD.
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 12 }}>
+              {clusters.map((cl: any) => (
+                <div key={cl.id} className="g-card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: 13, fontFamily: 'monospace' }}>{cl.name}</div>
+                      <div style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                        {K8S_PROVIDER_LABELS[cl.provider] || cl.provider}{cl.k8s_version ? ` · ${cl.k8s_version}` : ''}{cl.region ? ` · ${cl.region}` : ''}
+                      </div>
+                    </div>
+                    <SevBadge v={cl.status === 'healthy' ? 'clean' : cl.status === 'error' ? 'critical' : 'medium'} />
+                  </div>
+                  <div style={{ display: 'flex', gap: 10, fontSize: 11, color: 'var(--text-2)', flexWrap: 'wrap' }}>
+                    <span>Mode: <strong>{cl.connection_mode === 'api' ? 'Read-Only K8s API' : 'Push Collector'}</strong></span>
+                    <span>Nodes: <strong>{cl.node_count}</strong></span>
+                    <span>Compliance: <strong>{cl.compliance_score}%</strong></span>
+                  </div>
+                  {cl.last_error && (
+                    <div style={{ fontSize: 10, color: '#f87171', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={cl.last_error}>
+                      Error: {cl.last_error}
+                    </div>
+                  )}
+                  {isAdmin && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px solid var(--border)' }}>
+                      {cl.connection_mode === 'api' && (
+                        <>
+                          <ActionButton variant="ghost" icon={CheckCircle} loading={busyId === cl.id} onClick={() => handleTest(cl)} style={{ fontSize: 11, padding: '4px 8px' }}>Test</ActionButton>
+                          <ActionButton variant="primary" icon={Play} loading={busyId === cl.id} onClick={() => handleSync(cl)} style={{ fontSize: 11, padding: '4px 8px' }}>Sync Now</ActionButton>
+                        </>
+                      )}
+                      <ActionButton variant="ghost" icon={Key} onClick={() => setIngestModal({ cluster: cl })} style={{ fontSize: 11, padding: '4px 8px' }}>Ingest</ActionButton>
+                      <ActionButton variant="ghost" icon={Trash2} onClick={() => setDeleteTarget(cl)} style={{ fontSize: 11, padding: '4px 8px', marginLeft: 'auto' }} title="Delete cluster" />
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </SectionCard>
+
+      <Modal
+        open={Boolean(ingestModal)}
+        onClose={() => { setIngestModal(null); setCopied(false); }}
+        title="Container & Kubernetes Push-Ingest Setup"
+        subtitle={ingestModal?.cluster?.name}
+        footer={
+          <>
+            {isAdmin && ingestModal?.cluster?.id && (
+              <ActionButton variant="ghost" icon={RefreshCw} loading={busyId === ingestModal.cluster.id} onClick={() => handleRotate(ingestModal.cluster)} style={{ fontSize: 12 }}>
+                Rotate Token
+              </ActionButton>
+            )}
+            <ActionButton variant="primary" onClick={() => { setIngestModal(null); setCopied(false); }} style={{ fontSize: 12 }}>Done</ActionButton>
+          </>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12 }}>
+          {ingestModal?.token ? (
+            <div style={{ padding: 10, borderRadius: 6, background: 'rgba(202,138,4,0.12)', border: '1px solid rgba(202,138,4,0.35)' }}>
+              <div style={{ fontWeight: 600, color: '#facc15', marginBottom: 4 }}>Save this X-Container-Token now (shown once)</div>
+              <code style={{ fontSize: 11, wordBreak: 'break-all', color: 'var(--text-1)' }}>{ingestModal.token}</code>
+            </div>
+          ) : (
+            <div style={{ color: 'var(--text-3)' }}>
+              Active token prefix: <code style={{ color: 'var(--text-1)' }}>{ingestModal?.cluster?.ingest_token_prefix || 'none'}…</code> — click <strong>Rotate Token</strong> to issue a new secret.
+            </div>
+          )}
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+              <span style={{ color: 'var(--text-3)', fontWeight: 600 }}>Push Nodes / Pods / Trivy Images / Falco Alerts</span>
+              <button
+                style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                onClick={() => { navigator.clipboard?.writeText(curlSnippet); setCopied(true); setTimeout(() => setCopied(false), 1800); }}
+              >
+                {copied ? <><Check style={{ width: 12, height: 12 }} />Copied</> : <><Copy style={{ width: 12, height: 12 }} />Copy curl</>}
+              </button>
+            </div>
+            <pre className="g-card" style={{ padding: 10, fontSize: 10, fontFamily: 'monospace', whiteSpace: 'pre-wrap', overflowX: 'auto', color: 'var(--text-2)' }}>{curlSnippet}</pre>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="Delete Kubernetes Cluster Connector"
+        subtitle={deleteTarget?.name}
+        footer={
+          <>
+            <ActionButton variant="ghost" onClick={() => setDeleteTarget(null)} style={{ fontSize: 12 }}>Cancel</ActionButton>
+            <ActionButton variant="danger" onClick={async () => { const id = deleteTarget?.id; setDeleteTarget(null); if (id) await handleDelete(id); }} style={{ fontSize: 12 }}>
+              Delete Cluster
+            </ActionButton>
+          </>
+        }
+      >
+        <p style={{ fontSize: 12, color: 'var(--text-2)' }}>
+          Remove cluster <strong style={{ color: 'var(--text-1)' }}>{deleteTarget?.name}</strong> and revoke its push-ingest token?
+        </p>
+      </Modal>
+
       <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
         <SectionCard title="Security Posture" className="flex-1">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 280 }}>
-            {[
-              { label: 'Container Risk Score', val: d.container_risk_score ?? 0 },
-              { label: 'Compliance Score', val: d.compliance_score ?? 0 },
-            ].map(row => (
-              <div key={row.label}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{row.label}</span>
-                  <span style={{ fontSize: 12, fontWeight: 600 }}>{row.val}%</span>
-                </div>
-                <RiskBar score={row.val} />
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-2)' }}>Container Risk Score</span>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>{evaluated ? `${d.container_risk_score ?? 0}%` : '—'}</span>
               </div>
-            ))}
+              {evaluated ? <RiskBar score={d.container_risk_score ?? 0} /> : <div style={{ fontSize: 11, color: 'var(--text-3)' }}>No clusters evaluated yet</div>}
+            </div>
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-2)' }}>Compliance Score</span>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>{evaluated ? `${d.compliance_score ?? 0}%` : '—'}</span>
+              </div>
+              {evaluated ? <ScoreBar score={d.compliance_score ?? 0} /> : <div style={{ fontSize: 11, color: 'var(--text-3)' }}>No clusters evaluated yet</div>}
+            </div>
           </div>
         </SectionCard>
         <SectionCard title="Security Concerns" className="flex-1">
@@ -124,13 +466,23 @@ function InventoryTab() {
   const [nodes, setNodes] = useState<any[]>([]);
   const [namespaces, setNamespaces] = useState<any[]>([]);
   const [pods, setPods] = useState<any[]>([]);
+  const [podNs, setPodNs] = useState('');
+  const [privOnly, setPrivOnly] = useState(false);
+
+  const loadPods = (nsFilter = podNs, onlyPriv = privOnly) => {
+    const params: any = {};
+    if (nsFilter.trim()) params.namespace = nsFilter.trim();
+    if (onlyPriv) params.privileged = 'true';
+    containerSecurityAPI.getPods(params).then(r => setPods(r.data || []));
+  };
+
   useEffect(() => {
     containerSecurityAPI.getClusters().then(r => setClusters(r.data || []));
     containerSecurityAPI.getNodes().then(r => setNodes(r.data || []));
     containerSecurityAPI.getNamespaces().then(r => setNamespaces(r.data || []));
-    containerSecurityAPI.getPods().then(r => setPods(r.data || []));
+    loadPods('', false);
   }, []);
-  const PROV_COLOR: Record<string, string> = { aws: '#f97316', gcp: '#3b82f6', azure: '#8b5cf6', kubernetes: '#22c55e' };
+  const PROV_COLOR: Record<string, string> = { aws: '#f97316', gcp: '#3b82f6', azure: '#8b5cf6', kubernetes: '#22c55e', k3s: '#22c55e', openshift: '#ef4444' };
   return (
     <div>
       <div style={{ display: 'flex', gap: 8, marginBottom: 20 }}>
@@ -145,12 +497,13 @@ function InventoryTab() {
           columns={[
             { key: 'name', header: 'Cluster', render: (cl: any) => <span style={{ fontWeight: 600, fontFamily: 'monospace', fontSize: 12 }}>{cl.name}</span> },
             { key: 'provider', header: 'Provider', render: (cl: any) => <span style={{ color: PROV_COLOR[cl.provider] || 'var(--text-1)', fontWeight: 600, fontSize: 12, textTransform: 'uppercase' }}>{cl.provider}</span> },
-            { key: 'k8s_version', header: 'K8s Version', render: (cl: any) => <span style={{ fontFamily: 'monospace', fontSize: 12 }}>{cl.k8s_version}</span> },
+            { key: 'mode', header: 'Mode', render: (cl: any) => <span style={{ fontSize: 11, color: 'var(--text-2)' }}>{cl.connection_mode === 'api' ? 'K8s API' : 'Push'}</span> },
+            { key: 'k8s_version', header: 'K8s Version', render: (cl: any) => <span style={{ fontFamily: 'monospace', fontSize: 12 }}>{cl.k8s_version || '—'}</span> },
             { key: 'node_count', header: 'Nodes', render: (cl: any) => <span>{cl.node_count}</span> },
-            { key: 'region', header: 'Region', render: (cl: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{cl.region}</span> },
+            { key: 'region', header: 'Region', render: (cl: any) => <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{cl.region || '—'}</span> },
             { key: 'risk', header: 'Risk', render: (cl: any) => <RiskBar score={cl.risk_score} /> },
-            { key: 'compliance', header: 'Compliance', render: (cl: any) => <RiskBar score={cl.compliance_score} /> },
-            { key: 'status', header: 'Status', render: (cl: any) => <SevBadge v={cl.status === 'healthy' ? 'clean' : cl.status === 'degraded' ? 'medium' : 'high'} /> },
+            { key: 'compliance', header: 'Compliance', render: (cl: any) => <ScoreBar score={cl.compliance_score} /> },
+            { key: 'status', header: 'Status', render: (cl: any) => <SevBadge v={cl.status === 'healthy' ? 'clean' : cl.status === 'error' ? 'critical' : 'medium'} /> },
           ]}
         />
       )}
@@ -184,20 +537,31 @@ function InventoryTab() {
         />
       )}
       {sub === 'pods' && (
-        <DataTable<any>
-          rows={pods}
-          rowKey={(p: any) => p.id}
-          columns={[
-            { key: 'name', header: 'Pod', render: (p: any) => <span style={{ fontFamily: 'monospace', fontSize: 11, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{p.name}</span> },
-            { key: 'namespace', header: 'Namespace', render: (p: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{p.namespace}</span> },
-            { key: 'image', header: 'Image', render: (p: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{p.image}</span> },
-            { key: 'priv', header: 'Priv', render: (p: any) => <OkBad ok={!p.is_privileged} /> },
-            { key: 'root', header: 'Root', render: (p: any) => <OkBad ok={!p.run_as_root} /> },
-            { key: 'host_net', header: 'Host Net', render: (p: any) => <OkBad ok={!p.host_network} /> },
-            { key: 'limits', header: 'Limits', render: (p: any) => <OkBad ok={p.has_resource_limits} /> },
-            { key: 'risk', header: 'Risk', width: '140px', render: (p: any) => <RiskBar score={p.risk_score} /> },
-          ]}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <input className="g-input" style={{ fontSize: 12, maxWidth: 220 }} placeholder="Filter by namespace..." value={podNs} onChange={e => setPodNs(e.target.value)} onKeyDown={e => e.key === 'Enter' && loadPods(podNs, privOnly)} />
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-2)', cursor: 'pointer' }}>
+              <input type="checkbox" checked={privOnly} onChange={e => { setPrivOnly(e.target.checked); loadPods(podNs, e.target.checked); }} />
+              Privileged only
+            </label>
+            <ActionButton variant="primary" icon={Search} onClick={() => loadPods(podNs, privOnly)} style={{ fontSize: 12 }}>Filter</ActionButton>
+            <ActionButton variant="ghost" icon={RefreshCw} onClick={() => { setPodNs(''); setPrivOnly(false); loadPods('', false); }} style={{ fontSize: 12 }}>Reset</ActionButton>
+          </div>
+          <DataTable<any>
+            rows={pods}
+            rowKey={(p: any) => p.id}
+            columns={[
+              { key: 'name', header: 'Pod', render: (p: any) => <span style={{ fontFamily: 'monospace', fontSize: 11, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{p.name}</span> },
+              { key: 'namespace', header: 'Namespace', render: (p: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{p.namespace}</span> },
+              { key: 'image', header: 'Image', render: (p: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{p.image}</span> },
+              { key: 'priv', header: 'Priv', render: (p: any) => <OkBad ok={!p.is_privileged} /> },
+              { key: 'root', header: 'Root', render: (p: any) => <OkBad ok={!p.run_as_root} /> },
+              { key: 'host_net', header: 'Host Net', render: (p: any) => <OkBad ok={!p.host_network} /> },
+              { key: 'limits', header: 'Limits', render: (p: any) => <OkBad ok={p.has_resource_limits} /> },
+              { key: 'risk', header: 'Risk', width: '140px', render: (p: any) => <RiskBar score={p.risk_score} /> },
+            ]}
+          />
+        </div>
       )}
     </div>
   );
@@ -223,7 +587,12 @@ function ImagesTab() {
           rows={images}
           rowKey={(img: any) => img.id}
           columns={[
-            { key: 'image', header: 'Image', render: (img: any) => <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600 }}>{img.image}:{img.tag}</span> },
+            { key: 'image', header: 'Image', render: (img: any) => (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600 }}>{img.image}:{img.tag}</span>
+                {img.is_blocked && <SevBadge v="critical" />}
+              </div>
+            ) },
             { key: 'registry', header: 'Registry', render: (img: any) => <span style={{ fontSize: 11 }}>{img.registry}</span> },
             { key: 'os', header: 'OS', render: (img: any) => <span style={{ fontSize: 11 }}>{img.os}</span> },
             { key: 'age', header: 'Age', render: (img: any) => <span style={{ fontSize: 11, color: img.age_days > 365 ? '#ef4444' : 'var(--text-2)' }}>{img.age_days}d</span> },
@@ -261,19 +630,22 @@ function ImagesTab() {
               ]}
             />
           </SectionCard>
-          <SectionCard title="Supply Chain Recommendations">
-            {[
-              'Enable Cosign image signing for all production images',
-              'Generate and attach SBOMs to all container builds (syft/grype)',
-              'Block unsigned images via admission controller policy (OPA Gatekeeper)',
-              'Restrict allowed registries to gcr.io, ghcr.io, public.ecr.aws',
-              'Update base images older than 90 days — use Renovate or Dependabot',
-            ].map((rec, i) => (
-              <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 10 }}>
-                <X style={{ width: 13, height: 13, color: '#ef4444', flexShrink: 0, marginTop: 2 }} />
-                <span style={{ fontSize: 13, color: 'var(--text-2)' }}>{rec}</span>
-              </div>
-            ))}
+          <SectionCard title="Supply Chain Posture Checks">
+            {(sc.total_images ?? 0) === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No container images scanned yet. Sync a Kubernetes cluster or push Trivy/Grype image scans to evaluate supply chain posture.</div>
+            ) : (
+              [
+                { ok: (sc.signature_rate ?? 0) === 100, text: (sc.signature_rate ?? 0) === 100 ? 'All tracked container images have valid signatures' : `Only ${sc.signature_rate ?? 0}% of images are signed — enable Cosign signing for production builds` },
+                { ok: (sc.sbom_rate ?? 0) === 100, text: (sc.sbom_rate ?? 0) === 100 ? 'All tracked container images include SBOMs' : `Only ${sc.sbom_rate ?? 0}% of images have SBOMs — generate and attach CycloneDX/SPDX SBOMs (syft/trivy)` },
+                { ok: (sc.trusted_registries || []).every((r: any) => r.trusted), text: (sc.trusted_registries || []).every((r: any) => r.trusted) ? 'All images come from trusted registries' : 'Untrusted container registries detected — restrict allowed registries via OPA Gatekeeper / Kyverno' },
+                { ok: (sc.old_base_images ?? 0) === 0, text: (sc.old_base_images ?? 0) === 0 ? 'No base images older than 180 days detected' : `${sc.old_base_images} image(s) are older than 180 days — refresh base images via Renovate or Dependabot` },
+              ].map((rec, i) => (
+                <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 10 }}>
+                  <OkBad ok={rec.ok} />
+                  <span style={{ fontSize: 13, color: 'var(--text-2)' }}>{rec.text}</span>
+                </div>
+              ))
+            )}
           </SectionCard>
         </div>
       )}
@@ -282,64 +654,143 @@ function ImagesTab() {
 }
 
 function RuntimeTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [alerts, setAlerts] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
-  useEffect(() => { containerSecurityAPI.getRuntimeAlerts().then(r => setAlerts(r.data || [])); }, []);
+  const [sevFilter, setSevFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState('');
+  const [acting, setActing] = useState(false);
+  const [rtMsg, setRtMsg] = useState<{ text: string; err?: boolean } | null>(null);
+
+  const reload = (sev = sevFilter, atype = typeFilter) => {
+    const params: any = {};
+    if (sev) params.severity = sev;
+    if (atype) params.alert_type = atype;
+    containerSecurityAPI.getRuntimeAlerts(params).then(r => setAlerts(r.data || []));
+  };
+  useEffect(() => { reload('', ''); }, []);
+
+  const doTriage = async (id: number, status: string) => {
+    setActing(true);
+    setRtMsg(null);
+    try {
+      await containerSecurityAPI.patchRuntimeAlert(id, { status });
+      setSelected((prev: any) => prev && prev.id === id ? { ...prev, status } : prev);
+      setRtMsg({ text: `Alert marked ${status.replace('_', ' ')}` });
+      reload();
+    } catch (e: any) {
+      setRtMsg({ text: e?.response?.data?.error || 'Failed to update alert status', err: true });
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const doEscalate = async () => {
+    if (!selected) return;
+    setActing(true);
+    setRtMsg(null);
+    try {
+      const r = await containerSecurityAPI.respond({ action: 'create_incident', pod_name: selected.pod_name || selected.alert_type, namespace: selected.namespace });
+      setRtMsg({ text: r.data?.message || 'Incident created' });
+    } catch (e: any) {
+      setRtMsg({ text: e?.response?.data?.error || 'Failed to create incident', err: true });
+    } finally {
+      setActing(false);
+    }
+  };
+
   const ALERT_COLOR: Record<string, string> = { reverse_shell: '#ef4444', crypto_mining: '#a855f7', container_escape: '#ef4444', privilege_escalation: '#f97316', file_tampering: '#eab308', unexpected_network: '#3b82f6' };
   return (
-    <div style={{ display: 'flex', gap: 16 }}>
-      <div style={{ flex: 2 }}>
-        <DataTable<any>
-          rows={alerts}
-          rowKey={(a: any) => a.id}
-          onRowClick={a => setSelected(a)}
-          rowStyle={(a: any) => selected?.id === a.id ? { background: 'rgba(100,200,255,0.04)' } : undefined}
-          columns={[
-            { key: 'alert_type', header: 'Alert Type', render: (a: any) => (
-              <span style={{ color: ALERT_COLOR[a.alert_type] || 'var(--text-1)', fontWeight: 600, fontSize: 12 }}>
-                {a.alert_type?.replace(/_/g, ' ').replace(/\b\w/g, (l: string) => l.toUpperCase())}
-              </span>
-            ) },
-            { key: 'severity', header: 'Severity', render: (a: any) => <SevBadge v={a.severity} /> },
-            { key: 'pod_name', header: 'Pod', render: (a: any) => <span style={{ fontFamily: 'monospace', fontSize: 11, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{a.pod_name}</span> },
-            { key: 'namespace', header: 'Namespace', render: (a: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{a.namespace}</span> },
-            { key: 'mitre', header: 'MITRE', render: (a: any) => <code style={{ fontSize: 10, background: 'var(--bg-3)', padding: '1px 5px', borderRadius: 3 }}>{a.mitre_technique}</code> },
-            { key: 'status', header: 'Status', render: (a: any) => <SevBadge v={a.status === 'open' ? 'critical' : a.status === 'investigating' ? 'medium' : 'clean'} /> },
-            { key: 'time', header: 'Time', render: (a: any) => <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{timeAgo(a.created_at)}</span> },
-          ]}
-        />
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <select className="g-select" style={{ fontSize: 12 }} value={sevFilter} onChange={e => { setSevFilter(e.target.value); reload(e.target.value, typeFilter); }}>
+          <option value="">All Severities</option>
+          <option value="critical">Critical</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+        </select>
+        <select className="g-select" style={{ fontSize: 12 }} value={typeFilter} onChange={e => { setTypeFilter(e.target.value); reload(sevFilter, e.target.value); }}>
+          <option value="">All Alert Types</option>
+          {Object.keys(ALERT_COLOR).map(k => <option key={k} value={k}>{k.replace(/_/g, ' ')}</option>)}
+        </select>
+        <ActionButton variant="ghost" icon={RefreshCw} onClick={() => { setSevFilter(''); setTypeFilter(''); reload('', ''); }} style={{ fontSize: 12 }}>Reset</ActionButton>
       </div>
-      {selected && (
-        <div className="g-card" style={{ flex: 1, minWidth: 280, padding: 20, position: 'sticky', top: 16, alignSelf: 'flex-start' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
-            <div style={{ fontSize: 14, fontWeight: 600 }}>Alert Details</div>
-            <ActionButton variant="ghost" style={{ padding: '2px 8px', fontSize: 11 }} onClick={() => setSelected(null)}><X style={{ width: 12, height: 12 }} /></ActionButton>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {[
-              { label: 'Type', val: selected.alert_type?.replace(/_/g, ' ') },
-              { label: 'Pod', val: selected.pod_name },
-              { label: 'Container', val: selected.container_name },
-              { label: 'Namespace', val: selected.namespace },
-              { label: 'MITRE', val: selected.mitre_technique },
-              { label: 'Source IP', val: selected.source_ip || 'N/A' },
-              { label: 'Process', val: selected.process || 'N/A' },
-            ].map(row => (
-              <div key={row.label}>
-                <div style={{ fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase' as const, letterSpacing: '0.05em' }}>{row.label}</div>
-                <div style={{ fontSize: 12, fontFamily: 'monospace', color: 'var(--text-1)', wordBreak: 'break-all' as const, marginTop: 2 }}>{row.val}</div>
-              </div>
-            ))}
-            {selected.command && (
-              <div>
-                <div style={{ fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase' as const, marginBottom: 4 }}>Command</div>
-                <code style={{ fontSize: 10, background: 'rgba(0,0,0,0.3)', padding: 8, borderRadius: 4, display: 'block', wordBreak: 'break-all' as const, color: '#ef4444' }}>{selected.command}</code>
-              </div>
-            )}
-            <div style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.5, borderTop: '1px solid var(--border)', paddingTop: 8 }}>{selected.description}</div>
-          </div>
+      <div style={{ display: 'flex', gap: 16 }}>
+        <div style={{ flex: 2 }}>
+          <DataTable<any>
+            rows={alerts}
+            rowKey={(a: any) => a.id}
+            onRowClick={a => { setSelected(a); setRtMsg(null); }}
+            rowStyle={(a: any) => selected?.id === a.id ? { background: 'rgba(100,200,255,0.04)' } : undefined}
+            columns={[
+              { key: 'alert_type', header: 'Alert Type', render: (a: any) => (
+                <span style={{ color: ALERT_COLOR[a.alert_type] || 'var(--text-1)', fontWeight: 600, fontSize: 12 }}>
+                  {a.alert_type?.replace(/_/g, ' ').replace(/\b\w/g, (l: string) => l.toUpperCase())}
+                </span>
+              ) },
+              { key: 'severity', header: 'Severity', render: (a: any) => <SevBadge v={a.severity} /> },
+              { key: 'pod_name', header: 'Pod', render: (a: any) => <span style={{ fontFamily: 'monospace', fontSize: 11, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{a.pod_name}</span> },
+              { key: 'namespace', header: 'Namespace', render: (a: any) => <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{a.namespace}</span> },
+              { key: 'mitre', header: 'MITRE', render: (a: any) => <code style={{ fontSize: 10, background: 'var(--bg-3)', padding: '1px 5px', borderRadius: 3 }}>{a.mitre_technique}</code> },
+              { key: 'status', header: 'Status', render: (a: any) => <SevBadge v={a.status === 'open' ? 'critical' : a.status === 'investigating' ? 'medium' : 'clean'} /> },
+              { key: 'time', header: 'Time', render: (a: any) => <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{timeAgo(a.created_at)}</span> },
+            ]}
+          />
         </div>
-      )}
+        {selected && (
+          <div className="g-card" style={{ flex: 1, minWidth: 280, padding: 20, position: 'sticky', top: 16, alignSelf: 'flex-start' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>Alert Details</div>
+              <ActionButton variant="ghost" style={{ padding: '2px 8px', fontSize: 11 }} onClick={() => setSelected(null)}><X style={{ width: 12, height: 12 }} /></ActionButton>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {[
+                { label: 'Type', val: selected.alert_type?.replace(/_/g, ' ') },
+                { label: 'Status', val: selected.status },
+                { label: 'Pod', val: selected.pod_name },
+                { label: 'Container', val: selected.container_name || 'N/A' },
+                { label: 'Namespace', val: selected.namespace },
+                { label: 'MITRE', val: selected.mitre_technique || 'N/A' },
+                { label: 'Source IP', val: selected.source_ip || 'N/A' },
+                { label: 'Process', val: selected.process || 'N/A' },
+              ].map(row => (
+                <div key={row.label}>
+                  <div style={{ fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase' as const, letterSpacing: '0.05em' }}>{row.label}</div>
+                  <div style={{ fontSize: 12, fontFamily: 'monospace', color: 'var(--text-1)', wordBreak: 'break-all' as const, marginTop: 2 }}>{row.val}</div>
+                </div>
+              ))}
+              {selected.command && (
+                <div>
+                  <div style={{ fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase' as const, marginBottom: 4 }}>Command</div>
+                  <code style={{ fontSize: 10, background: 'rgba(0,0,0,0.3)', padding: 8, borderRadius: 4, display: 'block', wordBreak: 'break-all' as const, color: '#ef4444' }}>{selected.command}</code>
+                </div>
+              )}
+              <div style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.5, borderTop: '1px solid var(--border)', paddingTop: 8 }}>{selected.description}</div>
+              {canWrite && (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+                  {(['investigating', 'resolved', 'false_positive', 'open'] as const).filter(st => st !== selected.status).map(st => (
+                    <ActionButton key={st} variant="ghost" disabled={acting} onClick={() => doTriage(selected.id, st)} style={{ fontSize: 11, padding: '4px 8px', textTransform: 'capitalize' }}>
+                      {st === 'open' ? 'Reopen' : st.replace('_', ' ')}
+                    </ActionButton>
+                  ))}
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {canManageAgents && (
+                  <ActionButton variant="primary" icon={Zap} disabled={acting} onClick={doEscalate} style={{ fontSize: 11, padding: '4px 8px' }}>Create Incident</ActionButton>
+                )}
+                <ActionButton variant="ghost" icon={Search} onClick={() => window.location.assign(`/log-search?q=${encodeURIComponent(selected.pod_name || selected.source_ip || '')}`)} style={{ fontSize: 11, padding: '4px 8px', color: '#60a5fa' }}>
+                  Pivot to SIEM
+                </ActionButton>
+              </div>
+              {rtMsg && <div style={{ fontSize: 11, color: rtMsg.err ? '#f87171' : '#4ade80' }}>{rtMsg.text}</div>}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -458,6 +909,7 @@ function IntelligenceTab() {
   const ti = intel || {};
   const doAI = async () => {
     setAiLoading(true);
+    setAiRes(null);
     try {
       const payload: any = { mode: aiMode };
       if (aiMode === 'image') payload.image = aiInput;
@@ -465,8 +917,11 @@ function IntelligenceTab() {
       else payload.content = aiInput;
       const r = await containerSecurityAPI.analyzeAI(payload);
       setAiRes(r.data);
-    } catch { setAiRes({ error: 'Analysis failed' }); }
-    setAiLoading(false);
+    } catch (e: any) {
+      setAiRes({ error: e?.response?.data?.error || 'AI analysis failed — verify LLM provider in Settings.' });
+    } finally {
+      setAiLoading(false);
+    }
   };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -536,8 +991,11 @@ function IntelligenceTab() {
               <div style={{ marginTop: 10, fontSize: 12, color: 'var(--text-3)' }}>Read-only role: AI analysis requires analyst or admin permissions.</div>
             )}
             {aiRes && (
-              <div style={{ marginTop: 16, padding: 14, background: 'rgba(0,0,0,0.2)', borderRadius: 8, border: '1px solid var(--border)' }}>
+              <div style={{ marginTop: 16, padding: 14, background: 'rgba(0,0,0,0.2)', borderRadius: 8, border: `1px solid ${aiRes.error ? 'rgba(239,68,68,0.4)' : 'var(--border)'}` }}>
+                {aiRes.error && <div style={{ fontSize: 12, color: '#f87171', marginBottom: 8 }}>{aiRes.error}</div>}
                 {aiRes.verdict && <div style={{ marginBottom: 10 }}><SevBadge v={aiRes.verdict === 'confirmed_threat' ? 'critical' : aiRes.verdict === 'false_positive' ? 'clean' : 'medium'} /></div>}
+                {aiRes.risk && <div style={{ marginBottom: 10 }}><SevBadge v={aiRes.risk} /></div>}
+                {aiRes.answer && <p style={{ fontSize: 12, color: 'var(--text-1)', lineHeight: 1.6, marginBottom: 12 }}>{aiRes.answer}</p>}
                 {aiRes.explanation && <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6, marginBottom: 12 }}>{aiRes.explanation}</p>}
                 {aiRes.mitre_techniques && (
                   <div style={{ marginBottom: 10 }}>
@@ -586,10 +1044,11 @@ function ComplianceTab() {
   useEffect(() => { containerSecurityAPI.getCompliance().then(r => setComp(r.data)); }, []);
   const c = comp || {};
   const bySeverity = c.by_severity || {};
+  const compEvaluated = Boolean(c.evaluated && c.overall_score !== null && c.overall_score !== undefined);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-        <MetricCard label="Overall Compliance Score" value={`${c.overall_score ?? '—'}%`} color={c.overall_score >= 80 ? '#22c55e' : c.overall_score >= 60 ? '#f97316' : '#ef4444'} />
+        <MetricCard label="Overall Compliance Score" value={compEvaluated ? `${c.overall_score}%` : '—'} color={!compEvaluated ? undefined : c.overall_score >= 80 ? '#22c55e' : c.overall_score >= 60 ? '#f97316' : '#ef4444'} />
         <MetricCard label="Admission Violations" value={c.total_violations ?? '—'} color={c.total_violations > 0 ? '#f97316' : undefined} />
         <MetricCard label="Denied" value={c.denied ?? '—'} color="#22c55e" />
         <MetricCard label="Allowed" value={c.allowed ?? '—'} color={c.allowed > 0 ? '#ef4444' : undefined} />
@@ -643,7 +1102,7 @@ function AnalyticsTab() {
         <SectionCard title="Runtime Alerts — 14 Day Trend" className="flex-[2]">
           <div style={{ display: 'flex', alignItems: 'flex-end', gap: 3, height: 80, paddingBottom: 24, minWidth: 320 }}>
             {(a.runtime_alert_trend || []).map((p: any) => (
-              <div key={p.date} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, height: '100%', justifyContent: 'flex-end' }}>
+              <div key={p.date} title={`${p.date}: ${p.count} runtime alert${p.count === 1 ? '' : 's'}`} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, height: '100%', justifyContent: 'flex-end' }}>
                 <div style={{ width: '80%', background: p.count > 4 ? '#ef4444' : p.count > 2 ? '#f97316' : 'var(--accent)', borderRadius: 2, height: `${(p.count / maxAlerts) * 56 + 4}px`, minHeight: 4 }} />
                 <span style={{ fontSize: 9, color: 'var(--text-3)' }}>{p.date?.slice(5)}</span>
               </div>
@@ -652,6 +1111,7 @@ function AnalyticsTab() {
         </SectionCard>
         <SectionCard title="Alerts by Type" className="flex-1">
           <div style={{ minWidth: 260 }}>
+            {(a.alert_by_type || []).length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No runtime alerts recorded.</div>}
             {(a.alert_by_type || []).map((t: any) => (
               <div key={t.type} style={{ marginBottom: 10 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
@@ -683,6 +1143,7 @@ function AnalyticsTab() {
         </SectionCard>
         <SectionCard title="Namespace Risk" className="flex-1">
           <div style={{ minWidth: 300 }}>
+            {(a.namespace_risk || []).length === 0 && <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No pods ingested yet.</div>}
             {(a.namespace_risk || []).map((ns: any) => (
               <div key={ns.namespace} style={{ marginBottom: 12 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>

@@ -50,6 +50,14 @@ func createDefenseEvasionTables() {
 			severity TEXT DEFAULT 'critical', status TEXT DEFAULT 'open',
 			hostname TEXT DEFAULT '', created_at TIMESTAMPTZ DEFAULT NOW()
 		)`,
+		`CREATE TABLE IF NOT EXISTS de_collectors (
+			id SERIAL PRIMARY KEY, tenant_id INTEGER NOT NULL,
+			name TEXT NOT NULL DEFAULT '', collector_type TEXT NOT NULL DEFAULT 'sysmon_wef',
+			hostname TEXT NOT NULL DEFAULT '', os_platform TEXT NOT NULL DEFAULT 'windows',
+			ingest_token_hash TEXT NOT NULL DEFAULT '', ingest_token_prefix TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending_ingest', events_ingested INTEGER NOT NULL DEFAULT 0,
+			last_sync TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT NOW()
+		)`,
 	}
 	for _, s := range stmts {
 		database.DB.Exec(s) // #nosec G104 -- error is intentionally ignored at this call site
@@ -61,16 +69,31 @@ func GetDEDashboard(c *gin.Context) {
 	createDefenseEvasionTables()
 	tid := tenantIDFromContext(c)
 	var totalAlerts, activeAttempts, disabledControls, tamperEvents, amsiBypasses, highRiskHosts int
-	var coverage float64
+	var totalEvents, totalControls, enrolledAgents, collectors, connectedCollectors int
+	mitreCounts := map[string]int{}
 	topCategories := []string{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND status='open'`, tid).Scan(&totalAlerts)                                             // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '24h'`, tid).Scan(&activeAttempts)                        // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status!='active'`, tid).Scan(&disabledControls)                                   // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM de_tamper WHERE tenant_id=$1`, tid).Scan(&tamperEvents)                                                              // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND (technique ILIKE '%amsi%' OR LOWER(cmdline) LIKE '%amsi%')`, tid).Scan(&amsiBypasses) // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(DISTINCT hostname) FROM de_events WHERE tenant_id=$1`, tid).Scan(&highRiskHosts)                                             // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(10,0),0) FROM (SELECT DISTINCT SPLIT_PART(mitre_id, '.', 1) FROM de_events WHERE tenant_id=$1 AND mitre_id != '') t`, tid).Scan(&coverage) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND status='open'`, tid).Scan(&totalAlerts)                                                    // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND status='open' AND created_at>NOW()-INTERVAL '24h'`, tid).Scan(&activeAttempts)             // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1`, tid).Scan(&totalEvents)                                                                      // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1`, tid).Scan(&totalControls)                                                                  // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status!='active'`, tid).Scan(&disabledControls)                                          // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM de_tamper WHERE tenant_id=$1 AND status='open'`, tid).Scan(&tamperEvents)                                                   // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND (technique ILIKE '%amsi%' OR LOWER(cmdline) LIKE '%amsi%')`, tid).Scan(&amsiBypasses)       // #nosec G104
+		tx.QueryRow(`SELECT COUNT(DISTINCT hostname) FROM de_events WHERE tenant_id=$1 AND status='open' AND hostname<>''`, tid).Scan(&highRiskHosts)                  // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1`, tid).Scan(&enrolledAgents)                                                                      // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM de_collectors WHERE tenant_id=$1`, tid).Scan(&collectors)                                                                   // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM de_collectors WHERE tenant_id=$1 AND status='connected'`, tid).Scan(&connectedCollectors)                                   // #nosec G104
+		if rows, err := tx.Query(`SELECT mitre_id, COUNT(*) FROM de_events WHERE tenant_id=$1 AND mitre_id != '' GROUP BY mitre_id`, tid); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id string
+				var n int
+				if rows.Scan(&id, &n) == nil {
+					mitreCounts[id] = n
+				}
+			}
+		}
 		if rows, err := tx.Query(`SELECT category, COUNT(*) FROM de_events WHERE tenant_id=$1 AND category != '' GROUP BY category ORDER BY COUNT(*) DESC LIMIT 12`, tid); err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -83,9 +106,8 @@ func GetDEDashboard(c *gin.Context) {
 		}
 		return nil
 	})
-	if coverage > 100 {
-		coverage = 100
-	}
+	mitreObserved, mitreTotal, mitrePct := services.ComputeDEMitreCoverage(mitreCounts)
+	hasData := totalEvents > 0 || totalControls > 0 || tamperEvents > 0 || collectors > 0
 	c.JSON(http.StatusOK, gin.H{
 		"defense_evasion_alerts":     totalAlerts,
 		"active_evasion_attempts":    activeAttempts,
@@ -93,9 +115,272 @@ func GetDEDashboard(c *gin.Context) {
 		"tamper_events":              tamperEvents,
 		"amsi_bypass_attempts":       amsiBypasses,
 		"high_risk_hosts":            highRiskHosts,
-		"mitre_coverage":             int(coverage),
+		"mitre_observed":             mitreObserved,
+		"mitre_total":                mitreTotal,
+		"mitre_coverage":             mitrePct,
+		"enrolled_agents":            enrolledAgents,
+		"collectors":                 collectors,
+		"connected_collectors":       connectedCollectors,
+		"total_events":               totalEvents,
+		"total_controls":             totalControls,
+		"has_data":                   hasData,
 		"top_categories":             topCategories,
 	})
+}
+
+// ── Defense Evasion Telemetry Collectors & Agent Bridge ──────────────────────
+
+// GetDECollectors — GET /api/de/collectors
+func GetDECollectors(c *gin.Context) {
+	createDefenseEvasionTables()
+	tid := tenantIDFromContext(c)
+	type Collector struct {
+		ID                int    `json:"id"`
+		Name              string `json:"name"`
+		CollectorType     string `json:"collector_type"`
+		Hostname          string `json:"hostname"`
+		OSPlatform        string `json:"os_platform"`
+		IngestTokenPrefix string `json:"ingest_token_prefix"`
+		Status            string `json:"status"`
+		EventsIngested    int    `json:"events_ingested"`
+		LastSync          string `json:"last_sync"`
+		CreatedAt         string `json:"created_at"`
+	}
+	collectors := []Collector{}
+	if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, name, collector_type, hostname, os_platform,
+			ingest_token_prefix, status, events_ingested,
+			COALESCE(TO_CHAR(last_sync AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),''), created_at
+			FROM de_collectors WHERE tenant_id=$1 ORDER BY id DESC LIMIT 100`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var col Collector
+			if rows.Scan(&col.ID, &col.Name, &col.CollectorType, &col.Hostname, &col.OSPlatform,
+				&col.IngestTokenPrefix, &col.Status, &col.EventsIngested, &col.LastSync, &col.CreatedAt) == nil {
+				collectors = append(collectors, col)
+			}
+		}
+		return nil
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, collectors)
+}
+
+// PostDECollector — POST /api/de/collectors
+func PostDECollector(c *gin.Context) {
+	createDefenseEvasionTables()
+	tid := tenantIDFromContext(c)
+	var body struct {
+		Name          string `json:"name"`
+		CollectorType string `json:"collector_type"`
+		Hostname      string `json:"hostname"`
+		OSPlatform    string `json:"os_platform"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Name) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "collector name is required"})
+		return
+	}
+	ctype := strings.ToLower(strings.TrimSpace(body.CollectorType))
+	if ctype == "" {
+		ctype = "sysmon_wef"
+	}
+	osPlat := strings.ToLower(strings.TrimSpace(body.OSPlatform))
+	if osPlat == "" {
+		osPlat = "windows"
+	}
+	rawToken, hash, prefix, err := services.GenerateDEIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate X-DE-Token"})
+		return
+	}
+	var id int
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO de_collectors
+			(tenant_id, name, collector_type, hostname, os_platform, ingest_token_hash, ingest_token_prefix, status)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,'pending_ingest') RETURNING id`,
+			tid, strings.TrimSpace(body.Name), ctype, strings.TrimSpace(body.Hostname), osPlat, hash, prefix).Scan(&id)
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{
+		"id":                  id,
+		"name":                strings.TrimSpace(body.Name),
+		"collector_type":      ctype,
+		"os_platform":         osPlat,
+		"status":              "pending_ingest",
+		"ingest_token":        rawToken,
+		"ingest_token_prefix": prefix,
+	})
+}
+
+// RotateDECollectorToken — POST /api/de/collectors/:id/rotate-token
+func RotateDECollectorToken(c *gin.Context) {
+	createDefenseEvasionTables()
+	tid := tenantIDFromContext(c)
+	cid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || cid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid collector id"})
+		return
+	}
+	rawToken, hash, prefix, err := services.GenerateDEIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
+		return
+	}
+	var affected int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, uerr := tx.Exec(`UPDATE de_collectors SET ingest_token_hash=$1, ingest_token_prefix=$2 WHERE tenant_id=$3 AND id=$4`,
+			hash, prefix, tid, cid)
+		if uerr != nil {
+			return uerr
+		}
+		affected, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if affected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "collector not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "ingest_token": rawToken, "ingest_token_prefix": prefix})
+}
+
+// DeleteDECollector — DELETE /api/de/collectors/:id
+func DeleteDECollector(c *gin.Context) {
+	createDefenseEvasionTables()
+	tid := tenantIDFromContext(c)
+	cid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || cid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid collector id"})
+		return
+	}
+	var deleted int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, derr := tx.Exec(`DELETE FROM de_collectors WHERE tenant_id=$1 AND id=$2`, tid, cid)
+		if derr != nil {
+			return derr
+		}
+		deleted, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if deleted == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "collector not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// PostDESyncAgents — POST /api/de/sync-agents
+func PostDESyncAgents(c *gin.Context) {
+	createDefenseEvasionTables()
+	tid := tenantIDFromContext(c)
+	summary, err := services.SyncDEFromEnrolledAgents(c.Request.Context(), tid)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, summary)
+}
+
+// PatchDEEvent — PATCH /api/de/events/:id
+func PatchDEEvent(c *gin.Context) {
+	createDefenseEvasionTables()
+	tid := tenantIDFromContext(c)
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid event id"})
+		return
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid payload"})
+		return
+	}
+	st := strings.ToLower(strings.TrimSpace(body.Status))
+	valid := map[string]bool{"open": true, "investigating": true, "contained": true, "resolved": true, "false_positive": true}
+	if !valid[st] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be one of: open, investigating, contained, resolved, false_positive"})
+		return
+	}
+	var affected int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, uerr := tx.Exec(`UPDATE de_events SET status=$1 WHERE id=$2 AND tenant_id=$3`, st, id, tid)
+		if uerr != nil {
+			return uerr
+		}
+		affected, _ = res.RowsAffected()
+		if affected > 0 {
+			_, _ = services.RebuildDECorrelations(tx, tid)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if affected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "event not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "status": st})
+}
+
+// PatchDETamper — PATCH /api/de/tamper/:id
+func PatchDETamper(c *gin.Context) {
+	createDefenseEvasionTables()
+	tid := tenantIDFromContext(c)
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid tamper event id"})
+		return
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid payload"})
+		return
+	}
+	st := strings.ToLower(strings.TrimSpace(body.Status))
+	valid := map[string]bool{"open": true, "investigating": true, "contained": true, "resolved": true, "false_positive": true}
+	if !valid[st] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be one of: open, investigating, contained, resolved, false_positive"})
+		return
+	}
+	var affected int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, uerr := tx.Exec(`UPDATE de_tamper SET status=$1 WHERE id=$2 AND tenant_id=$3`, st, id, tid)
+		if uerr != nil {
+			return uerr
+		}
+		affected, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if affected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "tamper event not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "status": st})
 }
 
 // GetDEControls — GET /api/de/controls
@@ -157,11 +442,27 @@ func GetDETamper(c *gin.Context) {
 		Status    string `json:"status"`
 		CreatedAt string `json:"created_at"`
 	}
+	q := `SELECT id, hostname, target, action, actor_pid, actor_name, severity, mitre_id, status, created_at
+		FROM de_tamper WHERE tenant_id=$1`
+	args := []interface{}{tid}
+	idx := 2
+	if st := strings.TrimSpace(c.Query("status")); st != "" && st != "all" {
+		q += fmt.Sprintf(" AND status=$%d", idx)
+		args = append(args, st)
+		idx++
+	}
+	if search := strings.TrimSpace(c.Query("search")); search != "" {
+		pat := "%" + search + "%"
+		q += fmt.Sprintf(" AND (hostname ILIKE $%d OR target ILIKE $%d OR action ILIKE $%d OR actor_name ILIKE $%d OR mitre_id ILIKE $%d)", idx, idx, idx, idx, idx)
+		args = append(args, pat)
+		idx++
+	}
+	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", idx)
+	args = append(args, limit)
 	events := []TamperEvent{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		// #nosec G104 -- error is intentionally ignored at this call site
-		rows, _ := tx.Query(`SELECT id, hostname, target, action, actor_pid, actor_name, severity, mitre_id, status, created_at
-			FROM de_tamper WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		rows, _ := tx.Query(q, args...)
 		if rows != nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -197,11 +498,27 @@ func GetDELogEvasion(c *gin.Context) {
 		UserName    string `json:"user_name"`
 		CreatedAt   string `json:"created_at"`
 	}
+	q := `SELECT id, hostname, technique, mitre_id, severity, status, description, process_name, cmdline, user_name, created_at
+		FROM de_events WHERE tenant_id=$1 AND category='log_evasion'`
+	args := []interface{}{tid}
+	idx := 2
+	if st := strings.TrimSpace(c.Query("status")); st != "" && st != "all" {
+		q += fmt.Sprintf(" AND status=$%d", idx)
+		args = append(args, st)
+		idx++
+	}
+	if search := strings.TrimSpace(c.Query("search")); search != "" {
+		pat := "%" + search + "%"
+		q += fmt.Sprintf(" AND (hostname ILIKE $%d OR technique ILIKE $%d OR description ILIKE $%d OR cmdline ILIKE $%d OR user_name ILIKE $%d OR mitre_id ILIKE $%d)", idx, idx, idx, idx, idx, idx)
+		args = append(args, pat)
+		idx++
+	}
+	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", idx)
+	args = append(args, limit)
 	events := []Event{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		// #nosec G104 -- error is intentionally ignored at this call site
-		rows, _ := tx.Query(`SELECT id, hostname, technique, mitre_id, severity, status, description, process_name, cmdline, user_name, created_at
-			FROM de_events WHERE tenant_id=$1 AND category='log_evasion' ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		rows, _ := tx.Query(q, args...)
 		if rows != nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -231,6 +548,17 @@ func GetDEEvasionEvents(c *gin.Context) {
 	if cat := c.Query("category"); cat != "" {
 		q += fmt.Sprintf(" AND category=$%d", i)
 		args = append(args, cat)
+		i++
+	}
+	if st := strings.TrimSpace(c.Query("status")); st != "" && st != "all" {
+		q += fmt.Sprintf(" AND status=$%d", i)
+		args = append(args, st)
+		i++
+	}
+	if search := strings.TrimSpace(c.Query("search")); search != "" {
+		pat := "%" + search + "%"
+		q += fmt.Sprintf(" AND (technique ILIKE $%d OR hostname ILIKE $%d OR process_name ILIKE $%d OR cmdline ILIKE $%d OR user_name ILIKE $%d OR mitre_id ILIKE $%d OR description ILIKE $%d)", i, i, i, i, i, i, i)
+		args = append(args, pat)
 		i++
 	}
 	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", i)
@@ -276,17 +604,17 @@ func GetDEBehavioral(c *gin.Context) {
 	detections := []map[string]interface{}{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
-			SELECT id, technique, process_name, cmdline, severity, mitre_id, hostname, description
+			SELECT id, technique, process_name, cmdline, severity, status, mitre_id, hostname, description
 			FROM de_events WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
 				var id int
-				var technique, process, cmdline, severity, mitre, hostname, desc string
-				if rows.Scan(&id, &technique, &process, &cmdline, &severity, &mitre, &hostname, &desc) == nil {
+				var technique, process, cmdline, severity, status, mitre, hostname, desc string
+				if rows.Scan(&id, &technique, &process, &cmdline, &severity, &status, &mitre, &hostname, &desc) == nil {
 					detections = append(detections, map[string]interface{}{
 						"id": id, "rule": technique, "process": process, "cmdline": cmdline,
-						"severity": severity, "mitre": mitre, "hostname": hostname, "description": desc,
+						"severity": severity, "status": status, "mitre": mitre, "hostname": hostname, "description": desc,
 					})
 				}
 			}
@@ -355,38 +683,20 @@ func GetDEMITRE(c *gin.Context) {
 		return nil
 	})
 
-	type subTech struct{ id, name string }
-	type tech struct {
-		id, name, severity string
-		subs               []subTech
-	}
-	reference := []tech{
-		{"T1027", "Obfuscated Files or Information", "high", []subTech{{"T1027.001", "Binary Padding"}, {"T1027.002", "Software Packing"}, {"T1027.004", "Compile After Delivery"}, {"T1027.010", "Command Obfuscation"}}},
-		{"T1036", "Masquerading", "high", []subTech{{"T1036.003", "Rename System Utilities"}, {"T1036.004", "Masquerade Task or Service"}, {"T1036.005", "Match Legitimate Name or Location"}}},
-		{"T1055", "Process Injection", "critical", []subTech{{"T1055.001", "DLL Injection"}, {"T1055.012", "Process Hollowing"}}},
-		{"T1070", "Indicator Removal", "critical", []subTech{{"T1070.001", "Clear Windows Event Logs"}, {"T1070.003", "Clear Command History"}, {"T1070.004", "File Deletion"}}},
-		{"T1112", "Modify Registry", "high", []subTech{}},
-		{"T1218", "System Binary Proxy Execution", "high", []subTech{{"T1218.005", "Mshta"}, {"T1218.007", "Msiexec"}, {"T1218.011", "Rundll32"}}},
-		{"T1562", "Impair Defenses", "critical", []subTech{{"T1562.001", "Disable or Modify Tools"}, {"T1562.002", "Disable Windows Event Logging"}, {"T1562.004", "Disable or Modify System Firewall"}, {"T1562.006", "Indicator Blocking"}, {"T1562.009", "Safe Mode Boot"}}},
-		{"T1134", "Access Token Manipulation", "high", []subTech{{"T1134.001", "Token Impersonation/Theft"}, {"T1134.002", "Create Process with Token"}}},
-		{"T1202", "Indirect Command Execution", "medium", []subTech{}},
-		{"T1497", "Virtualization/Sandbox Evasion", "medium", []subTech{{"T1497.001", "System Checks"}, {"T1497.003", "Time Based Evasion"}}},
-	}
-
 	techniques := []map[string]interface{}{}
-	for _, t := range reference {
+	for _, t := range services.DEMitreReference {
 		subs := []map[string]interface{}{}
-		techTotal := counts[t.id]
-		for _, s := range t.subs {
-			cnt := counts[s.id]
+		techTotal := counts[t.ID]
+		for _, s := range t.Subs {
+			cnt := counts[s.ID]
 			techTotal += cnt
 			subs = append(subs, map[string]interface{}{
-				"id": s.id, "name": s.name, "detected": cnt > 0, "count": cnt,
+				"id": s.ID, "name": s.Name, "detected": cnt > 0, "count": cnt,
 			})
 		}
 		techniques = append(techniques, map[string]interface{}{
-			"id": t.id, "name": t.name, "sub_techniques": subs,
-			"detected": techTotal > 0, "count": techTotal, "severity": t.severity,
+			"id": t.ID, "name": t.Name, "sub_techniques": subs,
+			"detected": techTotal > 0, "count": techTotal, "severity": t.Severity,
 		})
 	}
 
@@ -406,21 +716,27 @@ func GetDEThreatIntel(c *gin.Context) {
 	// from de_events) instead of fabricating attribution data.
 	type techRow struct {
 		Technique string `json:"technique"`
+		MitreID   string `json:"mitre_id"`
 		Count     int    `json:"count"`
+		HostCount int    `json:"host_count"`
 		Severity  string `json:"severity"`
+		LastSeen  string `json:"last_seen"`
 	}
 	techniques := []techRow{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		// #nosec G104 -- error is intentionally ignored at this call site
 		rows, _ := tx.Query(`
-			SELECT technique, COUNT(*), MODE() WITHIN GROUP (ORDER BY severity)
+			SELECT technique, COALESCE(MODE() WITHIN GROUP (ORDER BY mitre_id),''),
+				COUNT(*), COUNT(DISTINCT NULLIF(hostname,'')),
+				COALESCE(MODE() WITHIN GROUP (ORDER BY severity),'medium'),
+				MAX(created_at)
 			FROM de_events WHERE tenant_id=$1 AND technique != ''
-			GROUP BY technique ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+			GROUP BY technique ORDER BY COUNT(*) DESC LIMIT 15`, tid)
 		if rows != nil {
 			defer rows.Close()
 			for rows.Next() {
 				var r techRow
-				if rows.Scan(&r.Technique, &r.Count, &r.Severity) == nil {
+				if rows.Scan(&r.Technique, &r.MitreID, &r.Count, &r.HostCount, &r.Severity, &r.LastSeen) == nil {
 					techniques = append(techniques, r)
 				}
 			}
@@ -498,7 +814,7 @@ func GetDEAnalytics(c *gin.Context) {
 		Coverage int    `json:"coverage"`
 	}
 	controlStatus := []controlRow{}
-	var mitreCoverage float64
+	mitreCounts := map[string]int{}
 
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		for i := 13; i >= 0; i-- {
@@ -554,19 +870,26 @@ func GetDEAnalytics(c *gin.Context) {
 			}
 		}
 
-		tx.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(10,0),0) FROM (SELECT DISTINCT SPLIT_PART(mitre_id, '.', 1) FROM de_events WHERE tenant_id=$1 AND mitre_id != '') t`, tid).Scan(&mitreCoverage) // #nosec G104 -- error is intentionally ignored at this call site
-		if mitreCoverage > 100 {
-			mitreCoverage = 100
+		if rows, err := tx.Query(`SELECT mitre_id, COUNT(*) FROM de_events WHERE tenant_id=$1 AND mitre_id != '' GROUP BY mitre_id`, tid); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id string
+				var n int
+				if rows.Scan(&id, &n) == nil {
+					mitreCounts[id] = n
+				}
+			}
 		}
 		return nil
 	})
 
+	_, _, mitreCoveragePct := services.ComputeDEMitreCoverage(mitreCounts)
 	c.JSON(http.StatusOK, gin.H{
 		"evasion_trend":           trend,
 		"top_techniques":          topTechniques,
 		"most_targeted_endpoints": targetedEndpoints,
 		"control_status":          controlStatus,
-		"mitre_coverage":          int(mitreCoverage),
+		"mitre_coverage":          mitreCoveragePct,
 	})
 }
 
@@ -654,9 +977,9 @@ func PostDEResponse(c *gin.Context) {
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "hostname": body.Hostname, "message": fmt.Sprintf("isolate_host queued for agent %d, pending approval", agentID)})
 	case "kill_process":
-		pid, err := strconv.Atoi(body.Target)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "target must be a numeric pid"})
+		pid, err := strconv.Atoi(strings.TrimSpace(body.Target))
+		if err != nil || pid <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "target must be a positive numeric pid (> 0)"})
 			return
 		}
 		agentID, err := resolveAgent(body.Hostname)
@@ -670,19 +993,32 @@ func PostDEResponse(c *gin.Context) {
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "hostname": body.Hostname, "target": body.Target, "message": fmt.Sprintf("kill_process(pid=%d) queued for agent %d, pending approval", pid, agentID)})
 	case "create_incident":
+		hostTrim := strings.TrimSpace(body.Hostname)
+		targetTrim := strings.TrimSpace(body.Target)
+		reasonTrim := strings.TrimSpace(body.Reason)
+		if hostTrim == "" && targetTrim == "" && reasonTrim == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "hostname, target, or reason is required to create an incident"})
+			return
+		}
+		title := "Defense Evasion Escalation"
+		if hostTrim != "" {
+			title += ": " + hostTrim
+		} else if targetTrim != "" {
+			title += ": " + targetTrim
+		}
 		var incidentID int
 		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
 			return tx.QueryRow(`
 				INSERT INTO incidents (tenant_id, title, description, severity, status)
 				VALUES ($1,$2,$3,'high','open') RETURNING id`,
-				tid, "Defense Evasion Escalation: "+body.Hostname,
-				fmt.Sprintf("Escalated from Defense Evasion. Target: %s, Reason: %s", body.Target, body.Reason),
+				tid, title,
+				fmt.Sprintf("Escalated from Defense Evasion. Host: %s, Target: %s, Reason: %s", hostTrim, targetTrim, reasonTrim),
 			).Scan(&incidentID)
 		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "hostname": body.Hostname, "message": fmt.Sprintf("Incident #%d created and assigned to SOC Tier 2", incidentID)})
+		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "hostname": hostTrim, "message": fmt.Sprintf("Incident #%d created and assigned to SOC Tier 2", incidentID)})
 	case "collect_memory":
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "no real agent capability exists for full memory dump collection"})
 	default:

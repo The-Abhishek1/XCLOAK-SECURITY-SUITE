@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,6 +81,20 @@ func createEmailSecurityTables() {
 			enabled BOOLEAN DEFAULT true, priority INTEGER DEFAULT 100,
 			created_at TIMESTAMPTZ DEFAULT NOW()
 		)`,
+		`CREATE TABLE IF NOT EXISTS email_connectors (
+			id SERIAL PRIMARY KEY, tenant_id INTEGER NOT NULL,
+			name TEXT NOT NULL, provider TEXT NOT NULL,
+			connection_mode TEXT NOT NULL DEFAULT 'push',
+			mailbox_or_domain TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending_ingest',
+			credentials_enc TEXT NOT NULL DEFAULT '',
+			ingest_token_hash TEXT NOT NULL DEFAULT '',
+			ingest_token_prefix TEXT NOT NULL DEFAULT '',
+			messages_synced INTEGER NOT NULL DEFAULT 0,
+			threats_found INTEGER NOT NULL DEFAULT 0,
+			last_sync TIMESTAMPTZ, last_error TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`,
 	}
 	for _, s := range stmts {
 		database.DB.Exec(s) // #nosec G104 -- error is intentionally ignored at this call site
@@ -91,52 +106,350 @@ func createEmailSecurityTables() {
 	for _, col := range []string{"spf_result", "dkim_result", "dmarc_result", "dmarc_policy"} {
 		database.DB.Exec(fmt.Sprintf(`ALTER TABLE email_messages ADD COLUMN IF NOT EXISTS %s TEXT DEFAULT 'none'`, col)) // #nosec G104 -- error is intentionally ignored at this call site
 	}
+	database.DB.Exec(`ALTER TABLE email_attachments ADD COLUMN IF NOT EXISTS message_ref TEXT NOT NULL DEFAULT ''`) // #nosec G104 -- error is intentionally ignored at this call site
+	database.DB.Exec(`ALTER TABLE email_urls ADD COLUMN IF NOT EXISTS message_ref TEXT NOT NULL DEFAULT ''`)        // #nosec G104 -- error is intentionally ignored at this call site
 }
 
 // GetEmailDashboard — GET /api/email/dashboard
 func GetEmailDashboard(c *gin.Context) {
 	createEmailSecurityTables()
 	tid := tenantIDFromContext(c)
-	var processed, delivered, blocked, phishing, malware, bec, spam int
+	var processed, delivered, blocked, phishing, malwareMsgs, malwareAtts, bec, spam int
 	var urlClicks int
 	var highRisk int
+	var connectorsCount int
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1`, tid).Scan(&processed)                                       // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND status='delivered'`, tid).Scan(&delivered)                // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND status IN ('blocked','quarantined')`, tid).Scan(&blocked) // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='phishing'`, tid).Scan(&phishing)             // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='malware'`, tid).Scan(&malware)               // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='malware'`, tid).Scan(&malwareMsgs)           // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM email_attachments WHERE tenant_id=$1 AND verdict='malicious'`, tid).Scan(&malwareAtts)          // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='bec'`, tid).Scan(&bec)                       // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM email_messages WHERE tenant_id=$1 AND threat_type='spam'`, tid).Scan(&spam)                     // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COALESCE(SUM(click_count),0) FROM email_urls WHERE tenant_id=$1`, tid).Scan(&urlClicks)                       // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM email_user_risk WHERE tenant_id=$1 AND risk_score>=70`, tid).Scan(&highRisk)                    // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM email_connectors WHERE tenant_id=$1`, tid).Scan(&connectorsCount)                               // #nosec G104 -- error is intentionally ignored at this call site
 		return nil
 	})
 	spamRate := 0
 	if processed > 0 {
 		spamRate = spam * 100 / processed
 	}
-	score := 0
+	var score interface{}
 	if processed > 0 {
-		score = 100 - (phishing+malware+bec)*2 - blocked
-		if score < 0 {
-			score = 0
-		} else if score > 100 {
-			score = 100
+		threats := phishing + malwareMsgs + bec
+		s := 100 - (threats * 100 / processed)
+		if s < 0 {
+			s = 0
+		} else if s > 100 {
+			s = 100
 		}
+		score = s
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"emails_processed":     processed,
 		"emails_delivered":     delivered,
 		"emails_blocked":       blocked,
 		"phishing_attempts":    phishing,
-		"malware_attachments":  malware,
+		"malware_attachments":  malwareAtts,
 		"bec_attempts":         bec,
 		"spam_rate":            spamRate,
 		"url_clicks":           urlClicks,
 		"high_risk_users":      highRisk,
 		"email_security_score": score,
+		"score_evaluated":      processed > 0,
+		"connectors_count":     connectorsCount,
 	})
+}
+
+// ── Email Connectors (Read-Only Mailbox API + Push-Ingest Gateway) ────────────
+
+var validEmailProviders = map[string]bool{
+	"m365":             true,
+	"google_workspace": true,
+	"imap":             true,
+	"proofpoint":       true,
+	"mimecast":         true,
+	"smtp_relay":       true,
+}
+
+// GetEmailConnectors — GET /api/email/connectors
+func GetEmailConnectors(c *gin.Context) {
+	createEmailSecurityTables()
+	tid := tenantIDFromContext(c)
+	type Conn struct {
+		ID                int     `json:"id"`
+		Name              string  `json:"name"`
+		Provider          string  `json:"provider"`
+		ConnectionMode    string  `json:"connection_mode"`
+		MailboxOrDomain   string  `json:"mailbox_or_domain"`
+		Status            string  `json:"status"`
+		HasCredentials    bool    `json:"has_credentials"`
+		IngestTokenPrefix string  `json:"ingest_token_prefix"`
+		MessagesSynced    int     `json:"messages_synced"`
+		ThreatsFound      int     `json:"threats_found"`
+		LastSync          *string `json:"last_sync"`
+		LastError         string  `json:"last_error"`
+		CreatedAt         string  `json:"created_at"`
+	}
+	out := []Conn{}
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
+			SELECT id, name, provider, COALESCE(connection_mode,'push'), COALESCE(mailbox_or_domain,''),
+			       COALESCE(status,'pending_ingest'), COALESCE(credentials_enc,'') <> '',
+			       COALESCE(ingest_token_prefix,''), messages_synced, threats_found,
+			       last_sync, COALESCE(last_error,''), created_at
+			FROM email_connectors WHERE tenant_id=$1 ORDER BY created_at DESC`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var cn Conn
+			if rows.Scan(&cn.ID, &cn.Name, &cn.Provider, &cn.ConnectionMode, &cn.MailboxOrDomain,
+				&cn.Status, &cn.HasCredentials, &cn.IngestTokenPrefix, &cn.MessagesSynced,
+				&cn.ThreatsFound, &cn.LastSync, &cn.LastError, &cn.CreatedAt) == nil {
+				out = append(out, cn)
+			}
+		}
+		return rows.Err()
+	})
+	c.JSON(http.StatusOK, out)
+}
+
+// PostEmailConnector — POST /api/email/connectors
+func PostEmailConnector(c *gin.Context) {
+	createEmailSecurityTables()
+	tid := tenantIDFromContext(c)
+	var body struct {
+		Name            string                    `json:"name"`
+		Provider        string                    `json:"provider"`
+		ConnectionMode  string                    `json:"connection_mode"` // "api" | "push"
+		MailboxOrDomain string                    `json:"mailbox_or_domain"`
+		Verify          bool                      `json:"verify"`
+		Credentials     services.EmailCredentials `json:"credentials"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body: " + err.Error()})
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	body.Provider = strings.ToLower(strings.TrimSpace(body.Provider))
+	body.MailboxOrDomain = strings.TrimSpace(body.MailboxOrDomain)
+	if body.Name == "" || body.Provider == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "name and provider are required"})
+		return
+	}
+	if !validEmailProviders[body.Provider] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported provider (allowed: m365, google_workspace, imap, proofpoint, mimecast, smtp_relay)"})
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(body.ConnectionMode))
+	if mode == "" {
+		mode = "push"
+	}
+	if mode != "api" && mode != "push" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "connection_mode must be 'api' or 'push'"})
+		return
+	}
+
+	status := "pending_ingest"
+	credEnc := ""
+	var verifiedInfo *services.EmailTestResult
+
+	if mode == "api" {
+		if body.Provider != "m365" && body.Provider != "google_workspace" && body.Provider != "imap" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "direct API mode is supported for m365, google_workspace, and imap; use push mode for " + body.Provider})
+			return
+		}
+		if body.MailboxOrDomain == "" {
+			switch body.Provider {
+			case "m365":
+				body.MailboxOrDomain = strings.TrimSpace(body.Credentials.M365Mailbox)
+			case "google_workspace":
+				body.MailboxOrDomain = strings.TrimSpace(body.Credentials.GoogleMailbox)
+			case "imap":
+				body.MailboxOrDomain = strings.TrimSpace(body.Credentials.IMAPUsername)
+			}
+		}
+		if body.Verify {
+			res, err := services.TestEmailConnectorConnection(c.Request.Context(), body.Provider, body.MailboxOrDomain, body.Credentials)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "mailbox verification failed: " + err.Error(), "test_result": res})
+				return
+			}
+			verifiedInfo = &res
+			if res.Mailbox != "" {
+				body.MailboxOrDomain = res.Mailbox
+			}
+			status = "connected"
+		} else {
+			status = "configured"
+		}
+		var encErr error
+		credEnc, encErr = services.EncryptEmailCredentials(body.Credentials)
+		if encErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encrypt mailbox credentials: " + encErr.Error()})
+			return
+		}
+	}
+
+	tokenPlain, tokenHash, tokenPrefix, err := services.GenerateEmailIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate email ingest token"})
+		return
+	}
+
+	var id int
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO email_connectors (tenant_id, name, provider, connection_mode, mailbox_or_domain, status, credentials_enc, ingest_token_hash, ingest_token_prefix)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+			tid, body.Name, body.Provider, mode, body.MailboxOrDomain, status, credEnc, tokenHash, tokenPrefix).Scan(&id)
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save email connector: " + err.Error()})
+		return
+	}
+
+	resp := gin.H{
+		"id":                  id,
+		"ok":                  true,
+		"status":              status,
+		"connection_mode":     mode,
+		"ingest_token":        tokenPlain,
+		"ingest_token_prefix": tokenPrefix,
+	}
+	if verifiedInfo != nil {
+		resp["test_result"] = verifiedInfo
+	}
+	c.JSON(http.StatusCreated, resp)
+}
+
+// PostEmailConnectorTest — POST /api/email/connectors/:id/test
+func PostEmailConnectorTest(c *gin.Context) {
+	createEmailSecurityTables()
+	tid := tenantIDFromContext(c)
+	cid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || cid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid connector id"})
+		return
+	}
+	var provider, mailbox, mode, credEnc string
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT provider, COALESCE(mailbox_or_domain,''), COALESCE(connection_mode,'push'), COALESCE(credentials_enc,'')
+			FROM email_connectors WHERE tenant_id=$1 AND id=$2`, tid, cid).Scan(&provider, &mailbox, &mode, &credEnc)
+	})
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "email connector not found"})
+		return
+	}
+	if mode != "api" || credEnc == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "this connector is in push-ingest mode (no mailbox API credentials stored); send telemetry to POST /api/email/ingest/push with X-Email-Token"})
+		return
+	}
+	creds, err := services.DecryptEmailCredentials(credEnc)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	res, testErr := services.TestEmailConnectorConnection(c.Request.Context(), provider, mailbox, creds)
+	_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		if testErr != nil {
+			_, err := tx.Exec(`UPDATE email_connectors SET status='error', last_error=$1 WHERE tenant_id=$2 AND id=$3`, testErr.Error(), tid, cid)
+			return err
+		}
+		_, err := tx.Exec(`UPDATE email_connectors SET status='connected', last_error='' WHERE tenant_id=$1 AND id=$2`, tid, cid)
+		return err
+	})
+	if testErr != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"ok": false, "error": testErr.Error(), "test_result": res})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "test_result": res})
+}
+
+// PostEmailConnectorSync — POST /api/email/connectors/:id/sync
+func PostEmailConnectorSync(c *gin.Context) {
+	createEmailSecurityTables()
+	tid := tenantIDFromContext(c)
+	cid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || cid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid connector id"})
+		return
+	}
+	summary, err := services.SyncEmailConnector(c.Request.Context(), tid, cid)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"ok": false, "error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "summary": summary})
+}
+
+// PostEmailConnectorRotateToken — POST /api/email/connectors/:id/rotate-token
+func PostEmailConnectorRotateToken(c *gin.Context) {
+	createEmailSecurityTables()
+	tid := tenantIDFromContext(c)
+	cid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || cid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid connector id"})
+		return
+	}
+	tokenPlain, tokenHash, tokenPrefix, err := services.GenerateEmailIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
+		return
+	}
+	var updated int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE email_connectors SET ingest_token_hash=$1, ingest_token_prefix=$2 WHERE tenant_id=$3 AND id=$4`,
+			tokenHash, tokenPrefix, tid, cid)
+		if err != nil {
+			return err
+		}
+		updated, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if updated == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "email connector not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "ingest_token": tokenPlain, "ingest_token_prefix": tokenPrefix})
+}
+
+// DeleteEmailConnector — DELETE /api/email/connectors/:id
+func DeleteEmailConnector(c *gin.Context) {
+	createEmailSecurityTables()
+	tid := tenantIDFromContext(c)
+	cid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || cid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid connector id"})
+		return
+	}
+	var deleted int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM email_connectors WHERE tenant_id=$1 AND id=$2`, tid, cid)
+		if err != nil {
+			return err
+		}
+		deleted, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if deleted == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "email connector not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 // GetEmailMailFlow — GET /api/email/mail-flow
@@ -514,19 +827,23 @@ func GetEmailAuthResults(c *gin.Context) {
 		}
 		return nil
 	})
-	if total == 0 {
-		total = 1
+	spfRate, dkimRate, dmarcRate := 0, 0, 0
+	if total > 0 {
+		spfRate = spfPass * 100 / total
+		dkimRate = dkimPass * 100 / total
+		dmarcRate = dmarcPass * 100 / total
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"summary": gin.H{
 			"total":      total,
+			"evaluated":  total > 0,
 			"spf_pass":   spfPass,
 			"dkim_pass":  dkimPass,
 			"dmarc_pass": dmarcPass,
-			"spf_rate":   spfPass * 100 / total,
-			"dkim_rate":  dkimPass * 100 / total,
-			"dmarc_rate": dmarcPass * 100 / total,
+			"spf_rate":   spfRate,
+			"dkim_rate":  dkimRate,
+			"dmarc_rate": dmarcRate,
 		},
 		"domains": domains,
 	})
@@ -546,11 +863,16 @@ func GetEmailAuthResults(c *gin.Context) {
 func GetSenderIntelligence(c *gin.Context) {
 	createEmailSecurityTables()
 	tid := tenantIDFromContext(c)
-	domain := c.Query("domain")
-	email := c.Query("email")
+	domain := strings.ToLower(strings.TrimSpace(c.Query("domain")))
+	email := strings.ToLower(strings.TrimSpace(c.Query("email")))
+	if strings.Contains(domain, "@") {
+		if parts := strings.SplitN(domain, "@", 2); len(parts) == 2 {
+			domain = strings.TrimSpace(parts[1])
+		}
+	}
 	if domain == "" && email != "" {
-		if parts := strings.Split(email, "@"); len(parts) == 2 {
-			domain = parts[1]
+		if parts := strings.SplitN(email, "@", 2); len(parts) == 2 {
+			domain = strings.TrimSpace(parts[1])
 		}
 	}
 	if domain == "" {
@@ -837,7 +1159,7 @@ func GetEmailAnalytics(c *gin.Context) {
 	topURLs := []URLStat{}
 	var phishingTrend, becTrend []TrendPoint
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		sRows, _ := tx.Query(`SELECT sender, COUNT(*) as cnt FROM email_messages WHERE tenant_id=$1 GROUP BY sender ORDER BY cnt DESC LIMIT 10`, tid) // #nosec G104 -- error is intentionally ignored at this call site
+		sRows, _ := tx.Query(`SELECT sender, COUNT(*) as cnt FROM email_messages WHERE tenant_id=$1 AND threat_type != '' AND threat_type != 'clean' GROUP BY sender ORDER BY cnt DESC LIMIT 10`, tid) // #nosec G104 -- error is intentionally ignored at this call site
 		if sRows != nil {
 			defer sRows.Close()
 			for sRows.Next() {
@@ -1066,18 +1388,72 @@ func GetUserReported(c *gin.Context) {
 	c.JSON(http.StatusOK, reports)
 }
 
+// PostUserReported — POST /api/email/reported
+func PostUserReported(c *gin.Context) {
+	createEmailSecurityTables()
+	tid := tenantIDFromContext(c)
+	var body struct {
+		ReporterEmail  string `json:"reporter_email"`
+		MessageID      string `json:"message_id"`
+		Subject        string `json:"subject"`
+		OriginalSender string `json:"original_sender"`
+		AutoVerdict    string `json:"auto_verdict"`
+		AnalystNotes   string `json:"analyst_notes"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body: " + err.Error()})
+		return
+	}
+	body.Subject = strings.TrimSpace(body.Subject)
+	body.OriginalSender = strings.TrimSpace(body.OriginalSender)
+	body.ReporterEmail = strings.TrimSpace(body.ReporterEmail)
+	if body.Subject == "" && body.OriginalSender == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "subject or original_sender is required"})
+		return
+	}
+	if body.ReporterEmail == "" {
+		body.ReporterEmail = usernameFromContext(c)
+	}
+	if body.AutoVerdict == "" {
+		body.AutoVerdict = "suspicious"
+	}
+	var id int
+	err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO email_reported (tenant_id, reporter_email, message_id, subject, original_sender, reported_at, triage_status, analyst_notes, auto_verdict)
+			VALUES ($1,$2,$3,$4,$5,NOW(),'pending',$6,$7) RETURNING id`,
+			tid, body.ReporterEmail, body.MessageID, body.Subject, body.OriginalSender, body.AnalystNotes, body.AutoVerdict).Scan(&id)
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"id": id, "ok": true})
+}
+
+var validEmailTriageStatuses = map[string]bool{
+	"pending":            true,
+	"confirmed_phishing": true,
+	"false_positive":     true,
+	"escalated":          true,
+}
+
 // PatchUserReported — PATCH /api/email/reported/:id
-// Partial update: only columns actually present in the JSON body are set —
-// this used to unconditionally overwrite both columns from a Go struct with
-// zero-value defaults, so a caller that only meant to change triage_status
-// (like the mobile "Mark Reviewed" button, which never sends analyst_notes)
-// silently wiped out any existing analyst_notes on every call.
 func PatchUserReported(c *gin.Context) {
 	createEmailSecurityTables()
 	var body map[string]interface{}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+	if ts, ok := body["triage_status"]; ok {
+		s, isStr := ts.(string)
+		s = strings.TrimSpace(s)
+		if !isStr || !validEmailTriageStatuses[s] {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid triage_status (allowed: pending, confirmed_phishing, false_positive, escalated)"})
+			return
+		}
+		body["triage_status"] = s
 	}
 	allowed := map[string]bool{"triage_status": true, "analyst_notes": true}
 	setClauses, args := []string{}, []interface{}{}
@@ -1095,14 +1471,23 @@ func PatchUserReported(c *gin.Context) {
 	}
 	tid := tenantIDFromContext(c)
 	args = append(args, c.Param("id"), tid)
+	var updated int64
 	err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
-		_, err := tx.Exec(
+		res, err := tx.Exec(
 			fmt.Sprintf("UPDATE email_reported SET %s WHERE id=$%d AND tenant_id=$%d", strings.Join(setClauses, ","), i, i+1), // #nosec G201 -- SQL text is built from internal identifiers or intervals; user values stay parameterized
 			args...)
-		return err
+		if err != nil {
+			return err
+		}
+		updated, _ = res.RowsAffected()
+		return nil
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if updated == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "reported email not found"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -1129,6 +1514,7 @@ func PostEmailResponse(c *gin.Context) {
 		URL       string `json:"url"`
 		Hash      string `json:"hash"`
 		Email     string `json:"email"`
+		Subject   string `json:"subject"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Action == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "action required"})
@@ -1160,71 +1546,114 @@ func PostEmailResponse(c *gin.Context) {
 		}
 		message = fmt.Sprintf("Message %s marked quarantined", body.MessageID)
 	case "delete_email":
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "no mailbox / email gateway integration (M365, Google Workspace, Proofpoint) configured for " + body.Action})
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "mailbox message deletion requires write-scope mail API permissions; Xcloak connectors are read-only — use quarantine_email or delete in M365/Google Admin"})
 		return
 
 	case "block_sender":
-		if err := createEmailIOC(tid, "email", body.Sender, username); err != nil {
+		sender := strings.ToLower(strings.TrimSpace(body.Sender))
+		if sender == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "sender email required"})
+			return
+		}
+		if err := createEmailIOC(tid, "email", sender, username); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			var existing int
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM email_policies WHERE tenant_id=$1 AND policy_type='blocklist' AND action='block' AND lower(criteria)=$2`, tid, sender).Scan(&existing)
+			if existing > 0 {
+				return nil
+			}
 			_, err := tx.Exec(`INSERT INTO email_policies (tenant_id, name, policy_type, action, criteria, enabled, priority) VALUES ($1,$2,'blocklist','block',$3,TRUE,10)`,
-				tid, "Block Sender: "+body.Sender, body.Sender)
+				tid, "Block Sender: "+sender, sender)
 			return err
 		})
-		message = "Sender " + body.Sender + " added to IOC blocklist & email block policy"
+		message = "Sender " + sender + " added to IOC blocklist & email block policy"
 
 	case "block_domain":
-		if err := createEmailIOC(tid, "domain", body.Domain, username); err != nil {
+		dom := strings.ToLower(strings.TrimSpace(body.Domain))
+		if dom == "" && strings.Contains(body.Sender, "@") {
+			if parts := strings.SplitN(strings.TrimSpace(body.Sender), "@", 2); len(parts) == 2 {
+				dom = strings.ToLower(strings.TrimSpace(parts[1]))
+			}
+		} else if strings.Contains(dom, "@") {
+			if parts := strings.SplitN(dom, "@", 2); len(parts) == 2 {
+				dom = strings.ToLower(strings.TrimSpace(parts[1]))
+			}
+		}
+		if dom == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "domain required"})
+			return
+		}
+		if err := createEmailIOC(tid, "domain", dom, username); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			var existing int
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM email_policies WHERE tenant_id=$1 AND policy_type='blocklist' AND action='block' AND lower(criteria)=$2`, tid, dom).Scan(&existing)
+			if existing > 0 {
+				return nil
+			}
 			_, err := tx.Exec(`INSERT INTO email_policies (tenant_id, name, policy_type, action, criteria, enabled, priority) VALUES ($1,$2,'blocklist','block',$3,TRUE,10)`,
-				tid, "Block Domain: "+body.Domain, body.Domain)
+				tid, "Block Domain: "+dom, dom)
 			return err
 		})
-		message = "Domain " + body.Domain + " added to IOC blocklist & email block policy"
+		message = "Domain " + dom + " added to IOC blocklist & email block policy"
 
 	case "block_url":
-		if err := createEmailIOC(tid, "url", body.URL, username); err != nil {
+		u := strings.TrimSpace(body.URL)
+		if u == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "url required"})
+			return
+		}
+		if err := createEmailIOC(tid, "url", u, username); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		message = "URL blocked"
 
 	case "block_hash":
-		if body.Hash == "" {
+		h := strings.TrimSpace(body.Hash)
+		if h == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "hash required"})
 			return
 		}
-		if err := createEmailIOC(tid, services.GuessIOCType(body.Hash), body.Hash, username); err != nil {
+		if err := createEmailIOC(tid, services.GuessIOCType(h), h, username); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		message = "Attachment hash blocked"
 
 	case "reset_password":
-		if body.Email == "" {
+		em := strings.TrimSpace(body.Email)
+		if em == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "email required"})
 			return
 		}
-		// Same anti-enumeration design as the real /api/auth/forgot-password
-		// flow this reuses — always reports success regardless of whether
-		// the email matches a real account, so the response can't be used
-		// to probe which addresses have platform logins.
-		services.RequestPasswordReset(body.Email) // #nosec G104 -- error is intentionally ignored at this call site
-		message = "If " + body.Email + " has a platform account, a password reset was issued"
+		services.RequestPasswordReset(em) // #nosec G104 -- error is intentionally ignored at this call site
+		message = "If " + em + " has a platform account, a password reset was issued"
 
 	case "create_incident":
+		label := strings.TrimSpace(body.Sender)
+		if label == "" {
+			label = strings.TrimSpace(body.Subject)
+		}
+		if label == "" {
+			label = strings.TrimSpace(body.MessageID)
+		}
+		if label == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "sender, subject, or message_id required to create incident"})
+			return
+		}
 		var incidentID int
 		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
 			return tx.QueryRow(`
 				INSERT INTO incidents (tenant_id, title, description, severity, status)
 				VALUES ($1,$2,$3,'high','open') RETURNING id`,
-				tid, "Email Security Escalation: "+body.Sender,
-				fmt.Sprintf("Escalated from email security. Message: %s, Sender: %s", body.MessageID, body.Sender),
+				tid, "Email Security Escalation: "+label,
+				fmt.Sprintf("Escalated from email security. Message: %s, Sender: %s, Subject: %s", body.MessageID, body.Sender, body.Subject),
 			).Scan(&incidentID)
 		}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

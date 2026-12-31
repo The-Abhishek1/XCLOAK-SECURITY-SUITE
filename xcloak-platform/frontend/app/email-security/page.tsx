@@ -6,7 +6,7 @@ import { emailSecurityAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import { MetricCard, SectionCard, DataTable, TabBar, ActionButton, Modal } from '@/components/design-system';
 import { useUser } from '@/context/UserContext';
-import { Activity, AlertCircle, AlertTriangle, BarChart2, Brain, CheckCircle, ChevronRight, DollarSign, ExternalLink, Eye, FileText, GitBranch, Link2, Mail, Paperclip, Plus, RefreshCw, Search, Shield, Trash2, User, XCircle, Zap } from 'lucide-react';
+import { Activity, AlertCircle, AlertTriangle, BarChart2, Brain, Check, CheckCircle, ChevronRight, Copy, DollarSign, ExternalLink, Eye, FileText, GitBranch, Key, Link2, Lock, Mail, Paperclip, Play, Plug, Plus, RefreshCw, Search, Shield, Terminal, Trash2, User, XCircle, Zap } from 'lucide-react';
 
 const TABS = [
   { id: 'dashboard',    label: 'Dashboard',    icon: Activity },
@@ -51,19 +51,206 @@ function ThreatBadge({ type }: { type: string }) {
 
 // ── Dashboard Tab ─────────────────────────────────────────────────────────────
 
+const EMAIL_PROVIDER_LABELS: Record<string, string> = {
+  m365: 'Microsoft 365 (Graph)',
+  google_workspace: 'Google Workspace (Gmail)',
+  imap: 'IMAP-over-TLS',
+  proofpoint: 'Proofpoint SEG',
+  mimecast: 'Mimecast SEG',
+  smtp_relay: 'Postfix / Exchange Relay',
+};
+
 function DashboardTab() {
+  const { profile } = useUser();
+  const isAdmin = Boolean(profile && (profile.role === 'admin' || (profile as any).can_manage_integrations));
   const [data, setData] = useState<any>(null);
   const [flow, setFlow] = useState<any>(null);
+  const [connectors, setConnectors] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    Promise.all([emailSecurityAPI.getDashboard(), emailSecurityAPI.getMailFlow()])
-      .then(([dr, fr]) => { setData(dr.data); setFlow(fr.data); setLoading(false); });
-  }, []);
+  const [showAdd, setShowAdd] = useState(false);
+  const [connMode, setConnMode] = useState<'api' | 'push'>('api');
+  const [form, setForm] = useState({
+    name: '',
+    provider: 'm365',
+    mailbox_or_domain: '',
+    verify: true,
+    m365_tenant_id: '',
+    m365_client_id: '',
+    m365_client_secret: '',
+    google_service_account_json: '',
+    imap_host: '',
+    imap_port: '993',
+    imap_username: '',
+    imap_password: '',
+    imap_folder: 'INBOX',
+  });
+  const [saving, setSaving] = useState(false);
+  const [connErr, setConnErr] = useState<string | null>(null);
+  const [connNotice, setConnNotice] = useState<{ text: string; err?: boolean } | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<any>(null);
+  const [ingestModal, setIngestModal] = useState<{ connector: any; token?: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const reloadAll = () => {
+    Promise.all([
+      emailSecurityAPI.getDashboard(),
+      emailSecurityAPI.getMailFlow(),
+      emailSecurityAPI.getConnectors(),
+    ]).then(([dr, fr, cr]) => {
+      setData(dr.data);
+      setFlow(fr.data);
+      setConnectors(cr.data ?? []);
+      setLoading(false);
+    });
+  };
+
+  useEffect(() => { reloadAll(); }, []);
+
+  const handleModeSwitch = (mode: 'api' | 'push') => {
+    setConnMode(mode);
+    setConnErr(null);
+    if (mode === 'api' && !['m365', 'google_workspace', 'imap'].includes(form.provider)) {
+      setForm(f => ({ ...f, provider: 'm365' }));
+    }
+  };
+
+  const handleCreateConnector = async () => {
+    if (!form.name.trim()) {
+      setConnErr('Connector name is required.');
+      return;
+    }
+    setSaving(true);
+    setConnErr(null);
+    setConnNotice(null);
+    try {
+      const payload: any = {
+        name: form.name.trim(),
+        provider: form.provider,
+        connection_mode: connMode,
+        mailbox_or_domain: form.mailbox_or_domain.trim(),
+        verify: connMode === 'api' ? form.verify : false,
+      };
+      if (connMode === 'api') {
+        payload.credentials =
+          form.provider === 'm365'
+            ? {
+                m365_tenant_id: form.m365_tenant_id.trim(),
+                m365_client_id: form.m365_client_id.trim(),
+                m365_client_secret: form.m365_client_secret.trim(),
+                m365_mailbox: form.mailbox_or_domain.trim(),
+              }
+            : form.provider === 'google_workspace'
+              ? {
+                  google_mailbox: form.mailbox_or_domain.trim(),
+                  google_service_account_json: form.google_service_account_json.trim(),
+                }
+              : {
+                  imap_host: form.imap_host.trim(),
+                  imap_port: parseInt(form.imap_port, 10) || 993,
+                  imap_username: form.imap_username.trim() || form.mailbox_or_domain.trim(),
+                  imap_password: form.imap_password,
+                  imap_folder: form.imap_folder.trim() || 'INBOX',
+                };
+      }
+      const r = await emailSecurityAPI.createConnector(payload);
+      const created = {
+        id: r.data?.id,
+        name: form.name.trim(),
+        provider: form.provider,
+        connection_mode: connMode,
+        ingest_token_prefix: r.data?.ingest_token_prefix,
+      };
+      setShowAdd(false);
+      setForm({
+        name: '', provider: 'm365', mailbox_or_domain: '', verify: true,
+        m365_tenant_id: '', m365_client_id: '', m365_client_secret: '',
+        google_service_account_json: '', imap_host: '', imap_port: '993',
+        imap_username: '', imap_password: '', imap_folder: 'INBOX',
+      });
+      setConnNotice({
+        text: r.data?.test_result?.message || `Email connector "${created.name}" created (${connMode === 'api' ? 'Read-Only API' : 'Push-Ingest'}).`,
+      });
+      if (connMode === 'push' || r.data?.ingest_token) {
+        setIngestModal({ connector: created, token: r.data?.ingest_token });
+      }
+      reloadAll();
+    } catch (e: any) {
+      setConnErr(e?.response?.data?.error || 'Failed to create email connector');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTest = async (cn: any) => {
+    setBusyId(cn.id);
+    setConnNotice(null);
+    try {
+      const r = await emailSecurityAPI.testConnector(cn.id);
+      setConnNotice({ text: r.data?.test_result?.message || `Connection verified for ${cn.name}` });
+      reloadAll();
+    } catch (e: any) {
+      setConnNotice({ text: e?.response?.data?.error || `Connection test failed for ${cn.name}`, err: true });
+      reloadAll();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSync = async (cn: any) => {
+    setBusyId(cn.id);
+    setConnNotice(null);
+    try {
+      const r = await emailSecurityAPI.syncConnector(cn.id);
+      const s = r.data?.summary;
+      setConnNotice({
+        text: s
+          ? `Synced ${cn.name}: ${s.messages_ingested} messages, ${s.threats_detected} threats, ${s.attachments} attachments, ${s.urls} URLs.`
+          : `Synced ${cn.name}`,
+      });
+      reloadAll();
+    } catch (e: any) {
+      setConnNotice({ text: e?.response?.data?.error || `Sync failed for ${cn.name}`, err: true });
+      reloadAll();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRotateToken = async (cn: any) => {
+    setBusyId(cn.id);
+    try {
+      const r = await emailSecurityAPI.rotateConnectorToken(cn.id);
+      setIngestModal({ connector: { ...cn, ingest_token_prefix: r.data?.ingest_token_prefix }, token: r.data?.ingest_token });
+      reloadAll();
+    } catch (e: any) {
+      setConnNotice({ text: e?.response?.data?.error || 'Failed to rotate ingest token', err: true });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (id: number) => {
+    try {
+      await emailSecurityAPI.deleteConnector(id);
+      setConnNotice({ text: 'Email connector deleted.' });
+      reloadAll();
+    } catch (e: any) {
+      setConnNotice({ text: e?.response?.data?.error || 'Failed to delete connector', err: true });
+    }
+  };
 
   if (loading) return <div className="text-[var(--text-3)] text-sm p-4">Loading...</div>;
 
-  const scoreColor: string = data?.email_security_score > 85 ? 'var(--green)' : data?.email_security_score > 70 ? 'var(--yellow)' : 'var(--red)';
+  const hasScore = data?.email_security_score !== null && data?.email_security_score !== undefined;
+  const scoreVal = hasScore ? Number(data.email_security_score) : null;
+  const scoreColor: string = scoreVal === null ? 'var(--text-3)' : scoreVal > 85 ? 'var(--green)' : scoreVal > 70 ? 'var(--yellow)' : 'var(--red)';
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-xcloak-host';
+  const curlSnippet = ingestModal
+    ? `curl -X POST ${origin}/api/email/ingest/push \\\n  -H "Content-Type: application/json" \\\n  -H "X-Email-Token: ${ingestModal.token || '<YOUR_X_EMAIL_TOKEN>'}" \\\n  -d '{"messages":[{"message_id":"<msg-001@example.com>","sender":"alerts@example.com","recipient":"user@company.com","subject":"Test Mail","spf_result":"pass","dkim_result":"pass","dmarc_result":"pass","dmarc_policy":"reject"}]}'`
+    : '';
 
   return (
     <div className="space-y-6">
@@ -71,7 +258,7 @@ function DashboardTab() {
         <MetricCard label="Processed"      value={(data?.emails_processed ?? 0).toLocaleString()} icon={Mail} />
         <MetricCard label="Delivered"      value={(data?.emails_delivered ?? 0).toLocaleString()} color="var(--green)" icon={CheckCircle} />
         <MetricCard label="Blocked"        value={(data?.emails_blocked ?? 0).toLocaleString()}   color="var(--red)" icon={XCircle} />
-        <MetricCard label="Security Score" value={`${data?.email_security_score ?? 0}%`}          color={scoreColor} />
+        <MetricCard label="Security Score" value={scoreVal === null ? '—' : `${scoreVal}%`}       color={scoreColor} />
         <MetricCard label="High-Risk Users" value={data?.high_risk_users ?? 0}                    color="var(--orange)" icon={User} />
       </div>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -80,6 +267,258 @@ function DashboardTab() {
         <MetricCard label="BEC Attempts"         value={data?.bec_attempts ?? 0}        color="var(--orange)" icon={DollarSign} />
         <MetricCard label="URL Clicks"           value={data?.url_clicks ?? 0}          color={data?.url_clicks > 0 ? 'var(--yellow)' : 'var(--green)'} icon={Link2} />
       </div>
+
+      <SectionCard
+        title={`Email Connectors & Mail Gateways (${connectors.length})`}
+        actions={
+          <div className="flex gap-2 items-center">
+            <a href="/log-sources" className="g-btn g-btn-ghost text-xs flex items-center gap-1">
+              <ExternalLink className="h-3 w-3" />Log Sources
+            </a>
+            {isAdmin && (
+              <ActionButton variant="primary" icon={Plug} className="text-xs" onClick={() => { setShowAdd(s => !s); setConnErr(null); }}>
+                {showAdd ? 'Close' : 'Connect Mailbox / Gateway'}
+              </ActionButton>
+            )}
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          {connNotice && (
+            <div className="g-card p-2.5 text-xs flex items-center justify-between gap-2" style={{ color: connNotice.err ? 'var(--red)' : 'var(--green)', borderColor: connNotice.err ? 'var(--red-border)' : 'var(--green-border)' }}>
+              <span>{connNotice.text}</span>
+              <button className="text-[10px] opacity-70 hover:opacity-100" onClick={() => setConnNotice(null)}>Dismiss</button>
+            </div>
+          )}
+
+          {isAdmin && showAdd && (
+            <div className="g-card p-4 space-y-3 border-[var(--accent-border)]">
+              <div className="flex gap-2 flex-wrap">
+                <ActionButton variant={connMode === 'api' ? 'primary' : 'ghost'} icon={Lock} className="text-xs" onClick={() => handleModeSwitch('api')}>
+                  Read-Only Mailbox API (M365 / Gmail / IMAP)
+                </ActionButton>
+                <ActionButton variant={connMode === 'push' ? 'primary' : 'ghost'} icon={Terminal} className="text-xs" onClick={() => handleModeSwitch('push')}>
+                  Push-Ingest Gateway (Zero Credentials Stored)
+                </ActionButton>
+              </div>
+              <p className="text-[11px] text-[var(--text-3)]">
+                {connMode === 'api'
+                  ? 'Connects directly with read-only scopes (Mail.Read / gmail.readonly / IMAP EXAMINE). Credentials are encrypted with AES-256-GCM at rest.'
+                  : 'Generates a per-connector X-Email-Token for Proofpoint, Mimecast, Postfix/Exchange mail relays, or M365/Google Workspace webhooks to push telemetry to POST /api/email/ingest/push.'}
+              </p>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                <input className="g-input text-xs" placeholder="Connector name (e.g. Corp M365 Security)" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+                <select className="g-select text-xs" value={form.provider} onChange={e => setForm(f => ({ ...f, provider: e.target.value }))}>
+                  {connMode === 'api' ? (
+                    <>
+                      <option value="m365">Microsoft 365 (Graph API)</option>
+                      <option value="google_workspace">Google Workspace (Gmail API)</option>
+                      <option value="imap">IMAP-over-TLS (Port 993)</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="proofpoint">Proofpoint SEG</option>
+                      <option value="mimecast">Mimecast SEG</option>
+                      <option value="smtp_relay">Postfix / Exchange SMTP Relay</option>
+                      <option value="m365">Microsoft 365 Webhook</option>
+                      <option value="google_workspace">Google Workspace Webhook</option>
+                    </>
+                  )}
+                </select>
+                <input
+                  className="g-input text-xs"
+                  placeholder={connMode === 'api' ? 'Target mailbox (e.g. secops@company.com)' : 'Protected domain (e.g. company.com)'}
+                  value={form.mailbox_or_domain}
+                  onChange={e => setForm(f => ({ ...f, mailbox_or_domain: e.target.value }))}
+                />
+              </div>
+
+              {connMode === 'api' && form.provider === 'm365' && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  <input className="g-input text-xs" placeholder="Entra Tenant ID (GUID)" value={form.m365_tenant_id} onChange={e => setForm(f => ({ ...f, m365_tenant_id: e.target.value }))} />
+                  <input className="g-input text-xs" placeholder="App Client ID" value={form.m365_client_id} onChange={e => setForm(f => ({ ...f, m365_client_id: e.target.value }))} />
+                  <input type="password" className="g-input text-xs" placeholder="App Client Secret (Mail.Read)" value={form.m365_client_secret} onChange={e => setForm(f => ({ ...f, m365_client_secret: e.target.value }))} />
+                </div>
+              )}
+
+              {connMode === 'api' && form.provider === 'google_workspace' && (
+                <textarea
+                  className="g-input text-xs w-full font-mono"
+                  rows={3}
+                  placeholder='Paste Google Service Account JSON (domain-wide delegation with scope https://www.googleapis.com/auth/gmail.readonly)'
+                  value={form.google_service_account_json}
+                  onChange={e => setForm(f => ({ ...f, google_service_account_json: e.target.value }))}
+                />
+              )}
+
+              {connMode === 'api' && form.provider === 'imap' && (
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+                  <input className="g-input text-xs md:col-span-2" placeholder="IMAP Host (e.g. imap.company.com)" value={form.imap_host} onChange={e => setForm(f => ({ ...f, imap_host: e.target.value }))} />
+                  <input className="g-input text-xs" placeholder="Port (993)" value={form.imap_port} onChange={e => setForm(f => ({ ...f, imap_port: e.target.value }))} />
+                  <input className="g-input text-xs" placeholder="Username" value={form.imap_username} onChange={e => setForm(f => ({ ...f, imap_username: e.target.value }))} />
+                  <input type="password" className="g-input text-xs" placeholder="App Password" value={form.imap_password} onChange={e => setForm(f => ({ ...f, imap_password: e.target.value }))} />
+                </div>
+              )}
+
+              {connMode === 'api' && (
+                <label className="flex items-center gap-2 text-xs text-[var(--text-2)] cursor-pointer">
+                  <input type="checkbox" checked={form.verify} onChange={e => setForm(f => ({ ...f, verify: e.target.checked }))} />
+                  Verify live mailbox connection before saving
+                </label>
+              )}
+
+              {connErr && <div className="text-xs" style={{ color: 'var(--red)' }}>{connErr}</div>}
+
+              <div className="flex gap-2">
+                <ActionButton variant="primary" className="text-xs" loading={saving} onClick={handleCreateConnector}>
+                  {connMode === 'api' ? 'Save & Encrypt Connector' : 'Create Push-Ingest Connector'}
+                </ActionButton>
+                <ActionButton variant="ghost" className="text-xs" onClick={() => setShowAdd(false)}>Cancel</ActionButton>
+              </div>
+            </div>
+          )}
+
+          {connectors.length === 0 ? (
+            <div className="g-card p-6 text-center space-y-2">
+              <div className="text-sm font-medium text-[var(--text-1)]">No email accounts or mail gateways connected</div>
+              <div className="text-xs text-[var(--text-3)]">
+                Connect Microsoft 365 Graph API, Google Workspace Gmail API, IMAP-over-TLS, or create a Push-Ingest Gateway token for Proofpoint, Mimecast, or Postfix/Exchange.
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {connectors.map((cn: any) => {
+                const statusStyle =
+                  cn.status === 'connected'
+                    ? { background: 'var(--green-bg)', border: '1px solid var(--green-border)', color: 'var(--green)' }
+                    : cn.status === 'error'
+                      ? { background: 'var(--red-bg)', border: '1px solid var(--red-border)', color: 'var(--red)' }
+                      : { background: 'var(--yellow-bg)', border: '1px solid var(--yellow-border)', color: 'var(--yellow)' };
+                return (
+                  <div key={cn.id} className="g-card p-3.5 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[var(--text-1)] truncate">{cn.name}</div>
+                        <div className="text-[10px] text-[var(--text-3)]">{EMAIL_PROVIDER_LABELS[cn.provider] || cn.provider}</div>
+                      </div>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded shrink-0" style={statusStyle}>{cn.status}</span>
+                    </div>
+
+                    <div className="text-[11px] text-[var(--text-2)] flex flex-wrap gap-x-3 gap-y-1">
+                      <span className="font-mono text-[10px]">{cn.mailbox_or_domain || '—'}</span>
+                      <span className="text-[10px] px-1.5 rounded bg-[var(--glass-bg)] border border-[var(--border)]">
+                        {cn.connection_mode === 'api' ? 'Read-Only API' : 'Push Ingest'}
+                      </span>
+                    </div>
+
+                    <div className="flex justify-between text-[10px] text-[var(--text-3)] pt-1 border-t border-[var(--border)]">
+                      <span>Synced: <strong className="text-[var(--text-1)]">{cn.messages_synced ?? 0}</strong></span>
+                      <span>Threats: <strong style={{ color: (cn.threats_found ?? 0) > 0 ? 'var(--red)' : 'var(--text-1)' }}>{cn.threats_found ?? 0}</strong></span>
+                      <span>{cn.last_sync ? timeAgo(cn.last_sync) : 'Never synced'}</span>
+                    </div>
+
+                    {cn.last_error && (
+                      <div className="text-[10px] truncate" style={{ color: 'var(--red)' }} title={cn.last_error}>
+                        Error: {cn.last_error}
+                      </div>
+                    )}
+
+                    {isAdmin && (
+                      <div className="flex gap-1.5 flex-wrap pt-1">
+                        {cn.connection_mode === 'api' && (
+                          <>
+                            <ActionButton variant="ghost" icon={CheckCircle} className="text-[11px]" loading={busyId === cn.id} onClick={() => handleTest(cn)}>Test</ActionButton>
+                            <ActionButton variant="primary" icon={Play} className="text-[11px]" loading={busyId === cn.id} onClick={() => handleSync(cn)}>Sync Now</ActionButton>
+                          </>
+                        )}
+                        <ActionButton variant="ghost" icon={Key} className="text-[11px]" onClick={() => setIngestModal({ connector: cn })}>Ingest</ActionButton>
+                        <ActionButton variant="ghost" icon={Trash2} className="text-[11px] ml-auto" onClick={() => setDeleteTarget(cn)} title="Delete connector" />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </SectionCard>
+
+      <Modal
+        open={Boolean(ingestModal)}
+        onClose={() => { setIngestModal(null); setCopied(false); }}
+        title="Push-Ingest Gateway Setup"
+        subtitle={ingestModal?.connector?.name}
+        footer={
+          <>
+            {isAdmin && ingestModal?.connector?.id && (
+              <ActionButton variant="ghost" icon={RefreshCw} className="text-xs" loading={busyId === ingestModal.connector.id} onClick={() => handleRotateToken(ingestModal.connector)}>
+                Rotate Token
+              </ActionButton>
+            )}
+            <ActionButton variant="primary" className="text-xs" onClick={() => { setIngestModal(null); setCopied(false); }}>Done</ActionButton>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          {ingestModal?.token ? (
+            <div className="g-card p-3 space-y-1.5" style={{ borderColor: 'var(--yellow-border)', background: 'var(--yellow-bg)' }}>
+              <div className="font-semibold" style={{ color: 'var(--yellow)' }}>Save this X-Email-Token now (shown once)</div>
+              <div className="font-mono text-[11px] break-all text-[var(--text-1)]">{ingestModal.token}</div>
+            </div>
+          ) : (
+            <div className="text-[var(--text-3)]">
+              Active token prefix: <code className="font-mono text-[var(--text-1)]">{ingestModal?.connector?.ingest_token_prefix || 'none'}…</code> — click <strong>Rotate Token</strong> to generate a new secret.
+            </div>
+          )}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[var(--text-3)] font-medium">Push Telemetry via HTTP</span>
+              <button
+                className="text-[11px] flex items-center gap-1 text-[var(--accent)] hover:underline"
+                onClick={() => {
+                  navigator.clipboard?.writeText(curlSnippet);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1800);
+                }}
+              >
+                {copied ? <><Check className="h-3 w-3" />Copied</> : <><Copy className="h-3 w-3" />Copy curl</>}
+              </button>
+            </div>
+            <pre className="g-card p-2.5 text-[10px] font-mono text-[var(--text-2)] overflow-x-auto whitespace-pre-wrap">{curlSnippet}</pre>
+          </div>
+          <div className="text-[11px] text-[var(--text-3)]">
+            Using Postfix/Exchange syslog or SIEM forwarding? Configure your collector under <a href="/log-sources" className="text-[var(--accent)] underline">/log-sources</a>.
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="Delete Email Connector"
+        subtitle={deleteTarget?.name}
+        footer={
+          <>
+            <ActionButton variant="ghost" className="text-xs" onClick={() => setDeleteTarget(null)}>Cancel</ActionButton>
+            <ActionButton
+              variant="danger"
+              className="text-xs"
+              onClick={async () => {
+                const id = deleteTarget?.id;
+                setDeleteTarget(null);
+                if (id) await handleDelete(id);
+              }}
+            >
+              Delete Connector
+            </ActionButton>
+          </>
+        }
+      >
+        <p className="text-xs text-[var(--text-2)] leading-relaxed">
+          Remove email connector <strong className="text-[var(--text-1)]">{deleteTarget?.name}</strong> and revoke its ingest token? Existing ingested messages will be kept.
+        </p>
+      </Modal>
 
       {flow && (
         <SectionCard title="Mail Flow Pipeline">
@@ -123,14 +562,15 @@ function InboxTab() {
   const [search, setSearch] = useState({ sender: '', recipient: '', subject: '', status: '', threat_type: '' });
   const [selected, setSelected] = useState<any>(null);
 
-  const reload = () => {
+  const reload = (override?: typeof search) => {
+    const s = override ?? search;
     setLoading(true);
     const params: any = {};
-    if (search.sender)     params.sender     = search.sender;
-    if (search.recipient)  params.recipient  = search.recipient;
-    if (search.subject)    params.subject    = search.subject;
-    if (search.status)     params.status     = search.status;
-    if (search.threat_type) params.threat_type = search.threat_type;
+    if (s.sender)      params.sender      = s.sender;
+    if (s.recipient)   params.recipient   = s.recipient;
+    if (s.subject)     params.subject     = s.subject;
+    if (s.status)      params.status      = s.status;
+    if (s.threat_type) params.threat_type = s.threat_type;
     emailSecurityAPI.getMessages(params).then(r => { setMessages(r.data ?? []); setLoading(false); });
   };
   useEffect(() => { reload(); }, []);
@@ -144,8 +584,19 @@ function InboxTab() {
     setActing(true);
     setActionMsg(null);
     try {
-      const r = await emailSecurityAPI.respond({ action, message_id: selected.message_id, sender: selected.sender });
+      const domain = selected.sender?.includes('@') ? selected.sender.split('@')[1] : selected.sender;
+      const r = await emailSecurityAPI.respond({
+        action,
+        message_id: selected.message_id,
+        sender: selected.sender,
+        domain,
+        subject: selected.subject,
+      });
       setActionMsg({ text: r.data?.message || `${action.replace(/_/g, ' ')} completed` });
+      if (action === 'quarantine_email') {
+        setSelected((prev: any) => prev ? { ...prev, status: 'quarantined', delivery_status: 'quarantined' } : prev);
+        reload();
+      }
     } catch (e: any) {
       setActionMsg({ text: e?.response?.data?.error || 'Action failed', err: true });
     } finally {
@@ -175,8 +626,8 @@ function InboxTab() {
         ))}
       </div>
       <div className="flex gap-2">
-        <ActionButton variant="primary" icon={Search} onClick={reload} className="text-xs">Search</ActionButton>
-        <ActionButton variant="ghost" icon={RefreshCw} onClick={() => { setSearch({ sender: '', recipient: '', subject: '', status: '', threat_type: '' }); setTimeout(reload, 0); }} className="text-xs" title="Reset filters" />
+        <ActionButton variant="primary" icon={Search} onClick={() => reload()} className="text-xs">Search</ActionButton>
+        <ActionButton variant="ghost" icon={RefreshCw} onClick={() => { const empty = { sender: '', recipient: '', subject: '', status: '', threat_type: '' }; setSearch(empty); reload(empty); }} className="text-xs" title="Reset filters" />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -251,7 +702,7 @@ function InboxTab() {
                 {actionMsg && (
                   <div className="text-[11px] pt-1" style={{ color: actionMsg.err ? 'var(--red)' : 'var(--green)' }}>{actionMsg.text}</div>
                 )}
-                <ActionButton variant="ghost" icon={Search} className="text-xs w-full justify-start" style={{ color: 'var(--blue)' }} onClick={() => window.location.assign(`/log-search?q=${encodeURIComponent(selected.sender_email || selected.subject || '')}`)}>
+                <ActionButton variant="ghost" icon={Search} className="text-xs w-full justify-start" style={{ color: 'var(--blue)' }} onClick={() => window.location.assign(`/log-search?q=${encodeURIComponent(selected.sender || selected.subject || '')}`)}>
                   Pivot to SIEM
                 </ActionButton>
               </div>
@@ -297,12 +748,17 @@ function InboxTab() {
 // ── Threats Tab ───────────────────────────────────────────────────────────────
 
 function ThreatsTab() {
+  const { profile } = useUser();
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [subTab, setSubTab] = useState<'all' | 'phishing' | 'bec' | 'attachments' | 'urls'>('all');
   const [threats, setThreats] = useState<any[]>([]);
   const [attachments, setAttachments] = useState<any[]>([]);
   const [urls, setURLs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<any>(null);
+  const [threatActing, setThreatActing] = useState(false);
+  const [threatMsg, setThreatMsg] = useState<{ text: string; err?: boolean } | null>(null);
+  const [confirmThreatAction, setConfirmThreatAction] = useState<string | null>(null);
 
   const reload = () => {
     setLoading(true);
@@ -315,7 +771,32 @@ function ThreatsTab() {
       emailSecurityAPI.getURLs(),
     ]).then(([tr, ar, ur]) => { setThreats(tr.data ?? []); setAttachments(ar.data ?? []); setURLs(ur.data ?? []); setLoading(false); });
   };
-  useEffect(() => { reload(); }, [subTab]);
+  useEffect(() => { setSelected(null); setThreatMsg(null); reload(); }, [subTab]);
+
+  const doThreatAction = async (action: string) => {
+    if (!selected) return;
+    setThreatActing(true);
+    setThreatMsg(null);
+    try {
+      const domain = selected.sender?.includes('@') ? selected.sender.split('@')[1] : selected.sender;
+      const r = await emailSecurityAPI.respond({
+        action,
+        message_id: selected.message_id,
+        sender: selected.sender,
+        domain,
+        subject: selected.subject,
+      });
+      setThreatMsg({ text: r.data?.message || `${action.replace(/_/g, ' ')} completed` });
+      if (action === 'quarantine_email') {
+        setSelected((prev: any) => prev ? { ...prev, status: 'quarantined' } : prev);
+        reload();
+      }
+    } catch (e: any) {
+      setThreatMsg({ text: e?.response?.data?.error || 'Action failed', err: true });
+    } finally {
+      setThreatActing(false);
+    }
+  };
 
   const PHISHING_TYPES = [
     'Credential Harvesting', 'Fake Login Pages', 'Brand Impersonation', 'QR Code Phishing',
@@ -348,24 +829,78 @@ function ThreatsTab() {
       )}
 
       {(subTab === 'all' || subTab === 'phishing' || subTab === 'bec') && (
-        <DataTable<any>
-          loading={loading}
-          rows={threats}
-          rowKey={(t: any) => t.id}
-          onRowClick={t => setSelected(selected?.id === t.id ? null : t)}
-          rowStyle={(t: any) => selected?.id === t.id ? SELECTED_ROW_STYLE : undefined}
-          columns={[
-            { key: 'sender', header: 'Sender', render: (t: any) => <div className="text-xs text-[var(--text-1)] truncate max-w-[150px]">{t.sender}</div> },
-            { key: 'subject', header: 'Subject', render: (t: any) => <div className="text-xs text-[var(--text-2)] truncate max-w-[200px]">{t.subject}</div> },
-            { key: 'recipient', header: 'Recipient', render: (t: any) => <div className="text-xs text-[var(--text-3)] truncate max-w-[120px]">{t.recipient}</div> },
-            { key: 'type', header: 'Type', render: (t: any) => <ThreatBadge type={t.threat_type} /> },
-            { key: 'score', header: 'Score', render: (t: any) => <span className="text-sm font-bold" style={{ color: t.threat_score > 90 ? 'var(--red)' : t.threat_score > 70 ? 'var(--orange)' : 'var(--yellow)' }}>{t.threat_score}</span> },
-            { key: 'attach', header: 'Attach', render: (t: any) => t.has_attachment ? <Paperclip className="h-3.5 w-3.5" style={{ color: 'var(--orange)' }} /> : <span className="text-[var(--text-3)]">—</span> },
-            { key: 'urls', header: 'URLs', render: (t: any) => <span className="text-xs" style={{ color: t.url_count > 0 ? 'var(--blue)' : 'var(--text-3)' }}>{t.url_count}</span> },
-            { key: 'status', header: 'Status', render: (t: any) => <span className="text-xs font-medium" style={STATUS_COLOR[t.status] ?? { color: 'var(--text-2)' }}>{t.status}</span> },
-            { key: 'time', header: 'Time', render: (t: any) => <span className="text-xs text-[var(--text-3)]">{timeAgo(t.created_at)}</span> },
-          ]}
-        />
+        <div className="space-y-3">
+          <DataTable<any>
+            loading={loading}
+            rows={threats}
+            rowKey={(t: any) => t.id}
+            onRowClick={t => { setSelected(selected?.id === t.id ? null : t); setThreatMsg(null); }}
+            rowStyle={(t: any) => selected?.id === t.id ? SELECTED_ROW_STYLE : undefined}
+            columns={[
+              { key: 'sender', header: 'Sender', render: (t: any) => <div className="text-xs text-[var(--text-1)] truncate max-w-[150px]">{t.sender}</div> },
+              { key: 'subject', header: 'Subject', render: (t: any) => <div className="text-xs text-[var(--text-2)] truncate max-w-[200px]">{t.subject}</div> },
+              { key: 'recipient', header: 'Recipient', render: (t: any) => <div className="text-xs text-[var(--text-3)] truncate max-w-[120px]">{t.recipient}</div> },
+              { key: 'type', header: 'Type', render: (t: any) => <ThreatBadge type={t.threat_type} /> },
+              { key: 'score', header: 'Score', render: (t: any) => <span className="text-sm font-bold" style={{ color: t.threat_score > 90 ? 'var(--red)' : t.threat_score > 70 ? 'var(--orange)' : 'var(--yellow)' }}>{t.threat_score}</span> },
+              { key: 'attach', header: 'Attach', render: (t: any) => t.has_attachment ? <Paperclip className="h-3.5 w-3.5" style={{ color: 'var(--orange)' }} /> : <span className="text-[var(--text-3)]">—</span> },
+              { key: 'urls', header: 'URLs', render: (t: any) => <span className="text-xs" style={{ color: t.url_count > 0 ? 'var(--blue)' : 'var(--text-3)' }}>{t.url_count}</span> },
+              { key: 'status', header: 'Status', render: (t: any) => <span className="text-xs font-medium" style={STATUS_COLOR[t.status] ?? { color: 'var(--text-2)' }}>{t.status}</span> },
+              { key: 'time', header: 'Time', render: (t: any) => <span className="text-xs text-[var(--text-3)]">{timeAgo(t.created_at)}</span> },
+            ]}
+          />
+          {selected && (
+            <div className="g-card p-4 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-sm font-semibold text-[var(--text-1)]">{selected.subject || 'Threat Message'}</div>
+                  <div className="text-[11px] text-[var(--text-3)] font-mono">{selected.sender} → {selected.recipient} · {selected.message_id}</div>
+                </div>
+                <ThreatBadge type={selected.threat_type || 'phishing'} />
+              </div>
+              <div className="flex gap-2 flex-wrap">
+                {canManageAgents && (
+                  <>
+                    <ActionButton variant="ghost" icon={Zap} className="text-xs" disabled={threatActing} onClick={() => setConfirmThreatAction('quarantine_email')}>Quarantine</ActionButton>
+                    <ActionButton variant="ghost" icon={Zap} className="text-xs" disabled={threatActing} onClick={() => setConfirmThreatAction('block_sender')}>Block Sender</ActionButton>
+                    <ActionButton variant="ghost" icon={Zap} className="text-xs" disabled={threatActing} onClick={() => setConfirmThreatAction('block_domain')}>Block Domain</ActionButton>
+                    <ActionButton variant="primary" icon={Zap} className="text-xs" loading={threatActing} onClick={() => doThreatAction('create_incident')}>Create Incident</ActionButton>
+                  </>
+                )}
+                <ActionButton variant="ghost" icon={Search} className="text-xs" style={{ color: 'var(--blue)' }} onClick={() => window.location.assign(`/log-search?q=${encodeURIComponent(selected.sender || selected.subject || '')}`)}>
+                  Pivot to SIEM
+                </ActionButton>
+              </div>
+              {threatMsg && <div className="text-xs" style={{ color: threatMsg.err ? 'var(--red)' : 'var(--green)' }}>{threatMsg.text}</div>}
+              <Modal
+                open={Boolean(confirmThreatAction)}
+                onClose={() => setConfirmThreatAction(null)}
+                title="Confirm Threat Response"
+                subtitle={confirmThreatAction?.replace(/_/g, ' ')}
+                footer={
+                  <>
+                    <ActionButton variant="ghost" className="text-xs" onClick={() => setConfirmThreatAction(null)}>Cancel</ActionButton>
+                    <ActionButton
+                      variant="danger"
+                      className="text-xs"
+                      loading={threatActing}
+                      onClick={async () => {
+                        const act = confirmThreatAction;
+                        setConfirmThreatAction(null);
+                        if (act) await doThreatAction(act);
+                      }}
+                    >
+                      Confirm Execute
+                    </ActionButton>
+                  </>
+                }
+              >
+                <p className="text-xs text-[var(--text-2)] leading-relaxed">
+                  Execute <strong className="text-[var(--text-1)]">{confirmThreatAction?.replace(/_/g, ' ')}</strong> on threat from <code className="font-mono text-[var(--text-1)]">{selected?.sender}</code>?
+                </p>
+              </Modal>
+            </div>
+          )}
+        </div>
       )}
 
       {subTab === 'attachments' && (
@@ -435,9 +970,7 @@ function AuthTab() {
   if (loading) return <div className="text-[var(--text-3)] text-sm p-4">Loading...</div>;
 
   const s = data?.summary ?? {};
-  // ARC and BIMI dropped: no per-message signal is tracked for either
-  // (both are opt-in protocols with much lower real-world deployment than
-  // SPF/DKIM/DMARC) — showing them would mean fabricating numbers again.
+  const evaluated = Boolean(s.evaluated ?? (s.total > 0));
   const PROTOCOLS = ['SPF', 'DKIM', 'DMARC'];
   const rates: Record<string, number> = { SPF: s.spf_rate ?? 0, DKIM: s.dkim_rate ?? 0, DMARC: s.dmarc_rate ?? 0 };
 
@@ -447,11 +980,13 @@ function AuthTab() {
         {PROTOCOLS.map(proto => (
           <div key={proto} className="g-card p-4 text-center space-y-2">
             <div className="text-sm font-bold text-[var(--text-1)]">{proto}</div>
-            <div className="text-2xl font-bold" style={{ color: rates[proto] > 80 ? 'var(--green)' : rates[proto] > 60 ? 'var(--yellow)' : 'var(--red)' }}>{rates[proto]}%</div>
-            <div className="h-1.5 rounded-full bg-[var(--border)]">
-              <div className="h-full rounded-full" style={{ width: `${rates[proto]}%`, background: rates[proto] > 80 ? 'var(--green)' : rates[proto] > 60 ? 'var(--yellow)' : 'var(--red)' }} />
+            <div className="text-2xl font-bold" style={{ color: !evaluated ? 'var(--text-3)' : rates[proto] > 80 ? 'var(--green)' : rates[proto] > 60 ? 'var(--yellow)' : 'var(--red)' }}>
+              {evaluated ? `${rates[proto]}%` : '—'}
             </div>
-            <div className="text-[10px] text-[var(--text-3)]">pass rate</div>
+            <div className="h-1.5 rounded-full bg-[var(--border)]">
+              <div className="h-full rounded-full" style={{ width: evaluated ? `${rates[proto]}%` : '0%', background: rates[proto] > 80 ? 'var(--green)' : rates[proto] > 60 ? 'var(--yellow)' : 'var(--red)' }} />
+            </div>
+            <div className="text-[10px] text-[var(--text-3)]">{evaluated ? 'pass rate' : 'no messages evaluated'}</div>
           </div>
         ))}
       </div>
@@ -471,11 +1006,15 @@ function AuthTab() {
               { key: 'count', header: 'Messages', render: (d: any) => <span className="text-xs text-[var(--text-3)]">{d.count}</span> },
             ]}
           />
-          {s.dmarc_rate !== undefined && (
+          {evaluated ? (
             <div className="g-card p-3 text-xs text-[var(--text-2)] space-y-1">
               <div className="font-medium text-[var(--text-1)]">Recommendations</div>
               <div>• Set DMARC policy to <span className="font-bold" style={{ color: 'var(--green)' }}>reject</span> on all owned domains to prevent spoofing</div>
               <div>• {100 - s.dmarc_rate}% of inbound email fails DMARC — consider enforcing strict alignment</div>
+            </div>
+          ) : (
+            <div className="g-card p-3 text-xs text-[var(--text-3)]">
+              No inbound email authentication telemetry has been ingested yet. Connect a mailbox or mail gateway on the Dashboard tab to track SPF, DKIM, and DMARC alignment.
             </div>
           )}
         </div>
@@ -569,7 +1108,7 @@ function CampaignsTab() {
               {canManageAgents && (
                 <div className="flex gap-2 pt-2 border-t border-[var(--border)]">
                   <ActionButton variant="primary" className="text-xs flex-1 justify-center" disabled={campActing} onClick={() => setConfirmBlock(true)}>Block Domain</ActionButton>
-                  <ActionButton variant="ghost" className="text-xs flex-1 justify-center" disabled={campActing} onClick={() => runCampaignAction({ action: 'create_incident' })}>Create Incident</ActionButton>
+                  <ActionButton variant="ghost" className="text-xs flex-1 justify-center" disabled={campActing} onClick={() => runCampaignAction({ action: 'create_incident', sender: selected?.common_sender || selected?.name, subject: selected?.common_subject || selected?.name })}>Create Incident</ActionButton>
                 </div>
               )}
               {campMsg && <div className="text-[11px]" style={{ color: campMsg.err ? 'var(--red)' : 'var(--green)' }}>{campMsg.text}</div>}
@@ -823,6 +1362,10 @@ function UserRiskTab() {
   const [subTab, setSubTab] = useState<'risk' | 'reported'>('risk');
   const [triaging, setTriaging] = useState<number | null>(null);
   const [notes, setNotes] = useState('');
+  const [triageErr, setTriageErr] = useState<string | null>(null);
+  const [showReportForm, setShowReportForm] = useState(false);
+  const [reportForm, setReportForm] = useState({ original_sender: '', subject: '', reporter_email: '', message_id: '', auto_verdict: 'phishing' });
+  const [submittingReport, setSubmittingReport] = useState(false);
 
   const reload = () => {
     setLoading(true);
@@ -832,9 +1375,33 @@ function UserRiskTab() {
   useEffect(() => { reload(); }, []);
 
   const doTriage = async (id: number, status: string) => {
-    await emailSecurityAPI.patchReported(id, { triage_status: status, analyst_notes: notes });
-    setTriaging(null);
-    reload();
+    setTriageErr(null);
+    try {
+      await emailSecurityAPI.patchReported(id, { triage_status: status, analyst_notes: notes });
+      setTriaging(null);
+      reload();
+    } catch (e: any) {
+      setTriageErr(e?.response?.data?.error || 'Failed to update triage status');
+    }
+  };
+
+  const doCreateReport = async () => {
+    if (!reportForm.subject.trim() && !reportForm.original_sender.trim()) {
+      setTriageErr('Subject or original sender is required.');
+      return;
+    }
+    setSubmittingReport(true);
+    setTriageErr(null);
+    try {
+      await emailSecurityAPI.createReported(reportForm);
+      setShowReportForm(false);
+      setReportForm({ original_sender: '', subject: '', reporter_email: '', message_id: '', auto_verdict: 'phishing' });
+      reload();
+    } catch (e: any) {
+      setTriageErr(e?.response?.data?.error || 'Failed to submit phishing report');
+    } finally {
+      setSubmittingReport(false);
+    }
   };
 
   const TRAINING_COLOR: Record<string, React.CSSProperties> = {
@@ -845,13 +1412,41 @@ function UserRiskTab() {
 
   return (
     <div className="space-y-4">
-      <div className="flex gap-2">
+      <div className="flex gap-2 items-center flex-wrap">
         {(['risk', 'reported'] as const).map(s => (
           <ActionButton key={s} variant={subTab === s ? 'primary' : 'ghost'} onClick={() => setSubTab(s)} className="text-xs">
             {s === 'risk' ? `User Risk (${users.length})` : `Reported Phishing (${reported.length})`}
           </ActionButton>
         ))}
+        {subTab === 'reported' && canWrite && (
+          <ActionButton variant="primary" icon={Plus} className="text-xs ml-auto" onClick={() => { setShowReportForm(s => !s); setTriageErr(null); }}>
+            Report Phishing
+          </ActionButton>
+        )}
       </div>
+
+      {triageErr && <div className="g-card p-2.5 text-xs" style={{ color: 'var(--red)', borderColor: 'var(--red-border)' }}>{triageErr}</div>}
+
+      {subTab === 'reported' && showReportForm && canWrite && (
+        <div className="g-card p-4 space-y-2.5 border-[var(--accent-border)]">
+          <div className="text-xs font-semibold text-[var(--text-1)]">Log User-Reported Phishing Email</div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <input className="g-input text-xs" placeholder="Original sender (e.g. ceo@evil-domain.xyz)" value={reportForm.original_sender} onChange={e => setReportForm(f => ({ ...f, original_sender: e.target.value }))} />
+            <input className="g-input text-xs" placeholder="Subject" value={reportForm.subject} onChange={e => setReportForm(f => ({ ...f, subject: e.target.value }))} />
+            <input className="g-input text-xs" placeholder="Reporter email (defaults to your account)" value={reportForm.reporter_email} onChange={e => setReportForm(f => ({ ...f, reporter_email: e.target.value }))} />
+            <select className="g-select text-xs" value={reportForm.auto_verdict} onChange={e => setReportForm(f => ({ ...f, auto_verdict: e.target.value }))}>
+              <option value="phishing">Suspected Phishing</option>
+              <option value="bec">Suspected BEC</option>
+              <option value="suspicious">Suspicious</option>
+              <option value="clean">Clean / False Alarm</option>
+            </select>
+          </div>
+          <div className="flex gap-2">
+            <ActionButton variant="primary" className="text-xs" loading={submittingReport} onClick={doCreateReport}>Submit Report</ActionButton>
+            <ActionButton variant="ghost" className="text-xs" onClick={() => setShowReportForm(false)}>Cancel</ActionButton>
+          </div>
+        </div>
+      )}
 
       {loading ? <div className="text-[var(--text-3)] text-sm">Loading...</div> : subTab === 'risk' ? (
         <DataTable<any>
@@ -1058,7 +1653,7 @@ function ResponseTab() {
     setActioning(true);
     setActionErr(false);
     try {
-      const r = await emailSecurityAPI.respond({ action: actionTarget.action, message_id: actionTarget.value, sender: actionTarget.value, domain: actionTarget.value, url: actionTarget.value, hash: actionTarget.value, email: actionTarget.value });
+      const r = await emailSecurityAPI.respond({ action: actionTarget.action, message_id: actionTarget.value, sender: actionTarget.value, domain: actionTarget.value, url: actionTarget.value, hash: actionTarget.value, email: actionTarget.value, subject: actionTarget.value });
       setActionResult(r.data?.message ?? 'Done');
     } catch (e: any) {
       setActionErr(true);
@@ -1087,7 +1682,7 @@ function ResponseTab() {
     ['block_url',        'Block URL (IOC)', 'url'],
     ['block_hash',       'Block Attachment Hash (IOC)', 'sha256'],
     ['reset_password',   'Reset Xcloak User Password', 'email'],
-    ['create_incident',  'Create Incident', ''],
+    ['create_incident',  'Create Incident', 'sender or subject'],
   ] as [string, string, string][];
 
   const POLICY_TYPES = ['attachment', 'url', 'spam', 'bec', 'allowlist', 'blocklist', 'size_limit', 'file_type'];

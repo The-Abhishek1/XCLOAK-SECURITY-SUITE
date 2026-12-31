@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,6 +63,14 @@ func createProcessInjectionTables() {
 			hostname TEXT DEFAULT '', status TEXT DEFAULT 'open',
 			created_at TIMESTAMPTZ DEFAULT NOW()
 		)`,
+		`CREATE TABLE IF NOT EXISTS pi_collectors (
+			id SERIAL PRIMARY KEY, tenant_id INTEGER NOT NULL,
+			name TEXT NOT NULL DEFAULT '', collector_type TEXT NOT NULL DEFAULT 'sysmon_etw',
+			hostname TEXT NOT NULL DEFAULT '', os_platform TEXT NOT NULL DEFAULT 'windows',
+			ingest_token_hash TEXT NOT NULL DEFAULT '', ingest_token_prefix TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending_ingest', events_ingested INTEGER NOT NULL DEFAULT 0,
+			last_sync TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT NOW()
+		)`,
 	}
 	for _, s := range stmts {
 		database.DB.Exec(s) // #nosec G104 -- error is intentionally ignored at this call site
@@ -73,16 +82,20 @@ func GetPIDashboard(c *gin.Context) {
 	createProcessInjectionTables()
 	tid := tenantIDFromContext(c)
 	var injAlerts, activeInjections, suspProcs, protProcs, memMods, highRiskHosts int
-	var detectCoverage float64
+	var enrolledAgents, collectors, connectedCollectors, totalProcs, t1055Observed int
 	observedTypes := []string{}
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM pi_alerts WHERE tenant_id=$1 AND status='open'`, tid).Scan(&injAlerts)                                                          // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&activeInjections)                                                                 // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM pi_processes WHERE tenant_id=$1 AND risk_score>60`, tid).Scan(&suspProcs)                                                       // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM pi_processes WHERE tenant_id=$1 AND signature!=''`, tid).Scan(&protProcs)                                                       // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND is_suspicious=true`, tid).Scan(&memMods)                                                       // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(DISTINCT hostname) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&highRiskHosts)                                                    // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(12,0),0) FROM (SELECT DISTINCT mitre_technique FROM pi_injections WHERE tenant_id=$1 AND mitre_technique LIKE 'T1055.%') t`, tid).Scan(&detectCoverage) // #nosec G104 -- error is intentionally ignored at this call site
+	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_alerts WHERE tenant_id=$1 AND status='open'`, tid).Scan(&injAlerts)                                                       // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeInjections)                                             // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_processes WHERE tenant_id=$1 AND risk_score>60`, tid).Scan(&suspProcs)                                                     // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_processes WHERE tenant_id=$1 AND signature!=''`, tid).Scan(&protProcs)                                                     // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_processes WHERE tenant_id=$1`, tid).Scan(&totalProcs)                                                                      // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND is_suspicious=true`, tid).Scan(&memMods)                                                     // #nosec G104
+		tx.QueryRow(`SELECT COUNT(DISTINCT hostname) FROM pi_injections WHERE tenant_id=$1 AND status='open'`, tid).Scan(&highRiskHosts)                                // #nosec G104
+		tx.QueryRow(`SELECT COUNT(DISTINCT mitre_technique) FROM pi_injections WHERE tenant_id=$1 AND mitre_technique LIKE 'T1055.%'`, tid).Scan(&t1055Observed)        // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM agents WHERE tenant_id=$1`, tid).Scan(&enrolledAgents)                                                                        // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_collectors WHERE tenant_id=$1`, tid).Scan(&collectors)                                                                     // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_collectors WHERE tenant_id=$1 AND status='connected'`, tid).Scan(&connectedCollectors)                                     // #nosec G104
 		if rows, err := tx.Query(`SELECT DISTINCT technique FROM pi_injections WHERE tenant_id=$1 AND technique != '' ORDER BY technique LIMIT 24`, tid); err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -94,16 +107,193 @@ func GetPIDashboard(c *gin.Context) {
 		}
 		return nil
 	})
+	hasData := totalProcs > 0 || activeInjections > 0 || injAlerts > 0 || memMods > 0 || collectors > 0
 	c.JSON(http.StatusOK, gin.H{
 		"injection_alerts":     injAlerts,
 		"active_injections":    activeInjections,
 		"suspicious_processes": suspProcs,
 		"protected_processes":  protProcs,
+		"total_processes":      totalProcs,
 		"memory_modifications": memMods,
 		"high_risk_hosts":      highRiskHosts,
-		"detection_coverage":   int(detectCoverage),
+		"enrolled_agents":      enrolledAgents,
+		"collectors":           collectors,
+		"connected_collectors": connectedCollectors,
+		"t1055_observed":       t1055Observed,
+		"t1055_total":          12,
+		"detection_coverage":   t1055Observed * 100 / 12,
 		"injection_types":      observedTypes,
+		"has_data":             hasData,
 	})
+}
+
+// ── Process Injection Telemetry Collectors & Agent Bridge ────────────────────
+
+// GetPICollectors — GET /api/pi/collectors
+func GetPICollectors(c *gin.Context) {
+	createProcessInjectionTables()
+	tid := tenantIDFromContext(c)
+	type Collector struct {
+		ID                int    `json:"id"`
+		Name              string `json:"name"`
+		CollectorType     string `json:"collector_type"`
+		Hostname          string `json:"hostname"`
+		OSPlatform        string `json:"os_platform"`
+		IngestTokenPrefix string `json:"ingest_token_prefix"`
+		Status            string `json:"status"`
+		EventsIngested    int    `json:"events_ingested"`
+		LastSync          string `json:"last_sync"`
+		CreatedAt         string `json:"created_at"`
+	}
+	collectors := []Collector{}
+	if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, name, collector_type, hostname, os_platform,
+			ingest_token_prefix, status, events_ingested,
+			COALESCE(TO_CHAR(last_sync AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),''), created_at
+			FROM pi_collectors WHERE tenant_id=$1 ORDER BY id DESC LIMIT 100`, tid)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var col Collector
+			if rows.Scan(&col.ID, &col.Name, &col.CollectorType, &col.Hostname, &col.OSPlatform,
+				&col.IngestTokenPrefix, &col.Status, &col.EventsIngested, &col.LastSync, &col.CreatedAt) == nil {
+				collectors = append(collectors, col)
+			}
+		}
+		return nil
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, collectors)
+}
+
+// PostPICollector — POST /api/pi/collectors
+func PostPICollector(c *gin.Context) {
+	createProcessInjectionTables()
+	tid := tenantIDFromContext(c)
+	var body struct {
+		Name          string `json:"name"`
+		CollectorType string `json:"collector_type"`
+		Hostname      string `json:"hostname"`
+		OSPlatform    string `json:"os_platform"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Name) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "collector name is required"})
+		return
+	}
+	ctype := strings.ToLower(strings.TrimSpace(body.CollectorType))
+	if ctype == "" {
+		ctype = "sysmon_etw"
+	}
+	osPlat := strings.ToLower(strings.TrimSpace(body.OSPlatform))
+	if osPlat == "" {
+		osPlat = "windows"
+	}
+	rawToken, hash, prefix, err := services.GeneratePIIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate X-PI-Token"})
+		return
+	}
+	var id int
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`INSERT INTO pi_collectors
+			(tenant_id, name, collector_type, hostname, os_platform, ingest_token_hash, ingest_token_prefix, status)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,'pending_ingest') RETURNING id`,
+			tid, strings.TrimSpace(body.Name), ctype, strings.TrimSpace(body.Hostname), osPlat, hash, prefix).Scan(&id)
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{
+		"id":                  id,
+		"name":                strings.TrimSpace(body.Name),
+		"collector_type":      ctype,
+		"os_platform":         osPlat,
+		"status":              "pending_ingest",
+		"ingest_token":        rawToken,
+		"ingest_token_prefix": prefix,
+	})
+}
+
+// RotatePICollectorToken — POST /api/pi/collectors/:id/rotate-token
+func RotatePICollectorToken(c *gin.Context) {
+	createProcessInjectionTables()
+	tid := tenantIDFromContext(c)
+	cid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || cid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid collector id"})
+		return
+	}
+	rawToken, hash, prefix, err := services.GeneratePIIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
+		return
+	}
+	var affected int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, uerr := tx.Exec(`UPDATE pi_collectors SET ingest_token_hash=$1, ingest_token_prefix=$2 WHERE tenant_id=$3 AND id=$4`,
+			hash, prefix, tid, cid)
+		if uerr != nil {
+			return uerr
+		}
+		affected, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if affected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "collector not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "ingest_token": rawToken, "ingest_token_prefix": prefix})
+}
+
+// DeletePICollector — DELETE /api/pi/collectors/:id
+func DeletePICollector(c *gin.Context) {
+	createProcessInjectionTables()
+	tid := tenantIDFromContext(c)
+	cid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || cid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid collector id"})
+		return
+	}
+	var deleted int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, derr := tx.Exec(`DELETE FROM pi_collectors WHERE tenant_id=$1 AND id=$2`, tid, cid)
+		if derr != nil {
+			return derr
+		}
+		deleted, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if deleted == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "collector not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// PostPISyncAgents — POST /api/pi/sync-agents
+// Syncs live running processes from enrolled Xcloak desktop agents into pi_processes.
+func PostPISyncAgents(c *gin.Context) {
+	createProcessInjectionTables()
+	tid := tenantIDFromContext(c)
+	summary, err := services.SyncPIFromEnrolledAgents(c.Request.Context(), tid)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, summary)
 }
 
 // GetPIProcesses — GET /api/pi/processes
@@ -124,7 +314,13 @@ func GetPIProcesses(c *gin.Context) {
 	if v := c.Query("suspicious"); v == "true" {
 		q += " AND risk_score>60"
 	}
-	q += fmt.Sprintf(" ORDER BY risk_score DESC LIMIT $%d", i)
+	if s := strings.TrimSpace(c.Query("search")); s != "" {
+		like := "%" + strings.ToLower(s) + "%"
+		q += fmt.Sprintf(" AND (LOWER(name) LIKE $%d OR LOWER(cmdline) LIKE $%d OR LOWER(hostname) LIKE $%d OR LOWER(username) LIKE $%d OR LOWER(path) LIKE $%d OR LOWER(sha256) LIKE $%d)", i, i, i, i, i, i)
+		args = append(args, like)
+		i++
+	}
+	q += fmt.Sprintf(" ORDER BY risk_score DESC, id DESC LIMIT $%d", i)
 	args = append(args, limit)
 	type Process struct {
 		ID             int    `json:"id"`
@@ -170,23 +366,29 @@ func GetPIProcessTree(c *gin.Context) {
 	createProcessInjectionTables()
 	tid := tenantIDFromContext(c)
 	hostname := c.Query("hostname")
-	q := `SELECT id, name, pid, ppid, username, cmdline, risk_score
+	q := `SELECT id, hostname, name, pid, ppid, username, cmdline, path, signature, sha256, integrity_level, start_time, risk_score
 		FROM pi_processes WHERE tenant_id=$1`
 	args := []interface{}{tid}
 	if hostname != "" {
 		q += " AND hostname=$2"
 		args = append(args, hostname)
 	}
-	q += " ORDER BY ppid, pid LIMIT 200"
+	q += " ORDER BY hostname, ppid, pid LIMIT 200"
 	type Node struct {
-		ID        int    `json:"id"`
-		Name      string `json:"name"`
-		PID       int    `json:"pid"`
-		PPID      int    `json:"ppid"`
-		Username  string `json:"username"`
-		CmdLine   string `json:"cmdline"`
-		RiskScore int    `json:"risk_score"`
-		Children  []int  `json:"children"`
+		ID             int    `json:"id"`
+		Hostname       string `json:"hostname"`
+		Name           string `json:"name"`
+		PID            int    `json:"pid"`
+		PPID           int    `json:"ppid"`
+		Username       string `json:"username"`
+		CmdLine        string `json:"cmdline"`
+		Path           string `json:"path"`
+		Signature      string `json:"signature"`
+		SHA256         string `json:"sha256"`
+		IntegrityLevel string `json:"integrity_level"`
+		StartTime      string `json:"start_time"`
+		RiskScore      int    `json:"risk_score"`
+		Children       []int  `json:"children"`
 	}
 	nodes := []Node{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
@@ -197,7 +399,7 @@ func GetPIProcessTree(c *gin.Context) {
 		defer rows.Close()
 		for rows.Next() {
 			var n Node
-			if rows.Scan(&n.ID, &n.Name, &n.PID, &n.PPID, &n.Username, &n.CmdLine, &n.RiskScore) == nil {
+			if rows.Scan(&n.ID, &n.Hostname, &n.Name, &n.PID, &n.PPID, &n.Username, &n.CmdLine, &n.Path, &n.Signature, &n.SHA256, &n.IntegrityLevel, &n.StartTime, &n.RiskScore) == nil {
 				n.Children = []int{}
 				nodes = append(nodes, n)
 			}
@@ -271,6 +473,95 @@ func GetPIInjections(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"injections": injections, "total": total, "critical": critical})
 }
 
+// PatchPIInjection — PATCH /api/pi/injections/:id
+// Triage a detected process injection (open, investigating, contained, resolved, false_positive).
+func PatchPIInjection(c *gin.Context) {
+	createProcessInjectionTables()
+	tid := tenantIDFromContext(c)
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid injection id"})
+		return
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid payload"})
+		return
+	}
+	st := strings.ToLower(strings.TrimSpace(body.Status))
+	valid := map[string]bool{"open": true, "investigating": true, "contained": true, "resolved": true, "false_positive": true}
+	if !valid[st] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be one of: open, investigating, contained, resolved, false_positive"})
+		return
+	}
+	var affected int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, uerr := tx.Exec(`UPDATE pi_injections SET status=$1 WHERE id=$2 AND tenant_id=$3`, st, id, tid)
+		if uerr != nil {
+			return uerr
+		}
+		affected, _ = res.RowsAffected()
+		if affected > 0 {
+			_, _ = tx.Exec(`UPDATE pi_alerts SET status=$1 WHERE injection_id=$2 AND tenant_id=$3`, st, id, tid)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if affected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "injection event not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "status": st})
+}
+
+// PatchPIAlert — PATCH /api/pi/alerts/:id
+func PatchPIAlert(c *gin.Context) {
+	createProcessInjectionTables()
+	tid := tenantIDFromContext(c)
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid alert id"})
+		return
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid payload"})
+		return
+	}
+	st := strings.ToLower(strings.TrimSpace(body.Status))
+	valid := map[string]bool{"open": true, "investigating": true, "contained": true, "resolved": true, "false_positive": true}
+	if !valid[st] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be one of: open, investigating, contained, resolved, false_positive"})
+		return
+	}
+	var injID int
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		if qerr := tx.QueryRow(`UPDATE pi_alerts SET status=$1 WHERE id=$2 AND tenant_id=$3 RETURNING injection_id`, st, id, tid).Scan(&injID); qerr != nil {
+			return qerr
+		}
+		if injID > 0 {
+			_, _ = tx.Exec(`UPDATE pi_injections SET status=$1 WHERE id=$2 AND tenant_id=$3`, st, injID, tid)
+		}
+		return nil
+	})
+	if err == sql.ErrNoRows {
+		c.JSON(http.StatusNotFound, gin.H{"error": "alert not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "status": st})
+}
+
 // GetPIMemory — GET /api/pi/memory
 func GetPIMemory(c *gin.Context) {
 	createProcessInjectionTables()
@@ -308,9 +599,9 @@ func GetPIMemory(c *gin.Context) {
 				}
 			}
 		}
-		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND protection='RWX'`, tid).Scan(&rwxCount)              // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND contains_shellcode=true`, tid).Scan(&shellcodeCount) // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND is_backed=false`, tid).Scan(&unbacked)               // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND (UPPER(protection) IN ('RWX','ERW','RWXP','PAGE_EXECUTE_READWRITE','EXECUTE_READWRITE') OR UPPER(protection) LIKE '%RWX%' OR UPPER(protection) LIKE '%EXECUTE_READWRITE%')`, tid).Scan(&rwxCount) // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND contains_shellcode=true`, tid).Scan(&shellcodeCount)                                                                                                                                      // #nosec G104
+		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND is_backed=false`, tid).Scan(&unbacked)                                                                                                                                                    // #nosec G104
 		return nil
 	})
 	if regions == nil {
@@ -340,7 +631,7 @@ func GetPIModules(c *gin.Context) {
 			if rows.Scan(&id, &hostname, &pid, &procName, &modName, &modPath, &baseAddr, &signed, &suspicious, &sha256, &createdAt) == nil {
 				modules = append(modules, map[string]interface{}{
 					"id": id, "hostname": hostname, "pid": pid, "process": procName,
-					"name": modName, "vendor": modPath, "base_addr": baseAddr,
+					"name": modName, "path": modPath, "vendor": modPath, "base_addr": baseAddr,
 					"signed": signed, "suspicious": suspicious, "hidden": modName == "",
 					"sha256": sha256, "created_at": createdAt,
 				})
@@ -404,9 +695,22 @@ func GetPIAPICalls(c *gin.Context) {
 		CreatedAt    string `json:"created_at"`
 	}
 	calls := []APICall{}
+	q := `SELECT id, pid, process_name, target_pid, api_name, parameters, hostname, is_suspicious, created_at
+		FROM pi_api_calls WHERE tenant_id=$1`
+	args := []interface{}{tid}
+	argIdx := 2
+	if c.Query("suspicious") == "true" {
+		q += " AND is_suspicious=true"
+	}
+	if apiName := strings.TrimSpace(c.Query("api_name")); apiName != "" {
+		q += fmt.Sprintf(" AND LOWER(api_name)=LOWER($%d)", argIdx)
+		args = append(args, apiName)
+		argIdx++
+	}
+	q += fmt.Sprintf(" ORDER BY is_suspicious DESC, created_at DESC LIMIT $%d", argIdx)
+	args = append(args, limit)
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		rows, err := tx.Query(`SELECT id, pid, process_name, target_pid, api_name, parameters, hostname, is_suspicious, created_at
-			FROM pi_api_calls WHERE tenant_id=$1 ORDER BY is_suspicious DESC, created_at DESC LIMIT $2`, tid, limit)
+		rows, err := tx.Query(q, args...)
 		if err != nil {
 			return err
 		}
@@ -443,7 +747,7 @@ func GetPIBehavioral(c *gin.Context) {
 	detections := []map[string]interface{}{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
-			SELECT id, src_name, dst_name, api_call, severity, mitre_technique, hostname
+			SELECT id, src_name, dst_name, technique, api_call, severity, status, mitre_technique, hostname
 			FROM pi_injections WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
 		if err != nil {
 			return err
@@ -451,11 +755,15 @@ func GetPIBehavioral(c *gin.Context) {
 		defer rows.Close()
 		for rows.Next() {
 			var id int
-			var src, dst, apiCall, severity, mitre, hostname string
-			if rows.Scan(&id, &src, &dst, &apiCall, &severity, &mitre, &hostname) == nil {
+			var src, dst, tech, apiCall, severity, status, mitre, hostname string
+			if rows.Scan(&id, &src, &dst, &tech, &apiCall, &severity, &status, &mitre, &hostname) == nil {
+				rule := tech
+				if rule == "" {
+					rule = src + " → " + dst
+				}
 				detections = append(detections, map[string]interface{}{
-					"id": id, "rule": src + " → " + dst, "parent": src, "child": dst,
-					"cmdline": apiCall, "severity": severity, "mitre": mitre, "hostname": hostname,
+					"id": id, "rule": rule, "parent": src, "child": dst,
+					"cmdline": apiCall, "severity": severity, "status": status, "mitre": mitre, "hostname": hostname,
 				})
 			}
 		}
@@ -471,26 +779,31 @@ func GetPIThreatIntel(c *gin.Context) {
 	createProcessInjectionTables()
 	tid := tenantIDFromContext(c)
 
-	// Real per-tenant IOC matching: check this tenant's actual observed
-	// process hashes against the real iocs table. Only emit a match when a
-	// real row for this tenant exists — no placeholder rows.
+	// Real per-tenant IOC matching across observed processes, injected payloads, AND loaded modules.
 	malwareMatches := []map[string]interface{}{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
-			SELECT DISTINCT p.sha256, p.name, i.severity, i.hit_count
-			FROM pi_processes p JOIN iocs i ON i.tenant_id=p.tenant_id AND i.indicator=p.sha256
-			WHERE p.tenant_id=$1 AND p.sha256 != '' AND i.enabled=true AND i.type IN ('sha256','hash','md5')
-			LIMIT 20`, tid)
+			SELECT DISTINCT h.sha256, h.entity_name, h.source_kind, i.severity, i.hit_count
+			FROM (
+				SELECT sha256, name AS entity_name, 'process' AS source_kind FROM pi_processes WHERE tenant_id=$1 AND sha256 != ''
+				UNION ALL
+				SELECT sha256, COALESCE(NULLIF(dst_name,''), technique) AS entity_name, 'injection' AS source_kind FROM pi_injections WHERE tenant_id=$1 AND sha256 != ''
+				UNION ALL
+				SELECT sha256, module_name AS entity_name, 'module' AS source_kind FROM pi_modules WHERE tenant_id=$1 AND sha256 != ''
+			) h
+			JOIN iocs i ON i.tenant_id=$1 AND LOWER(i.indicator)=LOWER(h.sha256)
+			WHERE i.enabled=true AND i.type IN ('sha256','hash','md5')
+			LIMIT 30`, tid)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var sha256, name, severity string
+			var sha256, name, kind, severity string
 			var hits int
-			if rows.Scan(&sha256, &name, &severity, &hits) == nil {
+			if rows.Scan(&sha256, &name, &kind, &severity, &hits) == nil {
 				malwareMatches = append(malwareMatches, map[string]interface{}{
-					"sha256": sha256, "process": name, "severity": severity, "hits": hits,
+					"sha256": sha256, "process": name, "source": kind, "severity": severity, "hits": hits,
 				})
 			}
 		}
@@ -509,6 +822,7 @@ func GetPITimeline(c *gin.Context) {
 	limit := parseLimit(c, 50)
 	type TLEvent struct {
 		ID             int    `json:"id"`
+		SourceType     string `json:"source_type"`
 		Title          string `json:"title"`
 		Description    string `json:"description"`
 		Technique      string `json:"technique"`
@@ -520,15 +834,33 @@ func GetPITimeline(c *gin.Context) {
 	}
 	events := []TLEvent{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		rows, err := tx.Query(`SELECT id, title, description, technique, severity, mitre_technique, hostname, status, created_at
-			FROM pi_alerts WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2`, tid, limit)
+		rows, err := tx.Query(`
+			SELECT id, source_type, title, description, technique, severity, mitre_technique, hostname, status, created_at FROM (
+				SELECT id, 'alert' AS source_type, title, description, technique, severity, mitre_technique, hostname, status, created_at
+				FROM pi_alerts WHERE tenant_id=$1
+				UNION ALL
+				SELECT id, 'memory' AS source_type,
+					'Suspicious Memory (' || protection || ') in ' || process_name AS title,
+					'Base ' || base_addr || ' (' || region_type || ', entropy ' || entropy::TEXT || ')' || CASE WHEN contains_shellcode THEN ' [SHELLCODE]' ELSE '' END AS description,
+					'Memory Anomaly' AS technique,
+					CASE WHEN contains_shellcode THEN 'critical' ELSE 'high' END AS severity,
+					'T1055' AS mitre_technique, hostname, 'open' AS status, created_at
+				FROM pi_memory WHERE tenant_id=$1 AND (is_suspicious=TRUE OR contains_shellcode=TRUE)
+				UNION ALL
+				SELECT id, 'module' AS source_type,
+					'Suspicious Module ' || COALESCE(NULLIF(module_name,''), '[hidden]') || ' in ' || process_name AS title,
+					module_path || ' @ ' || base_address AS description,
+					'Reflective / Unsigned DLL' AS technique,
+					'high' AS severity, 'T1055.001' AS mitre_technique, hostname, 'open' AS status, created_at
+				FROM pi_modules WHERE tenant_id=$1 AND is_suspicious=TRUE
+			) tl ORDER BY created_at DESC LIMIT $2`, tid, limit)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var e TLEvent
-			if rows.Scan(&e.ID, &e.Title, &e.Description, &e.Technique, &e.Severity, &e.MITRETechnique, &e.Hostname, &e.Status, &e.CreatedAt) == nil {
+			if rows.Scan(&e.ID, &e.SourceType, &e.Title, &e.Description, &e.Technique, &e.Severity, &e.MITRETechnique, &e.Hostname, &e.Status, &e.CreatedAt) == nil {
 				events = append(events, e)
 			}
 		}
@@ -592,8 +924,9 @@ func GetPIMITREMap(c *gin.Context) {
 	}
 	related := []map[string]interface{}{}
 	for _, r := range relatedNames {
+		cnt := counts[r.id]
 		related = append(related, map[string]interface{}{
-			"id": r.id, "name": r.name, "tactic": r.tactic, "detected": counts[r.id] > 0,
+			"id": r.id, "name": r.name, "tactic": r.tactic, "detected": cnt > 0, "count": cnt,
 		})
 	}
 
@@ -681,8 +1014,12 @@ func GetPIAnalytics(c *gin.Context) {
 
 		// #nosec G104 -- error is intentionally ignored at this call site
 		apiRows, _ := tx.Query(`
-			SELECT api_call, COUNT(*) FROM pi_injections WHERE tenant_id=$1 AND api_call != ''
-			GROUP BY api_call ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+			SELECT api_name, COUNT(*) FROM (
+				SELECT api_name FROM pi_api_calls WHERE tenant_id=$1 AND api_name != ''
+				UNION ALL
+				SELECT api_call AS api_name FROM pi_injections WHERE tenant_id=$1 AND api_call != ''
+			) all_apis
+			GROUP BY api_name ORDER BY COUNT(*) DESC LIMIT 10`, tid)
 		if apiRows != nil {
 			defer apiRows.Close()
 			for apiRows.Next() {
@@ -693,12 +1030,14 @@ func GetPIAnalytics(c *gin.Context) {
 			}
 		}
 
+		// Use COUNT(DISTINCT i.id) to prevent Cartesian fan-out when joining pi_processes!
 		// #nosec G104 -- error is intentionally ignored at this call site
 		hostRows, _ := tx.Query(`
-			SELECT i.hostname, COUNT(*), COALESCE(AVG(p.risk_score),0)
-			FROM pi_injections i LEFT JOIN pi_processes p ON p.tenant_id=i.tenant_id AND p.hostname=i.hostname
+			SELECT i.hostname, COUNT(DISTINCT i.id),
+				COALESCE((SELECT AVG(p.risk_score) FROM pi_processes p WHERE p.tenant_id=$1 AND p.hostname=i.hostname), 0)
+			FROM pi_injections i
 			WHERE i.tenant_id=$1 AND i.hostname != ''
-			GROUP BY i.hostname ORDER BY COUNT(*) DESC LIMIT 10`, tid)
+			GROUP BY i.hostname ORDER BY COUNT(DISTINCT i.id) DESC LIMIT 10`, tid)
 		if hostRows != nil {
 			defer hostRows.Close()
 			for hostRows.Next() {

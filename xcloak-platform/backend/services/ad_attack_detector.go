@@ -508,7 +508,6 @@ func createADAlert(agentID, tenantID int, severity, rule, msg, mitre, mitreName,
 		MitreName:      mitreName,
 		Fingerprint:    fmt.Sprintf("ad-%s-%d", mitre, tenantID),
 	})
-	attackType := strings.ToLower(strings.ReplaceAll(strings.Split(rule, "—")[0], " ", "_"))
-	attackType = strings.Trim(attackType, "_")
+	attackType := NormalizeADAttackType(rule)
 	RecordADAttackEvent(tenantID, agentID, severity, attackType, rule, mitre, "", "", msg)
 }

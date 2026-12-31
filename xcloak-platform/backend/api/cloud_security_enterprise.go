@@ -26,11 +26,17 @@ func createCloudSecurityTables() {
 		provider TEXT NOT NULL,
 		account_id TEXT,
 		region TEXT DEFAULT 'us-east-1',
-		status TEXT DEFAULT 'connected',
+		status TEXT DEFAULT 'pending_ingest',
 		asset_count INTEGER DEFAULT 0,
 		finding_count INTEGER DEFAULT 0,
 		risk_score INTEGER DEFAULT 0,
 		last_scan TIMESTAMPTZ,
+		connection_mode VARCHAR(32) NOT NULL DEFAULT 'push',
+		credentials_enc TEXT NOT NULL DEFAULT '',
+		ingest_token_hash VARCHAR(128) NOT NULL DEFAULT '',
+		ingest_token_prefix VARCHAR(32) NOT NULL DEFAULT '',
+		last_error TEXT NOT NULL DEFAULT '',
+		sync_interval_min INTEGER NOT NULL DEFAULT 60,
 		created_at TIMESTAMPTZ DEFAULT NOW()
 	)`)
 	// #nosec G104 -- error is intentionally ignored at this call site
@@ -162,7 +168,10 @@ func GetCloudDashboard(c *gin.Context) {
 		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND risk_level IN ('high','critical')`, tid).Scan(&iamRisks)           // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM cloud_threats WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeThreats)                             // #nosec G104 -- error is intentionally ignored at this call site
 
-		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM cloud_accounts WHERE tenant_id=$1`, tid).Scan(&avgRisk) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM cloud_assets WHERE tenant_id=$1`, tid).Scan(&avgRisk) // #nosec G104 -- error is intentionally ignored at this call site
+		if avgRisk == 0 {
+			tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM cloud_accounts WHERE tenant_id=$1`, tid).Scan(&avgRisk) // #nosec G104 -- error is intentionally ignored at this call site
+		}
 
 		// Compliance score (% passing controls)
 		tx.QueryRow(`SELECT COUNT(*) FROM cloud_findings WHERE tenant_id=$1`, tid).Scan(&totalFindings)                  // #nosec G104 -- error is intentionally ignored at this call site
@@ -190,24 +199,25 @@ func GetCloudDashboard(c *gin.Context) {
 		return nil
 	})
 
-	complianceScore := 100
+	var complianceScore interface{}
 	if totalFindings > 0 {
 		complianceScore = 100 - int(float64(openFindings)/float64(totalFindings)*100)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"aws_accounts":      awsAccounts,
-		"azure_subs":        azureSubs,
-		"gcp_projects":      gcpProjects,
-		"total_assets":      totalAssets,
-		"public_assets":     publicAssets,
-		"critical_findings": criticalFindings,
-		"iam_risks":         iamRisks,
-		"active_threats":    activeThreats,
-		"multi_cloud_risk":  int(avgRisk),
-		"compliance_score":  complianceScore,
-		"inventory":         inventory,
-		"recent_threats":    recentThreats,
+		"aws_accounts":         awsAccounts,
+		"azure_subs":           azureSubs,
+		"gcp_projects":         gcpProjects,
+		"total_assets":         totalAssets,
+		"public_assets":        publicAssets,
+		"critical_findings":    criticalFindings,
+		"iam_risks":            iamRisks,
+		"active_threats":       activeThreats,
+		"multi_cloud_risk":     int(avgRisk),
+		"compliance_score":     complianceScore,
+		"compliance_evaluated": totalFindings > 0,
+		"inventory":            inventory,
+		"recent_threats":       recentThreats,
 	})
 }
 
@@ -217,51 +227,245 @@ func GetCloudAccounts(c *gin.Context) {
 	createCloudSecurityTables()
 	tid := tenantIDFromContext(c)
 	type Acct struct {
-		ID           int     `json:"id"`
-		Name         string  `json:"name"`
-		Provider     string  `json:"provider"`
-		AccountID    string  `json:"account_id"`
-		Region       string  `json:"region"`
-		Status       string  `json:"status"`
-		AssetCount   int     `json:"asset_count"`
-		FindingCount int     `json:"finding_count"`
-		RiskScore    int     `json:"risk_score"`
-		LastScan     *string `json:"last_scan"`
-		CreatedAt    string  `json:"created_at"`
+		ID                int     `json:"id"`
+		Name              string  `json:"name"`
+		Provider          string  `json:"provider"`
+		AccountID         string  `json:"account_id"`
+		Region            string  `json:"region"`
+		Status            string  `json:"status"`
+		ConnectionMode    string  `json:"connection_mode"`
+		HasCredentials    bool    `json:"has_credentials"`
+		IngestTokenPrefix string  `json:"ingest_token_prefix"`
+		LastError         string  `json:"last_error"`
+		AssetCount        int     `json:"asset_count"`
+		FindingCount      int     `json:"finding_count"`
+		RiskScore         int     `json:"risk_score"`
+		LastScan          *string `json:"last_scan"`
+		CreatedAt         string  `json:"created_at"`
 	}
 	out := []Acct{}
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		rows, err := tx.Query(`SELECT id,name,provider,account_id,region,status,asset_count,finding_count,risk_score,last_scan,created_at FROM cloud_accounts WHERE tenant_id=$1 ORDER BY provider,name`, tid)
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
+			SELECT id, name, provider, COALESCE(account_id,''), COALESCE(region,''), COALESCE(status,'pending_ingest'),
+			       COALESCE(connection_mode,'push'), COALESCE(credentials_enc,'') <> '', COALESCE(ingest_token_prefix,''),
+			       COALESCE(last_error,''), asset_count, finding_count, risk_score, last_scan, created_at
+			FROM cloud_accounts WHERE tenant_id=$1 ORDER BY provider, name`, tid)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var a Acct
-			rows.Scan(&a.ID, &a.Name, &a.Provider, &a.AccountID, &a.Region, &a.Status, &a.AssetCount, &a.FindingCount, &a.RiskScore, &a.LastScan, &a.CreatedAt) // #nosec G104 -- error is intentionally ignored at this call site
-			out = append(out, a)
+			if rows.Scan(&a.ID, &a.Name, &a.Provider, &a.AccountID, &a.Region, &a.Status,
+				&a.ConnectionMode, &a.HasCredentials, &a.IngestTokenPrefix,
+				&a.LastError, &a.AssetCount, &a.FindingCount, &a.RiskScore, &a.LastScan, &a.CreatedAt) == nil {
+				out = append(out, a)
+			}
 		}
 		return rows.Err()
 	})
 	c.JSON(http.StatusOK, out)
 }
 
+var validCloudProviders = map[string]bool{
+	"aws": true, "azure": true, "gcp": true, "digitalocean": true, "oracle": true,
+}
+
 func PostCloudAccount(c *gin.Context) {
 	createCloudSecurityTables()
 	tid := tenantIDFromContext(c)
 	var body struct {
-		Name      string `json:"name"`
-		Provider  string `json:"provider"`
-		AccountID string `json:"account_id"`
-		Region    string `json:"region"`
+		Name           string                    `json:"name"`
+		Provider       string                    `json:"provider"`
+		AccountID      string                    `json:"account_id"`
+		Region         string                    `json:"region"`
+		ConnectionMode string                    `json:"connection_mode"` // "api" | "push"
+		Verify         bool                      `json:"verify"`
+		Credentials    services.CloudCredentials `json:"credentials"`
 	}
-	c.ShouldBindJSON(&body) // #nosec G104 -- error is intentionally ignored at this call site
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body: " + err.Error()})
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	body.Provider = strings.ToLower(strings.TrimSpace(body.Provider))
+	body.AccountID = strings.TrimSpace(body.AccountID)
+	body.Region = strings.TrimSpace(body.Region)
+	if body.Region == "" {
+		body.Region = "us-east-1"
+	}
+	if body.Name == "" || body.Provider == "" || body.AccountID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "name, provider, and account_id are required"})
+		return
+	}
+	if !validCloudProviders[body.Provider] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported provider (allowed: aws, azure, gcp, digitalocean, oracle)"})
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(body.ConnectionMode))
+	if mode == "" {
+		mode = "push"
+	}
+	if mode != "api" && mode != "push" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "connection_mode must be 'api' or 'push'"})
+		return
+	}
+
+	status := "pending_ingest"
+	credEnc := ""
+	var verifiedInfo *services.CloudTestResult
+
+	if mode == "api" {
+		if body.Provider != "aws" && body.Provider != "azure" && body.Provider != "gcp" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "direct API mode is supported for aws, azure, and gcp; use push mode for " + body.Provider})
+			return
+		}
+		if body.Verify {
+			res, err := services.TestCloudAccountConnection(c.Request.Context(), body.Provider, body.AccountID, body.Credentials)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "cloud credential verification failed: " + err.Error(), "test_result": res})
+				return
+			}
+			verifiedInfo = &res
+			if res.VerifiedAccount != "" {
+				body.AccountID = res.VerifiedAccount
+			}
+			status = "connected"
+		} else {
+			status = "configured"
+		}
+		var encErr error
+		credEnc, encErr = services.EncryptCloudCredentials(body.Credentials)
+		if encErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encrypt cloud credentials: " + encErr.Error()})
+			return
+		}
+	}
+
+	tokenPlain, tokenHash, tokenPrefix, err := services.GenerateCloudIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate ingest token"})
+		return
+	}
+
 	var id int
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		return tx.QueryRow(`INSERT INTO cloud_accounts (tenant_id,name,provider,account_id,region) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-			tid, body.Name, body.Provider, body.AccountID, body.Region).Scan(&id)
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			INSERT INTO cloud_accounts (tenant_id, name, provider, account_id, region, status, connection_mode, credentials_enc, ingest_token_hash, ingest_token_prefix)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+			tid, body.Name, body.Provider, body.AccountID, body.Region, status, mode, credEnc, tokenHash, tokenPrefix).Scan(&id)
 	})
-	c.JSON(http.StatusOK, gin.H{"id": id, "ok": true})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save cloud account: " + err.Error()})
+		return
+	}
+
+	resp := gin.H{
+		"id":                  id,
+		"ok":                  true,
+		"status":              status,
+		"connection_mode":     mode,
+		"ingest_token":        tokenPlain,
+		"ingest_token_prefix": tokenPrefix,
+	}
+	if verifiedInfo != nil {
+		resp["test_result"] = verifiedInfo
+	}
+	c.JSON(http.StatusCreated, resp)
+}
+
+func PostCloudAccountTest(c *gin.Context) {
+	createCloudSecurityTables()
+	tid := tenantIDFromContext(c)
+	aid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || aid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid account id"})
+		return
+	}
+	var provider, extID, mode, credEnc string
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT provider, COALESCE(account_id,''), COALESCE(connection_mode,'push'), COALESCE(credentials_enc,'')
+			FROM cloud_accounts WHERE tenant_id=$1 AND id=$2`, tid, aid).Scan(&provider, &extID, &mode, &credEnc)
+	})
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "cloud account not found"})
+		return
+	}
+	if mode != "api" || credEnc == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "this account is in push-ingest mode (no API credentials stored); send telemetry to POST /api/cloud/ingest/push with X-Cloud-Token"})
+		return
+	}
+	creds, err := services.DecryptCloudCredentials(credEnc)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	res, testErr := services.TestCloudAccountConnection(c.Request.Context(), provider, extID, creds)
+	_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		if testErr != nil {
+			_, err := tx.Exec(`UPDATE cloud_accounts SET status='error', last_error=$1 WHERE tenant_id=$2 AND id=$3`, testErr.Error(), tid, aid)
+			return err
+		}
+		_, err := tx.Exec(`UPDATE cloud_accounts SET status='connected', last_error='' WHERE tenant_id=$1 AND id=$2`, tid, aid)
+		return err
+	})
+	if testErr != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"ok": false, "error": testErr.Error(), "test_result": res})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "test_result": res})
+}
+
+func PostCloudAccountSync(c *gin.Context) {
+	createCloudSecurityTables()
+	tid := tenantIDFromContext(c)
+	aid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || aid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid account id"})
+		return
+	}
+	summary, err := services.SyncCloudAccount(c.Request.Context(), tid, aid)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"ok": false, "error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "summary": summary})
+}
+
+func PostCloudAccountRotateToken(c *gin.Context) {
+	createCloudSecurityTables()
+	tid := tenantIDFromContext(c)
+	aid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || aid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid account id"})
+		return
+	}
+	plain, hash, prefix, err := services.GenerateCloudIngestToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
+		return
+	}
+	var updated int64
+	err = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE cloud_accounts SET ingest_token_hash=$1, ingest_token_prefix=$2 WHERE tenant_id=$3 AND id=$4`,
+			hash, prefix, tid, aid)
+		if err != nil {
+			return err
+		}
+		updated, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if updated == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "cloud account not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "ingest_token": plain, "ingest_token_prefix": prefix})
 }
 
 func DeleteCloudAccount(c *gin.Context) {
@@ -433,16 +637,68 @@ func GetCSPMSummary(c *gin.Context) {
 
 func PatchCloudFinding(c *gin.Context) {
 	tid := tenantIDFromContext(c)
-	fid, _ := strconv.Atoi(c.Param("id")) // #nosec G104 -- error is intentionally ignored at this call site
+	fid, err := strconv.Atoi(c.Param("id"))
+	if err != nil || fid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid finding id"})
+		return
+	}
 	var body struct {
 		Status string `json:"status"`
 	}
-	c.ShouldBindJSON(&body)                                                   // #nosec G104 -- error is intentionally ignored at this call site
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		_, err := tx.Exec(`UPDATE cloud_findings SET status=$1 WHERE tenant_id=$2 AND id=$3`, body.Status, tid, fid)
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	status := strings.ToLower(strings.TrimSpace(body.Status))
+	switch status {
+	case "open", "resolved", "suppressed", "in_progress":
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be one of: open, resolved, suppressed, in_progress"})
+		return
+	}
+	if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		if status == "resolved" {
+			_, err := tx.Exec(`UPDATE cloud_findings SET status=$1, resolved_at=NOW() WHERE tenant_id=$2 AND id=$3`, status, tid, fid)
+			return err
+		}
+		_, err := tx.Exec(`UPDATE cloud_findings SET status=$1, resolved_at=NULL WHERE tenant_id=$2 AND id=$3`, status, tid, fid)
 		return err
-	})
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update finding"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "status": status})
+}
+
+func PatchCloudThreat(c *gin.Context) {
+	tid := tenantIDFromContext(c)
+	threatID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || threatID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid threat id"})
+		return
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	status := strings.ToLower(strings.TrimSpace(body.Status))
+	switch status {
+	case "open", "investigating", "resolved", "false_positive":
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be one of: open, investigating, resolved, false_positive"})
+		return
+	}
+	if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE cloud_threats SET status=$1 WHERE tenant_id=$2 AND id=$3`, status, tid, threatID)
+		return err
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update threat"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "status": status})
 }
 
 // ── CIEM ──────────────────────────────────────────────────────────────────────
@@ -513,7 +769,12 @@ func GetCIEMRisks(c *gin.Context) {
 		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND mfa_enabled=false AND identity_type='iam_user'`, tid).Scan(&noMFA) // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND access_key_age_days > 90`, tid).Scan(&oldKeys)                     // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND risk_level IN ('high','critical')`, tid).Scan(&excessive)          // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND permissions LIKE '%AdministratorAccess%'`, tid).Scan(&privEsc)     // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM cloud_identities WHERE tenant_id=$1 AND (
+			permissions ILIKE '%AdministratorAccess%' OR permissions LIKE '%*:*%'
+			OR permissions ILIKE '%Owner%' OR permissions ILIKE '%Global Administrator%'
+			OR permissions ILIKE '%User Access Administrator%' OR permissions ILIKE '%roles/owner%'
+			OR permissions ILIKE '%roles/iam.securityAdmin%'
+		)`, tid).Scan(&privEsc) // #nosec G104 -- error is intentionally ignored at this call site
 		return nil
 	})
 
@@ -712,23 +973,34 @@ func GetCloudAttackPaths(c *gin.Context) {
 	createCloudSecurityTables()
 	tid := tenantIDFromContext(c)
 
-	// Build paths from internet-exposed assets to high-value targets
 	nodes := []map[string]interface{}{}
 	edges := []map[string]interface{}{}
-
+	nodeSeen := map[string]bool{"internet": true}
 	nodes = append(nodes, map[string]interface{}{"id": "internet", "label": "Internet", "type": "source", "icon": "globe"})
 
-	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		// Collect exposed assets fully before issuing any nested query on
-		// this same tx/connection — lib/pq (unlike the old shared pool)
-		// cannot have two Rows open concurrently on one connection.
+	isDataType := func(t string) bool {
+		switch strings.ToLower(t) {
+		case "rds", "s3", "storage_account", "cloud_storage", "bigquery":
+			return true
+		}
+		return false
+	}
+	isComputeType := func(t string) bool {
+		switch strings.ToLower(t) {
+		case "ec2", "vm", "lambda", "eks", "cloud_function":
+			return true
+		}
+		return false
+	}
+
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		type exposedAsset struct {
 			id                    int
 			name, rtype, provider string
 			risk                  int
 		}
 		exposedAssets := []exposedAsset{}
-		exposedRows, err := tx.Query(`SELECT id,name,resource_type,provider,risk_score FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true LIMIT 5`, tid)
+		exposedRows, err := tx.Query(`SELECT id,name,resource_type,provider,risk_score FROM cloud_assets WHERE tenant_id=$1 AND internet_exposed=true ORDER BY risk_score DESC LIMIT 8`, tid)
 		if err != nil {
 			return err
 		}
@@ -739,52 +1011,80 @@ func GetCloudAttackPaths(c *gin.Context) {
 		}
 		exposedRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 
+		type privIdentity struct {
+			id                    int
+			name, provider, perms string
+		}
+		iamByProvider := map[string][]privIdentity{}
+		iamRows, ierr := tx.Query(`
+			SELECT id, name, provider, COALESCE(permissions,'')
+			FROM cloud_identities
+			WHERE tenant_id=$1 AND (
+				permissions ILIKE '%AdministratorAccess%' OR permissions ILIKE '%Owner%'
+				OR permissions ILIKE '%User Access Administrator%' OR permissions ILIKE '%roles/owner%'
+				OR permissions ILIKE '%roles/iam.securityAdmin%'
+			) LIMIT 8`, tid)
+		if ierr == nil {
+			for iamRows.Next() {
+				var p privIdentity
+				if iamRows.Scan(&p.id, &p.name, &p.provider, &p.perms) == nil {
+					prov := strings.ToLower(p.provider)
+					iamByProvider[prov] = append(iamByProvider[prov], p)
+				}
+			}
+			iamRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
+		}
+
+		iamNodesByProvider := map[string][]string{}
 		for _, a := range exposedAssets {
+			prov := strings.ToLower(a.provider)
+			if isDataType(a.rtype) {
+				nodeID := fmt.Sprintf("data-%d", a.id)
+				if !nodeSeen[nodeID] {
+					nodeSeen[nodeID] = true
+					nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": a.name, "type": a.rtype, "provider": a.provider, "risk": a.risk, "sensitive": true})
+				}
+				edges = append(edges, map[string]interface{}{"source": "internet", "target": nodeID, "label": "direct public exposure", "risk": "critical"})
+				continue
+			}
+
 			nodeID := fmt.Sprintf("asset-%d", a.id)
-			nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": a.name, "type": a.rtype, "provider": a.provider, "risk": a.risk})
+			if !nodeSeen[nodeID] {
+				nodeSeen[nodeID] = true
+				nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": a.name, "type": a.rtype, "provider": a.provider, "risk": a.risk})
+			}
 			edges = append(edges, map[string]interface{}{"source": "internet", "target": nodeID, "label": "direct access", "risk": "high"})
 
-			// Link to IAM roles
-			iamRows, ierr := tx.Query(`SELECT id,name,permissions FROM cloud_identities WHERE tenant_id=$1 AND permissions LIKE '%AdministratorAccess%' LIMIT 2`, tid)
-			if ierr == nil {
-				for iamRows.Next() {
-					var iid int
-					var iname, perms string
-					iamRows.Scan(&iid, &iname, &perms) // #nosec G104 -- error is intentionally ignored at this call site
-					iamNodeID := fmt.Sprintf("iam-%d", iid)
-					exists := false
-					for _, n := range nodes {
-						if n["id"] == iamNodeID {
-							exists = true
-							break
-						}
-					}
-					if !exists {
-						nodes = append(nodes, map[string]interface{}{"id": iamNodeID, "label": iname, "type": "iam_role", "permissions": perms})
+			if isComputeType(a.rtype) {
+				for _, id := range iamByProvider[prov] {
+					iamNodeID := fmt.Sprintf("iam-%d", id.id)
+					if !nodeSeen[iamNodeID] {
+						nodeSeen[iamNodeID] = true
+						nodes = append(nodes, map[string]interface{}{"id": iamNodeID, "label": id.name, "type": "iam_role", "provider": id.provider, "permissions": id.perms})
+						iamNodesByProvider[prov] = append(iamNodesByProvider[prov], iamNodeID)
 					}
 					edges = append(edges, map[string]interface{}{"source": nodeID, "target": iamNodeID, "label": "assumes role", "risk": "critical"})
 				}
-				iamRows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 			}
 		}
 
-		// Add high-value data targets
-		dbRows, err := tx.Query(`SELECT id,name,resource_type,provider FROM cloud_assets WHERE tenant_id=$1 AND resource_type IN ('rds','s3','storage_account','cloud_storage','bigquery') LIMIT 4`, tid)
+		// Add high-value data targets linked only to same-provider privileged IAM identities
+		dbRows, err := tx.Query(`SELECT id,name,resource_type,provider,risk_score FROM cloud_assets WHERE tenant_id=$1 AND resource_type IN ('rds','s3','storage_account','cloud_storage','bigquery') ORDER BY risk_score DESC LIMIT 6`, tid)
 		if err != nil {
 			return err
 		}
 		defer dbRows.Close()
 		for dbRows.Next() {
-			var id int
+			var id, risk int
 			var name, rtype, provider string
-			dbRows.Scan(&id, &name, &rtype, &provider) // #nosec G104 -- error is intentionally ignored at this call site
+			dbRows.Scan(&id, &name, &rtype, &provider, &risk) // #nosec G104 -- error is intentionally ignored at this call site
 			nodeID := fmt.Sprintf("data-%d", id)
-			nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": name, "type": rtype, "provider": provider, "sensitive": true})
-			// Link from IAM roles to data
-			for _, n := range nodes {
-				if n["type"] == "iam_role" {
-					edges = append(edges, map[string]interface{}{"source": n["id"], "target": nodeID, "label": "can access", "risk": "critical"})
-				}
+			if !nodeSeen[nodeID] {
+				nodeSeen[nodeID] = true
+				nodes = append(nodes, map[string]interface{}{"id": nodeID, "label": name, "type": rtype, "provider": provider, "risk": risk, "sensitive": true})
+			}
+			for _, iamNodeID := range iamNodesByProvider[strings.ToLower(provider)] {
+				edges = append(edges, map[string]interface{}{"source": iamNodeID, "target": nodeID, "label": "can access", "risk": "critical"})
 			}
 		}
 		return dbRows.Err()

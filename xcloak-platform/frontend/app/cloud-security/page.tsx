@@ -6,7 +6,7 @@ import { cloudSecurityAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import { MetricCard, SectionCard, DataTable, TabBar, ActionButton, Modal } from '@/components/design-system';
 import { useUser } from '@/context/UserContext';
-import { Activity, AlertCircle, AlertTriangle, BarChart2, Brain, CheckCircle, ChevronRight, Cloud, Database, Eye, FileText, GitBranch, Globe, Key, Plus, RefreshCw, Server, Shield, XCircle, Zap, Lock } from 'lucide-react';
+import { Activity, AlertCircle, AlertTriangle, BarChart2, Brain, CheckCircle, ChevronRight, Cloud, Copy, Database, Eye, FileText, GitBranch, Globe, Key, Plus, RefreshCw, Server, Shield, Terminal, Trash2, XCircle, Zap, Lock } from 'lucide-react';
 
 const TABS = [
   { id: 'overview',     label: 'Overview',     icon: Activity },
@@ -62,7 +62,8 @@ function OverviewTab() {
   if (!data) return <div className="text-[var(--text-3)] p-4">No data</div>;
 
   const riskColor = data.multi_cloud_risk > 75 ? 'var(--red)' : data.multi_cloud_risk > 50 ? 'var(--orange)' : 'var(--yellow)';
-  const compColor = data.compliance_score > 85 ? 'var(--green)' : data.compliance_score > 70 ? 'var(--yellow)' : 'var(--red)';
+  const hasComp = data.compliance_score !== null && data.compliance_score !== undefined;
+  const compColor = !hasComp ? 'var(--text-3)' : data.compliance_score > 85 ? 'var(--green)' : data.compliance_score > 70 ? 'var(--yellow)' : 'var(--red)';
 
   return (
     <div className="space-y-6">
@@ -71,7 +72,7 @@ function OverviewTab() {
         <MetricCard label="Azure Subs"       value={data.azure_subs}       color="var(--blue)" />
         <MetricCard label="GCP Projects"     value={data.gcp_projects}     color="var(--green)" />
         <MetricCard label="Multi-Cloud Risk" value={`${data.multi_cloud_risk}%`} color={riskColor} />
-        <MetricCard label="Compliance Score" value={`${data.compliance_score}%`} color={compColor} />
+        <MetricCard label="Compliance Score" value={hasComp ? `${data.compliance_score}%` : '—'} color={compColor} />
       </div>
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <MetricCard label="Total Assets"    value={data.total_assets} />
@@ -137,9 +138,21 @@ function InventoryTab() {
   const [filterProvider, setFilterProvider] = useState('');
   const [filterType, setFilterType] = useState('');
   const [showAddAccount, setShowAddAccount] = useState(false);
+  const [connMode, setConnMode] = useState<'api' | 'push'>('api');
+  const [verifyOnSave, setVerifyOnSave] = useState(true);
   const [form, setForm] = useState({ name: '', provider: 'aws', account_id: '', region: 'us-east-1' });
+  const [creds, setCreds] = useState({
+    aws_access_key_id: '', aws_secret_access_key: '', aws_session_token: '', aws_role_arn: '', aws_external_id: '',
+    azure_tenant_id: '', azure_client_id: '', azure_client_secret: '', azure_subscription_id: '',
+    gcp_project_id: '', gcp_service_account_json: '',
+  });
   const [formErr, setFormErr] = useState<string | null>(null);
   const [savingAccount, setSavingAccount] = useState(false);
+  const [busyAcct, setBusyAcct] = useState<Record<string, boolean>>({});
+  const [acctNotice, setAcctNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<any>(null);
+  const [setupModal, setSetupModal] = useState<{ account: any; token?: string } | null>(null);
+  const [copiedText, setCopiedText] = useState(false);
 
   const reload = () => {
     setLoading(true);
@@ -153,15 +166,62 @@ function InventoryTab() {
 
   const createAccount = async () => {
     if (!form.name.trim() || !form.account_id.trim()) {
-      setFormErr('Name and Account/Subscription ID are required.');
+      setFormErr('Name and Account/Subscription/Project ID are required.');
       return;
+    }
+    if (connMode === 'api') {
+      if (form.provider === 'aws' && (!creds.aws_access_key_id.trim() || !creds.aws_secret_access_key.trim())) {
+        setFormErr('AWS Access Key ID and Secret Access Key are required for API mode.');
+        return;
+      }
+      if (form.provider === 'azure' && (!creds.azure_tenant_id.trim() || !creds.azure_client_id.trim() || !creds.azure_client_secret.trim())) {
+        setFormErr('Azure Tenant ID, Client ID, and Client Secret are required for API mode.');
+        return;
+      }
+      if (form.provider === 'gcp' && !creds.gcp_service_account_json.trim()) {
+        setFormErr('GCP Service Account JSON key is required for API mode.');
+        return;
+      }
     }
     setFormErr(null);
     setSavingAccount(true);
     try {
-      await cloudSecurityAPI.createAccount(form);
+      const payload: any = {
+        ...form,
+        connection_mode: connMode,
+        verify: connMode === 'api' && verifyOnSave,
+      };
+      if (connMode === 'api') {
+        payload.credentials = {
+          ...creds,
+          azure_subscription_id: creds.azure_subscription_id || form.account_id,
+          gcp_project_id: creds.gcp_project_id || form.account_id,
+        };
+      }
+      const r = await cloudSecurityAPI.createAccount(payload);
+      const createdAccount = {
+        id: r.data?.id,
+        name: form.name,
+        provider: form.provider,
+        account_id: form.account_id,
+        region: form.region,
+        connection_mode: connMode,
+        ingest_token_prefix: r.data?.ingest_token_prefix,
+      };
       setShowAddAccount(false);
       setForm({ name: '', provider: 'aws', account_id: '', region: 'us-east-1' });
+      setCreds({
+        aws_access_key_id: '', aws_secret_access_key: '', aws_session_token: '', aws_role_arn: '', aws_external_id: '',
+        azure_tenant_id: '', azure_client_id: '', azure_client_secret: '', azure_subscription_id: '',
+        gcp_project_id: '', gcp_service_account_json: '',
+      });
+      if (connMode === 'push' && r.data?.ingest_token) {
+        setSetupModal({ account: createdAccount, token: r.data.ingest_token });
+      }
+      setAcctNotice({
+        kind: 'ok',
+        text: r.data?.test_result?.message || `Cloud account "${createdAccount.name}" added (${connMode.toUpperCase()} mode).`,
+      });
       reload();
     } catch (e: any) {
       setFormErr(e?.response?.data?.error || 'Failed to connect cloud account');
@@ -170,8 +230,81 @@ function InventoryTab() {
     }
   };
 
+  const handleTest = async (acct: any) => {
+    setBusyAcct(b => ({ ...b, [`test-${acct.id}`]: true }));
+    setAcctNotice(null);
+    try {
+      const r = await cloudSecurityAPI.testAccount(acct.id);
+      setAcctNotice({ kind: 'ok', text: r.data?.test_result?.message || `Verified ${acct.name}` });
+      reload();
+    } catch (e: any) {
+      setAcctNotice({ kind: 'err', text: e?.response?.data?.error || `Connection test failed for ${acct.name}` });
+      reload();
+    } finally {
+      setBusyAcct(b => ({ ...b, [`test-${acct.id}`]: false }));
+    }
+  };
+
+  const handleSync = async (acct: any) => {
+    setBusyAcct(b => ({ ...b, [`sync-${acct.id}`]: true }));
+    setAcctNotice(null);
+    try {
+      const r = await cloudSecurityAPI.syncAccount(acct.id);
+      const s = r.data?.summary || {};
+      const warnSuffix = s.warnings?.length ? ` (${s.warnings.length} partial permission warning${s.warnings.length > 1 ? 's' : ''})` : '';
+      setAcctNotice({
+        kind: 'ok',
+        text: `Synced ${acct.name}: ${s.assets_discovered ?? 0} assets, ${s.findings_created ?? 0} new findings, ${s.identities_scanned ?? 0} identities, ${s.drift_detected ?? 0} drift events${warnSuffix}.`,
+      });
+      reload();
+    } catch (e: any) {
+      setAcctNotice({ kind: 'err', text: e?.response?.data?.error || `Sync failed for ${acct.name}` });
+      reload();
+    } finally {
+      setBusyAcct(b => ({ ...b, [`sync-${acct.id}`]: false }));
+    }
+  };
+
+  const handleRotateToken = async (acct: any) => {
+    setBusyAcct(b => ({ ...b, [`rot-${acct.id}`]: true }));
+    try {
+      const r = await cloudSecurityAPI.rotateAccountToken(acct.id);
+      setSetupModal({ account: { ...acct, ingest_token_prefix: r.data?.ingest_token_prefix }, token: r.data?.ingest_token });
+      reload();
+    } catch (e: any) {
+      setAcctNotice({ kind: 'err', text: e?.response?.data?.error || 'Failed to rotate ingest token' });
+    } finally {
+      setBusyAcct(b => ({ ...b, [`rot-${acct.id}`]: false }));
+    }
+  };
+
+  const handleDelete = async (acct: any) => {
+    setBusyAcct(b => ({ ...b, [`del-${acct.id}`]: true }));
+    try {
+      await cloudSecurityAPI.deleteAccount(acct.id);
+      setDeleteTarget(null);
+      setAcctNotice({ kind: 'ok', text: `Removed cloud account "${acct.name}".` });
+      reload();
+    } catch (e: any) {
+      setAcctNotice({ kind: 'err', text: e?.response?.data?.error || 'Failed to delete cloud account' });
+    } finally {
+      setBusyAcct(b => ({ ...b, [`del-${acct.id}`]: false }));
+    }
+  };
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-xcloak-host';
+  const pushSnippet = setupModal ? `curl -X POST ${origin}/api/cloud/ingest/push \\
+  -H "Content-Type: application/json" \\
+  -H "X-Cloud-Token: ${setupModal.token || '<your-xclk_cld-token>'}" \\
+  -d '{
+    "assets": [{"name":"prod-bucket","resource_type":"s3","provider":"${setupModal.account.provider}","region":"${setupModal.account.region || 'us-east-1'}","risk_score":80,"internet_exposed":true}],
+    "findings": [{"category":"public_storage","title":"Public bucket detected","severity":"critical","provider":"${setupModal.account.provider}","resource_type":"s3","resource_id":"prod-bucket","framework":"CIS","control_id":"2.1.5"}],
+    "identities": [{"name":"deploy-role","identity_type":"iam_role","provider":"${setupModal.account.provider}","permissions":"AdministratorAccess","mfa_enabled":false,"risk_level":"critical"}]
+  }'` : '';
+
   const RESOURCE_ICONS: Record<string, React.ReactNode> = {
     ec2:             <Server   className="h-4 w-4" style={{ color: 'var(--orange)' }} />,
+    vm:              <Server   className="h-4 w-4" style={{ color: 'var(--blue)' }} />,
     s3:              <Database className="h-4 w-4" style={{ color: 'var(--orange)' }} />,
     rds:             <Database className="h-4 w-4" style={{ color: 'var(--blue)' }} />,
     eks:             <Cloud    className="h-4 w-4" style={{ color: 'var(--accent)' }} />,
@@ -183,41 +316,100 @@ function InventoryTab() {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2">
-        {accounts.map((a: any) => (
-          <div key={a.id} className="g-card p-3 space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] uppercase font-bold" style={PROV_STYLE[a.provider] ?? { color: 'var(--text-3)' }}>{a.provider}</span>
-              <div className="h-1.5 w-1.5 rounded-full" style={{ background: a.status === 'connected' ? 'var(--green)' : 'var(--yellow)' }} />
+      {acctNotice && (
+        <div className="g-card p-3 text-xs flex items-center justify-between gap-2" style={{
+          borderColor: acctNotice.kind === 'err' ? 'var(--red-border)' : 'var(--green-border, var(--border))',
+          color: acctNotice.kind === 'err' ? 'var(--red)' : 'var(--green)',
+        }}>
+          <span>{acctNotice.text}</span>
+          <button className="text-[10px] underline" onClick={() => setAcctNotice(null)}>Dismiss</button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+        {accounts.map((a: any) => {
+          const statusColor = a.status === 'connected' ? 'var(--green)' : a.status === 'error' ? 'var(--red)' : 'var(--yellow)';
+          return (
+            <div key={a.id} className="g-card p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] uppercase font-bold" style={PROV_STYLE[a.provider] ?? { color: 'var(--text-3)' }}>{a.provider}</span>
+                  <span className="text-[9px] px-1.5 py-0.5 rounded uppercase" style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)', color: 'var(--text-3)' }}>
+                    {a.connection_mode || 'push'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5" title={a.last_error || a.status}>
+                  <span className="text-[10px] capitalize" style={{ color: statusColor }}>{(a.status || 'pending_ingest').replace(/_/g, ' ')}</span>
+                  <div className="h-1.5 w-1.5 rounded-full" style={{ background: statusColor }} />
+                </div>
+              </div>
+              <div>
+                <div className="text-xs font-medium text-[var(--text-1)] truncate">{a.name}</div>
+                <div className="text-[10px] text-[var(--text-3)] font-mono truncate">{a.account_id} · {a.region}</div>
+              </div>
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="text-[var(--text-3)]">{a.asset_count} assets · {a.finding_count} findings</span>
+                <span className="font-bold" style={{ color: a.risk_score > 70 ? 'var(--red)' : a.risk_score > 50 ? 'var(--orange)' : 'var(--green)' }}>Risk: {a.risk_score}%</span>
+              </div>
+              {a.last_error && (
+                <div className="text-[10px] truncate" style={{ color: 'var(--red)' }} title={a.last_error}>{a.last_error}</div>
+              )}
+              {canManageIntegrations && (
+                <div className="flex items-center gap-1.5 pt-1 border-t border-[var(--border)] flex-wrap">
+                  {a.connection_mode === 'api' && (
+                    <>
+                      <button className="g-btn g-btn-ghost text-[10px] px-2 py-1" disabled={busyAcct[`test-${a.id}`]} onClick={() => handleTest(a)}>
+                        {busyAcct[`test-${a.id}`] ? 'Testing...' : 'Test'}
+                      </button>
+                      <button className="g-btn g-btn-primary text-[10px] px-2 py-1" disabled={busyAcct[`sync-${a.id}`]} onClick={() => handleSync(a)}>
+                        {busyAcct[`sync-${a.id}`] ? 'Syncing...' : 'Sync Now'}
+                      </button>
+                    </>
+                  )}
+                  <button className="g-btn g-btn-ghost text-[10px] px-2 py-1 flex items-center gap-1" onClick={() => setSetupModal({ account: a })} title="Push ingest token & webhook setup">
+                    <Terminal className="h-3 w-3" /> Ingest
+                  </button>
+                  <button className="g-btn g-btn-ghost text-[10px] px-1.5 py-1 ml-auto" style={{ color: 'var(--red)' }} onClick={() => setDeleteTarget(a)} title="Remove account">
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
             </div>
-            <div className="text-xs font-medium text-[var(--text-1)] truncate">{a.name}</div>
-            <div className="text-[10px] text-[var(--text-3)]">{a.asset_count} assets</div>
-            <div className="text-[10px] font-bold" style={{ color: a.risk_score > 70 ? 'var(--red)' : a.risk_score > 50 ? 'var(--orange)' : 'var(--green)' }}>Risk: {a.risk_score}%</div>
-          </div>
-        ))}
+          );
+        })}
         {canManageIntegrations && (
-          <button className="g-card p-3 flex flex-col items-center justify-center gap-1 text-[var(--text-3)] hover:text-[var(--accent)] hover:border-[var(--accent-border)] transition-colors cursor-pointer" onClick={() => setShowAddAccount(true)}>
+          <button className="g-card p-3 flex flex-col items-center justify-center gap-1 text-[var(--text-3)] hover:text-[var(--accent)] hover:border-[var(--accent-border)] transition-colors cursor-pointer min-h-[120px]" onClick={() => setShowAddAccount(true)}>
             <Plus className="h-5 w-5" />
-            <span className="text-[10px]">Add Account</span>
+            <span className="text-xs font-medium">Connect Cloud Account</span>
+            <span className="text-[10px]">Read-Only API or Push Ingest</span>
           </button>
         )}
       </div>
 
       {canManageIntegrations && showAddAccount && (
         <SectionCard title="Connect Cloud Account" className="border border-[var(--accent-border)]">
-          <div className="space-y-3">
+          <div className="space-y-4">
+            <div className="flex gap-2 flex-wrap">
+              <ActionButton variant={connMode === 'api' ? 'primary' : 'ghost'} className="text-xs" onClick={() => setConnMode('api')}>
+                Read-Only Cloud API (AWS / Azure / GCP)
+              </ActionButton>
+              <ActionButton variant={connMode === 'push' ? 'primary' : 'ghost'} className="text-xs" onClick={() => setConnMode('push')}>
+                Push Ingest / Webhook (No Credentials Stored)
+              </ActionButton>
+            </div>
+
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               {[
-                { label: 'Name', key: 'name', placeholder: 'AWS Production' },
-                { label: 'Provider', key: 'provider', options: ['aws', 'azure', 'gcp', 'digitalocean', 'oracle'] },
-                { label: 'Account/Subscription ID', key: 'account_id', placeholder: '123456789012' },
-                { label: 'Region', key: 'region', placeholder: 'us-east-1' },
+                { label: 'Account Name', key: 'name', placeholder: 'AWS Production' },
+                { label: 'Provider', key: 'provider', options: connMode === 'api' ? ['aws', 'azure', 'gcp'] : ['aws', 'azure', 'gcp', 'digitalocean', 'oracle'] },
+                { label: form.provider === 'gcp' ? 'GCP Project ID' : form.provider === 'azure' ? 'Subscription ID' : 'Account ID', key: 'account_id', placeholder: form.provider === 'gcp' ? 'my-gcp-project' : form.provider === 'azure' ? '00000000-0000-0000-0000-000000000000' : '123456789012' },
+                { label: 'Primary Region', key: 'region', placeholder: form.provider === 'azure' ? 'eastus' : form.provider === 'gcp' ? 'us-central1' : 'us-east-1' },
               ].map(({ label, key, placeholder, options }) => (
                 <div key={key}>
                   <label className="text-xs text-[var(--text-3)] mb-1 block">{label}</label>
                   {options ? (
                     <select className="g-select text-xs w-full" value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))}>
-                      {options.map(o => <option key={o} value={o}>{o}</option>)}
+                      {options.map(o => <option key={o} value={o}>{o.toUpperCase()}</option>)}
                     </select>
                   ) : (
                     <input className="g-input text-xs w-full" placeholder={placeholder} value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))} />
@@ -225,14 +417,127 @@ function InventoryTab() {
                 </div>
               ))}
             </div>
+
+            {connMode === 'api' && form.provider === 'aws' && (
+              <div className="space-y-2 p-3 rounded-lg bg-[var(--glass-bg)] border border-[var(--border)]">
+                <div className="text-xs font-medium text-[var(--text-1)]">AWS Read-Only Credentials (AES-256-GCM encrypted at rest)</div>
+                <div className="text-[11px] text-[var(--text-3)]">Attach AWS managed read-only policy <code className="font-mono">SecurityAudit</code> or <code className="font-mono">ReadOnlyAccess</code>. Optionally provide an IAM Role ARN for cross-account STS AssumeRole.</div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                  <input className="g-input text-xs" placeholder="AWS Access Key ID (AKIA...)" value={creds.aws_access_key_id} onChange={e => setCreds(c => ({ ...c, aws_access_key_id: e.target.value }))} />
+                  <input className="g-input text-xs" type="password" placeholder="AWS Secret Access Key" value={creds.aws_secret_access_key} onChange={e => setCreds(c => ({ ...c, aws_secret_access_key: e.target.value }))} />
+                  <input className="g-input text-xs" placeholder="Optional: AssumeRole ARN (arn:aws:iam::...:role/...)" value={creds.aws_role_arn} onChange={e => setCreds(c => ({ ...c, aws_role_arn: e.target.value }))} />
+                  <input className="g-input text-xs" placeholder="Optional: External ID" value={creds.aws_external_id} onChange={e => setCreds(c => ({ ...c, aws_external_id: e.target.value }))} />
+                </div>
+              </div>
+            )}
+
+            {connMode === 'api' && form.provider === 'azure' && (
+              <div className="space-y-2 p-3 rounded-lg bg-[var(--glass-bg)] border border-[var(--border)]">
+                <div className="text-xs font-medium text-[var(--text-1)]">Azure Service Principal Credentials (AES-256-GCM encrypted at rest)</div>
+                <div className="text-[11px] text-[var(--text-3)]">Assign built-in <code className="font-mono">Reader</code> and <code className="font-mono">Security Reader</code> roles on the target subscription.</div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+                  <input className="g-input text-xs" placeholder="Azure Tenant ID" value={creds.azure_tenant_id} onChange={e => setCreds(c => ({ ...c, azure_tenant_id: e.target.value }))} />
+                  <input className="g-input text-xs" placeholder="Application (Client) ID" value={creds.azure_client_id} onChange={e => setCreds(c => ({ ...c, azure_client_id: e.target.value }))} />
+                  <input className="g-input text-xs" type="password" placeholder="Client Secret" value={creds.azure_client_secret} onChange={e => setCreds(c => ({ ...c, azure_client_secret: e.target.value }))} />
+                </div>
+              </div>
+            )}
+
+            {connMode === 'api' && form.provider === 'gcp' && (
+              <div className="space-y-2 p-3 rounded-lg bg-[var(--glass-bg)] border border-[var(--border)]">
+                <div className="text-xs font-medium text-[var(--text-1)]">GCP Service Account Key JSON (AES-256-GCM encrypted at rest)</div>
+                <div className="text-[11px] text-[var(--text-3)]">Grant <code className="font-mono">roles/viewer</code> and <code className="font-mono">roles/iam.securityReviewer</code> on the GCP project.</div>
+                <textarea className="g-input text-xs w-full font-mono" rows={4} placeholder='{"type":"service_account","project_id":"...","private_key":"-----BEGIN PRIVATE KEY-----...","client_email":"..."}' value={creds.gcp_service_account_json} onChange={e => setCreds(c => ({ ...c, gcp_service_account_json: e.target.value }))} />
+              </div>
+            )}
+
+            {connMode === 'api' && (
+              <label className="flex items-center gap-2 text-xs text-[var(--text-2)]">
+                <input type="checkbox" checked={verifyOnSave} onChange={e => setVerifyOnSave(e.target.checked)} />
+                Verify live read-only cloud API credentials before saving
+              </label>
+            )}
+
+            {connMode === 'push' && (
+              <div className="text-xs text-[var(--text-2)] p-3 rounded-lg bg-[var(--glass-bg)] border border-[var(--border)]">
+                No cloud credentials are stored. XCloak generates a unique per-account <code className="font-mono">X-Cloud-Token</code> so your external scanner (Prowler, ScoutSuite, Steampipe, CI/CD) can push assets, findings, and IAM snapshots to <code className="font-mono">POST /api/cloud/ingest/push</code>. For real-time CloudTrail / Azure Monitor / GCP Audit Logs, configure an HTTP source under <a href="/log-sources" className="underline text-[var(--accent)]">Log Sources</a>.
+              </div>
+            )}
+
             {formErr && <div className="text-xs" style={{ color: 'var(--red)' }}>{formErr}</div>}
             <div className="flex gap-2">
-              <ActionButton variant="primary" className="text-xs" onClick={createAccount} loading={savingAccount}>Connect</ActionButton>
+              <ActionButton variant="primary" className="text-xs" onClick={createAccount} loading={savingAccount}>
+                {connMode === 'api' && verifyOnSave ? 'Verify & Connect' : 'Save Account'}
+              </ActionButton>
               <ActionButton variant="ghost" className="text-xs" onClick={() => { setShowAddAccount(false); setFormErr(null); }}>Cancel</ActionButton>
             </div>
           </div>
         </SectionCard>
       )}
+
+      <Modal
+        open={Boolean(setupModal)}
+        onClose={() => { setSetupModal(null); setCopiedText(false); }}
+        title="Push-Ingest & Audit Log Setup"
+        subtitle={setupModal ? `${setupModal.account.name} (${setupModal.account.provider?.toUpperCase()})` : undefined}
+        footer={
+          <>
+            {canManageIntegrations && setupModal && (
+              <ActionButton variant="ghost" className="text-xs" loading={busyAcct[`rot-${setupModal.account.id}`]} onClick={() => handleRotateToken(setupModal.account)}>
+                Rotate Push Token
+              </ActionButton>
+            )}
+            <ActionButton variant="primary" className="text-xs" onClick={() => { setSetupModal(null); setCopiedText(false); }}>Done</ActionButton>
+          </>
+        }
+      >
+        {setupModal && (
+          <div className="space-y-3 text-xs text-[var(--text-2)]">
+            {setupModal.token ? (
+              <div className="p-2.5 rounded border" style={{ background: 'var(--yellow-bg)', borderColor: 'var(--yellow-border)', color: 'var(--yellow)' }}>
+                Copy this push token now — it is stored as a SHA-256 hash and will not be shown again unless rotated.
+                <div className="mt-1 font-mono text-[11px] break-all text-[var(--text-1)]">{setupModal.token}</div>
+              </div>
+            ) : (
+              <div>
+                Active token prefix: <code className="font-mono text-[var(--text-1)]">{setupModal.account.ingest_token_prefix || 'Not generated'}...</code>. Click <strong>Rotate Push Token</strong> to generate a new secret token.
+              </div>
+            )}
+            <div>
+              <div className="text-[11px] font-medium text-[var(--text-1)] mb-1">Push CSPM / Asset / CIEM Telemetry</div>
+              <pre className="p-2.5 rounded bg-[var(--bg-0,rgba(0,0,0,0.35))] text-[10px] font-mono overflow-x-auto whitespace-pre-wrap break-all">{pushSnippet}</pre>
+              <button
+                className="g-btn g-btn-ghost text-[10px] mt-1.5 flex items-center gap-1"
+                onClick={() => { navigator.clipboard?.writeText(pushSnippet); setCopiedText(true); }}
+              >
+                <Copy className="h-3 w-3" /> {copiedText ? 'Copied!' : 'Copy curl command'}
+              </button>
+            </div>
+            <div className="pt-2 border-t border-[var(--border)]">
+              <strong className="text-[var(--text-1)]">Live Cloud Audit Logs:</strong> Ship AWS CloudTrail, Azure Activity Logs, or GCP Audit Logs via <a href="/log-sources" className="underline text-[var(--accent)]">Log Sources → Marketplace → Cloud Platforms</a> so XCloak&apos;s Cloud Threat Detector automatically generates threats in real time.
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="Remove Cloud Account"
+        subtitle={deleteTarget ? `${deleteTarget.name} (${deleteTarget.provider?.toUpperCase()})` : undefined}
+        footer={
+          <>
+            <ActionButton variant="ghost" className="text-xs" onClick={() => setDeleteTarget(null)}>Cancel</ActionButton>
+            <ActionButton variant="danger" className="text-xs" loading={deleteTarget ? busyAcct[`del-${deleteTarget.id}`] : false} onClick={() => deleteTarget && handleDelete(deleteTarget)}>
+              Remove Account
+            </ActionButton>
+          </>
+        }
+      >
+        <p className="text-xs text-[var(--text-2)]">
+          Remove <strong className="text-[var(--text-1)]">{deleteTarget?.name}</strong> and revoke its stored credentials and push-ingest token? Existing historical findings and threats remain preserved.
+        </p>
+      </Modal>
 
       <div className="flex items-center gap-2 flex-wrap">
         <select className="g-select text-xs" value={filterProvider} onChange={e => setFilterProvider(e.target.value)}>
@@ -240,10 +545,12 @@ function InventoryTab() {
           <option value="aws">AWS</option>
           <option value="azure">Azure</option>
           <option value="gcp">GCP</option>
+          <option value="digitalocean">DigitalOcean</option>
+          <option value="oracle">Oracle</option>
         </select>
         <select className="g-select text-xs" value={filterType} onChange={e => setFilterType(e.target.value)}>
           <option value="">All Resource Types</option>
-          {['ec2','s3','rds','eks','lambda','vpc','storage_account','bigquery','cloud_function'].map(t => (
+          {['ec2','vm','s3','rds','eks','lambda','vpc','storage_account','bigquery','cloud_function'].map(t => (
             <option key={t} value={t}>{t}</option>
           ))}
         </select>
@@ -356,7 +663,7 @@ function PostureTab() {
                   </div>
                 </div>
                 <div className="h-1 rounded-full bg-[var(--border)]">
-                  <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${Math.round(s.critical / (s.total || 1) * 100) + 10}%` }} />
+                  <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${Math.min(100, Math.round(s.critical / (s.total || 1) * 100) + 10)}%` }} />
                 </div>
               </div>
             ))}
@@ -442,11 +749,14 @@ function PostureTab() {
 // ── Identity (CIEM) Tab ───────────────────────────────────────────────────────
 
 function IdentityTab() {
+  const { profile } = useUser();
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [identities, setIdentities] = useState<any[]>([]);
   const [risks, setRisks] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [filterRisk, setFilterRisk] = useState('');
   const [filterType, setFilterType] = useState('');
+  const [ciemMsg, setCiemMsg] = useState<string | null>(null);
 
   const reload = () => {
     setLoading(true);
@@ -457,6 +767,21 @@ function IdentityTab() {
       .then(([ir, rr]) => { setIdentities(ir.data ?? []); setRisks(rr.data); setLoading(false); });
   };
   useEffect(() => { reload(); }, [filterRisk, filterType]);
+
+  const escalateIdentity = async (id: any) => {
+    try {
+      const r = await cloudSecurityAPI.respond({
+        action: 'create_incident',
+        resource_id: `${id.identity_type}:${id.name}`,
+        provider: id.provider,
+        source_user: id.name,
+      });
+      setCiemMsg(r.data?.message || `Incident created for ${id.name}`);
+      setTimeout(() => setCiemMsg(null), 4000);
+    } catch (e: any) {
+      setCiemMsg(e?.response?.data?.error || 'Failed to escalate identity');
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -503,8 +828,12 @@ function IdentityTab() {
           { key: 'dormant', header: 'Dormant', render: (id: any) => id.is_dormant ? <AlertTriangle className="h-3.5 w-3.5" style={{ color: 'var(--orange)' }} /> : <CheckCircle className="h-3.5 w-3.5" style={{ color: 'var(--green)' }} /> },
           { key: 'last_used', header: 'Last Used', render: (id: any) => <span className="text-xs text-[var(--text-3)]">{id.last_used ? timeAgo(id.last_used) : 'Never'}</span> },
           { key: 'risk', header: 'Risk', render: (id: any) => <span className="text-[10px] px-1.5 py-0.5 rounded" style={SEV_STYLE[id.risk_level] ?? SEV_STYLE.low}>{id.risk_level}</span> },
+          { key: 'actions', header: '', render: (id: any) => canManageAgents && (id.risk_level === 'critical' || id.risk_level === 'high') ? (
+            <button className="g-btn g-btn-ghost text-[10px] px-2 py-0.5" onClick={() => escalateIdentity(id)}>Escalate</button>
+          ) : null },
         ]}
       />
+      {ciemMsg && <div className="g-card p-2.5 text-xs" style={{ color: 'var(--accent)' }}>{ciemMsg}</div>}
     </div>
   );
 }
@@ -513,6 +842,7 @@ function IdentityTab() {
 
 function DetectionTab() {
   const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
   const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [threats, setThreats] = useState<any[]>([]);
   const [vulns, setVulns] = useState<any[]>([]);
@@ -632,13 +962,62 @@ function DetectionTab() {
                   <div className="space-y-1.5">
                     <div className="text-xs text-[var(--text-3)] font-medium">Response Actions</div>
                     {canManageAgents ? (
-                      (['block_ip', 'create_incident'] as string[]).map(action => (
-                        <ActionButton key={action} variant="ghost" icon={Zap} className="text-xs w-full justify-start" onClick={() => setConfirmAction({ action, threat: selected })} disabled={responding}>
-                          {action === 'block_ip' ? 'Block Source IP (IOC + Firewall)' : 'Create Incident'}
-                        </ActionButton>
-                      ))
+                      (['block_ip', 'create_incident'] as string[]).map(action => {
+                        const disabledNoIP = action === 'block_ip' && !selected.source_ip;
+                        return (
+                          <ActionButton
+                            key={action}
+                            variant="ghost"
+                            icon={Zap}
+                            className="text-xs w-full justify-start"
+                            onClick={() => setConfirmAction({ action, threat: selected })}
+                            disabled={responding || disabledNoIP}
+                            title={disabledNoIP ? 'This threat has no source IP to block' : undefined}
+                          >
+                            {action === 'block_ip' ? (disabledNoIP ? 'Block Source IP (No IP)' : 'Block Source IP (IOC + Firewall)') : 'Create Incident'}
+                          </ActionButton>
+                        );
+                      })
                     ) : (
                       <div className="text-[11px] text-[var(--text-3)]">Requires agent management permission to execute response actions.</div>
+                    )}
+                    {canWrite && selected.status !== 'resolved' && selected.status !== 'false_positive' && (
+                      <div className="flex gap-1.5 pt-1 border-t border-[var(--border)]">
+                        <ActionButton
+                          variant="primary"
+                          className="text-xs flex-1 justify-center"
+                          disabled={responding}
+                          onClick={async () => {
+                            setResponding(true);
+                            try {
+                              await cloudSecurityAPI.patchThreat(selected.id, { status: 'resolved' });
+                              setSelected({ ...selected, status: 'resolved' });
+                              notify('Threat marked resolved');
+                              reload();
+                            } catch (e: any) { notify(e?.response?.data?.error || 'Failed to update threat'); }
+                            finally { setResponding(false); }
+                          }}
+                        >
+                          Mark Resolved
+                        </ActionButton>
+                        <ActionButton
+                          variant="ghost"
+                          className="text-xs flex-1 justify-center"
+                          disabled={responding}
+                          onClick={async () => {
+                            setResponding(true);
+                            try {
+                              await cloudSecurityAPI.patchThreat(selected.id, { status: 'false_positive' });
+                              setSelected({ ...selected, status: 'false_positive' });
+                              notify('Threat marked false positive');
+                              reload();
+                            } catch (e: any) { notify(e?.response?.data?.error || 'Failed to update threat'); }
+                            finally { setResponding(false); }
+                          }}
+                        >
+                          False Positive
+                        </ActionButton>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -721,11 +1100,11 @@ function ComplianceTab() {
         {FRAMEWORKS.map(fw => {
           const comp = compliance.find(c => c.framework === fw);
           const score = comp ? Math.round(comp.score) : 0;
-          const scoreColor = score > 85 ? 'var(--green)' : score > 70 ? 'var(--yellow)' : score > 0 ? 'var(--red)' : 'var(--text-3)';
+          const scoreColor = !comp ? 'var(--text-3)' : score > 85 ? 'var(--green)' : score > 70 ? 'var(--yellow)' : 'var(--red)';
           return (
             <div key={fw} className="g-card p-3 space-y-2">
               <div className="text-xs font-medium text-[var(--text-1)]">{fw}</div>
-              <div className="text-2xl font-bold" style={{ color: scoreColor }}>{score > 0 ? `${score}%` : '—'}</div>
+              <div className="text-2xl font-bold" style={{ color: scoreColor }}>{comp ? `${score}%` : '—'}</div>
               {comp && (
                 <div className="space-y-1">
                   <div className="h-1.5 rounded-full bg-[var(--border)]">
@@ -776,7 +1155,15 @@ function AttackPathsTab() {
   const nodesByType = useMemo(() => {
     const groups: Record<string, any[]> = {};
     for (const n of graph.nodes) {
-      const g = n.type === 'source' ? 'Source' : ['ec2', 'vm', 's3', 'storage_account', 'lambda'].includes(n.type) ? 'Public Assets' : ['iam_role', 'iam_user', 'service_account'].includes(n.type) ? 'Identity' : 'Data / Targets';
+      const g = n.type === 'source'
+        ? 'Source'
+        : n.sensitive
+          ? 'Data / Targets'
+          : ['iam_role', 'iam_user', 'service_account'].includes(n.type)
+            ? 'Identity'
+            : ['ec2', 'vm', 'lambda', 'eks', 'cloud_function'].includes(n.type)
+              ? 'Public Assets'
+              : 'Data / Targets';
       if (!groups[g]) groups[g] = [];
       groups[g].push(n);
     }
@@ -1039,6 +1426,7 @@ function AnalyticsTab() {
   };
 
   const threatBarMax = useMemo(() => Math.max(...(analytics?.threat_trend ?? []).map((d: any) => d.count), 1), [analytics]);
+  const compTrendMax = useMemo(() => Math.max(...(analytics?.compliance_trend ?? []).map((d: any) => d.count), 1), [analytics]);
 
   if (loading) return <div className="text-[var(--text-3)] text-sm p-4">Loading...</div>;
 
@@ -1087,16 +1475,37 @@ function AnalyticsTab() {
             </SectionCard>
           </div>
 
-          <SectionCard title="14-Day Threat Trend">
-            <div className="flex items-end gap-1 h-20">
-              {(analytics.threat_trend ?? []).map((d: any, i: number) => (
-                <div key={i} className="flex-1 flex flex-col items-center gap-0.5">
-                  <div className="w-full rounded-sm opacity-70 hover:opacity-100" style={{ height: `${Math.round(d.count / threatBarMax * 72) + 2}px`, background: 'var(--red)' }} title={`${d.date}: ${d.count}`} />
-                  {i % 3 === 0 && <div className="text-[9px] text-[var(--text-3)]">{d.date?.slice(5)}</div>}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <SectionCard title="14-Day Threat Trend">
+              {(analytics.threat_trend ?? []).length === 0 ? (
+                <div className="text-xs text-[var(--text-3)] py-4">No threats recorded in the last 14 days.</div>
+              ) : (
+                <div className="flex items-end gap-1 h-20">
+                  {(analytics.threat_trend ?? []).map((d: any, i: number) => (
+                    <div key={i} className="flex-1 flex flex-col items-center gap-0.5">
+                      <div className="w-full rounded-sm opacity-70 hover:opacity-100" style={{ height: `${Math.round(d.count / threatBarMax * 64) + 4}px`, background: 'var(--red)' }} title={`${String(d.date || '').slice(0, 10)}: ${d.count}`} />
+                      {i % 3 === 0 && <div className="text-[9px] text-[var(--text-3)]">{String(d.date || '').slice(5, 10)}</div>}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </SectionCard>
+              )}
+            </SectionCard>
+
+            <SectionCard title="30-Day CSPM Findings Trend">
+              {(analytics.compliance_trend ?? []).length === 0 ? (
+                <div className="text-xs text-[var(--text-3)] py-4">No findings recorded in the last 30 days.</div>
+              ) : (
+                <div className="flex items-end gap-1 h-20">
+                  {(analytics.compliance_trend ?? []).map((d: any, i: number) => (
+                    <div key={i} className="flex-1 flex flex-col items-center gap-0.5">
+                      <div className="w-full rounded-sm opacity-70 hover:opacity-100" style={{ height: `${Math.round(d.count / compTrendMax * 64) + 4}px`, background: 'var(--orange)' }} title={`${String(d.date || '').slice(0, 10)}: ${d.count}`} />
+                      {i % 3 === 0 && <div className="text-[9px] text-[var(--text-3)]">{String(d.date || '').slice(5, 10)}</div>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </SectionCard>
+          </div>
         </>
       )}
 

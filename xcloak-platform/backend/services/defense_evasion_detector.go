@@ -105,8 +105,8 @@ var evasionSigs = []evasionSig{
 	{[]string{"rm", "-rf", "/var/log"}, "Log Directory Deletion — /var/log", "critical", "T1070.004", "File Deletion"},
 
 	// ── ETW / tracing disable ───────────────────────────────────────────────
-	{[]string{"etweventwrite"}, "ETW Patched — EtwEventWrite bypass", "critical", "T1562.006", "Disable or Modify Linux Auditing System"},
-	{[]string{"ntsetinformationthread", "0x11"}, "ETW Disabled — NtSetInformationThread HideFromDebugger", "critical", "T1562.006", "Disable or Modify Linux Auditing System"},
+	{[]string{"etweventwrite"}, "ETW Patched — EtwEventWrite bypass", "critical", "T1562.006", "Indicator Blocking"},
+	{[]string{"ntsetinformationthread", "0x11"}, "ETW Disabled — NtSetInformationThread HideFromDebugger", "critical", "T1562.006", "Indicator Blocking"},
 
 	// ── Safe mode / boot modification ───────────────────────────────────────
 	{[]string{"bcdedit", "safeboot"}, "Ransomware: Safe Mode Boot — AV Bypass (T1562.009)", "critical", "T1562.009", "Safe Mode Boot"},
@@ -145,10 +145,19 @@ func runDefenseEvasionDetection() {
 		detectEvasionSigs(tid)
 		detectEvasionEventIDs(tid)
 		SyncDefenseControlsFromPosture(tid)
+		_ = database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {
+			_, cerr := RebuildDECorrelations(tx, tid)
+			return cerr
+		})
 	}
 }
 
-func detectEvasionSigs(tenantID int) {
+func detectEvasionSigs(tenantID int) int {
+	return detectEvasionSigsWindow(tenantID, "5 minutes")
+}
+
+func detectEvasionSigsWindow(tenantID int, window string) int {
+	detected := 0
 	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
 		SELECT el.agent_id,
@@ -158,18 +167,34 @@ func detectEvasionSigs(tenantID int) {
 		       el.log_message
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
-		WHERE el.collected_at > NOW() - INTERVAL '5 minutes'
+		WHERE el.collected_at > NOW() - ($2)::interval
 		  AND (
 		       el.parsed_fields->>'event_id' IN ('1','4688')
 		    OR el.log_message ILIKE '%amsi%'
 		    OR el.log_message ILIKE '%wevtutil%'
+		    OR el.log_message ILIKE '%eventlog%'
 		    OR el.log_message ILIKE '%defender%'
+		    OR el.log_message ILIKE '%windefend%'
+		    OR el.log_message ILIKE '%mppreference%'
+		    OR el.log_message ILIKE '%disableantispyware%'
+		    OR el.log_message ILIKE '%advfirewall%'
 		    OR el.log_message ILIKE '%auditpol%'
 		    OR el.log_message ILIKE '%timestomp%'
-		    OR el.log_message ILIKE '%bcdedit%safeboot%'
+		    OR el.log_message ILIKE '%lastwritetime%'
+		    OR el.log_message ILIKE '%fodhelper%'
+		    OR el.log_message ILIKE '%eventvwr%'
+		    OR el.log_message ILIKE '%sdclt%'
+		    OR el.log_message ILIKE '%cmstp%'
+		    OR el.log_message ILIKE '%etweventwrite%'
+		    OR el.log_message ILIKE '%ntsetinformationthread%'
+		    OR el.log_message ILIKE '%shred%'
+		    OR el.log_message ILIKE '%/var/log%'
+		    OR el.log_message ILIKE '%cipher%'
+		    OR el.log_message ILIKE '%safeboot%'
+		    OR el.log_message ILIKE '%marshal%'
 		  )
 		LIMIT 2000
-	`, tenantID)
+	`, tenantID, window)
 		if err != nil {
 			return err
 		}
@@ -220,14 +245,21 @@ func detectEvasionSigs(tenantID int) {
 					cat = "process_evasion"
 				}
 				RecordDefenseEvasionEvent(tenantID, agentID, sig.severity, cat, sig.ruleName, sig.mitre, user, truncateLog(logMsg, 200), msg)
+				detected++
 				break
 			}
 		}
 		return nil
 	})
+	return detected
 }
 
-func detectEvasionEventIDs(tenantID int) {
+func detectEvasionEventIDs(tenantID int) int {
+	return detectEvasionEventIDsWindow(tenantID, "5 minutes")
+}
+
+func detectEvasionEventIDsWindow(tenantID int, window string) int {
+	detected := 0
 	database.WithTenantTx(context.Background(), tenantID, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
 		SELECT el.agent_id,
@@ -237,9 +269,9 @@ func detectEvasionEventIDs(tenantID int) {
 		FROM endpoint_logs el
 		JOIN agents a ON a.id = el.agent_id AND a.tenant_id = $1
 		WHERE el.parsed_fields->>'event_id' IN ('1102','104','4719')
-		  AND el.collected_at > NOW() - INTERVAL '5 minutes'
+		  AND el.collected_at > NOW() - ($2)::interval
 		LIMIT 100
-	`, tenantID)
+	`, tenantID, window)
 		if err != nil {
 			return err
 		}
@@ -277,7 +309,9 @@ func detectEvasionEventIDs(tenantID int) {
 				cat = "control_tampering"
 			}
 			RecordDefenseEvasionEvent(tenantID, agentID, def.severity, cat, def.rule, def.mitre, user, truncateLog(logMsg, 200), msg)
+			detected++
 		}
 		return nil
 	})
+	return detected
 }
