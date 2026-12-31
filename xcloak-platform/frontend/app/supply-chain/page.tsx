@@ -87,7 +87,7 @@ function OverviewTab({ dash }: { dash: any }) {
         <MetricCard label="Pipelines" value={dash.build_pipelines} sub="Monitored" />
         <MetricCard label="Signed Artifacts" value={`${dash.signed_artifacts}/${dash.total_artifacts}`} color="#22c55e" />
         <MetricCard label="Open Secrets" value={dash.secret_findings} color="#ef4444" sub="Detected in code" />
-        <MetricCard label="SLSA Level" value="L1" color="#f97316" sub="Target: L3" />
+        <MetricCard label="SLSA Level" value={`L${dash.slsa_level ?? 0}`} color={(dash.slsa_level ?? 0) >= 2 ? '#22c55e' : '#f97316'} sub="Target: L3" />
       </div>
       <SectionCard title="Overall Risk Score">
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
@@ -498,7 +498,7 @@ function IntelligenceTab() {
                     <Badge label={p.ecosystem} color="#6366f1" />
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--text-2)' }}>{p.threat}</div>
-                  <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 4 }}>Discovered: {p.discovered} · {p.downloads.toLocaleString()} downloads</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 4 }}>Discovered: {p.discovered || '—'}{p.downloads ? ` · ${Number(p.downloads).toLocaleString()} downloads` : ''}</div>
                 </div>
               ))}
             </div>
@@ -890,7 +890,7 @@ function ResponseTab() {
   const { profile } = useUser();
   const canWrite = Boolean(profile && profile.role !== 'viewer');
   const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
-  const [action, setAction] = useState('block_build');
+  const [action, setAction] = useState('quarantine_artifact');
   const [target, setTarget] = useState('');
   const [reason, setReason] = useState('');
   const [result, setResult] = useState<any>(null);
@@ -899,14 +899,11 @@ function ResponseTab() {
   const [reportType, setReportType] = useState('executive');
   const [report, setReport] = useState<any>(null);
   const [generating, setGenerating] = useState(false);
-  const DESTRUCTIVE_SC = new Set(['block_build', 'quarantine_artifact', 'disable_pipeline']);
+  const DESTRUCTIVE_SC = new Set(['quarantine_artifact']);
 
   const ACTIONS = [
-    { value: 'block_build', label: 'Block Build', desc: 'Prevent pipeline from proceeding with current vulnerability or secret' },
-    { value: 'quarantine_artifact', label: 'Quarantine Artifact', desc: 'Remove artifact from distribution registries' },
-    { value: 'disable_pipeline', label: 'Disable Pipeline', desc: 'Shut down CI/CD pipeline until issue is resolved' },
-    { value: 'create_issue', label: 'Create Issue', desc: 'File GitHub/GitLab issue and assign to repo owner' },
-    { value: 'create_incident', label: 'Create Incident', desc: 'Open incident in incident management platform' },
+    { value: 'quarantine_artifact', label: 'Quarantine Artifact (IOC)', desc: 'Flag artifact quarantined & block its hash in XCloak IOCs' },
+    { value: 'create_incident', label: 'Create Incident', desc: 'Open a security incident for supply chain escalation' },
   ];
 
   const execute = async () => {

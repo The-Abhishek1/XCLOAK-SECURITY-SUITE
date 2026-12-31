@@ -854,6 +854,7 @@ function IntelligenceTab() {
           </div>
           {aiResult && (
             <div className="g-card" style={{ padding: 20 }}>
+              {aiResult.error && <div style={{ color: '#ef4444', fontWeight: 600, fontSize: 13 }}>{aiResult.error}</div>}
               {aiResult.verdict && (
                 <div style={{ marginBottom: 12 }}>
                   <span style={{ fontWeight: 700, fontSize: 18, color: aiResult.verdict === 'confirmed_threat' ? '#ef4444' : '#22c55e' }}>{aiResult.verdict?.replace(/_/g, ' ').toUpperCase()}</span>
@@ -1000,7 +1001,7 @@ function ResponseTab() {
   const { profile } = useUser();
   const canWrite = Boolean(profile && profile.role !== 'viewer');
   const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
-  const [action, setAction] = useState('notify_operators');
+  const [action, setAction] = useState('create_incident');
   const [target, setTarget] = useState('');
   const [reason, setReason] = useState('');
   const [responseMode, setResponseMode] = useState('alert_only');
@@ -1012,11 +1013,9 @@ function ResponseTab() {
   const [generating, setGenerating] = useState(false);
 
   const ACTIONS = [
-    { value: 'notify_operators', label: 'Notify Operators', desc: 'Send alarm to control room and dashboard', safe: true },
     { value: 'create_incident', label: 'Create Incident', desc: 'Open incident in OT incident management', safe: true },
-    { value: 'capture_traffic', label: 'Capture Traffic', desc: 'Passive PCAP capture on affected segment', safe: true },
-    { value: 'block_network_path', label: 'Block Network Path', desc: 'Requires operator approval — affects network', safe: false },
-    { value: 'escalate_emergency', label: 'Emergency Escalation', desc: 'Escalate to CISO and OT operations team', safe: true },
+    { value: 'block_network_path', label: 'Block Network Path', desc: 'Submits operator approval + host firewall deny rule for IP/CIDR', safe: false },
+    { value: 'escalate_emergency', label: 'Emergency Escalation', desc: 'Submits emergency approval and opens a critical OT incident', safe: false },
   ];
 
   const MODES = [
@@ -1154,6 +1153,11 @@ function ResponseTab() {
             </ActionButton>
           ))}
         </div>
+        {report?.error && (
+          <div style={{ padding: 12, background: '#ef444422', borderRadius: 6, borderLeft: '3px solid #ef4444', fontSize: 13, color: '#f87171', marginBottom: 12 }}>
+            {report.error}
+          </div>
+        )}
         {report && !report.error && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div style={{ fontWeight: 700, fontSize: 18 }}>{report.title}</div>

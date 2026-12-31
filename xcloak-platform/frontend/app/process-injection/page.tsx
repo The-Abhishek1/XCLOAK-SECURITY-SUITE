@@ -3,7 +3,8 @@ import { useState, useEffect, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { processInjectionAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, DataTable, SectionCard, TabBar, ActionButton } from '@/components/design-system';
+import { MetricCard, DataTable, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import { LayoutDashboard, Cpu, MemoryStick, Code2, Radar, BarChart3, Siren, Check, X, AlertTriangle } from 'lucide-react';
 
 type Tab = 'overview' | 'processes' | 'memory' | 'api' | 'intelligence' | 'analytics' | 'response';
@@ -50,15 +51,19 @@ function OverviewTab({ dash }: { dash: any }) {
       <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
         {cards.map(c => <MetricCard key={c.label} label={c.label} value={c.value} color={c.color} />)}
       </div>
-      <SectionCard title="Injection Technique Coverage">
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-          {(dash.injection_types || []).map((t: string) => (
-            <span key={t} style={{
-              background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)',
-              color: '#ef4444', borderRadius: '4px', padding: '0.25rem 0.6rem', fontSize: '0.75rem',
-            }}>{t}</span>
-          ))}
-        </div>
+      <SectionCard title="Observed Injection Techniques">
+        {(dash.injection_types || []).length === 0 ? (
+          <div style={{ fontSize: '0.82rem', color: 'var(--text-3)' }}>No injection techniques observed yet.</div>
+        ) : (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+            {(dash.injection_types || []).map((t: string) => (
+              <span key={t} style={{
+                background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)',
+                color: '#ef4444', borderRadius: '4px', padding: '0.25rem 0.6rem', fontSize: '0.75rem',
+              }}>{t}</span>
+            ))}
+          </div>
+        )}
       </SectionCard>
     </div>
   );
@@ -543,7 +548,15 @@ function AnalyticsTab() {
 
 // ── Response ──────────────────────────────────────────────────────────────────
 function ResponseTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [injData, setInjData] = useState<any>(null);
+  const [selectedInjIdx, setSelectedInjIdx] = useState(0);
+  const [manualHost, setManualHost] = useState('');
+  const [manualPid, setManualPid] = useState('');
+  const [manualTarget, setManualTarget] = useState('');
+  const [confirmAction, setConfirmAction] = useState<{ id: string; label: string } | null>(null);
   const [timeline, setTimeline] = useState<any[]>([]);
   const [result, setResult] = useState<any>(null);
   const [loading, setLoading] = useState<Record<string, boolean>>({});
@@ -554,9 +567,15 @@ function ResponseTab() {
   const [aiLoading, setAiLoading] = useState(false);
 
   useEffect(() => {
-    processInjectionAPI.getInjections({ limit: 5 }).then(r => setInjData(r.data));
+    processInjectionAPI.getInjections({ limit: 25 }).then(r => setInjData(r.data));
     processInjectionAPI.getTimeline().then(r => setTimeline(r.data || []));
   }, []);
+
+  const injections = injData?.injections || [];
+  const selectedInj = injections[selectedInjIdx];
+  const effectiveHostname = manualHost.trim() || selectedInj?.hostname || '';
+  const effectivePid = manualPid.trim() ? parseInt(manualPid, 10) || 0 : (selectedInj?.dst_pid || 0);
+  const effectiveTarget = manualTarget.trim() || selectedInj?.dst_name || '';
 
   const respond = async (action: string, target: string, pid: number, hostname: string) => {
     setLoading(l => ({ ...l, [action]: true }));
@@ -565,15 +584,21 @@ function ResponseTab() {
       setResult(r.data);
     } catch (err: any) {
       setResult({ action, error: err?.response?.data?.error || 'Action failed' });
+    } finally {
+      setLoading(l => ({ ...l, [action]: false }));
     }
-    setLoading(l => ({ ...l, [action]: false }));
   };
 
   const generateReport = async () => {
     setReportLoading(true);
-    const r = await processInjectionAPI.generateReport({ report_type: 'executive' });
-    setReport(r.data);
-    setReportLoading(false);
+    try {
+      const r = await processInjectionAPI.generateReport({ report_type: 'executive' });
+      setReport(r.data);
+    } catch (err: any) {
+      setReport({ error: err?.response?.data?.error || 'Report generation failed' });
+    } finally {
+      setReportLoading(false);
+    }
   };
 
   const runAI = async () => {
@@ -583,18 +608,14 @@ function ResponseTab() {
       const r = await processInjectionAPI.analyzeAI({ content: aiQuery });
       setAiResult(r.data);
     } catch { setAiResult({ error: 'Analysis failed' }); }
-    setAiLoading(false);
+    finally { setAiLoading(false); }
   };
 
   const ACTIONS = [
-    { id: 'kill_process',     label: 'Kill Process',      desc: 'Terminate via TerminateProcess',   color: '#ef4444' },
-    { id: 'suspend_process',  label: 'Suspend Process',   desc: 'Halt execution for investigation', color: '#f97316' },
-    { id: 'dump_memory',      label: 'Dump Memory',       desc: 'Full memory dump for forensics',   color: '#3b82f6' },
-    { id: 'collect_process',  label: 'Collect Process',   desc: 'Capture handles/modules/network',  color: '#6366f1' },
-    { id: 'isolate_endpoint', label: 'Isolate Endpoint',  desc: 'Revoke all network access',        color: '#a855f7' },
+    { id: 'kill_process',     label: 'Kill Process',      desc: 'Queue kill_process approval task on target agent', color: '#ef4444', destructive: true },
+    { id: 'collect_process',  label: 'Collect Processes', desc: 'Queue live process inventory collection on agent', color: '#6366f1', destructive: false },
+    { id: 'isolate_endpoint', label: 'Isolate Endpoint',  desc: 'Queue isolate_host approval task on target agent', color: '#a855f7', destructive: true },
   ];
-
-  const inj = injData?.injections?.[0];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -608,9 +629,35 @@ function ResponseTab() {
         </div>
       )}
 
-      {!inj && <div className="g-card" style={{ padding: '1rem', fontSize: '0.85rem', color: 'var(--text-3)' }}>No injection events yet — response actions target the most recent detected injection.</div>}
+      <SectionCard title="Response Target">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+          {injections.length > 0 && (
+            <select
+              className="g-select"
+              value={selectedInjIdx}
+              onChange={e => {
+                setSelectedInjIdx(Number(e.target.value));
+                setManualHost('');
+                setManualPid('');
+                setManualTarget('');
+              }}
+            >
+              {injections.map((item: any, idx: number) => (
+                <option key={item.id ?? idx} value={idx}>
+                  #{item.id} · {item.hostname} · {item.src_name} → {item.dst_name} (PID {item.dst_pid}) · {item.technique}
+                </option>
+              ))}
+            </select>
+          )}
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <input className="g-input" style={{ flex: 1, minWidth: 160 }} placeholder={selectedInj?.hostname ? `Hostname (${selectedInj.hostname})` : 'Hostname'} value={manualHost} onChange={e => setManualHost(e.target.value)} />
+            <input className="g-input" style={{ width: 120 }} placeholder={selectedInj?.dst_pid ? `PID (${selectedInj.dst_pid})` : 'PID'} value={manualPid} onChange={e => setManualPid(e.target.value)} />
+            <input className="g-input" style={{ flex: 1, minWidth: 160 }} placeholder={selectedInj?.dst_name ? `Process (${selectedInj.dst_name})` : 'Process name'} value={manualTarget} onChange={e => setManualTarget(e.target.value)} />
+          </div>
+        </div>
+      </SectionCard>
 
-      {inj && (
+      {canManageAgents ? (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(280px,1fr))', gap: '0.75rem' }}>
           {ACTIONS.map(a => (
             <div key={a.id} className="g-card" style={{ padding: '1rem', borderLeft: `3px solid ${a.color}` }}>
@@ -619,7 +666,11 @@ function ResponseTab() {
               <ActionButton
                 variant="primary"
                 loading={loading[a.id]}
-                onClick={() => respond(a.id, inj.dst_name, inj.dst_pid, inj.hostname)}
+                disabled={!effectiveHostname}
+                onClick={() => {
+                  if (a.destructive) setConfirmAction({ id: a.id, label: a.label });
+                  else respond(a.id, effectiveTarget, effectivePid, effectiveHostname);
+                }}
                 style={{ background: a.color, border: 'none', width: '100%', justifyContent: 'center' }}
               >
                 {loading[a.id] ? 'Executing…' : a.label}
@@ -627,20 +678,57 @@ function ResponseTab() {
             </div>
           ))}
         </div>
+      ) : (
+        <div className="g-card" style={{ padding: '0.85rem 1rem', fontSize: '0.82rem', color: 'var(--text-3)' }}>
+          Endpoint response actions require agent management permission.
+        </div>
       )}
+      <Modal
+        open={Boolean(confirmAction)}
+        onClose={() => setConfirmAction(null)}
+        title="Confirm Endpoint Response"
+        subtitle={confirmAction?.label}
+        footer={
+          <>
+            <ActionButton variant="ghost" onClick={() => setConfirmAction(null)}>Cancel</ActionButton>
+            <ActionButton
+              variant="danger"
+              loading={confirmAction ? loading[confirmAction.id] : false}
+              onClick={async () => {
+                const act = confirmAction;
+                setConfirmAction(null);
+                if (act) await respond(act.id, effectiveTarget, effectivePid, effectiveHostname);
+              }}
+            >
+              Confirm Execute
+            </ActionButton>
+          </>
+        }
+      >
+        <p style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.6 }}>
+          Queue <strong style={{ color: 'var(--text-1)' }}>{confirmAction?.label}</strong> for host{' '}
+          <code style={{ fontFamily: 'monospace' }}>{effectiveHostname}</code>
+          {confirmAction?.id === 'kill_process' ? <> (PID <code style={{ fontFamily: 'monospace' }}>{effectivePid}</code>)</> : null}?
+        </p>
+      </Modal>
       <a href="/playbooks" className="g-btn g-btn-ghost" style={{ textAlign: 'center' as const, display: 'block' }}>Run SOAR Playbook</a>
 
       <SectionCard title="AI-Assisted Investigation">
         <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
           <input className="g-input" style={{ flex: 1 }} placeholder="Ask about an injection event, technique, or IOC…"
             value={aiQuery} onChange={e => setAiQuery(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') runAI(); }} />
-          <ActionButton variant="primary" onClick={runAI} disabled={aiLoading}>
-            {aiLoading ? 'Analyzing…' : 'Analyze'}
-          </ActionButton>
+            onKeyDown={e => { if (e.key === 'Enter' && canWrite) runAI(); }} />
+          {canWrite ? (
+            <ActionButton variant="primary" onClick={runAI} disabled={aiLoading || !aiQuery.trim()}>
+              {aiLoading ? 'Analyzing…' : 'Analyze'}
+            </ActionButton>
+          ) : (
+            <span style={{ fontSize: '0.78rem', color: 'var(--text-3)', alignSelf: 'center' }}>Read-only role</span>
+          )}
         </div>
         {aiResult && (
-          <div style={{ background: 'rgba(99,102,241,0.07)', padding: '1rem', borderRadius: '6px', border: '1px solid rgba(99,102,241,0.2)' }}>
+          <div style={{ background: aiResult.error ? 'rgba(239,68,68,0.1)' : 'rgba(99,102,241,0.07)', padding: '1rem', borderRadius: '6px', border: `1px solid ${aiResult.error ? 'rgba(239,68,68,0.3)' : 'rgba(99,102,241,0.2)'}` }}>
+            {aiResult.error && <div style={{ color: '#ef4444', fontWeight: 600, fontSize: '0.85rem' }}>{aiResult.error}</div>}
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
               <span style={{ fontWeight: 600, color: aiResult.verdict === 'malicious' ? '#ef4444' : '#f97316' }}>
                 {aiResult.verdict?.toUpperCase()}
@@ -694,9 +782,14 @@ function ResponseTab() {
 
       <SectionCard
         title="Executive Report"
-        actions={<ActionButton variant="primary" onClick={generateReport} disabled={reportLoading}>{reportLoading ? 'Generating…' : 'Generate Report'}</ActionButton>}
+        actions={canWrite ? <ActionButton variant="primary" onClick={generateReport} disabled={reportLoading}>{reportLoading ? 'Generating…' : 'Generate Report'}</ActionButton> : undefined}
       >
-        {report && (
+        {report?.error && (
+          <div style={{ padding: '0.75rem', borderRadius: '6px', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#f87171', fontSize: '0.82rem' }}>
+            {report.error}
+          </div>
+        )}
+        {report && !report.error && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             <div style={{ fontWeight: 600, fontSize: '1rem' }}>{report.title}</div>
             <div style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.6 }}>{report.executive_summary}</div>

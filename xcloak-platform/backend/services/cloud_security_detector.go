@@ -258,6 +258,7 @@ func detectCloudEvents(tenantID int) {
 					MitreName:      sig.mitreNm,
 					Fingerprint:    fmt.Sprintf("cloud-%s-%s-%s", provider, sig.eventFrag, cloudUser),
 				})
+				RecordCloudThreatEvent(tenantID, provider, strings.ToLower(strings.ReplaceAll(sig.ruleName, " ", "_")), truncateLog(resource, 100), srcIP, cloudUser, sig.severity, sig.mitre, msg)
 				break
 			}
 		}
@@ -324,6 +325,7 @@ func detectCloudReconnaissance(tenantID int) {
 				MitreName:      "Cloud Account Discovery",
 				Fingerprint:    fmt.Sprintf("cloudrecon-%s-%s", provider, cloudUser),
 			})
+			RecordCloudThreatEvent(tenantID, provider, "suspicious_api_calls", cloudUser, srcIP, cloudUser, severity, "T1087.004", msg)
 		}
 		return nil
 	})

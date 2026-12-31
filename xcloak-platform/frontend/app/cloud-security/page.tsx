@@ -550,7 +550,13 @@ function DetectionTab() {
     setResponding(false);
   };
 
-  const THREAT_TYPES = ['crypto_mining', 'suspicious_api_calls', 'impossible_travel', 'new_iam_user', 'access_key_abuse', 'bucket_enumeration', 'data_exfiltration', 'malicious_lambda'];
+  const THREAT_TYPES = useMemo(() => {
+    const base = new Set(['crypto_mining', 'suspicious_api_calls', 'impossible_travel', 'new_iam_user', 'access_key_abuse', 'bucket_enumeration', 'data_exfiltration', 'malicious_lambda']);
+    for (const t of threats) {
+      if (t.threat_type) base.add(t.threat_type);
+    }
+    return Array.from(base).sort();
+  }, [threats]);
 
   return (
     <div className="space-y-4">
@@ -626,9 +632,9 @@ function DetectionTab() {
                   <div className="space-y-1.5">
                     <div className="text-xs text-[var(--text-3)] font-medium">Response Actions</div>
                     {canManageAgents ? (
-                      (['block_ip', 'disable_iam_user', 'isolate_workload', 'rotate_access_key', 'stop_instance'] as string[]).map(action => (
+                      (['block_ip', 'create_incident'] as string[]).map(action => (
                         <ActionButton key={action} variant="ghost" icon={Zap} className="text-xs w-full justify-start" onClick={() => setConfirmAction({ action, threat: selected })} disabled={responding}>
-                          {action.replace(/_/g, ' ')}
+                          {action === 'block_ip' ? 'Block Source IP (IOC + Firewall)' : 'Create Incident'}
                         </ActionButton>
                       ))
                     ) : (
@@ -868,8 +874,14 @@ function IntelligenceTab() {
   const runAI = async () => {
     if (!question.trim() && aiMode === 'answer') return;
     setAiLoading(true); setAiResult(null);
-    const r = await cloudSecurityAPI.analyzeAI({ mode: aiMode, question });
-    setAiResult(r.data); setAiLoading(false);
+    try {
+      const r = await cloudSecurityAPI.analyzeAI({ mode: aiMode, question });
+      setAiResult(r.data);
+    } catch (e: any) {
+      setAiResult({ error: e?.response?.data?.error || 'AI analysis failed — verify LLM provider in Settings.' });
+    } finally {
+      setAiLoading(false);
+    }
   };
 
   const EXAMPLES = [
@@ -955,6 +967,9 @@ function IntelligenceTab() {
 
           {aiResult && (
             <div className="space-y-3 border-t border-[var(--border)] pt-3">
+              {aiResult.error && (
+                <div className="g-card p-3 text-xs" style={{ color: 'var(--red)', borderColor: 'var(--red-border)' }}>{aiResult.error}</div>
+              )}
               {(aiResult.answer || aiResult.explanation || aiResult.summary) && (
                 <div className="g-card p-3 text-sm text-[var(--text-2)] leading-relaxed">{aiResult.answer || aiResult.explanation || aiResult.summary}</div>
               )}
@@ -1013,8 +1028,14 @@ function AnalyticsTab() {
 
   const generateReport = async () => {
     setGenerating(true);
-    const r = await cloudSecurityAPI.generateReport({ report_type: reportType });
-    setReportResult(r.data); setGenerating(false);
+    try {
+      const r = await cloudSecurityAPI.generateReport({ report_type: reportType });
+      setReportResult(r.data);
+    } catch (e: any) {
+      setReportResult({ error: e?.response?.data?.error || 'Report generation failed — verify LLM provider in Settings.' });
+    } finally {
+      setGenerating(false);
+    }
   };
 
   const threatBarMax = useMemo(() => Math.max(...(analytics?.threat_trend ?? []).map((d: any) => d.count), 1), [analytics]);
@@ -1098,6 +1119,9 @@ function AnalyticsTab() {
       >
         {reportResult && (
           <div className="space-y-4">
+            {reportResult.error && (
+              <div className="g-card p-3 text-xs" style={{ color: 'var(--red)', borderColor: 'var(--red-border)' }}>{reportResult.error}</div>
+            )}
             <div className="text-base font-semibold text-[var(--text-1)]">{reportResult.title}</div>
             <div className="g-card p-3 text-sm text-[var(--text-2)] leading-relaxed">{reportResult.executive_summary}</div>
             {reportResult.risk_breakdown && (

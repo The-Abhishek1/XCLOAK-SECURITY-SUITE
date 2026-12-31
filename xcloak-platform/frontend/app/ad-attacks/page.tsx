@@ -3,7 +3,8 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { adSecurityAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, SectionCard, DataTable, TabBar, ActionButton, EmptyState } from '@/components/design-system';
+import { MetricCard, SectionCard, DataTable, TabBar, ActionButton, EmptyState, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import {
   LayoutDashboard, Building2, UserCog, KeyRound, ShieldAlert, Network, Radar, BarChart3, Siren,
   TreePine, FolderTree, MapPin, Link2, Server, User, Settings, Users, Laptop, ClipboardList, Zap,
@@ -173,10 +174,10 @@ function InventoryTab() {
       )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 16 }}>
         {[
-          { label: 'Forests', icon: TreePine, count: d.forests, desc: 'AD forest boundaries' },
-          { label: 'OUs', icon: FolderTree, count: '—', desc: 'Organizational units' },
-          { label: 'Sites', icon: MapPin, count: '—', desc: 'AD sites and services' },
-          { label: 'Trusts', icon: Link2, count: '—', desc: 'Domain/forest trusts' },
+          { label: 'Forests', icon: TreePine, count: d.forests ?? 0, desc: 'AD forest boundaries' },
+          { label: 'OUs', icon: FolderTree, count: d.ous ?? 0, desc: 'Organizational units' },
+          { label: 'Sites', icon: MapPin, count: d.sites ?? 0, desc: 'AD sites and services' },
+          { label: 'Trusts', icon: Link2, count: d.trusts ?? 0, desc: 'Domain/forest trusts' },
         ].map(item => (
           <MetricCard key={item.label} label={item.label} value={item.count} icon={item.icon} sub={item.desc} layout="icon-chip" color="var(--accent)" />
         ))}
@@ -446,7 +447,7 @@ function LateralTab() {
   useEffect(() => {
     adSecurityAPI.getGPOChanges().then(r => setGpoChanges(r.data || []));
     adSecurityAPI.getChanges().then(r => setAdChanges(r.data || []));
-    adSecurityAPI.getAttacks().then(r => setAttacks(r.data || []));
+    adSecurityAPI.getAttacks().then(r => setAttacks(Array.isArray(r.data) ? r.data : (r.data?.attacks || [])));
     adSecurityAPI.getTiering().then(r => setTiering(r.data));
     adSecurityAPI.getExposure().then(r => setExposure(r.data));
   }, []);
@@ -572,6 +573,8 @@ function LateralTab() {
 
 // ── INTELLIGENCE TAB ─────────────────────────────────────────────────────────
 function IntelligenceTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
   const [intel, setIntel] = useState<any>(null);
   const [timeline, setTimeline] = useState<any[]>([]);
   const [graph, setGraph] = useState<any>(null);
@@ -662,12 +665,18 @@ function IntelligenceTab() {
               <textarea className="g-input" rows={4} style={{ width: '100%', resize: 'vertical' as const, fontFamily: 'monospace', fontSize: 12 }}
                 placeholder={aiMode === 'event' ? 'Paste AD security event or alert details...' : aiMode === 'user' ? 'Describe the user behavior to analyze...' : 'Ask an Active Directory security question...'}
                 value={aiInput} onChange={e => setAiInput(e.target.value)} />
-              <ActionButton variant="primary" style={{ marginTop: 10, width: '100%', justifyContent: 'center' }} onClick={doAI} loading={aiLoading} disabled={!aiInput.trim()}>
-                {aiLoading ? 'Analyzing...' : 'Analyze with AI'}
-              </ActionButton>
+              {canWrite ? (
+                <ActionButton variant="primary" style={{ marginTop: 10, width: '100%', justifyContent: 'center' }} onClick={doAI} loading={aiLoading} disabled={!aiInput.trim()}>
+                  {aiLoading ? 'Analyzing...' : 'Analyze with AI'}
+                </ActionButton>
+              ) : (
+                <div style={{ marginTop: 10, fontSize: 12, color: 'var(--text-3)' }}>Read-only role</div>
+              )}
               {aiRes && (
-                <div style={{ marginTop: 16, padding: 14, background: 'rgba(0,0,0,0.2)', borderRadius: 8, border: '1px solid var(--border)' }}>
+                <div style={{ marginTop: 16, padding: 14, background: aiRes.error ? 'rgba(239,68,68,0.1)' : 'rgba(0,0,0,0.2)', borderRadius: 8, border: `1px solid ${aiRes.error ? 'rgba(239,68,68,0.3)' : 'var(--border)'}` }}>
+                  {aiRes.error && <div style={{ fontSize: 12, color: '#f87171', fontWeight: 600 }}>{aiRes.error}</div>}
                   {aiRes.verdict && <div style={{ marginBottom: 10 }}><SevBadge v={aiRes.verdict === 'confirmed_attack' ? 'critical' : aiRes.verdict === 'suspicious' ? 'high' : 'clean'} /></div>}
+                  {aiRes.answer && <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6, marginBottom: 12 }}>{aiRes.answer}</p>}
                   {aiRes.attack_technique && <div style={{ fontSize: 12, fontWeight: 600, color: '#ef4444', marginBottom: 8 }}>{aiRes.attack_technique}</div>}
                   {aiRes.explanation && <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6, marginBottom: 12 }}>{aiRes.explanation}</p>}
                   {aiRes.mitre_technique && <code style={{ fontSize: 11, background: 'var(--bg-3)', padding: '2px 8px', borderRadius: 3, display: 'inline-block', marginBottom: 12 }}>{aiRes.mitre_technique}</code>}
@@ -832,21 +841,28 @@ function AnalyticsTab() {
 
 // ── RESPONSE TAB ──────────────────────────────────────────────────────────────
 function ResponseTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [attackPaths, setAttackPaths] = useState<any>(null);
   const [action, setAction] = useState('isolate_endpoint');
   const [target, setTarget] = useState('');
   const [reason, setReason] = useState('');
   const [msg, setMsg] = useState('');
   const [msgErr, setMsgErr] = useState(false);
+  const [executing, setExecuting] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [reportType, setReportType] = useState('executive');
   const [reportResult, setReportResult] = useState<any>(null);
   const [reportLoading, setReportLoading] = useState(false);
   useEffect(() => { adSecurityAPI.getAttackPaths().then(r => setAttackPaths(r.data)); }, []);
   const ap = attackPaths || {};
   const ACTIONS = [
-    { id: 'isolate_endpoint', label: 'Isolate Endpoint', desc: 'Queue EDR host isolation task on enrolled agent', color: '#3b82f6' },
+    { id: 'isolate_endpoint', label: 'Isolate Endpoint', desc: 'Queue EDR host isolation approval task on enrolled agent', color: '#ef4444', destructive: true },
+    { id: 'create_incident', label: 'Create Incident', desc: 'Open a SOC incident for this AD finding', color: '#3b82f6', destructive: false },
   ];
   const doAction = async () => {
+    setExecuting(true);
     try {
       const r = await adSecurityAPI.respond({ action, target, reason });
       setMsg(r.data?.message || 'Action executed');
@@ -854,14 +870,21 @@ function ResponseTab() {
     } catch (err: any) {
       setMsg(err?.response?.data?.error || 'Action failed');
       setMsgErr(true);
+    } finally {
+      setExecuting(false);
     }
     setTimeout(() => setMsg(''), 5000);
   };
   const doReport = async () => {
     setReportLoading(true);
-    const r = await adSecurityAPI.generateReport({ report_type: reportType });
-    setReportResult(r.data);
-    setReportLoading(false);
+    try {
+      const r = await adSecurityAPI.generateReport({ report_type: reportType });
+      setReportResult(r.data);
+    } catch (err: any) {
+      setReportResult({ error: err?.response?.data?.error || 'Report generation failed' });
+    } finally {
+      setReportLoading(false);
+    }
   };
   const riskIdentities = ap.risk_identities || [];
   const riskComputers = ap.risk_computers || [];
@@ -914,9 +937,41 @@ function ResponseTab() {
               <a href="/hunt-workbench" className="g-btn g-btn-ghost" style={{ fontSize: 11 }}>Start Hunt</a>
               <a href="/log-search" className="g-btn g-btn-ghost" style={{ fontSize: 11 }}>Log Search</a>
             </div>
-            <ActionButton variant="primary" style={{ width: '100%', justifyContent: 'center' }} onClick={doAction}>
-              Execute: {ACTIONS.find(a => a.id === action)?.label}
-            </ActionButton>
+            {canManageAgents ? (
+              <ActionButton
+                variant="primary"
+                style={{ width: '100%', justifyContent: 'center' }}
+                loading={executing}
+                onClick={() => {
+                  const sel = ACTIONS.find(a => a.id === action);
+                  if (sel?.destructive) setConfirmOpen(true);
+                  else doAction();
+                }}
+              >
+                Execute: {ACTIONS.find(a => a.id === action)?.label}
+              </ActionButton>
+            ) : (
+              <div style={{ fontSize: 12, color: 'var(--text-3)', textAlign: 'center', padding: '6px 0' }}>Requires agent management permission</div>
+            )}
+            <Modal
+              open={confirmOpen}
+              onClose={() => setConfirmOpen(false)}
+              title="Confirm AD Response Action"
+              subtitle={ACTIONS.find(a => a.id === action)?.label}
+              footer={
+                <>
+                  <ActionButton variant="ghost" onClick={() => setConfirmOpen(false)}>Cancel</ActionButton>
+                  <ActionButton variant="danger" loading={executing} onClick={async () => { setConfirmOpen(false); await doAction(); }}>
+                    Confirm Execute
+                  </ActionButton>
+                </>
+              }
+            >
+              <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6 }}>
+                Queue <strong style={{ color: 'var(--text-1)' }}>Isolate Endpoint</strong> approval task for{' '}
+                <code style={{ fontFamily: 'monospace', color: 'var(--text-1)' }}>{target || '(no target specified)'}</code>?
+              </p>
+            </Modal>
             <a href="/playbooks" className="g-btn g-btn-ghost" style={{ marginTop: 8, width: '100%', justifyContent: 'center', display: 'flex' }}>
               Run SOAR Playbook
             </a>
@@ -933,10 +988,19 @@ function ResponseTab() {
               <option value="incident">Incident Report</option>
               <option value="compliance">Compliance Report</option>
             </select>
-            <ActionButton variant="primary" style={{ width: '100%', justifyContent: 'center' }} onClick={doReport} loading={reportLoading}>
-              {reportLoading ? 'Generating...' : 'Generate with AI'}
-            </ActionButton>
-            {reportResult && (
+            {canWrite ? (
+              <ActionButton variant="primary" style={{ width: '100%', justifyContent: 'center' }} onClick={doReport} loading={reportLoading}>
+                {reportLoading ? 'Generating...' : 'Generate with AI'}
+              </ActionButton>
+            ) : (
+              <div style={{ fontSize: 12, color: 'var(--text-3)' }}>Read-only role</div>
+            )}
+            {reportResult?.error && (
+              <div style={{ marginTop: 12, padding: '10px 14px', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: 6, fontSize: 12, color: '#f87171' }}>
+                {reportResult.error}
+              </div>
+            )}
+            {reportResult && !reportResult.error && (
               <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--accent)' }}>{reportResult.title}</div>
                 {reportResult.executive_summary && <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6 }}>{reportResult.executive_summary}</p>}

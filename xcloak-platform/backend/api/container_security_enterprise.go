@@ -104,19 +104,25 @@ func GetContainerDashboard(c *gin.Context) {
 	var clusters, nodes, pods, namespaces, containers, criticalFindings, vulnerableImages, runtimeAlerts int
 	var avgRisk, avgCompliance float64
 	var privilegedPods, noLimits int
+	var totalImages, signedImages, rbacCount, netpolCount, admissionCount int
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&clusters)                                                         // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_nodes WHERE tenant_id=$1`, tid).Scan(&nodes)                                                               // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1`, tid).Scan(&pods)                                                                 // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(DISTINCT namespace) FROM k8s_pods WHERE tenant_id=$1`, tid).Scan(&namespaces)                                          // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND status='running'`, tid).Scan(&containers)                                      // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND LOWER(status)='running'`, tid).Scan(&containers)                               // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_runtime_alerts WHERE tenant_id=$1 AND status='open' AND severity='critical'`, tid).Scan(&criticalFindings) // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1 AND cve_critical>0`, tid).Scan(&vulnerableImages)                                // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_runtime_alerts WHERE tenant_id=$1 AND status='open'`, tid).Scan(&runtimeAlerts)                            // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgRisk)                                      // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(AVG(compliance_score),75) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgCompliance)                          // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgRisk)                                       // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(AVG(compliance_score),0) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgCompliance)                           // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND is_privileged=true`, tid).Scan(&privilegedPods)                                // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_pods WHERE tenant_id=$1 AND has_resource_limits=false`, tid).Scan(&noLimits)                               // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1`, tid).Scan(&totalImages)                                                        // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_images WHERE tenant_id=$1 AND signature_valid=true`, tid).Scan(&signedImages)                              // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_rbac_findings WHERE tenant_id=$1`, tid).Scan(&rbacCount)                                                   // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_network_policies WHERE tenant_id=$1 AND status='active'`, tid).Scan(&netpolCount)                          // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM k8s_admission_violations WHERE tenant_id=$1`, tid).Scan(&admissionCount)                                       // #nosec G104 -- error is intentionally ignored at this call site
 		return nil
 	})
 	c.JSON(http.StatusOK, gin.H{
@@ -132,6 +138,14 @@ func GetContainerDashboard(c *gin.Context) {
 		"compliance_score":     int(avgCompliance),
 		"privileged_pods":      privilegedPods,
 		"pods_no_limits":       noLimits,
+		"coverage": gin.H{
+			"runtime_protection":   clusters > 0 || runtimeAlerts > 0,
+			"image_scanning":       totalImages > 0,
+			"rbac_analysis":        rbacCount > 0 || clusters > 0,
+			"network_policies":     netpolCount > 0,
+			"admission_control":    admissionCount > 0,
+			"supply_chain_signing": signedImages > 0,
+		},
 	})
 }
 
@@ -719,7 +733,7 @@ func GetContainerCompliance(c *gin.Context) {
 	var critical, high, medium, low int
 	violations := []map[string]interface{}{}
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(AVG(compliance_score),75) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgCompliance) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(AVG(compliance_score),0) FROM k8s_clusters WHERE tenant_id=$1`, tid).Scan(&avgCompliance) // #nosec G104 -- error is intentionally ignored at this call site
 
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_admission_violations WHERE tenant_id=$1`, tid).Scan(&total)                        // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM k8s_admission_violations WHERE tenant_id=$1 AND action='denied'`, tid).Scan(&denied)   // #nosec G104 -- error is intentionally ignored at this call site
@@ -1064,7 +1078,53 @@ func PostContainerResponse(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": "Image added to XCloak IOC blocklist"})
+		_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE k8s_images SET is_blocked=TRUE WHERE tenant_id=$1 AND (image=$2 OR image||':'||tag=$2)`, tid, body.Image)
+			return err
+		})
+		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": "Image added to XCloak IOC blocklist and flagged blocked in image inventory"})
+	case "isolate_node_agent":
+		if strings.TrimSpace(body.NodeName) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "node_name required"})
+			return
+		}
+		var agentID int
+		_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND LOWER(hostname)=LOWER($2) LIMIT 1`, tid, body.NodeName).Scan(&agentID)
+		})
+		if agentID == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": "no enrolled XCloak agent found matching node hostname: " + body.NodeName})
+			return
+		}
+		payloadBytes := []byte(fmt.Sprintf(`{"reason":%q}`, "Container Security node isolation: "+body.NodeName))
+		taskID, err := repositories.QueueTaskForApproval(c.Request.Context(), models.AgentTask{
+			AgentID:  agentID,
+			TaskType: "isolate_host",
+			Payload:  payloadBytes,
+		}, tid, usernameFromContext(c), userIDFromContext(c))
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to queue node isolation task: " + err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "task_id": taskID, "message": fmt.Sprintf("Queued isolate_host approval task #%d for node agent %s", taskID, body.NodeName)})
+	case "create_incident":
+		target := body.PodName
+		if target == "" {
+			target = body.NodeName
+		}
+		if target == "" {
+			target = body.Image
+		}
+		var incidentID int
+		if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`INSERT INTO incidents (tenant_id, title, description, severity, status) VALUES ($1,$2,$3,'high','open') RETURNING id`,
+				tid, "Container Security Escalation: "+target,
+				fmt.Sprintf("Escalated from Container Security by %s. Namespace: %s, Target: %s", usernameFromContext(c), body.Namespace, target)).Scan(&incidentID)
+		}); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "message": fmt.Sprintf("Incident #%d created", incidentID)})
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown action"})
 	}

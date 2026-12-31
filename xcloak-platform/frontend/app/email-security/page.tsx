@@ -233,7 +233,7 @@ function InboxTab() {
               <div className="space-y-1.5 pt-2 border-t border-[var(--border)]">
                 <div className="text-xs text-[var(--text-3)] font-medium">Response Actions</div>
                 {canManageAgents ? (
-                  (['quarantine_email', 'delete_email', 'block_sender', 'block_domain', 'create_incident'] as string[]).map(action => (
+                  (['quarantine_email', 'block_sender', 'block_domain', 'create_incident'] as string[]).map(action => (
                     <ActionButton
                       key={action}
                       variant="ghost"
@@ -648,13 +648,19 @@ function IntelligenceTab() {
   const runAI = async () => {
     if (!aiContent.trim()) return;
     setAiLoading(true); setAiResult(null);
-    const payload: any = { mode: aiMode };
-    if (aiMode === 'analyze') { payload.subject = aiContent.split('\n')[0]; payload.content = aiContent; }
-    else if (aiMode === 'url') { payload.url = aiContent; }
-    else if (aiMode === 'attachment') { payload.hash = aiContent; }
-    else payload.content = aiContent;
-    const r = await emailSecurityAPI.analyzeAI(payload);
-    setAiResult(r.data); setAiLoading(false);
+    try {
+      const payload: any = { mode: aiMode };
+      if (aiMode === 'analyze') { payload.subject = aiContent.split('\n')[0]; payload.content = aiContent; }
+      else if (aiMode === 'url') { payload.url = aiContent; }
+      else if (aiMode === 'attachment') { payload.hash = aiContent; }
+      else payload.content = aiContent;
+      const r = await emailSecurityAPI.analyzeAI(payload);
+      setAiResult(r.data);
+    } catch (e: any) {
+      setAiResult({ error: e?.response?.data?.error || 'AI analysis failed — verify LLM provider in Settings.' });
+    } finally {
+      setAiLoading(false);
+    }
   };
 
   const barMax = useMemo(() => Math.max(...(intel?.by_threat_type ?? []).map((t: any) => t.count), 1), [intel]);
@@ -766,6 +772,9 @@ function IntelligenceTab() {
 
           {aiResult && (
             <div className="space-y-3 border-t border-[var(--border)] pt-3">
+              {aiResult.error && (
+                <div className="g-card p-3 text-xs" style={{ color: 'var(--red)', borderColor: 'var(--red-border)' }}>{aiResult.error}</div>
+              )}
               {aiResult.verdict && (
                 <div className="flex items-center gap-2">
                   <ThreatBadge type={aiResult.verdict === 'malicious' ? 'phishing' : aiResult.verdict === 'suspicious' ? 'spam' : 'clean'} />
@@ -1061,19 +1070,23 @@ function ResponseTab() {
 
   const doGenerateReport = async () => {
     setGenerating(true);
-    const r = await emailSecurityAPI.generateReport({ report_type: reportType });
-    setReportResult(r.data);
-    setGenerating(false);
+    try {
+      const r = await emailSecurityAPI.generateReport({ report_type: reportType });
+      setReportResult(r.data);
+    } catch (e: any) {
+      setReportResult({ error: e?.response?.data?.error || 'Report generation failed — verify LLM provider in Settings.' });
+    } finally {
+      setGenerating(false);
+    }
   };
 
   const RESPONSE_ACTIONS = [
-    ['quarantine_email', 'Quarantine Email', 'message_id'],
-    ['delete_email',     'Delete from Mailboxes', 'message_id'],
-    ['block_sender',     'Block Sender', 'sender email'],
-    ['block_domain',     'Block Domain', 'domain'],
-    ['block_url',        'Block URL', 'url'],
-    ['block_hash',       'Block Attachment Hash', 'sha256'],
-    ['reset_password',   'Reset User Password', 'email'],
+    ['quarantine_email', 'Quarantine Email (Store)', 'message_id'],
+    ['block_sender',     'Block Sender (IOC + Policy)', 'sender email'],
+    ['block_domain',     'Block Domain (IOC + Policy)', 'domain'],
+    ['block_url',        'Block URL (IOC)', 'url'],
+    ['block_hash',       'Block Attachment Hash (IOC)', 'sha256'],
+    ['reset_password',   'Reset Xcloak User Password', 'email'],
     ['create_incident',  'Create Incident', ''],
   ] as [string, string, string][];
 
@@ -1249,6 +1262,9 @@ function ResponseTab() {
       >
         {reportResult && (
           <div className="space-y-3">
+            {reportResult.error && (
+              <div className="g-card p-3 text-xs" style={{ color: 'var(--red)', borderColor: 'var(--red-border)' }}>{reportResult.error}</div>
+            )}
             <div className="text-base font-semibold text-[var(--text-1)]">{reportResult.title}</div>
             <div className="g-card p-3 text-sm text-[var(--text-2)] leading-relaxed">{reportResult.executive_summary}</div>
             {reportResult.key_findings?.length > 0 && (

@@ -144,6 +144,7 @@ func runDefenseEvasionDetection() {
 	for _, tid := range tenantIDs {
 		detectEvasionSigs(tid)
 		detectEvasionEventIDs(tid)
+		SyncDefenseControlsFromPosture(tid)
 	}
 }
 
@@ -210,6 +211,15 @@ func detectEvasionSigs(tenantID int) {
 					MitreName:      sig.mitreName,
 					Fingerprint:    fmt.Sprintf("evade-%s-%d-%s", sig.mitre, tenantID, user),
 				})
+				cat := "control_tampering"
+				if strings.HasPrefix(sig.mitre, "T1070") {
+					cat = "log_evasion"
+				} else if strings.HasPrefix(sig.mitre, "T1027") {
+					cat = "script_evasion"
+				} else if strings.HasPrefix(sig.mitre, "T1548") {
+					cat = "process_evasion"
+				}
+				RecordDefenseEvasionEvent(tenantID, agentID, sig.severity, cat, sig.ruleName, sig.mitre, user, truncateLog(logMsg, 200), msg)
 				break
 			}
 		}
@@ -262,6 +272,11 @@ func detectEvasionEventIDs(tenantID int) {
 				MitreName:      def.name,
 				Fingerprint:    fmt.Sprintf("evade-eid-%s-%d", eid, tenantID),
 			})
+			cat := "log_evasion"
+			if eid == "4719" || eid == "4657" {
+				cat = "control_tampering"
+			}
+			RecordDefenseEvasionEvent(tenantID, agentID, def.severity, cat, def.rule, def.mitre, user, truncateLog(logMsg, 200), msg)
 		}
 		return nil
 	})

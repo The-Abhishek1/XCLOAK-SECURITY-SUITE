@@ -62,16 +62,30 @@ func GetDEDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var totalAlerts, activeAttempts, disabledControls, tamperEvents, amsiBypasses, highRiskHosts int
 	var coverage float64
+	topCategories := []string{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND status='open'`, tid).Scan(&totalAlerts)                                             // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND created_at>NOW()-INTERVAL '24h'`, tid).Scan(&activeAttempts)                        // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM de_controls WHERE tenant_id=$1 AND status!='active'`, tid).Scan(&disabledControls)                                   // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM de_tamper WHERE tenant_id=$1`, tid).Scan(&tamperEvents)                                                              // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND technique='AMSI Bypass'`, tid).Scan(&amsiBypasses)                                  // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND (technique ILIKE '%amsi%' OR LOWER(cmdline) LIKE '%amsi%')`, tid).Scan(&amsiBypasses) // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(DISTINCT hostname) FROM de_events WHERE tenant_id=$1`, tid).Scan(&highRiskHosts)                                             // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(21,0),0) FROM (SELECT DISTINCT mitre_id FROM de_events WHERE tenant_id=$1) t`, tid).Scan(&coverage) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(10,0),0) FROM (SELECT DISTINCT SPLIT_PART(mitre_id, '.', 1) FROM de_events WHERE tenant_id=$1 AND mitre_id != '') t`, tid).Scan(&coverage) // #nosec G104 -- error is intentionally ignored at this call site
+		if rows, err := tx.Query(`SELECT category, COUNT(*) FROM de_events WHERE tenant_id=$1 AND category != '' GROUP BY category ORDER BY COUNT(*) DESC LIMIT 12`, tid); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var cat string
+				var cnt int
+				if rows.Scan(&cat, &cnt) == nil {
+					topCategories = append(topCategories, cat)
+				}
+			}
+		}
 		return nil
 	})
+	if coverage > 100 {
+		coverage = 100
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"defense_evasion_alerts":     totalAlerts,
 		"active_evasion_attempts":    activeAttempts,
@@ -80,10 +94,7 @@ func GetDEDashboard(c *gin.Context) {
 		"amsi_bypass_attempts":       amsiBypasses,
 		"high_risk_hosts":            highRiskHosts,
 		"mitre_coverage":             int(coverage),
-		"top_categories": []string{
-			"Security Control Tampering", "Log Evasion", "Process Evasion",
-			"Script Evasion", "Credential Protection Bypass", "Network Evasion",
-		},
+		"top_categories":             topCategories,
 	})
 }
 
@@ -493,7 +504,7 @@ func GetDEAnalytics(c *gin.Context) {
 		for i := 13; i >= 0; i-- {
 			d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
 			var cnt int
-			tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt) // #nosec G104 -- error is intentionally ignored at this call site
+			tx.QueryRow(`SELECT COUNT(*) FROM de_events WHERE tenant_id=$1 AND DATE(created_at)=$2`, tid, d).Scan(&cnt) // #nosec G104 -- error is intentionally ignored at this call site
 			trend = append(trend, TrendPoint{Date: d, Count: cnt})
 		}
 
@@ -543,7 +554,10 @@ func GetDEAnalytics(c *gin.Context) {
 			}
 		}
 
-		tx.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(21,0),0) FROM (SELECT DISTINCT mitre_id FROM de_events WHERE tenant_id=$1) t`, tid).Scan(&mitreCoverage) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(10,0),0) FROM (SELECT DISTINCT SPLIT_PART(mitre_id, '.', 1) FROM de_events WHERE tenant_id=$1 AND mitre_id != '') t`, tid).Scan(&mitreCoverage) // #nosec G104 -- error is intentionally ignored at this call site
+		if mitreCoverage > 100 {
+			mitreCoverage = 100
+		}
 		return nil
 	})
 
@@ -621,7 +635,8 @@ func PostDEResponse(c *gin.Context) {
 	}
 	dispatch := func(agentID int, taskType string, payload map[string]any) error {
 		payloadJSON, _ := json.Marshal(payload) // #nosec G104 -- error is intentionally ignored at this call site
-		return repositories.CreateTaskPendingApproval(models.AgentTask{AgentID: agentID, TaskType: taskType, Payload: payloadJSON}, tid)
+		_, err := repositories.QueueTaskForApproval(c.Request.Context(), models.AgentTask{AgentID: agentID, TaskType: taskType, Payload: payloadJSON}, tid, usernameFromContext(c), userIDFromContext(c))
+		return err
 	}
 
 	switch body.Action {

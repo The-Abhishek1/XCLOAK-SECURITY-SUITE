@@ -380,4 +380,12 @@ func createEmailAlert(agentID, tenantID int, severity, rule, msg, mitre, mitreNa
 		MitreName:      mitreName,
 		Fingerprint:    fmt.Sprintf("email-%s-%d", mitre, tenantID),
 	})
+	tType := "phishing"
+	lowRule := strings.ToLower(rule)
+	if strings.Contains(lowRule, "bec") || strings.Contains(lowRule, "spoof") || strings.Contains(lowRule, "wire") {
+		tType = "bec"
+	} else if strings.Contains(lowRule, "malware") || strings.Contains(lowRule, "attachment") {
+		tType = "malware"
+	}
+	RecordEmailThreatEvent(tenantID, severity, tType, rule, msg)
 }

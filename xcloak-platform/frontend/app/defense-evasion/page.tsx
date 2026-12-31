@@ -3,7 +3,8 @@ import { useState, useEffect, useRef } from 'react';
 import { RootLayout } from '@/components/layout/RootLayout';
 import { defenseEvasionAPI } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
-import { MetricCard, DataTable, SectionCard, TabBar, ActionButton } from '@/components/design-system';
+import { MetricCard, DataTable, SectionCard, TabBar, ActionButton, Modal } from '@/components/design-system';
+import { useUser } from '@/context/UserContext';
 import {
   LayoutDashboard, ShieldCheck, ShieldAlert, Ghost, Activity, Target, Radar, BarChart3, Siren,
   Shield, Search, Flame, ScrollText, Lock, AlertTriangle, ChevronUp, ChevronDown, Cog,
@@ -52,14 +53,19 @@ function OverviewTab({ dash }: { dash: any }) {
         {cards.map(c => <MetricCard key={c.label} label={c.label} value={c.value} color={c.color} />)}
       </div>
       <SectionCard title="Detected Evasion Categories">
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-          {(dash.top_categories || []).map((t: string) => (
-            <span key={t} style={{
-              background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)',
-              color: '#ef4444', borderRadius: '4px', padding: '0.25rem 0.6rem', fontSize: '0.75rem',
-            }}>{t}</span>
-          ))}
-        </div>
+        {(dash.top_categories || []).length === 0 ? (
+          <div style={{ fontSize: '0.82rem', color: 'var(--text-3)' }}>No evasion categories detected yet.</div>
+        ) : (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+            {(dash.top_categories || []).map((t: string) => (
+              <span key={t} style={{
+                background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)',
+                color: '#ef4444', borderRadius: '4px', padding: '0.25rem 0.6rem', fontSize: '0.75rem',
+                textTransform: 'capitalize',
+              }}>{t.replace(/_/g, ' ')}</span>
+            ))}
+          </div>
+        )}
       </SectionCard>
     </div>
   );
@@ -184,9 +190,11 @@ function TamperTab() {
 // ── Evasion Events ────────────────────────────────────────────────────────────
 const EVASION_CATEGORIES = [
   { key: '',                    label: 'All' },
+  { key: 'control_tampering',   label: 'Control Tampering' },
+  { key: 'log_evasion',         label: 'Log Evasion' },
   { key: 'process_evasion',     label: 'Process' },
   { key: 'script_evasion',      label: 'Script' },
-  { key: 'credential_evasion',  label: 'Credential' },
+  { key: 'credential_bypass',   label: 'Credential' },
   { key: 'persistence_evasion', label: 'Persistence' },
   { key: 'file_evasion',        label: 'File & Binary' },
   { key: 'network_evasion',     label: 'Network' },
@@ -437,7 +445,7 @@ function AnalyticsTab() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      <SectionCard title="Evasion Trend (8d)">
+      <SectionCard title="Evasion Trend (14d)">
         <div style={{ display: 'flex', alignItems: 'flex-end', gap: '4px', height: '100px' }}>
           {analytics.evasion_trend?.map((p: any, i: number) => (
             <div key={i} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
@@ -497,9 +505,13 @@ function AnalyticsTab() {
 
 // ── Response ──────────────────────────────────────────────────────────────────
 function ResponseTab() {
+  const { profile } = useUser();
+  const canWrite = Boolean(profile && profile.role !== 'viewer');
+  const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [timeline, setTimeline] = useState<any[]>([]);
   const [result, setResult] = useState<any>(null);
   const [loading, setLoading] = useState<Record<string, boolean>>({});
+  const [confirmAction, setConfirmAction] = useState<{ id: string; label: string } | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [report, setReport] = useState<any>(null);
   const [aiQuery, setAiQuery] = useState('');
@@ -517,15 +529,21 @@ function ResponseTab() {
       setResult(r.data);
     } catch (err: any) {
       setResult({ action, error: err?.response?.data?.error || 'Action failed' });
+    } finally {
+      setLoading(l => ({ ...l, [action]: false }));
     }
-    setLoading(l => ({ ...l, [action]: false }));
   };
 
   const generateReport = async () => {
     setReportLoading(true);
-    const r = await defenseEvasionAPI.generateReport({ report_type: 'executive' });
-    setReport(r.data);
-    setReportLoading(false);
+    try {
+      const r = await defenseEvasionAPI.generateReport({ report_type: 'executive' });
+      setReport(r.data);
+    } catch (err: any) {
+      setReport({ error: err?.response?.data?.error || 'Report generation failed' });
+    } finally {
+      setReportLoading(false);
+    }
   };
 
   const runAI = async () => {
@@ -535,13 +553,13 @@ function ResponseTab() {
       const r = await defenseEvasionAPI.analyzeAI({ content: aiQuery });
       setAiResult(r.data);
     } catch { setAiResult({ error: 'Analysis failed' }); }
-    setAiLoading(false);
+    finally { setAiLoading(false); }
   };
 
   const ACTIONS = [
-    { id: 'isolate_endpoint',          label: 'Isolate Endpoint',           desc: 'Revoke all network access via EDR agent',     color: '#a855f7' },
-    { id: 'kill_process',              label: 'Kill Process',               desc: 'Terminate evasion process by PID',            color: '#ef4444' },
-    { id: 'create_incident',           label: 'Create Incident',            desc: 'Escalate to SOC incident queue',              color: '#eab308' },
+    { id: 'isolate_endpoint', label: 'Isolate Endpoint', desc: 'Queue isolate_host approval task via EDR agent', color: '#a855f7', destructive: true },
+    { id: 'kill_process',     label: 'Kill Process',     desc: 'Queue kill_process approval task by PID',        color: '#ef4444', destructive: true },
+    { id: 'create_incident',  label: 'Create Incident',  desc: 'Escalate to SOC incident queue',                 color: '#eab308', destructive: false },
   ];
 
   return (
@@ -563,30 +581,77 @@ function ResponseTab() {
         </div>
       </SectionCard>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(270px,1fr))', gap: '0.75rem' }}>
-        {ACTIONS.map(a => (
-          <div key={a.id} className="g-card" style={{ padding: '1rem', borderLeft: `3px solid ${a.color}` }}>
-            <div style={{ fontWeight: 600, marginBottom: '0.2rem' }}>{a.label}</div>
-            <div style={{ fontSize: '0.78rem', color: 'var(--text-3)', marginBottom: '0.75rem' }}>{a.desc}</div>
-            <ActionButton variant="primary" loading={loading[a.id]} onClick={() => respond(a.id)} style={{ background: a.color, border: 'none', width: '100%', justifyContent: 'center' }}>
-              {loading[a.id] ? 'Executing…' : a.label}
+      {canManageAgents ? (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(270px,1fr))', gap: '0.75rem' }}>
+          {ACTIONS.map(a => (
+            <div key={a.id} className="g-card" style={{ padding: '1rem', borderLeft: `3px solid ${a.color}` }}>
+              <div style={{ fontWeight: 600, marginBottom: '0.2rem' }}>{a.label}</div>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-3)', marginBottom: '0.75rem' }}>{a.desc}</div>
+              <ActionButton
+                variant="primary"
+                loading={loading[a.id]}
+                onClick={() => {
+                  if (a.destructive) setConfirmAction({ id: a.id, label: a.label });
+                  else respond(a.id);
+                }}
+                style={{ background: a.color, border: 'none', width: '100%', justifyContent: 'center' }}
+              >
+                {loading[a.id] ? 'Executing…' : a.label}
+              </ActionButton>
+            </div>
+          ))}
+          <a href="/playbooks" className="g-btn g-btn-ghost" style={{ padding: '1rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>Run SOAR Playbook</a>
+        </div>
+      ) : (
+        <div className="g-card" style={{ padding: '0.85rem 1rem', fontSize: '0.82rem', color: 'var(--text-3)' }}>
+          Endpoint response actions require agent management permission.
+        </div>
+      )}
+      <Modal
+        open={Boolean(confirmAction)}
+        onClose={() => setConfirmAction(null)}
+        title="Confirm Defense Evasion Response"
+        subtitle={confirmAction?.label}
+        footer={
+          <>
+            <ActionButton variant="ghost" onClick={() => setConfirmAction(null)}>Cancel</ActionButton>
+            <ActionButton
+              variant="danger"
+              loading={confirmAction ? loading[confirmAction.id] : false}
+              onClick={async () => {
+                const act = confirmAction;
+                setConfirmAction(null);
+                if (act) await respond(act.id);
+              }}
+            >
+              Confirm Execute
             </ActionButton>
-          </div>
-        ))}
-        <a href="/playbooks" className="g-btn g-btn-ghost" style={{ padding: '1rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>Run SOAR Playbook</a>
-      </div>
+          </>
+        }
+      >
+        <p style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.6 }}>
+          Queue <strong style={{ color: 'var(--text-1)' }}>{confirmAction?.label}</strong> on host{' '}
+          <code style={{ fontFamily: 'monospace' }}>{hostname || '(none)'}</code>
+          {confirmAction?.id === 'kill_process' ? <> for PID <code style={{ fontFamily: 'monospace' }}>{target || '(none)'}</code></> : null}?
+        </p>
+      </Modal>
 
       <SectionCard title="AI-Assisted Analysis">
         <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
           <input className="g-input" style={{ flex: 1 }} placeholder="Describe an evasion event or ask about a technique…"
             value={aiQuery} onChange={e => setAiQuery(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') runAI(); }} />
-          <ActionButton variant="primary" onClick={runAI} disabled={aiLoading}>
-            {aiLoading ? 'Analyzing…' : 'Analyze'}
-          </ActionButton>
+            onKeyDown={e => { if (e.key === 'Enter' && canWrite) runAI(); }} />
+          {canWrite ? (
+            <ActionButton variant="primary" onClick={runAI} disabled={aiLoading || !aiQuery.trim()}>
+              {aiLoading ? 'Analyzing…' : 'Analyze'}
+            </ActionButton>
+          ) : (
+            <span style={{ fontSize: '0.78rem', color: 'var(--text-3)', alignSelf: 'center' }}>Read-only role</span>
+          )}
         </div>
         {aiResult && (
-          <div style={{ background: 'rgba(99,102,241,0.07)', padding: '1rem', borderRadius: '6px', border: '1px solid rgba(99,102,241,0.2)' }}>
+          <div style={{ background: aiResult.error ? 'rgba(239,68,68,0.1)' : 'rgba(99,102,241,0.07)', padding: '1rem', borderRadius: '6px', border: `1px solid ${aiResult.error ? 'rgba(239,68,68,0.3)' : 'rgba(99,102,241,0.2)'}` }}>
+            {aiResult.error && <div style={{ color: '#ef4444', fontWeight: 600, fontSize: '0.85rem' }}>{aiResult.error}</div>}
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
               <span style={{ fontWeight: 600, color: '#ef4444' }}>{aiResult.verdict?.replace(/_/g, ' ').toUpperCase()}</span>
               {aiResult.confidence && <span style={{ fontSize: '0.78rem', color: '#22c55e' }}>Confidence: {aiResult.confidence}%</span>}
@@ -624,7 +689,7 @@ function ResponseTab() {
 
       <SectionCard
         title="Evasion Timeline"
-        actions={<span style={{ fontSize: '0.78rem', color: 'var(--text-3)' }}>PowerShell → AMSI Bypass → Defender Disabled → Logs Cleared → Payload</span>}
+        actions={<span style={{ fontSize: '0.78rem', color: 'var(--text-3)' }}>Recent observed events</span>}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0' }}>
           {timeline.map((e: any, i: number) => (
@@ -651,9 +716,14 @@ function ResponseTab() {
 
       <SectionCard
         title="Defense Evasion Report"
-        actions={<ActionButton variant="primary" onClick={generateReport} disabled={reportLoading}>{reportLoading ? 'Generating…' : 'Generate Report'}</ActionButton>}
+        actions={canWrite ? <ActionButton variant="primary" onClick={generateReport} disabled={reportLoading}>{reportLoading ? 'Generating…' : 'Generate Report'}</ActionButton> : undefined}
       >
-        {report && (
+        {report?.error && (
+          <div style={{ padding: '0.75rem', borderRadius: '6px', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#f87171', fontSize: '0.82rem' }}>
+            {report.error}
+          </div>
+        )}
+        {report && !report.error && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             <div style={{ fontWeight: 600, fontSize: '1rem' }}>{report.title}</div>
             <div style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.6 }}>{report.executive_summary}</div>

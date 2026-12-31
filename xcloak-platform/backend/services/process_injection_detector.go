@@ -461,6 +461,7 @@ func createInjAlert(agentID, tenantID int, severity, rule, msg, mitre, mitreName
 		MitreName:      mitreName,
 		Fingerprint:    fmt.Sprintf("inject-%s-%d", mitre, tenantID),
 	})
+	RecordProcessInjectionEvent(tenantID, agentID, severity, rule, msg, mitre)
 }
 
 func injectionTactic(mitre string) string {

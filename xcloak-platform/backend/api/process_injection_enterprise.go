@@ -74,6 +74,7 @@ func GetPIDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var injAlerts, activeInjections, suspProcs, protProcs, memMods, highRiskHosts int
 	var detectCoverage float64
+	observedTypes := []string{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM pi_alerts WHERE tenant_id=$1 AND status='open'`, tid).Scan(&injAlerts)                                                          // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&activeInjections)                                                                 // #nosec G104 -- error is intentionally ignored at this call site
@@ -81,7 +82,16 @@ func GetPIDashboard(c *gin.Context) {
 		tx.QueryRow(`SELECT COUNT(*) FROM pi_processes WHERE tenant_id=$1 AND signature!=''`, tid).Scan(&protProcs)                                                       // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM pi_memory WHERE tenant_id=$1 AND is_suspicious=true`, tid).Scan(&memMods)                                                       // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(DISTINCT hostname) FROM pi_injections WHERE tenant_id=$1`, tid).Scan(&highRiskHosts)                                                    // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(13,0),0) FROM (SELECT DISTINCT technique FROM pi_injections WHERE tenant_id=$1) t`, tid).Scan(&detectCoverage) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(COUNT(*)*100.0/NULLIF(12,0),0) FROM (SELECT DISTINCT mitre_technique FROM pi_injections WHERE tenant_id=$1 AND mitre_technique LIKE 'T1055.%') t`, tid).Scan(&detectCoverage) // #nosec G104 -- error is intentionally ignored at this call site
+		if rows, err := tx.Query(`SELECT DISTINCT technique FROM pi_injections WHERE tenant_id=$1 AND technique != '' ORDER BY technique LIMIT 24`, tid); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var t string
+				if rows.Scan(&t) == nil {
+					observedTypes = append(observedTypes, t)
+				}
+			}
+		}
 		return nil
 	})
 	c.JSON(http.StatusOK, gin.H{
@@ -92,11 +102,7 @@ func GetPIDashboard(c *gin.Context) {
 		"memory_modifications": memMods,
 		"high_risk_hosts":      highRiskHosts,
 		"detection_coverage":   int(detectCoverage),
-		"injection_types": []string{
-			"DLL Injection", "Process Hollowing", "APC Injection", "Thread Injection",
-			"Reflective DLL Loading", "Manual Mapping", "AtomBombing", "Process Doppelgänging",
-			"Process Ghosting", "Early Bird APC", "Thread Hijacking", "QueueUserAPC Abuse",
-		},
+		"injection_types":      observedTypes,
 	})
 }
 
@@ -316,23 +322,69 @@ func GetPIMemory(c *gin.Context) {
 // GetPIModules — GET /api/pi/modules
 func GetPIModules(c *gin.Context) {
 	createProcessInjectionTables()
-	// No agent capability collects per-process loaded-module inventories
-	// anywhere in this codebase — report an honest empty list rather than
-	// fabricated module data.
-	c.JSON(http.StatusOK, gin.H{
-		"modules": []map[string]interface{}{},
+	tid := tenantIDFromContext(c)
+	limit := parseLimit(c, 100)
+	modules := []map[string]interface{}{}
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
+			SELECT id, hostname, pid, process_name, module_name, module_path, base_address, is_signed, is_suspicious, sha256, created_at
+			FROM pi_modules WHERE tenant_id=$1 ORDER BY is_suspicious DESC, created_at DESC LIMIT $2`, tid, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, pid int
+			var hostname, procName, modName, modPath, baseAddr, sha256, createdAt string
+			var signed, suspicious bool
+			if rows.Scan(&id, &hostname, &pid, &procName, &modName, &modPath, &baseAddr, &signed, &suspicious, &sha256, &createdAt) == nil {
+				modules = append(modules, map[string]interface{}{
+					"id": id, "hostname": hostname, "pid": pid, "process": procName,
+					"name": modName, "vendor": modPath, "base_addr": baseAddr,
+					"signed": signed, "suspicious": suspicious, "hidden": modName == "",
+					"sha256": sha256, "created_at": createdAt,
+				})
+			}
+		}
+		return rows.Err()
 	})
+	c.JSON(http.StatusOK, gin.H{"modules": modules})
 }
 
 // GetPIHandles — GET /api/pi/handles
 func GetPIHandles(c *gin.Context) {
 	createProcessInjectionTables()
-	// No agent capability collects per-process handle tables anywhere in
-	// this codebase — report an honest empty list rather than fabricated
-	// handle data.
-	c.JSON(http.StatusOK, gin.H{
-		"handles": []map[string]interface{}{},
+	tid := tenantIDFromContext(c)
+	limit := parseLimit(c, 100)
+	handles := []map[string]interface{}{}
+	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
+		rows, err := tx.Query(`
+			SELECT id, hostname, source_pid, source_process, target_pid, target_process, handle_type, access_mask, is_suspicious, created_at
+			FROM pi_handles WHERE tenant_id=$1 ORDER BY is_suspicious DESC, created_at DESC LIMIT $2`, tid, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, srcPID, dstPID int
+			var hostname, srcProc, dstProc, handleType, accessMask, createdAt string
+			var suspicious bool
+			if rows.Scan(&id, &hostname, &srcPID, &srcProc, &dstPID, &dstProc, &handleType, &accessMask, &suspicious, &createdAt) == nil {
+				reason := "Observed process handle"
+				if suspicious {
+					reason = "Suspicious cross-process handle (" + accessMask + ")"
+				}
+				handles = append(handles, map[string]interface{}{
+					"id": id, "hostname": hostname, "pid": srcPID, "process": srcProc,
+					"target_pid": dstPID, "target": dstProc, "handle_type": handleType,
+					"access": accessMask, "suspicious": suspicious, "reason": reason,
+					"created_at": createdAt,
+				})
+			}
+		}
+		return rows.Err()
 	})
+	c.JSON(http.StatusOK, gin.H{"handles": handles})
 }
 
 // GetPIAPICalls — GET /api/pi/api-calls
@@ -593,7 +645,7 @@ func GetPIAnalytics(c *gin.Context) {
 		for i := 13; i >= 0; i-- {
 			d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
 			var cnt int
-			tx.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt) // #nosec G104 -- error is intentionally ignored at this call site
+			tx.QueryRow(`SELECT COUNT(*) FROM pi_injections WHERE tenant_id=$1 AND DATE(created_at)=$2`, tid, d).Scan(&cnt) // #nosec G104 -- error is intentionally ignored at this call site
 			trend = append(trend, TrendPoint{Date: d, Count: cnt})
 		}
 
@@ -736,7 +788,8 @@ func PostPIResponse(c *gin.Context) {
 	}
 	dispatch := func(agentID int, taskType string, payload map[string]any) error {
 		payloadJSON, _ := json.Marshal(payload) // #nosec G104 -- error is intentionally ignored at this call site
-		return repositories.CreateTaskPendingApproval(models.AgentTask{AgentID: agentID, TaskType: taskType, Payload: payloadJSON}, tid)
+		_, err := repositories.QueueTaskForApproval(c.Request.Context(), models.AgentTask{AgentID: agentID, TaskType: taskType, Payload: payloadJSON}, tid, usernameFromContext(c), userIDFromContext(c))
+		return err
 	}
 
 	switch body.Action {

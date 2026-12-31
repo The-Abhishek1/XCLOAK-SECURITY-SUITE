@@ -94,20 +94,32 @@ func GetSCDashboard(c *gin.Context) {
 	tid := tenantIDFromContext(c)
 	var repos, deps, criticalCVEs, highRiskPkgs, sboms, pipelines, signedArtifacts int
 	var riskScore float64
-	var secretFindings, totalArtifacts int
+	var secretFindings, totalArtifacts, withProvenance int
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM sc_repositories WHERE tenant_id=$1`, tid).Scan(&repos)                                   // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1`, tid).Scan(&deps)                                    // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&criticalCVEs) // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1 AND risk_score>70`, tid).Scan(&highRiskPkgs)          // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM sc_sboms WHERE tenant_id=$1`, tid).Scan(&sboms)                                          // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM sc_build_pipelines WHERE tenant_id=$1`, tid).Scan(&pipelines)                            // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1 AND is_signed=true`, tid).Scan(&signedArtifacts)         // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM sc_repositories WHERE tenant_id=$1`, tid).Scan(&riskScore)           // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1 AND status='open'`, tid).Scan(&secretFindings)             // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1`, tid).Scan(&totalArtifacts)                             // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_repositories WHERE tenant_id=$1`, tid).Scan(&repos)                                           // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1`, tid).Scan(&deps)                                            // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_vulnerabilities WHERE tenant_id=$1 AND severity='critical'`, tid).Scan(&criticalCVEs)         // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1 AND risk_score>70`, tid).Scan(&highRiskPkgs)                  // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_sboms WHERE tenant_id=$1`, tid).Scan(&sboms)                                                  // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_build_pipelines WHERE tenant_id=$1`, tid).Scan(&pipelines)                                    // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1 AND is_signed=true`, tid).Scan(&signedArtifacts)                 // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1 AND provenance_available=true`, tid).Scan(&withProvenance)       // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM sc_repositories WHERE tenant_id=$1`, tid).Scan(&riskScore)                    // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_secrets WHERE tenant_id=$1 AND status='open'`, tid).Scan(&secretFindings)                     // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1`, tid).Scan(&totalArtifacts)                                     // #nosec G104 -- error is intentionally ignored at this call site
 		return nil
 	})
+	slsaLevel := 0
+	if totalArtifacts > 0 {
+		switch {
+		case withProvenance == totalArtifacts && signedArtifacts == totalArtifacts:
+			slsaLevel = 3
+		case withProvenance > 0:
+			slsaLevel = 2
+		case signedArtifacts > 0:
+			slsaLevel = 1
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"repositories":       repos,
 		"dependencies":       deps,
@@ -119,6 +131,7 @@ func GetSCDashboard(c *gin.Context) {
 		"total_artifacts":    totalArtifacts,
 		"risk_score":         int(riskScore),
 		"secret_findings":    secretFindings,
+		"slsa_level":         slsaLevel,
 	})
 }
 
@@ -531,6 +544,10 @@ func GetSCBuildProvenance(c *gin.Context) {
 		Signed       bool   `json:"signed"`
 		HasSBOM      bool   `json:"has_sbom"`
 		Provenance   bool   `json:"provenance_available"`
+		Builder      string `json:"builder"`
+		SourceCommit string `json:"source_commit"`
+		SLSALevel    int    `json:"slsa_level"`
+		Attestation  string `json:"attestation"`
 	}
 	builds := []Build{}
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
@@ -539,17 +556,31 @@ func GetSCBuildProvenance(c *gin.Context) {
 		tx.QueryRow(`SELECT COUNT(*) FROM sc_artifacts WHERE tenant_id=$1 AND provenance_available=true`, tid).Scan(&withProvenance) // #nosec G104 -- error is intentionally ignored at this call site
 
 		rows, err := tx.Query(`SELECT name, artifact_type, version, is_signed, has_sbom,
-			artifact_hash, provenance_available, created_at
+			artifact_hash, provenance_available, COALESCE(builder,''), COALESCE(source_commit,''), COALESCE(slsa_level,0), COALESCE(attestation,''), created_at
 			FROM sc_artifacts WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, tid)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
-				var name, atype, version, hash, createdAt string
+				var name, atype, version, hash, builder, commit, att, createdAt string
 				var isSigned, hasSBOM, provAvail bool
-				if rows.Scan(&name, &atype, &version, &isSigned, &hasSBOM, &hash, &provAvail, &createdAt) == nil {
+				var slsa int
+				if rows.Scan(&name, &atype, &version, &isSigned, &hasSBOM, &hash, &provAvail, &builder, &commit, &slsa, &att, &createdAt) == nil {
+					if slsa == 0 {
+						if provAvail && isSigned {
+							slsa = 3
+						} else if provAvail {
+							slsa = 2
+						} else if isSigned {
+							slsa = 1
+						}
+					}
+					if builder == "" {
+						builder = atype
+					}
 					builds = append(builds, Build{
 						Artifact: name + ":" + version, ArtifactType: atype, BuildTime: createdAt,
 						ArtifactHash: hash, Signed: isSigned, HasSBOM: hasSBOM, Provenance: provAvail,
+						Builder: builder, SourceCommit: commit, SLSALevel: slsa, Attestation: att,
 					})
 				}
 			}
@@ -582,42 +613,55 @@ func GetSCThreatIntel(c *gin.Context) {
 	createSupplyChainTables()
 	tid := tenantIDFromContext(c)
 
-	// Publicly known malicious/compromised package incidents, used only as
-	// match criteria against this tenant's real dependency inventory below.
-	knownMalicious := []map[string]interface{}{
-		{"name": "event-stream", "ecosystem": "npm", "version": "3.3.6", "threat": "cryptominer injected by compromised maintainer account", "discovered": "2018-11-26", "downloads": 8000000},
-		{"name": "ctx", "ecosystem": "pip", "version": "0.1.2", "threat": "Dependency confusion attack — steals env vars and AWS credentials", "discovered": "2022-05-21", "downloads": 22000},
-		{"name": "pyopenssl-malicious", "ecosystem": "pip", "version": "0.0.1", "threat": "Typosquatting pyopenssl — reverse shell payload", "discovered": "2023-03-14", "downloads": 1200},
-		{"name": "node-ipc", "ecosystem": "npm", "version": "10.1.1", "threat": "Political protest payload — destructive code targeting Russian/Belarusian IPs", "discovered": "2022-03-15", "downloads": 1000000},
-	}
-	exploitedCVEs := []map[string]interface{}{
-		{"cve": "CVE-2021-44228", "package": "log4j-core", "cvss": 10.0, "kev": true, "exploits_in_wild": true},
-		{"cve": "CVE-2022-22965", "package": "spring-webmvc", "cvss": 9.8, "kev": true, "exploits_in_wild": true},
-		{"cve": "CVE-2022-42889", "package": "commons-text", "cvss": 9.8, "kev": false, "exploits_in_wild": true},
-	}
-
-	// Real per-tenant IOC matching: check this tenant's actual sc_dependencies
-	// rows against the known-malicious package names above. Only emit a match
-	// when a real row for this tenant exists — no placeholder rows.
+	detectedMalicious := []map[string]interface{}{}
 	iocMatches := []map[string]interface{}{}
+	exploitedCVEs := []map[string]interface{}{}
+
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-		for _, m := range knownMalicious {
-			name, _ := m["name"].(string)
-			var count int
-			tx.QueryRow(`SELECT COUNT(*) FROM sc_dependencies WHERE tenant_id=$1 AND package_name=$2`, tid, name).Scan(&count) // #nosec G104 -- error is intentionally ignored at this call site
-			if count > 0 {
-				iocMatches = append(iocMatches, map[string]interface{}{
-					"type": "package", "value": name, "hits": count, "category": "known_malicious_package",
-				})
+		// Match tenant's real sc_dependencies against enabled tenant IOCs
+		mRows, err := tx.Query(`
+			SELECT d.package_name, d.ecosystem, d.version, COALESCE(i.description,'Matched IOC blocklist'), i.created_at
+			FROM sc_dependencies d
+			JOIN iocs i ON i.tenant_id=d.tenant_id AND i.enabled=TRUE AND LOWER(i.indicator)=LOWER(d.package_name)
+			WHERE d.tenant_id=$1 LIMIT 50`, tid)
+		if err == nil {
+			defer mRows.Close()
+			for mRows.Next() {
+				var name, eco, ver, threat string
+				var disc time.Time
+				if mRows.Scan(&name, &eco, &ver, &threat, &disc) == nil {
+					detectedMalicious = append(detectedMalicious, map[string]interface{}{
+						"name": name, "ecosystem": eco, "version": ver, "threat": threat, "discovered": disc.Format("2006-01-02"), "downloads": 0,
+					})
+					iocMatches = append(iocMatches, map[string]interface{}{
+						"type": "package", "value": name, "hits": 1, "category": "ioc_match",
+					})
+				}
+			}
+		}
+		// Real KEV / actively exploited CVEs from tenant's sc_vulnerabilities
+		vRows, err := tx.Query(`
+			SELECT cve_id, COALESCE(affected_projects,''), cvss, is_kev, has_exploit
+			FROM sc_vulnerabilities WHERE tenant_id=$1 AND (is_kev=TRUE OR has_exploit=TRUE)
+			ORDER BY cvss DESC LIMIT 25`, tid)
+		if err == nil {
+			defer vRows.Close()
+			for vRows.Next() {
+				var cve, pkg string
+				var cvss float64
+				var kev, exp bool
+				if vRows.Scan(&cve, &pkg, &cvss, &kev, &exp) == nil {
+					exploitedCVEs = append(exploitedCVEs, map[string]interface{}{
+						"cve": cve, "package": pkg, "cvss": cvss, "kev": kev, "exploits_in_wild": exp,
+					})
+				}
 			}
 		}
 		return nil
 	})
 
-	// No real campaign-tracking table exists in this schema; report an honest
-	// empty list rather than fabricated campaign data.
 	c.JSON(http.StatusOK, gin.H{
-		"malicious_packages": knownMalicious,
+		"malicious_packages": detectedMalicious,
 		"campaigns":          []map[string]interface{}{},
 		"ioc_matches":        iocMatches,
 		"exploited_cves":     exploitedCVEs,
@@ -804,10 +848,11 @@ func GetSCCompliance(c *gin.Context) {
 	}
 	failedControls := []ctrlRow{}
 
+	tidStr := fmt.Sprintf("%d", tid)
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		// #nosec G104 -- error is intentionally ignored at this call site
 		frows, _ := tx.Query(`SELECT name, overall_score, passed_controls, failed_controls, total_controls, compliance_status
-			FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE ORDER BY overall_score ASC`, tid)
+			FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE ORDER BY overall_score ASC`, tidStr)
 		if frows != nil {
 			defer frows.Close()
 			for frows.Next() {
@@ -818,13 +863,13 @@ func GetSCCompliance(c *gin.Context) {
 			}
 		}
 
-		tx.QueryRow(`SELECT COALESCE(AVG(overall_score),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&overallScore) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(AVG(overall_score),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tidStr).Scan(&overallScore) // #nosec G104 -- error is intentionally ignored at this call site
 
 		// #nosec G104 -- error is intentionally ignored at this call site
 		crows, _ := tx.Query(`SELECT c.control_id, c.name, c.risk_level, f.name
-			FROM fce_controls c JOIN fce_frameworks f ON f.id=c.framework_id
+			FROM fce_controls c JOIN fce_frameworks f ON f.framework_id=c.framework_id AND f.tenant_id=c.tenant_id
 			WHERE c.tenant_id=$1 AND c.assessment_status='failed'
-			ORDER BY CASE c.risk_level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END LIMIT 20`, tid)
+			ORDER BY CASE c.risk_level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END LIMIT 20`, tidStr)
 		if crows != nil {
 			defer crows.Close()
 			for crows.Next() {
@@ -1022,7 +1067,11 @@ func PostSCResponse(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": "Artifact quarantined — hash blocked from distribution"})
+		_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE sc_artifacts SET quarantined=TRUE WHERE tenant_id=$1 AND name=$2`, tid, body.Target)
+			return err
+		})
+		c.JSON(http.StatusOK, gin.H{"ok": true, "action": body.Action, "target": body.Target, "message": "Artifact marked quarantined and hash added to IOC blocklist"})
 	case "create_incident":
 		var incidentID int
 		if err := database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error {

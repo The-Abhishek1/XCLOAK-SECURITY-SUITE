@@ -248,6 +248,7 @@ func detectContainerThreats(tenantID int) {
 					MitreName:      sig.mitreName,
 					Fingerprint:    fmt.Sprintf("container-%s-%d", sig.mitre, tenantID),
 				})
+				RecordContainerAlertEvent(tenantID, strings.ToLower(strings.ReplaceAll(sig.ruleName, " ", "_")), sig.severity, actor, srcIP, sig.mitre, fullMsg)
 				break
 			}
 		}

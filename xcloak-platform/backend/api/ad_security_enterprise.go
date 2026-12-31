@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"xcloak-platform/database"
+	"xcloak-platform/models"
+	"xcloak-platform/repositories"
 	"xcloak-platform/services"
 )
 
@@ -110,9 +113,9 @@ func GetADDashboard(c *gin.Context) {
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%cred%' OR LOWER(attack_type) LIKE '%dcsync%' OR LOWER(attack_type) LIKE '%ntlm%' OR LOWER(attack_type) LIKE '%spray%' OR LOWER(attack_type) LIKE '%pass_%')`, tid).Scan(&credentialAttacks) // #nosec G104
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%lateral%' OR LOWER(attack_type) LIKE '%psexec%' OR LOWER(attack_type) LIKE '%smb%' OR LOWER(attack_type) LIKE '%rdp%' OR LOWER(attack_type) LIKE '%winrm%' OR LOWER(attack_type) LIKE '%wmi%')`, tid).Scan(&lateralMovement) // #nosec G104
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_attacks WHERE tenant_id=$1 AND status='open' AND (LOWER(attack_type) LIKE '%priv%' OR LOWER(attack_type) LIKE '%escal%' OR LOWER(attack_type) LIKE '%gpo%' OR LOWER(attack_type) LIKE '%acl%')`, tid).Scan(&privEscAttacks) // #nosec G104
-		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&adRiskScore)                                                        // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&adRiskScore)                                                        // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_events WHERE tenant_id=$1 AND event_type='failed_login' AND created_at > NOW() - INTERVAL '24 hours'`, tid).Scan(&failedLogins) // #nosec G104 -- error is intentionally ignored at this call site
-		if rows, err := tx.Query(`SELECT COALESCE(NULLIF(LOWER(auth_type),''),'unknown'), COUNT(*) FROM ad_events WHERE tenant_id=$1 AND created_at > NOW() - INTERVAL '24 hours' GROUP BY 1`, tid); err == nil {
+		if rows, err := tx.Query(`SELECT COALESCE(NULLIF(LOWER(auth_type),''),'unknown'), COUNT(*) FROM ad_events WHERE tenant_id=$1 AND created_at > NOW() - INTERVAL '24 hours' GROUP BY 1 ORDER BY 2 DESC`, tid); err == nil {
 			defer rows.Close()
 			for rows.Next() {
 				var k string
@@ -124,6 +127,18 @@ func GetADDashboard(c *gin.Context) {
 		}
 		return nil
 	})
+	authHealthList := make([]map[string]interface{}, 0, len(authHealth))
+	for proto, cnt := range authHealth {
+		status := "ok"
+		if strings.Contains(proto, "ntlm") {
+			status = "warn"
+		}
+		authHealthList = append(authHealthList, map[string]interface{}{
+			"label":  strings.ToUpper(proto),
+			"status": status,
+			"note":   fmt.Sprintf("%d events (24h)", cnt),
+		})
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"forests":              forests,
 		"domains":              domains,
@@ -136,7 +151,7 @@ func GetADDashboard(c *gin.Context) {
 		"credential_attacks":   credentialAttacks,
 		"lateral_movement":     lateralMovement,
 		"privilege_escalation": privEscAttacks,
-		"auth_health":          authHealth,
+		"auth_health":          authHealthList,
 		"ad_risk_score":        int(adRiskScore),
 		"identity_exposure":    highRiskUsers * 100 / max(privAccounts, 1),
 		"failed_logins_24h":    failedLogins,
@@ -154,7 +169,7 @@ func max(a, b int) int {
 func GetADInventory(c *gin.Context) {
 	createADSecurityTables()
 	tid := tenantIDFromContext(c)
-	var forests, domains, dcs, users, groups, computers, gpos, serviceAccounts, admins int
+	var forests, domains, dcs, users, groups, ous, sites, trusts, computers, gpos, serviceAccounts, admins int
 	type Domain struct {
 		ID              int    `json:"id"`
 		Name            string `json:"name"`
@@ -173,6 +188,7 @@ func GetADInventory(c *gin.Context) {
 	database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_forests WHERE tenant_id=$1`, tid).Scan(&forests)                                   // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&domains)                                   // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(SUM(group_count),0), COALESCE(SUM(ou_count),0), COALESCE(SUM(site_count),0), COALESCE(SUM(trust_count),0) FROM ad_domains WHERE tenant_id=$1`, tid).Scan(&groups, &ous, &sites, &trusts) // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_domain_controllers WHERE tenant_id=$1`, tid).Scan(&dcs)                            // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1`, tid).Scan(&users)                                       // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ad_users WHERE tenant_id=$1 AND is_service_account=true`, tid).Scan(&serviceAccounts) // #nosec G104 -- error is intentionally ignored at this call site
@@ -206,6 +222,9 @@ func GetADInventory(c *gin.Context) {
 		"computers":          computers,
 		"gpos":               gpos,
 		"groups":             groups,
+		"ous":                ous,
+		"sites":              sites,
+		"trusts":             trusts,
 		"domain_list":        domainList,
 	})
 }
@@ -955,18 +974,38 @@ func PostADResponse(c *gin.Context) {
 		}
 		var agentID int
 		err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
-			if err := tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND LOWER(hostname)=LOWER($2) LIMIT 1`, tid, targetHost).Scan(&agentID); err != nil {
-				return err
-			}
-			_, err := tx.Exec(`INSERT INTO agent_tasks (agent_id, tenant_id, action, parameters, status, created_at)
-				VALUES ($1,$2,'isolate_host',$3,'pending',NOW())`, agentID, tid, fmt.Sprintf(`{"reason":%q}`, body.Reason))
-			return err
+			return tx.QueryRow(`SELECT id FROM agents WHERE tenant_id=$1 AND LOWER(hostname)=LOWER($2) LIMIT 1`, tid, targetHost).Scan(&agentID)
 		})
-		if err != nil {
+		if err != nil || agentID == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no enrolled agent matching hostname: " + targetHost})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"status": "queued", "message": fmt.Sprintf("Host isolation task queued for %s (agent #%d)", targetHost, agentID)})
+		payloadJSON, _ := json.Marshal(map[string]any{"reason": body.Reason, "source": "ad_security"})
+		taskID, err := repositories.QueueTaskForApproval(c.Request.Context(), models.AgentTask{
+			AgentID:  agentID,
+			TaskType: "isolate_host",
+			Payload:  payloadJSON,
+		}, tid, usernameFromContext(c), userIDFromContext(c))
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to queue host isolation task: " + err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "pending_approval", "task_id": taskID, "message": fmt.Sprintf("Host isolation approval task #%d queued for %s (agent #%d)", taskID, targetHost, agentID)})
+	case "create_incident":
+		target := strings.TrimSpace(body.Target)
+		if target == "" {
+			target = "Active Directory"
+		}
+		var incidentID int
+		if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`INSERT INTO incidents (tenant_id, title, description, severity, status) VALUES ($1,$2,$3,'high','open') RETURNING id`,
+				tid, "AD Security Escalation: "+target,
+				fmt.Sprintf("Escalated from Active Directory Security by %s. Target: %s. Reason: %s", usernameFromContext(c), target, body.Reason)).Scan(&incidentID)
+		}); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "created", "incident_id": incidentID, "message": fmt.Sprintf("Incident #%d created for %s", incidentID, target)})
 	case "disable_user", "reset_password", "remove_group_membership", "disable_service_account", "force_ticket_renewal":
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "no real Active Directory write / Kerberos KDC integration configured for " + body.Action})
 	default:

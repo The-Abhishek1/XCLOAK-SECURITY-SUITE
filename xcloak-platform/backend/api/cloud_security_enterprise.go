@@ -1096,15 +1096,7 @@ func PostCloudResponse(c *gin.Context) {
 	message := fmt.Sprintf("Action '%s' on %s (%s) by %s", body.Action, body.ResourceID, body.Provider, username)
 
 	switch body.Action {
-	case "disable_iam_user":
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "no cloud IAM API integration configured to disable IAM users"})
-		return
 	case "block_ip":
-		// Was entirely unhandled — fell through the switch doing nothing
-		// while still reporting success. This domain has no real cloud
-		// firewall/security-group API integration to enforce an IP block
-		// against, so — matching every other page's block_ip this phase —
-		// the real, meaningful effect is a real enabled IOC.
 		if body.SourceIP == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "source_ip required"})
 			return
@@ -1113,17 +1105,48 @@ func PostCloudResponse(c *gin.Context) {
 			Indicator: body.SourceIP, Type: "ip", Severity: "high", Enabled: true,
 			Description: "Blocked via Cloud Security: " + message,
 		}, tid); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to block ip: " + err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create IOC: " + err.Error()})
 			return
 		}
-	case "resolve_finding":
-		if body.FindingID > 0 {
-			database.WithTenantTx(context.Background(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
-				_, err := tx.Exec(`UPDATE cloud_findings SET status='resolved',resolved_at=$1 WHERE tenant_id=$2 AND id=$3`, time.Now(), tid, body.FindingID)
-				return err
-			})
+		_ = services.CreateFirewallRule(models.FirewallRule{
+			Name:          "Cloud Block: " + body.SourceIP,
+			Direction:     "in",
+			Action:        "deny",
+			Protocol:      "any",
+			SourceIP:      body.SourceIP,
+			DestinationIP: "any",
+			Enabled:       true,
+			Description:   "Auto-blocked via Cloud Security by " + username,
+		}, tid)
+		message = fmt.Sprintf("Blocked %s (added to XCloak IOC blocklist and host firewall deny rules)", body.SourceIP)
+	case "create_incident":
+		var incidentID int
+		if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			return tx.QueryRow(`
+				INSERT INTO incidents (tenant_id, title, description, severity, status)
+				VALUES ($1,$2,$3,'high','open') RETURNING id`,
+				tid, "Cloud Threat Escalation: "+body.ResourceID,
+				fmt.Sprintf("Escalated from Cloud Security by %s. Provider: %s, Resource: %s, Source IP: %s, User: %s",
+					username, body.Provider, body.ResourceID, body.SourceIP, body.SourceUser),
+			).Scan(&incidentID)
+		}); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create incident: " + err.Error()})
+			return
 		}
-	case "make_bucket_private", "close_security_group", "rotate_access_key", "stop_instance", "isolate_workload":
+		message = fmt.Sprintf("Incident #%d created for %s", incidentID, body.ResourceID)
+	case "resolve_finding":
+		if body.FindingID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "finding_id required"})
+			return
+		}
+		if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE cloud_findings SET status='resolved',resolved_at=$1 WHERE tenant_id=$2 AND id=$3`, time.Now(), tid, body.FindingID)
+			return err
+		}); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to resolve finding"})
+			return
+		}
+	case "disable_iam_user", "make_bucket_private", "close_security_group", "rotate_access_key", "stop_instance", "isolate_workload":
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "no cloud provider write API integration configured for " + body.Action})
 		return
 	default:

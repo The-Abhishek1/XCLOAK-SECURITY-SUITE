@@ -186,6 +186,7 @@ func detectSupplyChainEvents(tenantID int) {
 					MitreName:      sig.mitreName,
 					Fingerprint:    fmt.Sprintf("sc-%s-%d-%s", sig.mitre, tenantID, user),
 				})
+				RecordSupplyChainEvent(tenantID, strings.ToLower(strings.ReplaceAll(sig.ruleName, " ", "_")), user, sig.severity, msg)
 				break
 			}
 
@@ -233,6 +234,7 @@ func detectTyposquatPackage(agentID, tenantID int, user, srcIP, cmdline string) 
 					MitreName:      "Compromise Software Dependencies",
 					Fingerprint:    fmt.Sprintf("sc-typosquat-%d-%s", tenantID, word),
 				})
+				RecordSupplyChainEvent(tenantID, "typosquat_package", word, "high", msg)
 				break
 			}
 		}

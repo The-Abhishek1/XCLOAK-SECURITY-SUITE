@@ -116,11 +116,14 @@ func GetEmailDashboard(c *gin.Context) {
 	if processed > 0 {
 		spamRate = spam * 100 / processed
 	}
-	score := 100 - (phishing+malware+bec)*2 - blocked
-	if score < 0 {
-		score = 0
-	} else if score > 100 {
-		score = 100
+	score := 0
+	if processed > 0 {
+		score = 100 - (phishing+malware+bec)*2 - blocked
+		if score < 0 {
+			score = 0
+		} else if score > 100 {
+			score = 100
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"emails_processed":     processed,
@@ -1134,7 +1137,29 @@ func PostEmailResponse(c *gin.Context) {
 
 	var message string
 	switch body.Action {
-	case "quarantine_email", "delete_email":
+	case "quarantine_email":
+		if strings.TrimSpace(body.MessageID) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "message_id required"})
+			return
+		}
+		var updated int64
+		if err := database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE email_messages SET status='quarantined', delivery_status='quarantined' WHERE tenant_id=$1 AND message_id=$2`, tid, body.MessageID)
+			if err != nil {
+				return err
+			}
+			updated, _ = res.RowsAffected()
+			return nil
+		}); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if updated == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": "message not found in ingested email store"})
+			return
+		}
+		message = fmt.Sprintf("Message %s marked quarantined", body.MessageID)
+	case "delete_email":
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "no mailbox / email gateway integration (M365, Google Workspace, Proofpoint) configured for " + body.Action})
 		return
 
@@ -1143,14 +1168,24 @@ func PostEmailResponse(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		message = "Sender " + body.Sender + " blocked"
+		_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT INTO email_policies (tenant_id, name, policy_type, action, criteria, enabled, priority) VALUES ($1,$2,'blocklist','block',$3,TRUE,10)`,
+				tid, "Block Sender: "+body.Sender, body.Sender)
+			return err
+		})
+		message = "Sender " + body.Sender + " added to IOC blocklist & email block policy"
 
 	case "block_domain":
 		if err := createEmailIOC(tid, "domain", body.Domain, username); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		message = "Domain " + body.Domain + " blocked"
+		_ = database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT INTO email_policies (tenant_id, name, policy_type, action, criteria, enabled, priority) VALUES ($1,$2,'blocklist','block',$3,TRUE,10)`,
+				tid, "Block Domain: "+body.Domain, body.Domain)
+			return err
+		})
+		message = "Domain " + body.Domain + " added to IOC blocklist & email block policy"
 
 	case "block_url":
 		if err := createEmailIOC(tid, "url", body.URL, username); err != nil {

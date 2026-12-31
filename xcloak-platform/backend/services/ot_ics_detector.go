@@ -221,6 +221,7 @@ func detectICSProtocolAccess(tenantID int) {
 					MitreName:      "Remote Services",
 					Fingerprint:    fmt.Sprintf("ot-proto-%s-%d-%s", port, tenantID, srcIP),
 				})
+				RecordOTAlertEvent(tenantID, "it_ot_protocol_access", fmt.Sprintf("IT→OT: %s on port %s", proto, port), proto, srcIP, severity, m)
 			}
 			rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
@@ -273,6 +274,7 @@ func detectICSPortScan(tenantID int) {
 				MitreName:      "Network Service Discovery",
 				Fingerprint:    fmt.Sprintf("ot-scan-%d-%s", tenantID, srcIP),
 			})
+			RecordOTAlertEvent(tenantID, "ics_port_scan", "ICS Port Scan — Industrial Protocol Enumeration", "ICS", srcIP, "critical", m)
 		}
 		return nil
 	})
@@ -320,6 +322,7 @@ func detectOTSoftware(tenantID int) {
 					MitreName:      "Command and Scripting Interpreter",
 					Fingerprint:    fmt.Sprintf("ot-sw-%d-%s-%s", tenantID, sw, user),
 				})
+				RecordOTAlertEvent(tenantID, "engineering_software", "OT Engineering Software Activity", "ICS", srcIP, "medium", m)
 			}
 			rows.Close() // #nosec G104 -- error is intentionally ignored at this call site
 		}
@@ -393,6 +396,7 @@ func detectOTKeywords(tenantID int) {
 					MitreName:      sig.mitreName,
 					Fingerprint:    fmt.Sprintf("ot-kw-%s-%d", sig.mitre, tenantID),
 				})
+				RecordOTAlertEvent(tenantID, "ot_attack_keyword", sig.ruleName, "ICS", srcIP, sig.severity, m)
 				break
 			}
 		}

@@ -97,17 +97,17 @@ function OverviewTab() {
         <SectionCard title="Coverage" className="flex-1">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 280 }}>
             {[
-              { label: 'Runtime Protection', status: true },
-              { label: 'Image Scanning', status: true },
-              { label: 'RBAC Analysis', status: true },
-              { label: 'Network Policies', status: false },
-              { label: 'Admission Control', status: false },
-              { label: 'Supply Chain Signing', status: false },
+              { label: 'Runtime Protection', status: Boolean(d.coverage?.runtime_protection) },
+              { label: 'Image Scanning', status: Boolean(d.coverage?.image_scanning) },
+              { label: 'RBAC Analysis', status: Boolean(d.coverage?.rbac_analysis) },
+              { label: 'Network Policies', status: Boolean(d.coverage?.network_policies) },
+              { label: 'Admission Control', status: Boolean(d.coverage?.admission_control) },
+              { label: 'Supply Chain Signing', status: Boolean(d.coverage?.supply_chain_signing) },
             ].map(row => (
               <div key={row.label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{row.label}</span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: row.status ? '#22c55e' : '#ef4444' }}>
-                  <OkBad ok={row.status} /> {row.status ? 'Active' : 'Missing'}
+                  <OkBad ok={row.status} /> {row.status ? 'Active' : 'Not Ingested'}
                 </span>
               </div>
             ))}
@@ -705,7 +705,7 @@ function ResponseTab() {
   const canManageAgents = Boolean(profile && (profile.can_manage_agents || profile.role === 'admin'));
   const [attackPaths, setAttackPaths] = useState<any>(null);
   const [vulns, setVulns] = useState<any[]>([]);
-  const [action, setAction] = useState('kill_container');
+  const [action, setAction] = useState('block_image');
   const [target, setTarget] = useState('');
   const [ns, setNs] = useState('');
   const [msg, setMsg] = useState('');
@@ -721,14 +721,11 @@ function ResponseTab() {
   }, []);
   const ap = attackPaths || {};
   const ACTIONS = [
-    { id: 'kill_container', label: 'Kill Container', desc: 'Send SIGKILL to container process', color: '#ef4444', target: 'pod' },
-    { id: 'delete_pod', label: 'Delete Pod', desc: 'Delete pod (replacement will be scheduled)', color: '#f97316', target: 'pod' },
-    { id: 'quarantine_node', label: 'Quarantine Node', desc: 'Cordon node and evict all pods', color: '#ef4444', target: 'node' },
-    { id: 'block_image', label: 'Block Image', desc: 'Add to admission controller blocklist', color: '#a855f7', target: 'image' },
-    { id: 'revoke_service_account', label: 'Revoke SA Token', desc: 'Revoke service account token', color: '#3b82f6', target: 'pod' },
-    { id: 'scale_deployment', label: 'Scale to Zero', desc: 'Scale deployment to 0 replicas', color: '#f97316', target: 'pod' },
+    { id: 'block_image', label: 'Block Image (IOC)', desc: 'Add image to XCloak IOC blocklist & flag blocked', color: '#a855f7', target: 'image' },
+    { id: 'isolate_node_agent', label: 'Isolate Node Agent', desc: 'Queue host isolation approval task for matching enrolled agent', color: '#ef4444', target: 'node' },
+    { id: 'create_incident', label: 'Create Incident', desc: 'Open a security incident for container escalation', color: '#3b82f6', target: 'pod' },
   ] as const;
-  const activeAction = ACTIONS.find(a => a.id === action)!;
+  const activeAction = ACTIONS.find(a => a.id === action) ?? ACTIONS[0];
   const doAction = async () => {
     setExecuting(true);
     try {
@@ -749,9 +746,14 @@ function ResponseTab() {
   };
   const doReport = async () => {
     setReportLoading(true);
-    const r = await containerSecurityAPI.generateReport({ report_type: reportType });
-    setReportResult(r.data);
-    setReportLoading(false);
+    try {
+      const r = await containerSecurityAPI.generateReport({ report_type: reportType });
+      setReportResult(r.data);
+    } catch (e: any) {
+      setReportResult({ error: e?.response?.data?.error || 'Report generation failed — verify LLM provider in Settings.' });
+    } finally {
+      setReportLoading(false);
+    }
   };
   const riskPods = ap.risk_pods || [];
   const riskRBAC = ap.risk_rbac || [];
@@ -894,6 +896,9 @@ function ResponseTab() {
             )}
             {reportResult && (
               <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {reportResult.error && (
+                  <div style={{ padding: '10px 14px', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: 6, fontSize: 12, color: '#f87171' }}>{reportResult.error}</div>
+                )}
                 <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--accent)' }}>{reportResult.title}</div>
                 {reportResult.executive_summary && <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6 }}>{reportResult.executive_summary}</p>}
                 {reportResult.key_findings && (

@@ -1174,6 +1174,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/de/ai", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostDEAI)
 	router.POST("/api/de/response", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.PostDEResponse)
 	router.POST("/api/de/report", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostDEReport)
+	router.POST("/api/de/ingest", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostDEIngest)
 
 	// ── Process Injection Enterprise ─────────────────────────────────────────
 	router.GET("/api/pi/dashboard", middleware.RequireAuth(), api.GetPIDashboard)
@@ -1192,6 +1193,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/pi/ai", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostPIAI)
 	router.POST("/api/pi/response", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.PostPIResponse)
 	router.POST("/api/pi/report", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostPIReport)
+	router.POST("/api/pi/ingest", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostPIIngest)
 
 	// ── OT/ICS Security Enterprise ───────────────────────────────────────────
 	router.GET("/api/ot/dashboard", middleware.RequireAuth(), api.GetOTDashboard)
@@ -1215,6 +1217,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/ot/ai", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostOTAI)
 	router.POST("/api/ot/response", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.PostOTResponse)
 	router.POST("/api/ot/report", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostOTReport)
+	router.POST("/api/ot/ingest", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostOTIngest)
 
 	// ── Supply Chain Security Enterprise ────────────────────────────────────
 	router.GET("/api/supply-chain/dashboard", middleware.RequireAuth(), api.GetSCDashboard)
@@ -1237,6 +1240,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/supply-chain/ai", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostSCAI)
 	router.POST("/api/supply-chain/response", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.PostSCResponse)
 	router.POST("/api/supply-chain/report", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostSCReport)
+	router.POST("/api/supply-chain/ingest", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostSupplyChainIngest)
 	router.PATCH("/api/supply-chain/policies/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_detection_rules"), api.PatchSCPolicy)
 	router.DELETE("/api/supply-chain/policies/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_detection_rules"), api.DeleteSCPolicy)
 
@@ -1259,6 +1263,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/ad/ai", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostADAI)
 	router.POST("/api/ad/response", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.PostADResponse)
 	router.POST("/api/ad/report", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostADReport)
+	router.POST("/api/ad/ingest", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostADIngest)
 
 	// ── Container Security / Kubernetes Enterprise ───────────────────────────
 	router.GET("/api/containers/dashboard", middleware.RequireAuth(), api.GetContainerDashboard)
@@ -1282,6 +1287,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/containers/response", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.PostContainerResponse)
 	router.POST("/api/containers/ai", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostContainerAI)
 	router.POST("/api/containers/report", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostContainerReport)
+	router.POST("/api/containers/ingest", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostContainerIngest)
 
 	// ── Email Security Enterprise ─────────────────────────────────────────────
 	// Static routes before /:id
@@ -1304,6 +1310,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.POST("/api/email/ai", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostEmailAI)
 	router.POST("/api/email/response", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.PostEmailResponse)
 	router.POST("/api/email/report", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostEmailReport)
+	router.POST("/api/email/ingest", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostEmailIngest)
 	// Parameterized
 	router.PATCH("/api/email/policies/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_detection_rules"), api.PatchEmailPolicy)
 	router.DELETE("/api/email/policies/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_detection_rules"), api.DeleteEmailPolicy)
@@ -1331,6 +1338,7 @@ func SetupRoutes(router *gin.Engine) {
 	router.GET("/api/cloud/analytics", middleware.RequireAuth(), api.GetCloudAnalytics)
 	router.POST("/api/cloud/response", middleware.RequireAuth(), middleware.RequirePermission("manage_agents"), api.PostCloudResponse)
 	router.POST("/api/cloud/report", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostCloudReport)
+	router.POST("/api/cloud/ingest", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PostCloudIngest)
 	// Parameterized
 	router.DELETE("/api/cloud/accounts/:id", middleware.RequireAuth(), middleware.RequirePermission("manage_integrations"), api.DeleteCloudAccount)
 	router.PATCH("/api/cloud/cspm/findings/:id", middleware.RequireAuth(), middleware.RequireWriteAccess(), api.PatchCloudFinding)

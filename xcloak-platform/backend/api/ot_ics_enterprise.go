@@ -3,12 +3,14 @@ package api
 import (
 	"database/sql"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"xcloak-platform/database"
+	"xcloak-platform/models"
 	"xcloak-platform/services"
 )
 
@@ -86,7 +88,7 @@ func createOTICSTables() {
 func GetOTDashboard(c *gin.Context) {
 	createOTICSTables()
 	tid := tenantIDFromContext(c)
-	var sites, plcs, hmis, rtus, ewss, scadaServers, totalAssets, criticalAlerts, activeIncidents int
+	var sites, plcs, hmis, rtus, ewss, scadaServers, totalAssets, onlineAssets, criticalAlerts, activeIncidents int
 	var riskScore float64
 	var industrial_zones int
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
@@ -97,15 +99,16 @@ func GetOTDashboard(c *gin.Context) {
 		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='engineering_workstation'`, tid).Scan(&ewss)            // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND asset_type='scada_server'`, tid).Scan(&scadaServers)               // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&totalAssets)                                              // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COUNT(*) FROM ot_assets WHERE tenant_id=$1 AND is_online=true`, tid).Scan(&onlineAssets)                          // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND severity='critical' AND status='open'`, tid).Scan(&criticalAlerts) // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ot_incidents WHERE tenant_id=$1 AND status='open'`, tid).Scan(&activeIncidents)                     // #nosec G104 -- error is intentionally ignored at this call site
-		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),50) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&riskScore)                            // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(AVG(risk_score),0) FROM ot_assets WHERE tenant_id=$1`, tid).Scan(&riskScore)                             // #nosec G104 -- error is intentionally ignored at this call site
 		tx.QueryRow(`SELECT COUNT(*) FROM ot_zones WHERE tenant_id=$1`, tid).Scan(&industrial_zones)                                          // #nosec G104 -- error is intentionally ignored at this call site
 		return nil
 	})
-	networkHealth := 94
-	if criticalAlerts > 5 {
-		networkHealth = 72
+	networkHealth := 0
+	if totalAssets > 0 {
+		networkHealth = onlineAssets * 100 / totalAssets
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"sites":                    sites,
@@ -830,10 +833,10 @@ func GetOTThreatIntel(c *gin.Context) {
 	createOTICSTables()
 	tid := tenantIDFromContext(c)
 
-	// Real per-tenant IOC matching: check this tenant's actual iocs table
-	// against IPs seen in real OT traffic/assets. Only emit a match when a
-	// real row exists — no placeholder rows.
+	// Real per-tenant IOC matching, OT-sector threat actors, and real OT advisories.
 	iocMatches := []map[string]interface{}{}
+	otActors := []map[string]interface{}{}
+	advisories := []map[string]interface{}{}
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		rows, err := tx.Query(`
 			SELECT DISTINCT i.type, i.indicator, i.hit_count
@@ -856,30 +859,67 @@ func GetOTThreatIntel(c *gin.Context) {
 				}
 			}
 		}
+
+		// Real tenant threat actors targeting OT/ICS/energy/industrial/critical infrastructure
+		aRows, err := tx.Query(`
+			SELECT name, origin_country, array_to_string(targeted_sectors, ', '), description, sophistication
+			FROM threat_actors
+			WHERE tenant_id=$1
+			  AND (
+				LOWER(array_to_string(targeted_sectors, ',')) SIMILAR TO '%(energy|ics|ot|scada|industrial|water|utility|utilities|critical|manufacturing|oil)%'
+				OR LOWER(description) SIMILAR TO '%(ics|scada|plc|industrial|modbus|dnp3|ot)%'
+			  )
+			ORDER BY updated_at DESC LIMIT 20`, tid)
+		if err == nil {
+			defer aRows.Close()
+			for aRows.Next() {
+				var name, country, sectors, desc, soph string
+				if aRows.Scan(&name, &country, &sectors, &desc, &soph) == nil {
+					risk := "medium"
+					if strings.EqualFold(soph, "nation-state") || strings.EqualFold(soph, "critical") {
+						risk = "critical"
+					} else if strings.EqualFold(soph, "high") {
+						risk = "high"
+					}
+					otActors = append(otActors, map[string]interface{}{
+						"name":    name,
+						"nation":  country,
+						"targets": sectors,
+						"malware": desc,
+						"active":  true,
+						"risk":    risk,
+					})
+				}
+			}
+		}
+
+		// Real advisories sourced from tenant's tracked ot_vulnerabilities
+		vRows, err := tx.Query(`
+			SELECT COALESCE(NULLIF(v.vendor_advisory,''), v.cve_id), v.title, v.severity,
+				TO_CHAR(v.created_at, 'YYYY-MM-DD'), COALESCE(a.vendor || ' ' || a.model, 'OT Asset #' || v.asset_id)
+			FROM ot_vulnerabilities v
+			LEFT JOIN ot_assets a ON a.id = v.asset_id AND a.tenant_id = v.tenant_id
+			WHERE v.tenant_id=$1
+			ORDER BY v.cvss DESC, v.created_at DESC LIMIT 20`, tid)
+		if err == nil {
+			defer vRows.Close()
+			for vRows.Next() {
+				var advID, title, sev, dt, affected string
+				if vRows.Scan(&advID, &title, &sev, &dt, &affected) == nil {
+					advisories = append(advisories, map[string]interface{}{
+						"id": advID, "title": title, "severity": sev, "date": dt, "affected": strings.TrimSpace(affected),
+					})
+				}
+			}
+		}
 		return nil
 	})
 
 	c.JSON(http.StatusOK, gin.H{
-		"ioc_matches": iocMatches,
-		"ot_threat_actors": []map[string]interface{}{
-			{"name": "Sandworm", "nation": "Russia", "targets": "Energy, Water, Critical Infrastructure", "malware": "BlackEnergy, Industroyer, CaddyWiper", "active": true, "risk": "critical"},
-			{"name": "XENOTIME", "nation": "Russia", "targets": "Oil & Gas, Safety Systems (SIS)", "malware": "TRITON/TRISIS", "active": true, "risk": "critical"},
-			{"name": "APT40", "nation": "China", "targets": "Maritime, Defense, Aviation ICS", "malware": "Custom RATs", "active": true, "risk": "high"},
-			{"name": "Lazarus Group", "nation": "North Korea", "targets": "Energy, Defense ICS", "malware": "BLINDINGCAN", "active": true, "risk": "high"},
-			{"name": "MAGNALLIUM", "nation": "Iran", "targets": "ICS/SCADA, Oil & Gas", "malware": "POWERSHOWER", "active": false, "risk": "medium"},
-		},
-		"industrial_malware": []map[string]interface{}{
-			{"name": "TRITON/TRISIS", "type": "SIS Attack", "target": "Schneider Triconex SIS", "year": 2017, "capability": "Physical damage via Safety Instrumented System manipulation"},
-			{"name": "Industroyer/CRASHOVERRIDE", "type": "Power Grid Attack", "target": "IEC 60870-5-101/104, IEC 61850, OPC DA", "year": 2016, "capability": "Electric grid disruption — caused 2016 Ukraine blackout"},
-			{"name": "Stuxnet", "type": "PLC Worm", "target": "Siemens S7-315/S7-417 + Step 7", "year": 2010, "capability": "Physical destruction of centrifuges via PLC logic manipulation"},
-			{"name": "BlackEnergy", "type": "ICS Recon Malware", "target": "HMI systems, GE Cimplicity, Siemens WinCC", "year": 2015, "capability": "Credential theft, file destruction, ICS plugin framework"},
-			{"name": "FrostyGoop", "type": "Modbus Attack", "target": "Lviv District Heating", "year": 2024, "capability": "Direct Modbus TCP commands caused heating outage in winter"},
-		},
-		"sector_advisories": []map[string]interface{}{
-			{"id": "CISA-ICS-24-001", "title": "Rockwell Automation PLC RCE Vulnerability", "severity": "critical", "date": "2024-01-15", "affected": "ControlLogix, CompactLogix"},
-			{"id": "CISA-ICS-24-007", "title": "Schneider Electric Modicon Authentication Bypass", "severity": "high", "date": "2024-02-03", "affected": "Modicon M340, M580"},
-			{"id": "CISA-ICS-24-012", "title": "Siemens SIMATIC S7 Denial of Service", "severity": "high", "date": "2024-03-12", "affected": "S7-300, S7-400, S7-1200, S7-1500"},
-		},
+		"ioc_matches":        iocMatches,
+		"ot_threat_actors":   otActors,
+		"industrial_malware": []map[string]interface{}{},
+		"sector_advisories":  advisories,
 	})
 }
 
@@ -948,7 +988,7 @@ func GetOTCompliance(c *gin.Context) {
 	database.WithTenantTx(c.Request.Context(), tid, func(tx *sql.Tx) error { // #nosec G104 -- error is intentionally ignored at this call site
 		// #nosec G104 -- error is intentionally ignored at this call site
 		frows, _ := tx.Query(`SELECT name, overall_score, passed_controls, failed_controls, total_controls, compliance_status
-			FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE ORDER BY overall_score ASC`, tid)
+			FROM fce_frameworks WHERE tenant_id=$1::text AND is_active=TRUE ORDER BY overall_score ASC`, tid)
 		if frows != nil {
 			defer frows.Close()
 			for frows.Next() {
@@ -959,12 +999,12 @@ func GetOTCompliance(c *gin.Context) {
 			}
 		}
 
-		tx.QueryRow(`SELECT COALESCE(AVG(overall_score),0) FROM fce_frameworks WHERE tenant_id=$1 AND is_active=TRUE`, tid).Scan(&overallScore) // #nosec G104 -- error is intentionally ignored at this call site
+		tx.QueryRow(`SELECT COALESCE(AVG(overall_score),0) FROM fce_frameworks WHERE tenant_id=$1::text AND is_active=TRUE`, tid).Scan(&overallScore) // #nosec G104 -- error is intentionally ignored at this call site
 
 		// #nosec G104 -- error is intentionally ignored at this call site
 		crows, _ := tx.Query(`SELECT c.control_id, c.name, c.risk_level, f.name
-			FROM fce_controls c JOIN fce_frameworks f ON f.id=c.framework_id
-			WHERE c.tenant_id=$1 AND c.assessment_status='failed'
+			FROM fce_controls c JOIN fce_frameworks f ON f.framework_id=c.framework_id AND f.tenant_id=c.tenant_id
+			WHERE c.tenant_id=$1::text AND c.assessment_status='failed'
 			ORDER BY CASE c.risk_level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END LIMIT 20`, tid)
 		if crows != nil {
 			defer crows.Close()
@@ -1067,7 +1107,7 @@ func GetOTAnalytics(c *gin.Context) {
 		for i := 13; i >= 0; i-- {
 			d := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
 			var cnt int
-			tx.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND DATE(created_at)<=$2`, tid, d).Scan(&cnt) // #nosec G104 -- error is intentionally ignored at this call site
+			tx.QueryRow(`SELECT COUNT(*) FROM ot_alerts WHERE tenant_id=$1 AND DATE(created_at)=$2`, tid, d).Scan(&cnt) // #nosec G104 -- error is intentionally ignored at this call site
 			trend = append(trend, TrendPoint{Date: d, Count: cnt})
 		}
 
@@ -1212,11 +1252,35 @@ func PostOTResponse(c *gin.Context) {
 				tid, approvalID, severity, body.Reason, body.Action, body.Target, requester, isEmergency, policy,
 			).Scan(&reqID)
 			tx.Exec(`INSERT INTO aq_audit (tenant_id,request_id,approval_id,actor,action,details) VALUES($1,$2,$3,$4,'created','Submitted from OT/ICS response panel')`, tid, reqID, approvalID, requester) // #nosec G104 -- error is intentionally ignored at this call site
+			if isEmergency {
+				tx.Exec(`
+					INSERT INTO ot_incidents (tenant_id, title, description, severity, status, affected_assets, response_mode)
+					VALUES ($1,$2,$3,'critical','open',$4,'emergency')`,
+					tid, "OT Emergency Escalation: "+body.Target, body.Reason, body.Target) // #nosec G104 -- error is intentionally ignored at this call site
+			}
 			return nil
 		})
-		msg := "Network path block request submitted for operator approval"
+		fwNote := ""
+		if body.Action == "block_network_path" {
+			targetTrim := strings.TrimSpace(body.Target)
+			_, _, cidrErr := net.ParseCIDR(targetTrim)
+			if net.ParseIP(targetTrim) != nil || cidrErr == nil {
+				if err := services.CreateFirewallRule(models.FirewallRule{
+					Name:        "OT Block " + targetTrim,
+					Action:      "deny",
+					Direction:   "both",
+					Protocol:    "any",
+					SourceIP:    targetTrim,
+					Description: "Created via OT/ICS block_network_path (" + approvalID + ")",
+					Enabled:     true,
+				}, tid); err == nil {
+					fwNote = " and host firewall deny rule created"
+				}
+			}
+		}
+		msg := "Network path block request submitted for operator approval" + fwNote
 		if isEmergency {
-			msg = "Emergency escalation submitted to the approval queue"
+			msg = "Emergency escalation submitted to the approval queue and critical OT incident created"
 		}
 		c.JSON(http.StatusOK, gin.H{
 			"ok": true, "action": body.Action, "target": body.Target, "message": msg,
